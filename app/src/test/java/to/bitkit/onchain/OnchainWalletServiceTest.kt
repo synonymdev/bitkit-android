@@ -8,6 +8,7 @@ import com.synonym.bitkitcore.OnchainAddressType
 import com.synonym.bitkitcore.OnchainAddressTypeBalance
 import com.synonym.bitkitcore.OnchainFeeRate
 import com.synonym.bitkitcore.OnchainKeychainKind
+import com.synonym.bitkitcore.OnchainSendResult
 import com.synonym.bitkitcore.OnchainSyncKind
 import com.synonym.bitkitcore.OnchainSyncResult
 import com.synonym.bitkitcore.OnchainWalletAccount
@@ -37,6 +38,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.mockingDetails
 import org.mockito.kotlin.never
 import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
@@ -50,6 +52,9 @@ import to.bitkit.data.keychain.WalletBackupRestorePendingError
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.repositories.OnchainSendAbandonSyncError
+import to.bitkit.repositories.OnchainSendAttempt
+import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.idleOnchainEventPump
@@ -64,6 +69,7 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
+import com.synonym.bitkitcore.PreparedOnchainSend as CorePrepared
 
 @OptIn(ExperimentalTime::class)
 @Suppress("LargeClass")
@@ -2294,14 +2300,12 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     fun `fee rates cross to the wallet in sat per kwu and come back rounded up`() = test {
         val wallet = wallet()
         whenever(wallet.calculateTotalFee("addr", 1_000uL, OnchainFeeRate(750uL), null)).thenReturn(423uL)
-        whenever(wallet.calculateSendAllFee("addr", OnchainFeeRate(500uL), null)).thenReturn(220uL)
         whenever(wallet.calculateCpfpFeeRate("txid", true, null)).thenReturn(OnchainFeeRate(751uL))
         stubOpen(wallet)
         sut.open(0, null)
 
         assertEquals(423uL, sut.totalFee("addr", 1_000uL, 3uL, null))
-        assertEquals(220uL, sut.sendAllFee("addr", 2uL))
-        assertEquals(4uL, sut.cpfpFeeRate("txid", urgent = true))
+        assertEquals(4uL, sut.cpfpFeeRate("txid"))
         assertEquals(OnchainFeeRate(ULong.MAX_VALUE), ULong.MAX_VALUE.toFeeRate())
         assertEquals(3uL, OnchainFeeRate(750uL).toSatsPerVByteCeil())
     }
@@ -2320,17 +2324,69 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertEquals(77uL, sut.addressBalanceSats("addr"))
     }
 
+    private fun sendAttempt() = OnchainSendAttempt(
+        walletId = "wallet0", attemptId = "attempt-1", requestId = null, orderId = null, address = "addr",
+        amountSats = 1_000uL, isMaxAmount = false, feeRateSatsPerVByte = 2uL, isTransfer = false, channelId = null,
+        tags = emptyList(), evidence = OnchainSendEvidence.Unknown, txid = "ab".repeat(32),
+        originalInputs = listOf(OnchainOutpoint("11".repeat(32), 0u)), candidateTxids = listOf("ab".repeat(32)),
+    )
+
     @Test
-    fun `the wallet sends nothing yet`() = test {
+    fun `nothing is built or sent while the wallet owes a scan`() = test {
+        givenUsedWallet()
+        stores -= STORE_PATH
         val wallet = wallet()
         stubOpen(wallet)
         sut.open(0, null)
+        val attempt = sendAttempt()
+        val calls = listOf<suspend () -> Any>(
+            { sut.prepareSend("addr", 1_000uL, 2uL, null, 0, null) },
+            { sut.prepareSendAll("addr", 2uL, null, 0, null) },
+            { sut.prepareRetry(attempt, 2uL, null) },
+            { sut.prepareCancel(attempt) },
+            { sut.bumpFeeByRbf("txid", 2uL) },
+            { sut.accelerateByCpfp("txid", 2uL, "addr") },
+            { sut.candidatesNeverReachedNetwork(attempt) },
+        )
 
-        assertFailsWith<OnchainWalletSendUnavailable> { sut.bumpFeeByRbf("txid", 2uL) }
-        assertFailsWith<OnchainWalletSendUnavailable> { sut.accelerateByCpfp("txid", 2uL, null) }
+        for (call in calls) assertFailsWith<OnchainWalletNotReady> { call() }
 
-        verify(wallet, never()).bumpFeeByRbf(any(), any())
-        verify(wallet, never()).accelerateByCpfp(any(), anyOrNull(), anyOrNull())
+        assertTrue(mockingDetails(wallet).invocations.none { it.method.name.startsWith("prepare") })
+        assertEquals(OnchainError.NotReady, OnchainError.of(OnchainWalletNotReady()))
+    }
+
+    @Test
+    fun `a wallet that owes nothing sends on the wallet the journal names only`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        openImported(requiredGap = WIDEST_STOP_GAP)
+        sut.sync()
+        val txid = "cd".repeat(32)
+        val bump = mock<CorePrepared>().also {
+            whenever(it.txid()).thenReturn(txid)
+            whenever(it.miningFeeSats()).thenReturn(300uL)
+            whenever { it.broadcast() }.thenReturn(OnchainSendResult.Unknown(txid, 300uL))
+        }
+        whenever(wallet.prepareBumpFeeByRbf("txid", OnchainFeeRate(500uL))).thenReturn(bump)
+
+        assertFailsWith<OnchainWalletNotOpen> { sut.prepareSend("addr", 1_000uL, 2uL, null, 1, null) }
+        assertFailsWith<OnchainWalletNotOpen> { sut.prepareRetry(sendAttempt().copy(walletIndex = 1), 2uL, null) }
+        assertEquals(OnchainSendOutcome.Unknown(txid, 300uL), sut.bumpFeeByRbf("txid", 2uL))
+    }
+
+    @Test
+    fun `a cancel is checked on a fresh view, and a failed sync is no answer`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        openImported(requiredGap = WIDEST_STOP_GAP)
+        sut.sync()
+        clearInvocations(wallet)
+
+        assertFalse(sut.candidatesNeverReachedNetwork(sendAttempt()))
+        verify(wallet).sync()
+
+        whenever(wallet.sync()).thenAnswer { throw OnchainWalletException.Connection("refused") }
+        assertFailsWith<OnchainSendAbandonSyncError> { sut.candidatesNeverReachedNetwork(sendAttempt()) }
     }
 
     @Test

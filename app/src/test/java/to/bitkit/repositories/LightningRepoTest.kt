@@ -115,6 +115,7 @@ import to.bitkit.models.PaymentFailureReason
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.toNodeEvent
 import to.bitkit.onchain.LdkOnchainBackend
+import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
@@ -2495,6 +2496,26 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `closing an attempt whose coins went elsewhere drops what was staged for its transactions`() = test {
+        val first = "ab".repeat(32)
+        val second = "cd".repeat(32)
+        val attempt = pendingSendAttempt().copy(
+            evidence = OnchainSendEvidence.Unknown,
+            txid = second,
+            candidateTxids = listOf(first, second),
+        )
+        whenever(onchainSendAttemptStore.closeSpentElsewhere(eq(attempt), any())).thenReturn(false, true)
+        whenever(preActivityMetadataRepo.deletePreActivityMetadata(any())).thenReturn(Result.success(Unit))
+
+        assertFalse(sut.closeOnchainSendSpentElsewhere(attempt) { true })
+        verify(preActivityMetadataRepo, never()).deletePreActivityMetadata(any())
+
+        assertTrue(sut.closeOnchainSendSpentElsewhere(attempt) { true })
+        verify(preActivityMetadataRepo).deletePreActivityMetadata(first)
+        verify(preActivityMetadataRepo).deletePreActivityMetadata(second)
+    }
+
+    @Test
     fun `pending wallet recovery prevents spark payment dispatch`() = test {
         startNodeForTesting()
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
@@ -4188,7 +4209,9 @@ class LightningRepoTest : BaseUnitTest() {
             sut.accelerateByCpfp("txid", 1uL, "address"),
         )
         results.forEach { assertIs<WalletBackupRestorePendingError>(it.exceptionOrNull()) }
-        assertFailsWith<WalletBackupRestorePendingError> { sut.prepareRelease(pendingSendAttempt()) }
+        assertFailsWith<WalletBackupRestorePendingError> {
+            sut.onchainSendWallet.prepareCancel(pendingSendAttempt())
+        }
         verify(lightningService, never()).prepareRelease(any())
     }
 
@@ -4201,7 +4224,7 @@ class LightningRepoTest : BaseUnitTest() {
             OnchainSendOutcome.Accepted("release")
         }
         whenever(lightningService.prepareRelease(attempt)).thenReturn(native)
-        val prepared = sut.prepareRelease(attempt)
+        val prepared = sut.onchainSendWallet.prepareCancel(attempt)
         whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
         repeat(2) {
             assertFailsWith<WalletBackupRestorePendingError> { prepared.broadcast() }
@@ -6042,6 +6065,8 @@ class LightningRepoTest : BaseUnitTest() {
         )
     }
 
+    private fun walletFee(feeSats: ULong) = OnchainBroadcastStatus.Accepted("ab".repeat(32), feeSats)
+
     private fun pendingSendAttempt() = OnchainSendAttempt(
         walletId = "test-wallet", attemptId = "attempt-1", requestId = null, orderId = null,
         address = "address", amountSats = 1_000uL, isMaxAmount = false, feeRateSatsPerVByte = 1uL,
@@ -6113,7 +6138,7 @@ class LightningRepoTest : BaseUnitTest() {
         val activityService = mock<ActivityService>()
         whenever(coreService.activity).thenReturn(activityService)
         whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
-        whenever(lightningService.observedOriginalSendFee(attempt)).thenReturn(null)
+        whenever(lightningService.onchainBroadcastStatus(any())).thenReturn(OnchainBroadcastStatus.Unlisted)
         sut.completeAcceptedOrdinaryFollowup(txid)
         verify(activityService, never()).createSentOnchainActivityFromSendResult(
             any(),
@@ -6126,7 +6151,7 @@ class LightningRepoTest : BaseUnitTest() {
             any(),
         )
         verify(onchainSendAttemptStore, never()).markLocalFollowupComplete(any(), any())
-        whenever(lightningService.observedOriginalSendFee(attempt)).thenReturn(141uL)
+        whenever(lightningService.onchainBroadcastStatus(any())).thenReturn(walletFee(141uL))
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
         whenever(activityService.getOnchainActivityByTxId(txid, attempt.walletId)).thenReturn(mock())
         sut.completeAcceptedOrdinaryFollowup(txid)
@@ -6152,7 +6177,7 @@ class LightningRepoTest : BaseUnitTest() {
         val activityService = mock<ActivityService>()
         whenever(coreService.activity).thenReturn(activityService)
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
-        whenever(lightningService.observedOriginalSendFee(any())).thenReturn(null)
+        whenever(lightningService.onchainBroadcastStatus(any())).thenReturn(OnchainBroadcastStatus.Unlisted)
         for ((txid, fee) in listOf(first to 0uL, replacement to 281uL)) {
             val attempt = pendingSendAttempt().copy(
                 evidence = OnchainSendEvidence.Accepted,
@@ -6176,7 +6201,7 @@ class LightningRepoTest : BaseUnitTest() {
                     attempt.address,
                     attempt.amountSats,
                     fee,
-                    attempt.winningFeeRateSatsPerVByte,
+                    attempt.knownWinningFeeRate,
                     false,
                     null,
                     attempt.walletId,
@@ -6185,7 +6210,7 @@ class LightningRepoTest : BaseUnitTest() {
             }
             clearInvocations(onchainSendAttemptStore, activityService)
         }
-        verify(lightningService, never()).observedOriginalSendFee(any())
+        verify(lightningService, never()).onchainBroadcastStatus(any())
     }
 
     @Test
@@ -6229,7 +6254,7 @@ class LightningRepoTest : BaseUnitTest() {
         val activityService = mock<ActivityService>()
         whenever(coreService.activity).thenReturn(activityService)
         whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
-        whenever(lightningService.observedOriginalSendFee(attempt)).thenReturn(null)
+        whenever(lightningService.onchainBroadcastStatus(any())).thenReturn(OnchainBroadcastStatus.Unlisted)
         sut.completeAcceptedOrdinaryFollowup(txid)
         verify(activityService, never()).createSentOnchainActivityFromSendResult(
             any(),
@@ -6242,7 +6267,7 @@ class LightningRepoTest : BaseUnitTest() {
             any(),
         )
         verify(onchainSendAttemptStore, never()).markLocalFollowupComplete(any(), any())
-        whenever(lightningService.observedOriginalSendFee(attempt)).thenReturn(281uL)
+        whenever(lightningService.onchainBroadcastStatus(any())).thenReturn(walletFee(281uL))
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
         whenever(activityService.getOnchainActivityByTxId(txid, attempt.walletId)).thenReturn(mock())
         sut.completeAcceptedOrdinaryFollowup(txid)
@@ -6279,11 +6304,11 @@ class LightningRepoTest : BaseUnitTest() {
         val activityService = mock<ActivityService>()
         whenever(coreService.activity).thenReturn(activityService)
         whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
-        whenever(lightningService.observedOriginalSendFee(any())).thenReturn(null)
+        whenever(lightningService.onchainBroadcastStatus(any())).thenReturn(OnchainBroadcastStatus.Unlisted)
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
         whenever(activityService.getOnchainActivityByTxId(txid, attempt.walletId)).thenReturn(mock())
         sut.completeAcceptedOrdinaryFollowup(txid)
-        verify(lightningService, never()).observedOriginalSendFee(any())
+        verify(lightningService, never()).onchainBroadcastStatus(any())
         verify(activityService).createSentOnchainActivityFromSendResult(
             txid,
             attempt.address,
@@ -6311,7 +6336,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(coreService.activity).thenReturn(activityService)
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
         whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
-        whenever(lightningService.observedOriginalSendFee(attempt)).thenReturn(281uL)
+        whenever(lightningService.onchainBroadcastStatus(any())).thenReturn(walletFee(281uL))
         whenever(activityService.getOnchainActivityByTxId(txid, attempt.walletId)).thenReturn(mock())
         sut.completeAcceptedOrdinaryFollowup(txid)
         val metadata = argumentCaptor<com.synonym.bitkitcore.PreActivityMetadata>()
@@ -6382,7 +6407,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(coreService.activity).thenReturn(activityService)
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
         whenever(activityService.getOnchainActivityByTxId(eq(txid), any())).thenReturn(mock())
-        whenever(lightningService.observedOriginalSendFee(any())).thenReturn(141uL)
+        whenever(lightningService.onchainBroadcastStatus(any())).thenReturn(walletFee(141uL))
         whenever(
             lightningService.prepareOnchainSend(
                 any(),
@@ -6457,7 +6482,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(coreService.activity).thenReturn(activityService)
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
         whenever(activityService.getOnchainActivityByTxId(eq(txid), any())).thenReturn(mock())
-        whenever(lightningService.observedOriginalSendFee(any())).thenReturn(null)
+        whenever(lightningService.onchainBroadcastStatus(any())).thenReturn(OnchainBroadcastStatus.Unlisted)
         whenever(
             lightningService.prepareOnchainSend(
                 any(),
@@ -6543,7 +6568,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(coreService.activity).thenReturn(activityService)
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
         whenever(activityService.getOnchainActivityByTxId(eq(txid), any())).thenReturn(mock())
-        whenever(lightningService.observedOriginalSendFee(any())).thenReturn(null)
+        whenever(lightningService.onchainBroadcastStatus(any())).thenReturn(OnchainBroadcastStatus.Unlisted)
         whenever(
             lightningService.prepareOnchainSend(
                 any(),
@@ -6696,9 +6721,6 @@ class LightningRepoTest : BaseUnitTest() {
         val activityService = mock<ActivityService>()
         whenever(coreService.activity).thenReturn(activityService)
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
-        whenever(
-            onchainSendAttemptStore.observeExactTransaction(txid, isConfirmed = false)
-        ).thenReturn(attempt).thenReturn(null)
         whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
         val eventHandler = startNodeAndCaptureEvents()
         val event = Event.OnchainTransactionReceived(txid = txid, details = mock())
@@ -6718,7 +6740,6 @@ class LightningRepoTest : BaseUnitTest() {
         val activityService = mock<ActivityService>()
         whenever(coreService.activity).thenReturn(activityService)
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
-        whenever(onchainSendAttemptStore.observeExactTransaction(txid, isConfirmed = false)).thenReturn(attempt)
         whenever(onchainSendAttemptStore.current()).doSuspendableAnswer { attempt }
         whenever(onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex))
             .doSuspendableAnswer { attempt = attempt.copy(localFollowupComplete = true) }
@@ -8102,9 +8123,10 @@ class LightningRepoTest : BaseUnitTest() {
             payerIdentity = anyOrNull(),
             contactPublicKey = anyOrNull(),
         )
+        // A send of everything names no amount: the wallet decides it.
         verify(lightningService).prepareOnchainSend(
             address = eq("bcrt1qtest"),
-            sats = eq(sats),
+            sats = eq(if (isDrain) 0uL else sats),
             satsPerVByte = eq(satsPerVByte),
             utxosToSpend = isNull(),
             isMaxAmount = eq(isDrain),

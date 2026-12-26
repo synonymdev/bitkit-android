@@ -168,7 +168,7 @@ class SendPendingObservationDeviceTest {
             screenshot(context, "current-pending-observation-integration.png")
             // The runner independently checked this exact txid, inputs and amount. This injects the local seam;
             // it does not claim a native event, broadcast fault, new acceptance or full application navigation.
-            val observed = assertNotNull(store.observeExactTransaction(expected))
+            val observed = assertNotNull(store.settleAccepted(requireNotNull(store.current()), expected, null))
             store.markLocalFollowupComplete(observed.attemptId, observed.walletIndex)
             composeTestRule.waitUntil(10_000) { recovered != null }
             assertEquals(expected to original.amountSats.toLong(), recovered)

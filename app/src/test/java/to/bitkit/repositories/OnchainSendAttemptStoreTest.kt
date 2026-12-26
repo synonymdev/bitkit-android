@@ -429,7 +429,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `unconfirmed original cannot win while a successor is retained`() = test {
+    fun `original cannot win once a successor is accepted`() = test {
         val bytes = requireNotNull(javaClass.getResourceAsStream("/candidate-fee-rates-golden.json")).readBytes()
         val backup = lenientJson
             .decodeFromString<to.bitkit.models.WalletBackupV1>(bytes.decodeToString())
@@ -447,11 +447,13 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         store.restoreActive(original)
         val first = original.candidateTxids.first()
         val successor = original.candidateTxids.last()
-        assertNull(store.observeExactTransaction(first, isConfirmed = false))
+        // A read that is no longer the stored attempt writes nothing.
+        assertNull(store.settleAccepted(original.copy(amountSats = original.amountSats + 1uL), first, null))
         assertEquals(original, store.current())
         val accepted = store.recordOutcome(original.attemptId, OnchainSendOutcome.Accepted(successor), 0)
         assertEquals(successor, accepted.txid)
-        assertNull(store.observeExactTransaction(first, isConfirmed = false))
+        // An accepted attempt is not settled again: the original cannot take the successor's place.
+        assertNull(store.settleAccepted(accepted, first, null))
         assertEquals(successor, store.current()?.txid)
     }
 
@@ -475,8 +477,8 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val store = OnchainSendAttemptStore(testDispatcher, keychain, service, kotlin.time.Clock.System)
         store.restoreActive(original)
         assertFailsWith<OnchainSendBlockedError> { store.admitForTest() }
-        assertNull(store.observeExactTransaction("00".repeat(32)))
-        val observed = store.observeExactTransaction(requireNotNull(wire.txid))
+        assertNull(store.observeForTest("00".repeat(32)))
+        val observed = store.observeForTest(requireNotNull(wire.txid))
         assertEquals(OnchainSendEvidence.Observed, observed?.evidence)
         assertEquals(wire.candidateTxids, observed?.candidateTxids)
         val reopened = OnchainSendAttemptStore(testDispatcher, keychain, service, kotlin.time.Clock.System)
@@ -581,10 +583,10 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
 
         val reopened = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
         assertFailsWith<OnchainSendBlockedError> { reopened.admitForTest() }
-        assertNull(reopened.observeExactTransaction("cd".repeat(32)))
+        assertNull(reopened.observeForTest("cd".repeat(32)))
         assertFailsWith<OnchainSendBlockedError> { reopened.admitForTest() }
 
-        val observed = reopened.observeExactTransaction("ab".repeat(32))
+        val observed = reopened.observeForTest("ab".repeat(32))
         assertEquals(OnchainSendEvidence.Observed, observed?.evidence)
         assertFailsWith<OnchainSendBlockedError> { reopened.admitForTest() }
         reopened.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
@@ -830,7 +832,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val attempt = store.admitForTest()
         val txid = "ab".repeat(32)
         store.recordOutcome(attempt.attemptId, OnchainSendOutcome.Unknown(txid), attempt.walletIndex)
-        store.observeExactTransaction(txid)
+        store.observeForTest(txid)
 
         val late = store.recordOutcome(attempt.attemptId, OnchainSendOutcome.Unknown(txid), attempt.walletIndex)
 
@@ -979,4 +981,11 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         beforeSendAttempt = beforeSendAttempt,
         contactPublicKey = contactPublicKey,
     )
+}
+
+/** What settling does once the wallet named [txid], one of the attempt's own transactions, as accepted. */
+internal suspend fun OnchainSendAttemptStore.observeForTest(txid: String): OnchainSendAttempt? {
+    val current = current() ?: return null
+    if (current.candidateTxids.none { it.equals(txid, ignoreCase = true) }) return null
+    return settleAccepted(current, txid, null)
 }

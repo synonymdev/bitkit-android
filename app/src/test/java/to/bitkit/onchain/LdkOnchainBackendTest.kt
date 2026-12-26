@@ -224,7 +224,10 @@ class LdkOnchainBackendTest : BaseUnitTest() {
 
         assertEquals(423uL, sut.totalFee("bcrt1qto", 50_000uL, 3uL, null))
         assertEquals(610uL, sut.totalFee("bcrt1qto", 50_000uL, 3uL, listOf(OnchainOutpoint(TXID_B, 1u))))
-        assertEquals(330uL, sut.sendAllFee("bcrt1qto", 3uL))
+        assertEquals(330uL, sut.quoteSendAll("bcrt1qto", 3uL, null).feeSats)
+        assertFailsWith<IllegalArgumentException> {
+            sut.quoteSendAll("bcrt1qto", 3uL, listOf(OnchainOutpoint(TXID_B, 1u)))
+        }
     }
 
     @Test
@@ -234,16 +237,16 @@ class LdkOnchainBackendTest : BaseUnitTest() {
         whenever(rate.toSatPerVbFloor()).thenReturn(2uL)
         whenever(lightningService.calculateCpfpFeeRate(TXID_A, true)).thenReturn(rate)
 
-        assertEquals(3uL, sut.cpfpFeeRate(TXID_A, urgent = true))
+        assertEquals(3uL, sut.cpfpFeeRate(TXID_A))
     }
 
     @Test
-    fun `boosts return the txid ldk-node gives`() = test {
+    fun `boosts return the txid ldk-node gives as accepted`() = test {
         whenever(lightningService.bumpFeeByRbf(TXID_A, 9uL)).thenReturn(TXID_B)
         whenever(lightningService.accelerateByCpfp(TXID_A, 9uL, "bcrt1qchild")).thenReturn(TXID_B)
 
-        assertEquals(TXID_B, sut.bumpFeeByRbf(TXID_A, 9uL))
-        assertEquals(TXID_B, sut.accelerateByCpfp(TXID_A, 9uL, "bcrt1qchild"))
+        assertEquals(OnchainSendOutcome.Accepted(TXID_B), sut.bumpFeeByRbf(TXID_A, 9uL))
+        assertEquals(OnchainSendOutcome.Accepted(TXID_B), sut.accelerateByCpfp(TXID_A, 9uL, "bcrt1qchild"))
     }
 
     @Test
@@ -293,8 +296,8 @@ class LdkOnchainBackendTest : BaseUnitTest() {
                 { sut.spendableOutputs() },
                 { sut.selectUtxos(1uL, 1uL, OnchainCoinSelection.LARGEST_FIRST, null) },
                 { sut.totalFee("bcrt1qto", 1uL, 1uL, null) },
-                { sut.sendAllFee("bcrt1qto", 1uL) },
-                { sut.cpfpFeeRate(TXID_A, urgent = true) },
+                { sut.quoteSendAll("bcrt1qto", 1uL, null) },
+                { sut.cpfpFeeRate(TXID_A) },
                 { sut.bumpFeeByRbf(TXID_A, 1uL) },
                 { sut.accelerateByCpfp(TXID_A, 1uL, "bcrt1qchild") },
                 { sut.newAddress() },

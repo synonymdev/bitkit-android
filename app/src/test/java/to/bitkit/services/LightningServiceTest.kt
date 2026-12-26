@@ -52,6 +52,8 @@ import org.lightningdevkit.ldknode.PeerDetails
 import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.TransactionDetails
+import org.lightningdevkit.ldknode.TxInput
+import org.lightningdevkit.ldknode.TxOutput
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doAnswer
@@ -81,6 +83,8 @@ import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
 import to.bitkit.models.WalletScope
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.onchain.FakeOnchainSendWallet
+import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.PreparedOnchainSend
@@ -700,7 +704,7 @@ class LightningServiceTest : BaseUnitTest() {
                 paymentDeadlineAt: Instant?,
             ): PreparedOnchainSend = error("unused")
         }
-        val coordinator = OnchainSendCoordinator(store, sender, testDispatcher)
+        val coordinator = OnchainSendCoordinator(store, sender, FakeOnchainSendWallet(), testDispatcher)
         assertEquals(OnchainSendOutcome.Accepted(txid), coordinator.sendInitial(attempt).getOrThrow())
         verify(native).broadcast()
         val reopened = OnchainSendAttemptStore(testDispatcher, keychain, sut, kotlin.time.Clock.System)
@@ -1767,6 +1771,100 @@ class LightningServiceTest : BaseUnitTest() {
         val prepared = sut.prepareRelease(releaseAttempt(original))
 
         assertEquals(listOf(original, large, small).map { it.outpoint.txid }, prepared.receipt.inputs.map { it.txid })
+    }
+
+    private fun nodeTx(spends: OutPoint, vararg outputs: Pair<String?, Long>) = TransactionDetails(
+        -1_000L,
+        listOf(TxInput(spends.txid, spends.vout, "", emptyList(), 0u)),
+        outputs.mapIndexed { n, (address, value) -> TxOutput("", null, address, value, n.toUInt()) },
+    )
+
+    private fun confirmedAt(txid: String, height: UInt?) = PaymentDetails(
+        id = txid,
+        kind = PaymentKind.Onchain(
+            txid,
+            height?.let { ConfirmationStatus.Confirmed(blockHash = "00".repeat(32), height = it, timestamp = 100uL) }
+                ?: ConfirmationStatus.Unconfirmed,
+        ),
+        amountMsat = 1_000uL,
+        feePaidMsat = 0uL,
+        direction = PaymentDirection.OUTBOUND,
+        status = if (height != null) PaymentStatus.SUCCEEDED else PaymentStatus.PENDING,
+        latestUpdateTimestamp = 100uL,
+    )
+
+    @Test
+    fun `the node's status accepts the only transaction it knows or a confirmed one, with a fee it can tell`() = test {
+        val coin = OutPoint("11".repeat(32), 0u)
+        val first = "ab".repeat(32)
+        val second = "cd".repeat(32)
+        whenever(node.listPayments()).thenReturn(emptyList())
+        assertEquals(OnchainBroadcastStatus.Unlisted, sut.onchainBroadcastStatus(listOf(first)))
+        assertEquals(OnchainBroadcastStatus.Unlisted, sut.onchainBroadcastStatus(emptyList()))
+
+        // The only transaction, known to the node. Its coin's transaction is not, so no fee is told.
+        whenever(node.getTransactionDetails(first)).thenReturn(nodeTx(coin, "bcrt1qpayee" to 600L, null to 259L))
+        val known = sut.onchainBroadcastStatus(listOf(first.uppercase()))
+        assertEquals(OnchainBroadcastStatus.Accepted(first, null), known)
+        whenever(node.getTransactionDetails(coin.txid))
+            .thenReturn(nodeTx(OutPoint("00".repeat(32), 0u), "bcrt1qmine" to 1_000L))
+        assertEquals(OnchainBroadcastStatus.Accepted(first, 141uL), sut.onchainBroadcastStatus(listOf(first)))
+
+        // Several unconfirmed transactions name no payment; a confirmed one does.
+        whenever(node.getTransactionDetails(second)).thenReturn(nodeTx(coin, "bcrt1qpayee" to 600L))
+        assertEquals(OnchainBroadcastStatus.Unlisted, sut.onchainBroadcastStatus(listOf(first, second)))
+        whenever(node.listPayments()).thenReturn(listOf(confirmedAt(first, null), confirmedAt(second, 101u)))
+        assertEquals(OnchainBroadcastStatus.Accepted(second, 400uL), sut.onchainBroadcastStatus(listOf(first, second)))
+    }
+
+    @Test
+    fun `the node names a confirmed spender of a coin from its block upwards and remembers what it read`() = test {
+        val coin = OutPoint("11".repeat(32), 0u)
+        val wanted = listOf(OnchainOutpoint(coin.txid, coin.vout))
+        val own = "ab".repeat(32)
+        val below = "aa".repeat(32)
+        val unrelated = "bb".repeat(32)
+        val foreign = "99".repeat(32)
+        whenever(node.onchainPayment()).thenReturn(onchainPayment)
+        whenever(onchainPayment.listSpendableOutputs()).thenReturn(listOf(SpendableUtxo(coin, 1_000uL)))
+        whenever(node.listPayments()).thenReturn(
+            listOf(
+                confirmedAt(coin.txid, 90u),
+                confirmedAt(below, 89u),
+                confirmedAt(unrelated, 91u),
+                confirmedAt(own, 95u),
+                confirmedAt(foreign, null),
+            ),
+        )
+        whenever(node.getTransactionDetails(coin.txid))
+            .thenReturn(nodeTx(OutPoint("00".repeat(32), 0u), "bcrt1qmine" to 1_000L))
+        whenever(node.getTransactionDetails(below)).thenReturn(nodeTx(coin, "bcrt1qpayee" to 900L))
+        whenever(node.getTransactionDetails(unrelated)).thenReturn(nodeTx(OutPoint("22".repeat(32), 0u), null to 1L))
+        whenever(node.getTransactionDetails(own)).thenReturn(nodeTx(coin, "bcrt1qpayee" to 600L))
+        whenever(node.getTransactionDetails(foreign)).thenReturn(nodeTx(coin, "bcrt1qpayee" to 700L))
+
+        // A coin that is still spendable has no spender, and nothing is read.
+        assertNull(sut.confirmedOnchainSpender(wanted, listOf(own)))
+        verify(node, never()).getTransactionDetails(any())
+
+        // Spent, but only by the attempt's own transaction and an unconfirmed one: nothing is named.
+        whenever(onchainPayment.listSpendableOutputs()).thenReturn(emptyList())
+        assertNull(sut.confirmedOnchainSpender(wanted, listOf(own.uppercase())))
+        verify(node, never()).getTransactionDetails(below)
+        verify(node, never()).getTransactionDetails(own)
+        verify(node, never()).getTransactionDetails(foreign)
+        verify(node).getTransactionDetails(unrelated)
+
+        // Once it confirms, the spender is named with what it pays; what was read before is not read again.
+        whenever(node.listPayments()).thenReturn(
+            listOf(confirmedAt(coin.txid, 90u), confirmedAt(unrelated, 91u), confirmedAt(foreign, 96u)),
+        )
+        val spender = requireNotNull(sut.confirmedOnchainSpender(wanted, listOf(own)))
+        assertEquals(foreign, spender.txid)
+        assertEquals(300uL, spender.feeSats)
+        assertEquals(700uL, spender.paidSats("BCRT1QPAYEE"))
+        verify(node, times(1)).getTransactionDetails(unrelated)
+        assertNull(sut.confirmedOnchainSpender(emptyList(), emptyList()))
     }
 
     private fun releaseCoin(byte: String, valueSats: ULong) = SpendableUtxo(OutPoint(byte.repeat(32), 0u), valueSats)

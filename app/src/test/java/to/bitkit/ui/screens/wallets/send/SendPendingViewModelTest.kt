@@ -24,6 +24,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.FakeOnchainSendWallet
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
@@ -68,6 +69,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any(), any()) }
             .thenReturn(Result.failure(Exception("not found")))
         whenever(lightningRepo.onchainSendAttemptUpdates).thenReturn(attemptUpdates)
+        whenever(lightningRepo.onchainSendWallet).thenReturn(FakeOnchainSendWallet())
         whenever { paykitPaymentProofRepo.isSparkExitFunding(any()) }.thenReturn(false)
         sut = createViewModel()
     }
@@ -502,6 +504,47 @@ class SendPendingViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(complete, sut.uiState.value.recoveredTransfer)
+        assertNull(sut.uiState.value.recoveryAttempt)
+    }
+
+    @Test
+    fun `payment whose coins another transaction spent can be ended for every kind of send`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(paykitPaymentProofRepo.isSpentWithoutPayment(original)).thenReturn(true)
+        whenever(paykitPaymentProofRepo.abandonUnbroadcastOnchainPayment(any(), any(), any()))
+            .thenReturn(Result.success(Unit))
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+        assertEquals(true, sut.uiState.value.isSpentElsewhere)
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        advanceUntilIdle()
+        assertEquals(true, sut.uiState.value.abandoned)
+        assertNull(sut.uiState.value.recoveryAttempt)
+    }
+
+    @Test
+    fun `payment whose coins are not known to be spent offers no end`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(paykitPaymentProofRepo.isSpentWithoutPayment(original)).thenReturn(false)
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        assertNull(sut.uiState.value.abandonableAttempt)
+        assertEquals(false, sut.uiState.value.isSpentElsewhere)
+    }
+
+    @Test
+    fun `screen opens on what the wallet tells now`() = test {
+        val original = pendingOriginal()
+        val settled = original.copy(evidence = OnchainSendEvidence.Observed)
+        whenever(lightningRepo.settleOnchainSend()).thenReturn(settled)
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        verify(lightningRepo).settleOnchainSend()
         assertNull(sut.uiState.value.recoveryAttempt)
     }
 
