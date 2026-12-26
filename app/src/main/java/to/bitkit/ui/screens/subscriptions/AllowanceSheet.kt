@@ -85,12 +85,15 @@ fun AllowanceSheet(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.refresh() }
 
+    // The Allowance the contact had already takes the place of the new one.
+    var earlierId by rememberSaveable(route) { mutableStateOf<String?>(null) }
+    val shown = earlierId?.let { AllowanceRoute.Details(it) } ?: route
     // What the sheet is about, for a new Allowance once its contact is chosen.
     var contactKey by rememberSaveable(route) { mutableStateOf<String?>(null) }
-    val subject = when (route) {
+    val subject = when (shown) {
         is AllowanceRoute.Set -> contactKey?.let { Subject.Contact(it) }
-        is AllowanceRoute.Review -> Subject.Allowance(route.entryId)
-        is AllowanceRoute.Details -> Subject.Allowance(route.entryId)
+        is AllowanceRoute.Review -> Subject.Allowance(shown.entryId)
+        is AllowanceRoute.Details -> Subject.Allowance(shown.entryId)
     }
     var isLeaving by remember(route) { mutableStateOf(false) }
     val leave = {
@@ -99,9 +102,15 @@ fun AllowanceSheet(
             onClose()
         }
     }
-    LaunchedEffect(viewModel, route, subject) {
+    LaunchedEffect(viewModel, subject) {
+        val contact = subject as? Subject.Contact ?: return@LaunchedEffect
+        val earlier = viewModel.foundEarlier.first { it.contact == contact }
+        viewModel.onEarlierShown(contact)
+        earlierId = earlier.id
+    }
+    LaunchedEffect(viewModel, shown, subject) {
         // Only what this sheet is for: an acceptance can still end late, over the details of the same Allowance.
-        val actions = when (route) {
+        val actions = when (shown) {
             is AllowanceRoute.Set -> setOf(Action.PROPOSE)
             is AllowanceRoute.Review -> setOf(Action.ACCEPT, Action.DECLINE)
             is AllowanceRoute.Details -> setOf(Action.END)
@@ -114,13 +123,13 @@ fun AllowanceSheet(
     val isWorking = action != null || isLeaving
     CloseUnanswered(
         // A new one is in no list yet that would show it.
-        awaited = subject?.takeIf { route !is AllowanceRoute.Set && action != null },
+        awaited = subject?.takeIf { shown !is AllowanceRoute.Set && action != null },
         isUnderWay = viewModel::isUnderWay,
         onClose = leave,
     )
 
     // A new one needs none of those there are, so it keeps what the user entered while the wallet opens again.
-    if (!uiState.isLoaded && route !is AllowanceRoute.Set) {
+    if (!uiState.isLoaded && shown !is AllowanceRoute.Set) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -143,7 +152,7 @@ fun AllowanceSheet(
         onVerify = viewModel::onAuthorized,
         modifier = Modifier.sheetHeight()
     ) {
-        when (route) {
+        when (shown) {
             is AllowanceRoute.Set -> {
                 LaunchedEffect(viewModel) { viewModel.loadContactsIfNeeded() }
                 AllowanceSetFlow(
@@ -153,13 +162,13 @@ fun AllowanceSheet(
                     onContactChange = { contactKey = it },
                     onSave = { contact, perPaymentUsd, monthlyUsd ->
                         // None is set beside another one for the same contact that the user didn't see.
-                        viewModel.propose(contact, perPaymentUsd, monthlyUsd, seen = route.listed)
+                        viewModel.propose(contact, perPaymentUsd, monthlyUsd, seen = shown.listed)
                     },
                 )
             }
 
             is AllowanceRoute.Review -> {
-                val allowance = uiState.allowances.firstOrNull { it.id == route.entryId }
+                val allowance = uiState.allowances.firstOrNull { it.id == shown.entryId }
                 // One withdrawn or answered elsewhere leaves nothing to answer; the user's own answer closes the sheet.
                 if (allowance == null || !allowance.isAnswerable && !isWorking) {
                     AllowanceUnavailableContent(onClose = onClose, modifier = Modifier.sheetHeight())
@@ -179,7 +188,7 @@ fun AllowanceSheet(
             }
 
             is AllowanceRoute.Details -> {
-                val allowance = uiState.allowances.firstOrNull { it.id == route.entryId }
+                val allowance = uiState.allowances.firstOrNull { it.id == shown.entryId }
                 if (allowance == null) {
                     AllowanceUnavailableContent(onClose = onClose, modifier = Modifier.sheetHeight())
                 } else {

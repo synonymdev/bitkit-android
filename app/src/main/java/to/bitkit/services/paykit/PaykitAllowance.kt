@@ -274,6 +274,9 @@ class PaykitAllowanceJournal internal constructor(private val file: PaykitJsonFi
 sealed class PaykitAllowanceError(message: String) : AppError(message) {
     data object ContactNotLinked : PaykitAllowanceError("The contact can't be sent an allowance yet")
     data object Unavailable : PaykitAllowanceError("The allowance is not available")
+
+    /** The wallet has the one with [id] for the contact, which the user didn't see, so no new one is set beside it. */
+    data class AlreadySet(val id: String) : PaykitAllowanceError("The contact has an allowance already")
 }
 
 /** What Paykit says of a call it refused or failed; null for any other error. */

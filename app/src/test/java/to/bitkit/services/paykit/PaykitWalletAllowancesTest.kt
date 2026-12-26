@@ -65,6 +65,7 @@ class PaykitWalletAllowancesTest {
         private val IDENTITY = ByteArray(32) { 5 }
         private val TERMS = PaykitWalletAllowances.terms(perPaymentSats = 5_000uL, monthlySats = 50_000uL)
         private val LIMITS = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 50)
+        private val ALREADY_SET = PaykitAllowanceError.AlreadySet(RECORD.toHex())
     }
 
     @get:Rule
@@ -232,12 +233,47 @@ class PaykitWalletAllowancesTest {
         assertEquals(0, reads, "Another read would wait as long for the server again")
         assertEquals(listOf(false), messagesLeft, "The feed isn't read at once either")
 
-        assertEquals(Result.success(RECORD.toHex()), sut.propose(CONTACT, TERMS, LIMITS), "The sheet closes")
+        assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull(), "The sheet shows that one")
 
         assertEquals(1, reads)
         verify(wallet).proposeExecutableAllowance(any(), any(), any())
         assertEquals(listOf(RECORD.toHex()), sut.entries.value?.map { it.id })
     }
+
+    // The first one came with a regular read. The list has it by the next try, but nothing says that the user looked
+    // at it.
+    @Test
+    fun `a try after one that may have gone out finds that one, also when it is listed and the limits differ`() =
+        runTest {
+            val first = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)
+            val other = allowance(AllowanceStatus.ACCEPTED).copy(record = ByteArray(8) { 5 })
+            val lower = PaykitWalletAllowances.terms(perPaymentSats = 1_000uL, monthlySats = 10_000uL)
+            val lowerLimits = PaykitAllowanceLimits(perPaymentUsd = 1, monthlyUsd = 10)
+            val seen = listOf(other.record.toHex())
+            readsWhole = true
+            for (error in listOf(noAnswer(), WalletException.Storage(StorageException.Full()))) {
+                clearInvocations(wallet)
+                whenever(wallet.allowances()).thenReturn(allowanceList(other))
+                whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw error }
+                assertEquals(error, sut.propose(CONTACT, TERMS, LIMITS, seen).exceptionOrNull())
+
+                whenever(wallet.allowances()).thenReturn(allowanceList(other, first))
+                doReturn(SentAllowance(ByteArray(8) { 4 }, "id", "message", mock()))
+                    .whenever(wallet).proposeExecutableAllowance(any(), any(), any())
+                sut.refresh()
+                val listed = seen + RECORD.toHex()
+                // The second time as after a sheet that was closed before it could show the first one.
+                repeat(2) {
+                    val result = sut.propose(CONTACT, lower, lowerLimits, listed)
+                    assertEquals(ALREADY_SET, result.exceptionOrNull(), "$error")
+                }
+                verify(wallet).proposeExecutableAllowance(any(), any(), any())
+
+                sut.onEarlierShown(CONTACT)
+                assertTrue(sut.propose(CONTACT, lower, lowerLimits, listed).isSuccess, "The user wants another: $error")
+                verify(wallet, times(2)).proposeExecutableAllowance(any(), any(), any())
+            }
+        }
 
     @Test
     fun `a proposal that failed says so before the list is read again, which can wait for another call`() = runTest {
@@ -315,7 +351,7 @@ class PaykitWalletAllowancesTest {
             sut.refresh()
             onReceive = { whenever(wallet.allowances()).thenReturn(allowanceList(earlier)) }
 
-            assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess, "The sheet closes")
+            assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull(), "The sheet shows it")
 
             assertEquals(listOf(RECORD.toHex()), sut.entries.value?.map { it.id }, "The list shows it")
         }
@@ -334,7 +370,7 @@ class PaykitWalletAllowancesTest {
                 failure?.let { throw it }
             }
 
-            assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess, "$failure")
+            assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull(), "$failure")
         }
         verify(wallet, never()).proposeExecutableAllowance(any(), any(), any())
     }
@@ -373,7 +409,7 @@ class PaykitWalletAllowancesTest {
         // As after a save for another contact failed.
         sut.refresh()
 
-        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess, "The sheet closes")
+        assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull(), "The sheet shows it")
 
         verify(wallet, never()).proposeExecutableAllowance(any(), any(), any())
     }

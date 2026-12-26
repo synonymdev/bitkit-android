@@ -205,6 +205,13 @@ class PaykitWalletAllowances internal constructor(
     /** For each Allowance the generation of the account in which its executor resumed, see [mayHaveStopped]. */
     private val resumedIn = mutableMapOf<String, ULong>()
 
+    /**
+     * What the user had seen listed at their last try to set an Allowance for a contact, by its key, while they don't
+     * know how that ended: it may have gone out, or there was one already. They may not have looked at what the list
+     * shows since.
+     */
+    private val seenBefore = mutableMapOf<String, List<String>>()
+
     // How many proposals began so far, and how many are under way, which Paykit may not list yet. Under [lock].
     private var proposalsBegun = 0L
     private var proposalsUnderWay = 0
@@ -407,8 +414,8 @@ class PaykitWalletAllowances internal constructor(
     /**
      * The user confirmed the counterparty, the limits and that this wallet pays under them, having [seen] the
      * Allowances with these IDs. None goes out while the wallet has another one for the contact, so the user can try
-     * again after an error that leaves open whether this one did. Returns the ID of the new Allowance or of that other
-     * one.
+     * again after an error that leaves open whether this one did: it fails with [PaykitAllowanceError.AlreadySet] then.
+     * Returns the ID of the new Allowance.
      */
     suspend fun propose(
         publicKey: String,
@@ -417,7 +424,13 @@ class PaykitWalletAllowances internal constructor(
         seen: List<String> = emptyList(),
     ): Result<String> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
-        findEarlierProposal(publicKey, wallet, seen)?.let { return@act it.id }
+        val known = synchronized(lock) { seenBefore[publicKey] } ?: seen
+        findEarlierProposal(publicKey, wallet, known)?.let {
+            synchronized(lock) { seenBefore[publicKey] = known }
+            // Its details show what is listed.
+            refresh()
+            throw PaykitAllowanceError.AlreadySet(it.id)
+        }
         val sent = runSuspendCatching {
             proposing {
                 sending(isRepeated = { PaykitWalletService.hadNoAnswer(it) }) {
@@ -425,13 +438,17 @@ class PaykitWalletAllowances internal constructor(
                 }
             }
         }.getOrElse {
+            if (!mayGoOut(it)) throw it
+            synchronized(lock) { seenBefore[publicKey] = known }
             // After no answer a read would wait as long for the server again, so the next try makes it.
-            if (!mayGoOut(it) || PaykitWalletService.hadNoAnswer(it)) throw it
+            if (PaykitWalletService.hadNoAnswer(it)) throw it
             val description = PaykitWalletService.describe(it)
             Logger.warn("Failed to tell whether an allowance went out: '$description'", context = TAG)
-            val earlier = runSuspendCatching { findEarlierProposal(publicKey, wallet, seen) }.getOrNull()
-            return@act earlier?.id ?: throw it
+            val listed = runSuspendCatching { findEarlierProposal(publicKey, wallet, known) }.getOrNull() ?: throw it
+            synchronized(lock) { seenBefore.remove(publicKey) }
+            return@act listed.id
         }
+        synchronized(lock) { seenBefore.remove(publicKey) }
         // One Paykit keeps is sent by the next read of the feed, and by no pass before that.
         if (sent.delivery is MessageDelivery.Kept) onMessageLeft(true)
         // The proposal went out, so a failure to keep its limits never fails it.
@@ -446,6 +463,14 @@ class PaykitWalletAllowances internal constructor(
             Logger.warn("Failed to keep the limits of an allowance: '$description'", context = TAG)
         }
         sent.record.toHex()
+    }
+
+    /**
+     * The user gets to see the earlier Allowance for the contact with [publicKey], so from now on they can set another
+     * one beside it.
+     */
+    fun onEarlierShown(publicKey: String) {
+        synchronized(lock) { seenBefore.remove(publicKey) }
     }
 
     /**
@@ -617,6 +642,7 @@ class PaykitWalletAllowances internal constructor(
         synchronized(lock) {
             notResumed.clear()
             resumedIn.clear()
+            seenBefore.clear()
         }
         reload(isExpected = false, keepsEntries = false)
     }

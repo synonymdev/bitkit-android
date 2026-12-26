@@ -54,6 +54,9 @@ class PaykitActionsUnderWay(
     /** An [action] that went through, and what it was about. */
     data class Done(val action: Action, val subject: Subject)
 
+    /** The Allowance with [id] that the [contact] had already when the user set a new one. */
+    data class Earlier(val contact: Subject.Contact, val id: String)
+
     private class Entry(val action: Action) {
         /** Its place in [order] once its call went through. */
         var endedAt: Long? = null
@@ -92,6 +95,18 @@ class PaykitActionsUnderWay(
      * for a sheet opened in between.
      */
     val wentThrough: SharedFlow<Done> = _wentThrough.asSharedFlow()
+
+    private val _foundEarlier = MutableSharedFlow<Earlier>(
+        extraBufferCapacity = MAX_UNHEARD,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /** Tells of the Allowance a contact had already, so that the sheet for a new one shows it instead. */
+    val foundEarlier: SharedFlow<Earlier> = _foundEarlier.asSharedFlow()
+
+    fun onFoundEarlier(earlier: Earlier) {
+        _foundEarlier.tryEmit(earlier)
+    }
 
     /**
      * Makes the [call] of [action], to its end also when the caller is gone. While another action on the same is under

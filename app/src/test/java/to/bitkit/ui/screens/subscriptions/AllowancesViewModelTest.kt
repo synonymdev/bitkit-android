@@ -339,6 +339,24 @@ class AllowancesViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a save that finds an earlier allowance tells the sheet of it, and says nothing went wrong`() = test {
+        whenever(walletAllowances.propose(any(), any(), any(), any()))
+            .thenReturn(Result.failure(PaykitAllowanceError.AlreadySet("entry-1")))
+        val wentThrough = wentThrough()
+
+        actions.foundEarlier.test {
+            ToastEventBus.events.test {
+                sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
+                runCurrent()
+                expectNoEvents()
+            }
+            assertEquals(PaykitActionsUnderWay.Earlier(Subject.Contact(LEO_KEY), "entry-1"), awaitItem())
+        }
+        assertTrue(wentThrough.isEmpty(), "The limits just picked aren't set")
+        assertTrue(loadedState().underWay.isEmpty())
+    }
+
+    @Test
     fun `an answer refused as another phone goes on with the wallet says so`() = test {
         whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
         whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")

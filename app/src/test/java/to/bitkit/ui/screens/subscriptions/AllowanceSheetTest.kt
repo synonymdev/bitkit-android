@@ -33,6 +33,7 @@ import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.stub
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
@@ -53,6 +54,7 @@ import to.bitkit.services.paykit.PaykitActionsUnderWay
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitAllowance
+import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitRequestSender.Companion.ANSWER_WAIT
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletService
@@ -310,6 +312,44 @@ class AllowanceSheetTest {
         clickTag("AllowanceSave")
 
         verifyBlocking(walletAllowances) { propose(any(), any(), any(), eq(listOf(offer.id))) }
+        assertEquals(1, closed)
+    }
+
+    @Test
+    fun `the sheet of a new allowance shows the one its contact had already`() {
+        val leo = PubkyProfile.forDisplay(offer.counterparty, name = "Leo", imageUrl = null)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(leo)))
+        whenever(targetsRepo.targets).thenReturn(
+            flowOf(
+                PaykitPaymentRequestTargets(
+                    targets = listOf(PaykitPaymentRequestTarget(leo.publicKey)),
+                    status = PaykitPaymentRequestTargetsStatus.Loaded,
+                )
+            )
+        )
+        whenever(currencyRepo.convertFiatToSats(any<BigDecimal>(), anyOrNull())).thenAnswer { 1_000uL }
+        entries.value = listOf(offer.copy(isProposedByMe = true))
+        walletAllowances.stub {
+            onBlocking { propose(any(), any(), any(), any()) } doReturn
+                Result.failure(PaykitAllowanceError.AlreadySet(offer.id))
+        }
+        show(AllowanceRoute.Set(emptyList()))
+        clickTag("AllowanceContact-Leo")
+        val another = PaykitActionsUnderWay.Earlier(Subject.Contact("another"), offer.id)
+        composeRule.runOnUiThread { actions.onFoundEarlier(another) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("SetAllowance").assertExists()
+        verify(walletAllowances, never()).onEarlierShown(any())
+
+        clickTag("AllowanceSave")
+
+        composeRule.onNodeWithTag("SetAllowance").assertDoesNotExist()
+        composeRule.onNodeWithTag("AllowanceDetail").assertExists()
+        assertEquals(0, closed)
+        verify(walletAllowances).onEarlierShown(leo.publicKey)
+
+        runBlocking { actions.run(Action.END, Subject.Allowance(offer.id)) {} }
+        composeRule.waitForIdle()
         assertEquals(1, closed)
     }
 
