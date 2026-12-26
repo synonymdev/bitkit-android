@@ -34,9 +34,6 @@ val ClosedChannelDetails.amountOnClose: ULong
 /** Returns only `open` channels, filtering out pending ones. */
 fun List<ChannelDetails>.filterOpen(): List<ChannelDetails> = this.filter { it.isChannelReady }
 
-/** Returns only `pending` channels. */
-fun List<ChannelDetails>.filterPending(): List<ChannelDetails> = this.filterNot { it.isChannelReady }
-
 /** Returns a limit in sats as close as possible to the HTLC limit we can currently send. */
 fun List<ChannelDetails>?.totalNextOutboundHtlcLimitSats(): ULong = this?.filter { it.isUsable }
     ?.sumOf { msatFloorOf(it.nextOutboundHtlcLimitMsat) }

@@ -44,13 +44,13 @@ import to.bitkit.repositories.SparkExitEarlierAddress
 import to.bitkit.repositories.SparkWithdrawal
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BodyS
+import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.CaptionB
-import to.bitkit.ui.components.ChannelStatusUi
 import to.bitkit.ui.components.HorizontalSpacer
-import to.bitkit.ui.components.LightningChannel
 import to.bitkit.ui.components.MoneyCaptionB
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
+import to.bitkit.ui.components.SparkBalanceBar
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
@@ -113,15 +113,7 @@ private fun Content(
                     .testTag("SparkScrollView")
             ) {
                 VerticalSpacer(16.dp)
-                LightningChannel(
-                    capacity = spark.balanceSats.toLong(),
-                    localBalance = spark.balanceSats.toLong(),
-                    remoteBalance = 0L,
-                    status = ChannelStatusUi.OPEN,
-                    showReceiving = spark.isReceiving,
-                    receivingUnlimited = spark.isReceiving,
-                    isSpark = true,
-                )
+                SparkBalanceBar(balanceSats = spark.balanceSats.toLong(), isReceiving = spark.isReceiving)
                 VerticalSpacer(16.dp)
                 HorizontalDivider()
 
@@ -289,6 +281,42 @@ internal fun SparkDepositRows(depositUi: SparkDepositUi, onOpenTx: (String) -> U
                     color = Colors.Purple,
                 )
             }
+        }
+    }
+    HorizontalDivider()
+}
+
+@Composable
+internal fun SectionTitle(text: String) {
+    VerticalSpacer(32.dp)
+    Caption13Up(text = text, color = Colors.White64)
+    VerticalSpacer(8.dp)
+}
+
+@Composable
+internal fun SectionRow(
+    name: String,
+    valueContent: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+) {
+    Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .clickableAlpha(onClick = onClick)
+    ) {
+        CaptionB(
+            text = name,
+            modifier = Modifier.weight(1f)
+        )
+        Box(
+            contentAlignment = Alignment.CenterEnd,
+            modifier = Modifier.weight(1.5f),
+        ) {
+            valueContent()
         }
     }
     HorizontalDivider()

@@ -76,7 +76,6 @@ fun VssDebugScreen(
         onDeleteVssKey = viewModel::deleteVssKey,
         onDeleteAllVssKeys = viewModel::deleteAllVssKeys,
         onListVssLdkKeys = viewModel::listVssLdkKeys,
-        onDeleteVssLdkKey = viewModel::deleteVssLdkKey,
         onShareVssLdkKey = viewModel::shareVssLdkKey,
     )
 }
@@ -90,7 +89,6 @@ private fun VssDebugContent(
     onDeleteVssKey: (String) -> Unit,
     onDeleteAllVssKeys: () -> Unit,
     onListVssLdkKeys: () -> Unit,
-    onDeleteVssLdkKey: (String, LdkNamespace) -> Unit,
     onShareVssLdkKey: (String, LdkNamespace, (File) -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
@@ -188,44 +186,28 @@ private fun VssDebugContent(
                                     title = item.keyVersion.key,
                                     subtitle = "${item.namespace.displayName} (v${item.keyVersion.version})",
                                     trailingContent = {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            SecondaryButton(
-                                                text = null,
-                                                onClick = {
-                                                    onShareVssLdkKey(item.keyVersion.key, item.namespace) { file ->
-                                                        val uri = FileProvider.getUriForFile(
-                                                            context,
-                                                            Env.FILE_PROVIDER_AUTHORITY,
-                                                            file,
-                                                        )
-                                                        context.shareFile(uri, "application/octet-stream")
-                                                    }
-                                                },
-                                                enabled = !uiState.isLoading,
-                                                size = ButtonSize.Small,
-                                                fullWidth = false,
-                                                icon = {
-                                                    Icon(
-                                                        painter = painterResource(R.drawable.ic_share),
-                                                        contentDescription = "Share key",
+                                        SecondaryButton(
+                                            text = null,
+                                            onClick = {
+                                                onShareVssLdkKey(item.keyVersion.key, item.namespace) { file ->
+                                                    val uri = FileProvider.getUriForFile(
+                                                        context,
+                                                        Env.FILE_PROVIDER_AUTHORITY,
+                                                        file,
                                                     )
-                                                },
-                                            )
-                                            SecondaryButton(
-                                                text = null,
-                                                onClick = { onDeleteVssLdkKey(item.keyVersion.key, item.namespace) },
-                                                enabled = !uiState.isLoading,
-                                                size = ButtonSize.Small,
-                                                fullWidth = false,
-                                                icon = {
-                                                    Icon(
-                                                        painter = painterResource(R.drawable.ic_trash),
-                                                        contentDescription = "Delete key",
-                                                        tint = Colors.Red,
-                                                    )
-                                                },
-                                            )
-                                        }
+                                                    context.shareFile(uri, "application/octet-stream")
+                                                }
+                                            },
+                                            enabled = !uiState.isLoading,
+                                            size = ButtonSize.Small,
+                                            fullWidth = false,
+                                            icon = {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_share),
+                                                    contentDescription = "Share key",
+                                                )
+                                            },
+                                        )
                                     },
                                 )
                             }
@@ -335,7 +317,6 @@ private fun PreviewApp() {
             onDeleteVssKey = {},
             onDeleteAllVssKeys = {},
             onListVssLdkKeys = {},
-            onDeleteVssLdkKey = { _, _ -> },
             onShareVssLdkKey = { _, _, _ -> },
         )
     }
@@ -375,7 +356,6 @@ private fun PreviewLdk() {
             onDeleteVssKey = {},
             onDeleteAllVssKeys = {},
             onListVssLdkKeys = { uiState = uiState.copy(vssLdkKeys = vssLdkKeys.toImmutableList()) },
-            onDeleteVssLdkKey = { _, _ -> },
             onShareVssLdkKey = { _, _, _ -> },
         )
     }

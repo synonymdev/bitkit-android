@@ -196,7 +196,7 @@ regtest. A local wallet is new to that chain, so it starts at 0.
 
 On the local stack, `receive-paid.xml` funds the watch through its own receive QR. Otherwise, or for an on-chain
 deposit, take the deposit address or invoice from the phone app with the same recovery phrase: restore [the test wallet](#the-test-wallet) in a phone dev build on the same Spark network (and change none of its settings there, see [Private settings wallet](#private-settings-wallet)), read the
-Spark deposit address at Settings › Advanced › Lightning Connections › Spark (`SparkDepositAddress`), fund it, then
+Spark deposit address at Settings › Advanced › Spending Balance › Spark (`SparkDepositAddress`), fund it, then
 close the phone app before you start the watch again. Two live Spark instances on one seed are unsafe (#2152), so never
 keep both open on a wallet you keep; [Two apps on one wallet](#two-apps-on-one-wallet) has the exceptions.
 

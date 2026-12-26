@@ -25,7 +25,6 @@ import com.synonym.bitkitcore.FeeRates
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlAuthData
-import com.synonym.bitkitcore.LnurlChannelData
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.LnurlWithdrawData
 import com.synonym.bitkitcore.OnChainInvoice
@@ -6394,8 +6393,7 @@ class AppViewModel @Inject constructor(
             is Scanner.LnurlPay -> onScanLnurlPay(scan.data, fromMainScanner, suppressQuickPay, walletGeneration)
             is Scanner.LnurlWithdraw -> handleNonPaymentScan { onScanLnurlWithdraw(scan.data, fromMainScanner) }
             is Scanner.LnurlAuth -> handleNonPaymentScan { onScanLnurlAuth(scan.data, fromMainScanner) }
-            is Scanner.LnurlChannel -> handleNonPaymentScan { onScanLnurlChannel(scan.data) }
-            is Scanner.NodeId -> handleNonPaymentScan { onScanNodeId(scan) }
+            is Scanner.LnurlChannel, is Scanner.NodeId -> handleNonPaymentScan { onScanUnsupportedConnection() }
             else -> {
                 val hasIncomingPaymentRequest = clearIncomingPaymentRequestTarget()
                 val logMessage = if (hasIncomingPaymentRequest) {
@@ -7461,35 +7459,15 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun onScanLnurlChannel(data: LnurlChannelData) {
-        Logger.debug("LNURL: $data", context = TAG)
+    private fun onScanUnsupportedConnection() {
+        Logger.info("Refused a scanned Lightning node or channel request", context = TAG)
         hideSheet() // hide scan sheet if opened
-        mainScreenEffect(
-            MainScreenEffect.Navigate(
-                Routes.LnurlChannel(uri = data.uri, callback = data.callback, k1 = data.k1)
-            )
+        toast(
+            type = Toast.ToastType.WARNING,
+            title = context.getString(R.string.other__connection_unsupported_title),
+            description = context.getString(R.string.other__connection_unsupported_text),
+            testTag = "ConnectionUnsupportedToast",
         )
-    }
-
-    private fun onScanNodeId(data: Scanner.NodeId) {
-        // TODO uncomment when bitkit-core is no longer hardcoding MAINNET as network
-        //  or remove this check altogether if it's not possible to implement it reliably in rust.
-        //  see: https://github.com/synonymdev/bitkit-core/blob/fc432888016a1bf61aa9bfbee908513e9a33f9b9/src/modules/scanner/implementation.rs#L77
-        // val network = data.network
-        // val appNetwork = Env.network.toCoreNetworkType()
-        // if (network != appNetwork) {
-        //     toast(
-        //         type = Toast.ToastType.WARNING,
-        //         title = context.getString(R.string.other__qr_error_network_header),
-        //         description = context.getString(R.string.other__qr_error_network_text)
-        //             .replace("{selectedNetwork}", appNetwork.name)
-        //             .replace("{dataNetwork}", network.name),
-        //     )
-        //     return
-        // }
-        hideSheet() // hide scan sheet if opened
-        val nextRoute = Routes.ExternalConnection(data.url)
-        mainScreenEffect(MainScreenEffect.Navigate(nextRoute))
     }
 
     /** Whether the wallet is locked, or locked since the running scan started: whoever unlocked did not confirm it. */
@@ -8467,10 +8445,9 @@ class AppViewModel @Inject constructor(
                     mainScreenEffect(MainScreenEffect.Navigate(Routes.Home, clearStack = true))
                     return@runSuspendCatching
                 }
-                if (current.transferContext == null) return@runSuspendCatching
-                val orderId = current.orderId ?: return@runSuspendCatching
+                if (current.transferContext == null || current.orderId == null) return@runSuspendCatching
                 hideSheet()
-                mainScreenEffect(MainScreenEffect.Navigate(Routes.ChannelDetail(orderId)))
+                mainScreenEffect(MainScreenEffect.Navigate(Routes.Home, clearStack = true))
             }.onFailure { Logger.warn("Failed to open recovered transfer", it, context = TAG) }
         }
     }

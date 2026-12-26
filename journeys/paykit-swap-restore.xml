@@ -6,7 +6,7 @@
 
     Preconditions: as paykit-swap-route.xml, with the provider running against bitkit-docker (`--no-homeserver`) and
     the build's PUBKY_SWAPS_PROVIDERS naming it. A throwaway regtest wallet restored from a recovery phrase, with a
-    spending balance from an LNURL channel, an empty savings balance, a Pubky profile, and the provider and the
+    spending balance from a channel opened by an older build, an empty savings balance, a Pubky profile, and the provider and the
     fixture-issuer saved as contacts. Start a 20 000 sat payment to the fixture-issuer through the swap route, wait
     until the provider logs "HTLC funded; awaiting client claim", and force-stop the app before any block is mined.
     Then clear the app's data and enter the same recovery phrase on the restore screen.

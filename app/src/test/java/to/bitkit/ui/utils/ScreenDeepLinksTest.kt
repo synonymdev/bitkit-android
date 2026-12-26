@@ -21,11 +21,11 @@ class ScreenDeepLinksTest : BaseUnitTest() {
     fun `screen id is derived from the route name in kebab-case`() {
         val home = ScreenDeepLinks.screenId(Routes.Home::class)
         val activityDetail = ScreenDeepLinks.screenId(Routes.ActivityDetail::class)
-        val rgsServer = ScreenDeepLinks.screenId(Routes.RgsServer::class)
+        val electrumConfig = ScreenDeepLinks.screenId(Routes.ElectrumConfig::class)
 
         assertEquals("home", home)
         assertEquals("activity-detail", activityDetail)
-        assertEquals("rgs-server", rgsServer)
+        assertEquals("electrum-config", electrumConfig)
     }
 
     @Test

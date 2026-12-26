@@ -15,12 +15,6 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | - | - |
 | AppWidgetConfigScreen.kt | `n/a` |
 
-## ui
-
-| Android | Figma |
-| - | - |
-| NodeInfoScreen.kt | Settings > Advanced › Advanced > Node ID |
-
 ## ui/components
 
 | Android | Figma |
@@ -106,9 +100,7 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | - | - |
 | DevSettingsScreen.kt | `n/a` |
 | FeeSettingsScreen.kt | `n/a` |
-| LdkDebugScreen.kt | `n/a` |
 | LegacyRnRecoveryScreen.kt | `n/a` |
-| ProbingToolScreen.kt | `n/a` |
 | VssDebugScreen.kt | `n/a` |
 
 ## ui/screens/shop
@@ -132,7 +124,6 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | Android | Figma |
 | - | - |
 | FundingScreen.kt | Lightning Onboarding From Suggestion Card › Fund Spending Balance / No Bitkit Savings |
-| SavingsAdvancedScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Advanced |
 | SavingsAvailabilityScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Network Fee & Availability |
 | SavingsConfirmScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Review Transfer to Savings |
 | SavingsIntroScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Transfer to Savings Intro |
@@ -143,16 +134,6 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | SpendingIntroScreen.kt | Transfer to Spending Balance From Savings (Spark) › Introduction |
 | TransferIntroScreen.kt | Lightning Onboarding From Suggestion Card › Introduction |
 | TransferLearnMoreScreen.kt | Transfer to Spending Balance From Savings (Spark) › Learn More |
-
-## ui/screens/transfer/external
-
-| Android | Figma |
-| - | - |
-| ExternalAmountScreen.kt | Manual Setup › Lightning Manual Setup Input |
-| ExternalConfirmScreen.kt | Manual Setup › Lightning Manual Setup Confirm |
-| ExternalConnectionScreen.kt | Manual Setup › Lightning Manual Setup |
-| ExternalSuccessScreen.kt | Manual Setup › Lightning Manual Done |
-| LnurlChannelScreen.kt | Third-party LSP › LSP LNBIG |
 
 ## ui/screens/transfer/hardware
 
@@ -273,7 +254,6 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | AddressViewerScreen.kt | Settings > Advanced › Advanced > Bitcoin UTXOs |
 | CoinSelectPreferenceScreen.kt | Settings > Advanced › Advanced > Coin selection |
 | ElectrumConfigScreen.kt | Settings > Advanced › Advanced > Electrum server |
-| RgsServerScreen.kt | `n/a` |
 | WatchOnlyAccountsScreen.kt | Settings > Advanced › Advanced > Payment Accounts |
 
 ## ui/settings/appStatus
@@ -317,9 +297,6 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 
 | Android | Figma |
 | - | - |
-| ChannelDetailScreen.kt | Settings > Advanced › Connection details |
-| CloseConnectionScreen.kt | Settings > Advanced › Close connection |
-| LightningConnectionsScreen.kt | Settings > Advanced › Lightning Connections overview |
 | SparkDetailScreen.kt | Settings > Advanced › Connection details Spark |
 | SparkExitConfirmScreen.kt | Force transfer to Savings (Spark emercency exit) › Force Transfer to Savings Confirm |
 | SparkExitFeeBumpScreen.kt | `todo` |
@@ -328,6 +305,7 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | SparkExitPayScreen.kt | Force transfer to Savings (Spark emercency exit) › Force Transfer to Savings Confirm External |
 | SparkExitProgressScreen.kt | Force transfer to Savings (Spark emercency exit) › Force Transfer to Savings Progress |
 | SparkExitQuoteScreen.kt | Force transfer to Savings (Spark emercency exit) › Force Transfer to Savings Costs |
+| SpendingSettingsScreen.kt | `todo` |
 
 ## ui/settings/pin
 

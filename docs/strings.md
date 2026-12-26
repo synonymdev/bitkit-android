@@ -10,7 +10,6 @@ These screens are only accessible in development builds and contain hardcoded st
 | Line | String |
 |------|--------|
 | 52 | Fee Settings |
-| 54 | LDK Debug |
 | 56 | LOGS |
 | 57 | Logs |
 | 59 | Export Logs |
@@ -36,32 +35,9 @@ These screens are only accessible in development builds and contain hardcoded st
 | 144 | Generated $count test activities |
 | 148 | Fake New BG Receive |
 | 151 | Restart app to see the payment received sheet |
-| 155 | Open Channel To Trusted Peer |
 | 161 | NOTIFICATIONS |
 | 164 | Register For LSP Notifications |
 | 170 | Test LSP Notification |
-
-### LdkDebugScreen.kt
-| Line | String |
-|------|--------|
-| 96 | LDK Debug |
-| 105 | ADD PEER |
-| 109 | pubkey@host:port |
-| 120 | Add Peer |
-| 127 | Paste & Add |
-| 135 | NETWORK GRAPH |
-| 137 | Log Graph Info |
-| 149 | Export to File |
-| 160 | VSS |
-| 162 | List Keys |
-| 164 | found |
-| 191 | Delete key |
-| 205 | Delete All |
-| 211 | NODE |
-| 213 | Restart |
-| 225 | Delete All VSS Keys? |
-| 226 | This will permanently delete all... |
-| 227 | Delete All |
 
 ### LogsScreen.kt
 - All strings are technical log display (no localization needed)

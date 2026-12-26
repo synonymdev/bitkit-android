@@ -2,12 +2,10 @@ package to.bitkit.viewmodels
 
 import android.content.Context
 import androidx.annotation.VisibleForTesting
-import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -53,9 +51,6 @@ class TransferViewModel @Inject constructor(
     private val _isForceTransferLoading = MutableStateFlow(false)
     val isForceTransferLoading = _isForceTransferLoading.asStateFlow()
 
-    private val _savingsSelection = MutableStateFlow(SavingsSelection())
-    val savingsSelection = _savingsSelection.asStateFlow()
-
     private val _sparkWithdrawFeeSats = MutableStateFlow<ULong?>(null)
     val sparkWithdrawFeeSats = _sparkWithdrawFeeSats.asStateFlow()
 
@@ -93,11 +88,6 @@ class TransferViewModel @Inject constructor(
         sparkFeeJob?.cancel()
         sparkFeeBalanceSats = null
         _sparkWithdrawFeeSats.update { null }
-        setSavingsSelection(SavingsSelection())
-    }
-
-    fun setSavingsSelection(selection: SavingsSelection) {
-        _savingsSelection.update { selection }
     }
 
     /** Prices Spark's withdrawal to savings for the confirm screen; null until priced or when it can't be. */
@@ -178,7 +168,6 @@ class TransferViewModel @Inject constructor(
         // A withdrawal still going out is kept, so a transfer confirmed again joins it rather than sending it twice.
         if (sparkWithdrawJob?.isActive != true) sparkWithdrawJob = null
         closeJob = null
-        _savingsSelection.update { SavingsSelection() }
         channelsToClose = channels
         withdrawsSpark = withdrawSpark
         this.confirmedSparkFeeSats = confirmedSparkFeeSats
@@ -188,10 +177,10 @@ class TransferViewModel @Inject constructor(
     fun hasChannelsToClose(): Boolean = channelsToClose.isNotEmpty()
 
     /**
-     * Withdraws Spark's balance when selected, then closes the channels selected earlier, pending closure. Once per
+     * Withdraws Spark's balance when confirmed, then closes the confirmed channels, pending closure. Once per
      * confirmed transfer, in viewModelScope, so leaving the progress screen during the withdrawal skips no close.
      */
-    suspend fun closeSelectedChannels(): List<ChannelDetails> {
+    suspend fun closeConfirmedChannels(): List<ChannelDetails> {
         // Read when the job starts, so a transfer confirmed while it runs never changes what it closes.
         val channels = channelsToClose
         val withdraws = withdrawsSpark
@@ -364,23 +353,3 @@ class TransferViewModel @Inject constructor(
         private val SPARK_FEE_TIMEOUT = 15.seconds
     }
 }
-
-/**
- * What Transfer to Savings moves: the open channels picked in [channelIds], null for all of them, and whether
- * Spark's balance goes too. The default moves everything.
- */
-@Immutable
-data class SavingsSelection(
-    val channelIds: ImmutableSet<String>? = null,
-    val includesSpark: Boolean = true,
-) {
-    val isAll: Boolean get() = channelIds == null && includesSpark
-
-    fun channels(openChannels: List<ChannelDetails>): List<ChannelDetails> =
-        channelIds?.let { ids -> openChannels.filter { it.channelId in ids } } ?: openChannels
-
-    /** Spark moves when picked and holding a balance its withdrawal fee leaves something of ([isSparkTooSmall]). */
-    fun withdrawsSpark(sparkSats: ULong, isSparkTooSmall: Boolean = false): Boolean =
-        includesSpark && sparkSats > 0uL && !isSparkTooSmall
-}
-// endregion

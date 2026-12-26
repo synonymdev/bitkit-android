@@ -43,7 +43,6 @@ fun FundingScreen(
     canFundOnChain: Boolean = true,
     onTransfer: () -> Unit = {},
     onFund: () -> Unit = {},
-    onManual: () -> Unit = {},
     onHardware: () -> Unit = {},
     onBackClick: () -> Unit = {},
 ) {
@@ -101,21 +100,7 @@ fun FundingScreen(
                     "FundReceive",
                     onFund,
                 )
-                FundingOption(
-                    R.string.lightning__funding_advanced__button2,
-                    R.drawable.ic_pencil_full,
-                    13.37.dp,
-                    "FundManual",
-                    onManual,
-                )
             } else {
-                FundingOption(
-                    R.string.lightning__funding_advanced__button2,
-                    R.drawable.ic_pencil_full,
-                    13.37.dp,
-                    "FundManual",
-                    onManual,
-                )
                 FundingOption(R.string.lightning__funding__button1, R.drawable.ic_transfer, 20.dp, "FundTransfer")
                 FundingOption(
                     R.string.lightning__funding__button_hw,

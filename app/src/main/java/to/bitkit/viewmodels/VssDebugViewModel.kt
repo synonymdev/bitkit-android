@@ -150,43 +150,6 @@ class VssDebugViewModel @Inject constructor(
         }
     }
 
-    fun deleteVssLdkKey(key: String, namespace: LdkNamespace) {
-        viewModelScope.launch(bgDispatcher) {
-            _uiState.update { it.copy(isLoading = true) }
-            vssBackupClientLdk.deleteObject(key, namespace)
-                .onSuccess { wasDeleted ->
-                    if (wasDeleted) {
-                        Logger.info("Deleted VSS LDK key: '$key'", context = TAG)
-                        _uiState.update { state ->
-                            state.copy(
-                                vssLdkKeys = state.vssLdkKeys.filter {
-                                    it.keyVersion.key != key || it.namespace != namespace
-                                }.toImmutableList()
-                            )
-                        }
-                        ToastEventBus.send(
-                            type = Toast.ToastType.INFO,
-                            title = "Deleted LDK key: $key",
-                        )
-                    } else {
-                        ToastEventBus.send(
-                            type = Toast.ToastType.WARNING,
-                            title = "Key not found: $key",
-                        )
-                    }
-                }
-                .onFailure {
-                    Logger.error("Failed to delete VSS LDK key: '$key'", it, context = TAG)
-                    ToastEventBus.send(
-                        type = Toast.ToastType.ERROR,
-                        title = "Failed to delete LDK key",
-                        description = it.message,
-                    )
-                }
-            _uiState.update { it.copy(isLoading = false) }
-        }
-    }
-
     fun shareVssLdkKey(key: String, namespace: LdkNamespace, onFileReady: (File) -> Unit) {
         viewModelScope.launch(bgDispatcher) {
             _uiState.update { it.copy(isLoading = true) }

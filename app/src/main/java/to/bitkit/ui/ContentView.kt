@@ -75,7 +75,6 @@ import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PaykitSubscriptionId
-import to.bitkit.ui.Routes.ExternalConnection
 import to.bitkit.ui.components.AuthCheckScreen
 import to.bitkit.ui.components.BottomSheetOverlayHost
 import to.bitkit.ui.components.BottomSheetOverlayState
@@ -128,9 +127,7 @@ import to.bitkit.ui.screens.recovery.RecoveryMnemonicScreen
 import to.bitkit.ui.screens.recovery.RecoveryModeScreen
 import to.bitkit.ui.screens.settings.DevSettingsScreen
 import to.bitkit.ui.screens.settings.FeeSettingsScreen
-import to.bitkit.ui.screens.settings.LdkDebugScreen
 import to.bitkit.ui.screens.settings.LegacyRnRecoveryScreen
-import to.bitkit.ui.screens.settings.ProbingToolScreen
 import to.bitkit.ui.screens.settings.VssDebugScreen
 import to.bitkit.ui.screens.shop.ShopIntroScreen
 import to.bitkit.ui.screens.shop.pubkyMarket.openPubkyMarket
@@ -142,7 +139,6 @@ import to.bitkit.ui.screens.subscriptions.SubscriptionDetailScreen
 import to.bitkit.ui.screens.subscriptions.SubscriptionSheet
 import to.bitkit.ui.screens.subscriptions.SubscriptionsScreen
 import to.bitkit.ui.screens.transfer.FundingScreen
-import to.bitkit.ui.screens.transfer.SavingsAdvancedScreen
 import to.bitkit.ui.screens.transfer.SavingsAvailabilityScreen
 import to.bitkit.ui.screens.transfer.SavingsConfirmScreen
 import to.bitkit.ui.screens.transfer.SavingsIntroScreen
@@ -154,12 +150,6 @@ import to.bitkit.ui.screens.transfer.SpendingConfirmScreen
 import to.bitkit.ui.screens.transfer.SpendingIntroScreen
 import to.bitkit.ui.screens.transfer.TransferIntroScreen
 import to.bitkit.ui.screens.transfer.TransferLearnMoreScreen
-import to.bitkit.ui.screens.transfer.external.ExternalAmountScreen
-import to.bitkit.ui.screens.transfer.external.ExternalConfirmScreen
-import to.bitkit.ui.screens.transfer.external.ExternalConnectionScreen
-import to.bitkit.ui.screens.transfer.external.ExternalNodeViewModel
-import to.bitkit.ui.screens.transfer.external.ExternalSuccessScreen
-import to.bitkit.ui.screens.transfer.external.LnurlChannelScreen
 import to.bitkit.ui.screens.transfer.hardware.SpendingHwSignScreen
 import to.bitkit.ui.screens.transfer.hardware.SpendingHwSignedScreen
 import to.bitkit.ui.screens.trezor.TrezorScreen
@@ -189,7 +179,6 @@ import to.bitkit.ui.settings.advanced.AddressTypePreferenceScreen
 import to.bitkit.ui.settings.advanced.AddressViewerScreen
 import to.bitkit.ui.settings.advanced.CoinSelectPreferenceScreen
 import to.bitkit.ui.settings.advanced.ElectrumConfigScreen
-import to.bitkit.ui.settings.advanced.RgsServerScreen
 import to.bitkit.ui.settings.advanced.WatchOnlyAccountsScreen
 import to.bitkit.ui.settings.appStatus.AppStatusScreen
 import to.bitkit.ui.settings.backgroundPayments.BackgroundPaymentsIntroScreen
@@ -200,10 +189,6 @@ import to.bitkit.ui.settings.general.HardwareWalletsSettingsScreen
 import to.bitkit.ui.settings.general.LocalCurrencySettingsScreen
 import to.bitkit.ui.settings.general.TagsSettingsScreen
 import to.bitkit.ui.settings.general.WidgetsSettingsScreen
-import to.bitkit.ui.settings.lightning.ChannelDetailScreen
-import to.bitkit.ui.settings.lightning.CloseConnectionScreen
-import to.bitkit.ui.settings.lightning.LightningConnectionsScreen
-import to.bitkit.ui.settings.lightning.LightningConnectionsViewModel
 import to.bitkit.ui.settings.lightning.SparkDetailScreen
 import to.bitkit.ui.settings.lightning.SparkExitConfirmScreen
 import to.bitkit.ui.settings.lightning.SparkExitFeeBumpScreen
@@ -214,6 +199,8 @@ import to.bitkit.ui.settings.lightning.SparkExitProgressScreen
 import to.bitkit.ui.settings.lightning.SparkExitQuoteScreen
 import to.bitkit.ui.settings.lightning.SparkExitStartedEffect
 import to.bitkit.ui.settings.lightning.SparkExitViewModel
+import to.bitkit.ui.settings.lightning.SpendingSettingsScreen
+import to.bitkit.ui.settings.lightning.SpendingSettingsViewModel
 import to.bitkit.ui.settings.pin.PinManagementScreen
 import to.bitkit.ui.settings.quickPay.QuickPayIntroScreen
 import to.bitkit.ui.settings.quickPay.QuickPaySettingsScreen
@@ -411,7 +398,8 @@ fun ContentView(
         // Waits for the navigation graph, which a cold start from the notification sets up only after this runs.
         navController.currentBackStackEntryFlow.first()
         val showsResult = appViewModel.onSparkExitOpened()
-        // Inside the connections graph, so the exit screens find their shared view model and Done goes back to Spark.
+        // Inside the spending settings graph, so the exit screens find their shared view model and Done goes back to
+        // Spark.
         navController.navigateTo(Routes.SparkDetail)
         if (showsResult) navController.navigateTo(Routes.SparkExitProgress)
     }
@@ -729,10 +717,7 @@ fun ContentView(
                             onDismiss = { appViewModel.hideSheet() },
                         )
                         Sheet.TransferUnavailable -> TransferUnavailableSheet(
-                            onContinue = {
-                                navController.navigateTo(ExternalConnection())
-                                appViewModel.hideSheet()
-                            },
+                            onContinue = { appViewModel.hideSheet() },
                         )
 
                         is Sheet.BTCPayConnection -> BTCPayConnectionSheet(sheet, appViewModel)
@@ -1082,7 +1067,7 @@ private fun RootNavHost(
         localCurrencySettings(currencyViewModel, navController)
         backupSettings(navController)
         resetAndRestoreSettings(navController)
-        lightningConnections(
+        spendingSettings(
             navController,
             walletViewModel,
             transferViewModel,
@@ -1161,13 +1146,6 @@ private fun RootNavHost(
                 SavingsConfirmScreen(
                     isOffline = connectivityState != ConnectivityState.CONNECTED,
                     onConfirm = { navController.navigateTo(Routes.SavingsProgress) },
-                    onAdvancedClick = { navController.navigateTo(Routes.SavingsAdvanced) },
-                    onBackClick = { navController.popBackStack() },
-                )
-            }
-            deepLinkableComposable<Routes.SavingsAdvanced> {
-                SavingsAdvancedScreen(
-                    onContinueClick = { navController.popBackStack<Routes.SavingsConfirm>(inclusive = false) },
                     onBackClick = { navController.popBackStack() },
                 )
             }
@@ -1196,7 +1174,6 @@ private fun RootNavHost(
                             appViewModel.showSheet(Sheet.Receive())
                         }
                     },
-                    onManual = { navController.navigateTo(Routes.ExternalNav) },
                     onHardware = {
                         fundingHardwareRoute(balances.hardwareWallets, hasSeenSpendingIntro)
                             ?.let { navController.navigateTo(it) }
@@ -1284,63 +1261,6 @@ private fun RootNavHost(
                     SettingUpScreen(
                         viewModel = viewModel,
                         onContinueClick = { navController.navigateToHome() },
-                    )
-                }
-            }
-            navigationWithDefaultTransitions<Routes.ExternalNav>(
-                startDestination = ExternalConnection(),
-            ) {
-                deepLinkableComposable<ExternalConnection> {
-                    val parentEntry = remember(it) { navController.getBackStackEntry(Routes.ExternalNav) }
-                    val route = it.toRoute<ExternalConnection>()
-                    val viewModel = hiltViewModel<ExternalNodeViewModel>(parentEntry)
-
-                    ExternalConnectionScreen(
-                        route = route,
-                        viewModel = viewModel,
-                        onNodeConnected = { navController.navigateTo(Routes.ExternalAmount) },
-                        onScanClick = {
-                            appViewModel.showScannerSheet {
-                                viewModel.parseNodeUri(it)
-                            }
-                        },
-                        onBackClick = { navController.popBackStack() },
-                    )
-                }
-                composableWithDefaultTransitions<Routes.ExternalAmount> {
-                    val parentEntry = remember(it) { navController.getBackStackEntry(Routes.ExternalNav) }
-                    val viewModel = hiltViewModel<ExternalNodeViewModel>(parentEntry)
-
-                    ExternalAmountScreen(
-                        viewModel = viewModel,
-                        onContinue = { navController.navigateTo(Routes.ExternalConfirm) },
-                        onBackClick = { navController.popBackStack() },
-                    )
-                }
-                composableWithDefaultTransitions<Routes.ExternalConfirm> {
-                    val parentEntry = remember(it) { navController.getBackStackEntry(Routes.ExternalNav) }
-                    val viewModel = hiltViewModel<ExternalNodeViewModel>(parentEntry)
-
-                    ExternalConfirmScreen(
-                        viewModel = viewModel,
-                        onConfirm = {
-                            walletViewModel.refreshState()
-                            navController.navigateTo(Routes.ExternalSuccess)
-                        },
-                        onBackClick = { navController.popBackStack() },
-                    )
-                }
-                composableWithDefaultTransitions<Routes.LnurlChannel> {
-                    LnurlChannelScreen(
-                        route = it.toRoute<Routes.LnurlChannel>(),
-                        onConnected = { navController.navigateTo(Routes.ExternalSuccess) },
-                        onBack = { navController.popBackStack() },
-                        onClose = { navController.navigateToHome() },
-                    )
-                }
-                composableWithDefaultTransitions<Routes.ExternalSuccess> {
-                    ExternalSuccessScreen(
-                        onContinue = { navController.navigateToHome() },
                     )
                 }
             }
@@ -1559,14 +1479,8 @@ private fun NavGraphBuilder.settings(
     deepLinkableComposable<Routes.Trezor> {
         TrezorScreen(navController)
     }
-    deepLinkableComposable<Routes.LdkDebug> {
-        LdkDebugScreen(navController)
-    }
     deepLinkableComposable<Routes.VssDebug> {
         VssDebugScreen(navController)
-    }
-    deepLinkableComposable<Routes.ProbingTool> {
-        ProbingToolScreen(navController)
     }
     deepLinkableComposable<Routes.FeeSettings> {
         FeeSettingsScreen(navController)
@@ -1965,9 +1879,6 @@ private fun NavGraphBuilder.advancedSettingsSubScreens(navController: NavHostCon
     deepLinkableComposable<Routes.ElectrumConfig> {
         ElectrumConfigScreen(navController)
     }
-    deepLinkableComposable<Routes.RgsServer> {
-        RgsServerScreen(navController)
-    }
     deepLinkableComposable<Routes.AddressTypePreference> {
         AddressTypePreferenceScreen(navController)
     }
@@ -1976,10 +1887,6 @@ private fun NavGraphBuilder.advancedSettingsSubScreens(navController: NavHostCon
     }
     deepLinkableComposable<Routes.WatchOnlyAccounts> {
         WatchOnlyAccountsScreen(navController)
-    }
-
-    deepLinkableComposable<Routes.NodeInfo> {
-        NodeInfoScreen(navController)
     }
 }
 
@@ -2032,25 +1939,18 @@ private fun NavGraphBuilder.resetAndRestoreSettings(
     }
 }
 
-private fun NavGraphBuilder.lightningConnections(
+private fun NavGraphBuilder.spendingSettings(
     navController: NavHostController,
     walletViewModel: WalletViewModel,
     transferViewModel: TransferViewModel,
 ) {
-    navigationWithDefaultTransitions<Routes.ConnectionsNav>(
-        startDestination = Routes.LightningConnections,
+    navigationWithDefaultTransitions<Routes.SpendingSettingsNav>(
+        startDestination = Routes.SpendingSettings,
     ) {
-        deepLinkableComposable<Routes.LightningConnections> {
-            val parentEntry = remember(it) { navController.getBackStackEntry(Routes.ConnectionsNav) }
-            val viewModel = hiltViewModel<LightningConnectionsViewModel>(parentEntry)
-            LightningConnectionsScreen(navController, viewModel)
-        }
-        deepLinkableComposable<Routes.ChannelDetail> {
-            val route = it.toRoute<Routes.ChannelDetail>()
-            ChannelDetailScreen(
-                channelId = route.channelId,
-                navController = navController,
-            )
+        deepLinkableComposable<Routes.SpendingSettings> {
+            val parentEntry = remember(it) { navController.getBackStackEntry(Routes.SpendingSettingsNav) }
+            val viewModel = hiltViewModel<SpendingSettingsViewModel>(parentEntry)
+            SpendingSettingsScreen(navController, viewModel)
         }
         deepLinkableComposable<Routes.SparkDetail> {
             val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
@@ -2075,20 +1975,13 @@ private fun NavGraphBuilder.lightningConnections(
             )
         }
         sparkExit(navController)
-        deepLinkableComposable<Routes.CloseConnection> {
-            val route = it.toRoute<Routes.CloseConnection>()
-            CloseConnectionScreen(
-                channelId = route.channelId,
-                navController = navController,
-            )
-        }
     }
 }
 
 private fun NavGraphBuilder.sparkExit(navController: NavHostController) {
     @Composable
     fun exitViewModel(entry: NavBackStackEntry): SparkExitViewModel {
-        val parentEntry = remember(entry) { navController.getBackStackEntry(Routes.ConnectionsNav) }
+        val parentEntry = remember(entry) { navController.getBackStackEntry(Routes.SpendingSettingsNav) }
         return hiltViewModel<SparkExitViewModel>(parentEntry)
     }
     // Progress always sits right above the screen it returns to: Spark, which starting an exit pops back to first,
@@ -2168,9 +2061,6 @@ private fun NavGraphBuilder.activityItem(
             route = route,
             onExploreClick = { id -> navController.navigateToActivityExplore(id, route.walletId) },
             onAssignContactClick = { id -> navController.navigateTo(Routes.ActivityAssignContact(id)) },
-            onChannelClick = { channelId ->
-                navController.navigateTo(Routes.ChannelDetail(channelId))
-            },
             onBackClick = { navController.popBackStack() },
             onCloseClick = { navController.navigateToHome() },
         )
@@ -2541,9 +2431,6 @@ sealed interface Routes {
     data object Settings : Routes.DeepLinkable
 
     @Serializable
-    data object NodeInfo : Routes.DeepLinkable
-
-    @Serializable
     data object WidgetsSettings : Routes.DeepLinkable
 
     @Serializable
@@ -2560,9 +2447,6 @@ sealed interface Routes {
 
     @Serializable
     data object ElectrumConfig : Routes.DeepLinkable
-
-    @Serializable
-    data object RgsServer : Routes.DeepLinkable
 
     @Serializable
     data object AddressTypePreference : Routes.DeepLinkable
@@ -2606,19 +2490,13 @@ sealed interface Routes {
     data class LogDetail(val fileName: String) : Routes.DeepLinkable
 
     @Serializable
-    data object ConnectionsNav : Routes.DeepLinkable
+    data object SpendingSettingsNav : Routes.DeepLinkable
 
     @Serializable
-    data object LightningConnections : Routes.DeepLinkable
-
-    @Serializable
-    data class ChannelDetail(val channelId: String) : Routes.DeepLinkable
+    data object SpendingSettings : Routes.DeepLinkable
 
     @Serializable
     data object SparkDetail : Routes.DeepLinkable
-
-    @Serializable
-    data class CloseConnection(val channelId: String) : Routes.DeepLinkable
 
     @Serializable
     data object SparkExitIntro : Routes.InternalOnly
@@ -2648,13 +2526,7 @@ sealed interface Routes {
     data object LegacyRnRecovery : Routes.InternalOnly
 
     @Serializable
-    data object LdkDebug : Routes.DeepLinkable
-
-    @Serializable
     data object VssDebug : Routes.DeepLinkable
-
-    @Serializable
-    data object ProbingTool : Routes.DeepLinkable
 
     @Serializable
     data object FeeSettings : Routes.DeepLinkable
@@ -2681,16 +2553,10 @@ sealed interface Routes {
     data object SavingsConfirm : Routes.DeepLinkable
 
     @Serializable
-    data object SavingsAdvanced : Routes.DeepLinkable
-
-    @Serializable
     data object SavingsProgress : Routes.InternalOnly
 
     @Serializable
     data object Funding : Routes.DeepLinkable
-
-    @Serializable
-    data object ExternalNav : Routes.DeepLinkable
 
     @Serializable
     data object SparkFundingNav : Routes.InternalOnly
@@ -2716,21 +2582,6 @@ sealed interface Routes {
     /** The transfer's progress; [txid] names the deposit to show when the screen opens outside the transfer flow. */
     @Serializable
     data class SettingUp(val txid: String? = null) : Routes.InternalOnly
-
-    @Serializable
-    data class ExternalConnection(val scannedNodeUri: String? = null) : Routes.DeepLinkable
-
-    @Serializable
-    data object ExternalAmount : Routes.InternalOnly
-
-    @Serializable
-    data object ExternalConfirm : Routes.InternalOnly
-
-    @Serializable
-    data object ExternalSuccess : Routes.InternalOnly
-
-    @Serializable
-    data class LnurlChannel(val uri: String, val callback: String, val k1: String) : Routes.InternalOnly
 
     @Serializable
     data class ActivityDetail(val id: String, val walletId: String? = null) : Routes.DeepLinkable

@@ -7,14 +7,6 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class BalanceState(
     val totalOnchainSats: ULong = 0uL,
-    val channelFundableBalance: ULong = 0uL,
-    val totalLightningSats: ULong = 0uL,
-    val maxSendLightningSats: ULong = 0uL, // Without account routing fees
-    val maxSendOnchainSats: ULong = 0uL,
-    val balanceInTransferToSavings: ULong = 0uL,
-    val balanceInTransferToSpending: ULong = 0uL,
-    val hardwareWallets: List<HwWalletBalance> = emptyList(),
-    /** Spark amounts included in the totals; null in caches whose rail split is unknown. */
     val sparkBalanceSats: ULong? = null,
     val sparkPendingDepositSats: ULong? = null,
 ) {

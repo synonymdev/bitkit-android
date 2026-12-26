@@ -120,8 +120,6 @@ fun SettingsScreen(
     // Advanced tab state
     val isDevModeEnabled by settings.isDevModeEnabled.collectAsStateWithLifecycle()
     val selectedAddressTypeName by advancedViewModel.selectedAddressTypeName.collectAsStateWithLifecycle()
-    val openChannelCount by advancedViewModel.openChannelCount.collectAsStateWithLifecycle()
-    val truncatedNodeId by advancedViewModel.truncatedNodeId.collectAsStateWithLifecycle()
     val electrumHost by advancedViewModel.electrumHost.collectAsStateWithLifecycle()
     val coinSelectAuto by advancedViewModel.coinSelectAuto.collectAsStateWithLifecycle()
     val watchOnlyAccountCount by advancedViewModel.watchOnlyAccountCount.collectAsStateWithLifecycle()
@@ -164,8 +162,6 @@ fun SettingsScreen(
             isPaykitEnabled = isPaykitEnabled,
             selectedAddressTypeName = selectedAddressTypeName,
             coinSelectAuto = coinSelectAuto,
-            openChannelCount = openChannelCount,
-            truncatedNodeId = truncatedNodeId,
             electrumHost = electrumHost,
             watchOnlyAccountCount = watchOnlyAccountCount,
         ),
@@ -214,10 +210,8 @@ fun SettingsScreen(
                 SettingsEvent.CoinSelectionClick -> navController.navigateTo(Routes.CoinSelectPreference)
                 SettingsEvent.AddressViewerClick -> navController.navigateTo(Routes.AddressViewer)
                 SettingsEvent.WatchOnlyAccountsClick -> navController.navigateTo(Routes.WatchOnlyAccounts)
-                SettingsEvent.LightningConnectionsClick -> navController.navigateTo(Routes.LightningConnections)
-                SettingsEvent.LightningNodeClick -> navController.navigateTo(Routes.NodeInfo)
+                SettingsEvent.SpendingClick -> navController.navigateTo(Routes.SpendingSettings)
                 SettingsEvent.ElectrumServerClick -> navController.navigateTo(Routes.ElectrumConfig)
-                SettingsEvent.RgsServerClick -> navController.navigateTo(Routes.RgsServer)
                 SettingsEvent.BackClick -> navController.popBackStack()
             }
         },
@@ -614,26 +608,10 @@ private fun AdvancedTabContent(
         )
 
         SettingsButtonRow(
-            title = stringResource(R.string.settings__adv__lightning_connections),
+            title = stringResource(R.string.lightning__funding__nav_title),
             icon = { SettingsIcon(R.drawable.ic_lightning) },
-            value = if (state.openChannelCount > 0) {
-                SettingsButtonValue.StringValue(state.openChannelCount.toString())
-            } else {
-                SettingsButtonValue.None
-            },
-            onClick = { onEvent(SettingsEvent.LightningConnectionsClick) },
+            onClick = { onEvent(SettingsEvent.SpendingClick) },
             modifier = Modifier.testTag("Channels")
-        )
-        SettingsButtonRow(
-            title = stringResource(R.string.settings__adv__lightning_node),
-            icon = { SettingsIcon(R.drawable.ic_git_branch) },
-            value = if (state.truncatedNodeId.isNotEmpty()) {
-                SettingsButtonValue.StringValue("${state.truncatedNodeId}...")
-            } else {
-                SettingsButtonValue.None
-            },
-            onClick = { onEvent(SettingsEvent.LightningNodeClick) },
-            modifier = Modifier.testTag("LightningNodeInfo")
         )
         SettingsButtonRow(
             title = stringResource(R.string.settings__adv__electrum_server),
@@ -643,12 +621,6 @@ private fun AdvancedTabContent(
             ),
             onClick = { onEvent(SettingsEvent.ElectrumServerClick) },
             modifier = Modifier.testTag("ElectrumConfig")
-        )
-        SettingsButtonRow(
-            title = stringResource(R.string.settings__adv__rgs_server),
-            icon = { SettingsIcon(R.drawable.ic_broadcast) },
-            onClick = { onEvent(SettingsEvent.RgsServerClick) },
-            modifier = Modifier.testTag("RGSServer")
         )
 
         VerticalSpacer(32.dp)
@@ -694,8 +666,6 @@ private fun PreviewAdvanced() {
             advancedState = AdvancedTabState(
                 isDevModeEnabled = true,
                 selectedAddressTypeName = "Taproot",
-                openChannelCount = 2,
-                truncatedNodeId = "34sdx",
             ),
             initialTab = SettingsTab.Advanced,
         )
@@ -735,10 +705,8 @@ sealed interface SettingsEvent {
     data object CoinSelectionClick : SettingsEvent
     data object AddressViewerClick : SettingsEvent
     data object WatchOnlyAccountsClick : SettingsEvent
-    data object LightningConnectionsClick : SettingsEvent
-    data object LightningNodeClick : SettingsEvent
+    data object SpendingClick : SettingsEvent
     data object ElectrumServerClick : SettingsEvent
-    data object RgsServerClick : SettingsEvent
 
     // Navigation
     data object BackClick : SettingsEvent
@@ -786,8 +754,6 @@ data class AdvancedTabState(
     val isPaykitEnabled: Boolean = false,
     val selectedAddressTypeName: String = "",
     val coinSelectAuto: Boolean = true,
-    val openChannelCount: Int = 0,
-    val truncatedNodeId: String = "",
     val electrumHost: String = "",
     val watchOnlyAccountCount: Int = 0,
 )

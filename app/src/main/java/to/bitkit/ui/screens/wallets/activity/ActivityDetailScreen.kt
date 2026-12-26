@@ -110,7 +110,6 @@ fun ActivityDetailScreen(
     onAssignContactClick: (String) -> Unit,
     onBackClick: () -> Unit,
     onCloseClick: () -> Unit,
-    onChannelClick: ((String) -> Unit)? = null,
 ) {
     val uiState by detailViewModel.uiState.collectAsStateWithLifecycle()
 
@@ -258,7 +257,6 @@ fun ActivityDetailScreen(
                         onClickBoost = detailViewModel::onClickBoost,
                         hasPendingBoost = hasPendingBoost,
                         onExploreClick = onExploreClick,
-                        onChannelClick = onChannelClick,
                         detailViewModel = detailViewModel,
                         isCpfpChild = isCpfpChild,
                         isHardware = uiState.isHardwareActivity,
@@ -353,7 +351,6 @@ private fun ActivityDetailContent(
     onDetachClick: () -> Unit,
     onClickBoost: () -> Unit,
     onExploreClick: (String) -> Unit,
-    onChannelClick: ((String) -> Unit)?,
     detailViewModel: ActivityDetailViewModel? = null,
     isCpfpChild: Boolean = false,
     isHardware: Boolean = false,
@@ -747,24 +744,6 @@ private fun ActivityDetailContent(
                         .testTag("ActivityTxDetails")
                 )
             }
-            if (isTransfer && channelId != null && onChannelClick != null) {
-                PrimaryButton(
-                    text = stringResource(R.string.lightning__connection),
-                    size = ButtonSize.Small,
-                    onClick = { onChannelClick(channelId) },
-                    icon = {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_lightning),
-                            contentDescription = null,
-                            tint = accentColor,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("ChannelButton")
-                )
-            }
         }
     }
 }
@@ -997,7 +976,6 @@ private fun PreviewLightningSent() {
             onAssignClick = {},
             onDetachClick = {},
             onExploreClick = {},
-            onChannelClick = null,
             onCopy = {},
             onClickBoost = {}
         )
@@ -1030,7 +1008,6 @@ private fun PreviewOnchain() {
             onAssignClick = {},
             onDetachClick = {},
             onExploreClick = {},
-            onChannelClick = null,
             onCopy = {},
             onClickBoost = {},
         )
@@ -1064,7 +1041,6 @@ private fun PreviewSheetSmallScreen() {
                 onAssignClick = {},
                 onDetachClick = {},
                 onExploreClick = {},
-                onChannelClick = null,
                 onCopy = {},
                 onClickBoost = {},
             )

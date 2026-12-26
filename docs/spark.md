@@ -97,8 +97,7 @@ in [receive-liquidity.md](receive-liquidity.md).
 
 Transfer to Spending sends coins from Savings, or a hardware wallet, to Spark's static deposit address, then claims the
 deposit into the Spark balance. It needs Spark usable and `Env.sparkSharesNodeChain`; otherwise the Transfer
-Unavailable sheet shows, which leads to Manual Setup. It creates no transfer record; the on-chain send is marked as a
-Spark funding.
+Unavailable sheet shows. It creates no transfer record; the on-chain send is marked as a Spark funding.
 
 The user picks the claim speed on the confirm screen (`SparkClaimSpeed`):
 
@@ -113,9 +112,8 @@ days so its claim resumes after a relaunch. The Home banner and `SettingUpScreen
 
 ## Transfer to Savings
 
-Transfer to Savings closes channels and withdraws the Spark balance in one flow. A wallet with only Spark skips the
-availability screen. On the advanced screen the user picks which channels and whether the Spark balance go; all are
-selected by default.
+Transfer to Savings closes every open channel and withdraws the Spark balance in one flow. A wallet with only Spark
+skips the availability screen.
 
 - The Spark withdrawal sends the whole balance to a fresh Savings address with the fee taken from it, at the medium
   rate. The confirm screen shows the Spark fee, refuses a balance too small to cover fee and dust, and refuses if the

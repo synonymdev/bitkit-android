@@ -381,7 +381,6 @@ class WalletRepoTest : BaseUnitTest() {
             ),
         )
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getChannelFundableBalance()).thenReturn(0uL)
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
         val sparkState =
             MutableStateFlow(SparkState(isReady = true, balanceSats = 99_865uL, pendingDepositSats = 600uL))
@@ -438,7 +437,6 @@ class WalletRepoTest : BaseUnitTest() {
             ),
         )
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(lightningRepo.getChannelFundableBalance()).thenReturn(0uL)
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
         val sparkState =
             MutableStateFlow(SparkState(isReady = true, balanceSats = 99_865uL, pendingDepositSats = 600uL))

@@ -65,8 +65,6 @@ class SavingsConfirmScreenTest {
                     isSparkFeePricing = isSparkFeePricing,
                     isSparkUnpriced = isSparkUnpriced,
                     isSparkTooSmall = isSparkTooSmall,
-                    hasMultiple = false,
-                    hasSelected = false,
                     onSparkFeeRetry = onSparkFeeRetry,
                 )
             }

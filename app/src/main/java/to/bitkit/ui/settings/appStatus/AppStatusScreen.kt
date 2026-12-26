@@ -65,8 +65,7 @@ fun AppStatusScreen(
         onBack = { navController.popBackStack() },
         onInternetClick = { context.startActivityAppSettings() },
         onElectrumClick = { navController.navigateTo(Routes.ElectrumConfig) },
-        onNodeClick = { navController.navigateTo(Routes.NodeInfo) },
-        onChannelsClick = { navController.navigateTo(Routes.LightningConnections) },
+        onLightningClick = { navController.navigateTo(Routes.SpendingSettings) },
         onSparkClick = { navController.navigateTo(Routes.SparkDetail) },
         onBackupClick = { navController.navigateTo(Routes.BackupSettings) },
         onExitClick = { navController.navigateTo(Routes.SparkExitProgress) },
@@ -79,8 +78,7 @@ private fun Content(
     onBack: () -> Unit = {},
     onInternetClick: () -> Unit = {},
     onElectrumClick: () -> Unit = {},
-    onNodeClick: () -> Unit = {},
-    onChannelsClick: () -> Unit = {},
+    onLightningClick: () -> Unit = {},
     onSparkClick: () -> Unit = {},
     onBackupClick: () -> Unit = {},
     onExitClick: () -> Unit = {},
@@ -133,23 +131,6 @@ private fun Content(
 
             StatusItem(
                 statusUi = StatusUi(
-                    id = "lightning_node",
-                    title = stringResource(R.string.settings__status__lightning_node__title),
-                    subtitle = uiState.nodeSubtitle.ifEmpty {
-                        when (uiState.health.node) {
-                            HealthState.READY -> stringResource(R.string.settings__status__lightning_node__ready)
-                            HealthState.PENDING -> stringResource(R.string.settings__status__lightning_node__pending)
-                            HealthState.ERROR -> stringResource(R.string.settings__status__lightning_node__error)
-                        }
-                    },
-                    iconRes = R.drawable.ic_broadcast,
-                    state = uiState.health.node,
-                ),
-                onClick = onNodeClick,
-            )
-
-            StatusItem(
-                statusUi = StatusUi(
                     id = "lightning_connection",
                     title = stringResource(R.string.settings__status__lightning_connection__title),
                     subtitle = when {
@@ -167,7 +148,7 @@ private fun Content(
                     iconRes = R.drawable.ic_lightning,
                     state = uiState.health.channels,
                 ),
-                onClick = onChannelsClick,
+                onClick = onLightningClick,
             )
 
             SparkStatusItem(
@@ -334,14 +315,12 @@ private fun Preview() {
                 health = AppHealthState(
                     internet = HealthState.PENDING,
                     electrum = HealthState.READY,
-                    node = HealthState.READY,
                     channels = HealthState.READY,
                     isLightningViaSpark = true,
                     spark = HealthState.READY,
                     backups = HealthState.READY,
                 ),
                 backupSubtitle = now().minus(3.minutes).toEpochMilliseconds().toBackupTimestamp(is24Hour = true),
-                nodeSubtitle = "Synced",
                 exitStep = ExitStep.RUNNING,
                 appVersion = "3.2.0 (182)",
             ),

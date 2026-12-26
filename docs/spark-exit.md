@@ -19,8 +19,8 @@ skill shows how to read a running exit's state on a device.
   notifications.
 - `BreezSparkExitRecovering` in `SparkService`: the SDK calls the driver uses.
 - Screens: `SparkExitIntro`, `SparkExitQuote`, `SparkExitFunding`, `SparkExitPay`, `SparkExitConfirm`,
-  `SparkExitProgress` and `SparkExitFeeBump` under `ui/settings/lightning/`, opened from the Spark row in Lightning
-  Connections.
+  `SparkExitProgress` and `SparkExitFeeBump` under `ui/settings/lightning/`, opened from the Spark row in Settings ›
+  Advanced › Spending Balance.
 
 ## Starting and funding
 

@@ -1,7 +1,7 @@
 <journey name="spark connection details">
   <description>
-    Lightning Connections lists Spark last under OPEN CONNECTIONS, after any open channel, as "Spark via Breez"
-    with a channel bar whose receiving side reads "no limit". Its detail screen shows the same bar, then STATUS
+    The Spending Balance settings screen lists Spark as "Spark via Breez" with a bar whose receiving side reads
+    "no limit". Its detail screen shows the same bar, then STATUS
     ("Connection open" in green while Spark is connected, "Connecting..." in yellow, "Offline..." in red),
     PROVIDER (Spark operators, the regtest deposit address, the trust paragraph), BALANCE (receiving capacity
     "no limit", spending balance) and DEPOSITS, one group per deposit: its transaction (first and last 8
@@ -19,8 +19,8 @@
     confirmations. Start on the wallet home screen.
   </description>
   <actions>
-    <action>Tap the menu button (testTag "HeaderMenu"), Settings (testTag "DrawerSettings"), the Advanced tab (testTag "Tab-advanced") and Lightning Connections (testTag "Channels")</action>
-    <action>Verify the header's receiving reads "no limit" and OPEN CONNECTIONS lists "Spark via Breez" (testTag "SparkConnection") with its bar's receiving side reading "no limit", and no separate SPARK section</action>
+    <action>Tap the menu button (testTag "HeaderMenu"), Settings (testTag "DrawerSettings"), the Advanced tab (testTag "Tab-advanced") and Spending Balance (testTag "Channels")</action>
+    <action>Verify the screen lists "Spark via Breez" (testTag "SparkConnection") with its bar's receiving side reading "no limit", and Export Logs (testTag "export_logs_button") at the bottom</action>
     <action>Tap "Spark via Breez" and verify the title "Spark via Breez" and the same bar at the top</action>
     <action>Verify STATUS shows "Connection open" in green (testTag "SparkStatus")</action>
     <action>Verify PROVIDER shows "Spark" with "Lightspark, Breez and Flashnet", the deposit address (testTag "SparkDepositAddress") and the paragraph starting "Your spending balance uses Spark"</action>

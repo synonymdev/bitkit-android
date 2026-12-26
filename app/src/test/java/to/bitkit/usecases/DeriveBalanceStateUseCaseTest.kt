@@ -60,7 +60,6 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
             whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
             whenever(hwWalletRepo.wallets).thenReturn(MutableStateFlow(persistentListOf()))
             whenever { lightningRepo.listSpendableOutputs() }.thenReturn(Result.success(emptyList()))
-            whenever { lightningRepo.getChannelFundableBalance() }.thenReturn(0uL)
             whenever(transferRepo.isCloseReplaced(any())).thenReturn(false)
             whenever(transferRepo.resolveChannelIdForTransfer(any(), any())).thenAnswer { invocation ->
                 val transfer = invocation.getArgument<TransferEntity>(0)
@@ -147,79 +146,6 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
         assertEquals(64_167uL, balanceState.totalLightningSats)
         assertEquals(null, balanceState.sparkBalanceSats)
         assertEquals(null, balanceState.sparkPendingDepositSats)
-    }
-
-    @Test
-    fun `should subtract estimated fee from channelFundableBalance`() = test {
-        val fundableBalance = 75_000uL
-        val fee = 2_000uL
-        val balance = BalanceDetails(
-            totalOnchainBalanceSats = 100_000u,
-            spendableOnchainBalanceSats = 0u,
-            totalAnchorChannelsReserveSats = 10_000u,
-            totalLightningBalanceSats = 50_000u,
-            lightningBalances = emptyList(),
-            pendingBalancesFromChannelClosures = emptyList(),
-        )
-        whenever(lightningRepo.getChannelFundableBalance()).thenReturn(fundableBalance)
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balance))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
-        whenever {
-            lightningRepo.estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull())
-        }.thenReturn(Result.success(fee))
-
-        val result = sut()
-
-        assertTrue(result.isSuccess)
-        assertEquals(fundableBalance - fee, result.getOrThrow().channelFundableBalance)
-    }
-
-    @Test
-    fun `should use fallback fee for channelFundableBalance when fee estimation fails`() = test {
-        val fundableBalance = 100_000uL
-        val expectedFallback = (fundableBalance.toDouble() * DeriveBalanceStateUseCase.FALLBACK_FEE_PERCENT).toULong()
-        val balance = BalanceDetails(
-            totalOnchainBalanceSats = 100_000u,
-            spendableOnchainBalanceSats = 0u,
-            totalAnchorChannelsReserveSats = 10_000u,
-            totalLightningBalanceSats = 50_000u,
-            lightningBalances = emptyList(),
-            pendingBalancesFromChannelClosures = emptyList(),
-        )
-        whenever(lightningRepo.getChannelFundableBalance()).thenReturn(fundableBalance)
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balance))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
-        whenever {
-            lightningRepo.estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull())
-        }.thenReturn(Result.failure(Exception("Fee estimation failed")))
-
-        val result = sut()
-
-        assertTrue(result.isSuccess)
-        assertEquals(fundableBalance - expectedFallback, result.getOrThrow().channelFundableBalance)
-    }
-
-    @Test
-    fun `should return zero channelFundableBalance when fundable balance is zero`() = test {
-        val balance = BalanceDetails(
-            totalOnchainBalanceSats = 100_000u,
-            spendableOnchainBalanceSats = 0u,
-            totalAnchorChannelsReserveSats = 10_000u,
-            totalLightningBalanceSats = 50_000u,
-            lightningBalances = emptyList(),
-            pendingBalancesFromChannelClosures = emptyList(),
-        )
-        whenever(lightningRepo.getChannelFundableBalance()).thenReturn(0uL)
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balance))
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
-
-        val result = sut()
-
-        assertTrue(result.isSuccess)
-        assertEquals(0uL, result.getOrThrow().channelFundableBalance)
     }
 
     @Test

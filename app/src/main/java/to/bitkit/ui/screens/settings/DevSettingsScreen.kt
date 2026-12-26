@@ -74,9 +74,7 @@ fun DevSettingsScreen(
                 .verticalScroll(rememberScrollState())
         ) {
             SettingsButtonRow("Fee Settings") { navController.navigateTo(Routes.FeeSettings) }
-            SettingsButtonRow("LDK") { navController.navigateTo(Routes.LdkDebug) }
             SettingsButtonRow("VSS") { navController.navigateTo(Routes.VssDebug) }
-            SettingsButtonRow("Probing Tool") { navController.navigateTo(Routes.ProbingTool) }
 
             SettingsSwitchRow(
                 title = "Disable All Toasts",
@@ -250,12 +248,6 @@ fun DevSettingsScreen(
                 onClick = {
                     viewModel.fakeBgReceive()
                     app.toast(type = Toast.ToastType.INFO, title = "Restart app to see the payment received sheet")
-                }
-            )
-            SettingsTextButtonRow(
-                title = "Open Channel To Trusted Peer",
-                onClick = {
-                    viewModel.openChannel()
                 }
             )
         }

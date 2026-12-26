@@ -2,7 +2,6 @@ package to.bitkit.viewmodels
 
 import android.content.Context
 import app.cash.turbine.test
-import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -69,53 +68,13 @@ class TransferViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `savings selection moves everything by default`() {
-        val selection = SavingsSelection()
-
-        assertTrue(selection.isAll)
-        assertEquals(listOf(CHANNEL_A, CHANNEL_B), selection.channels(listOf(CHANNEL_A, CHANNEL_B)))
-        assertTrue(selection.withdrawsSpark(SPARK_SATS))
-        assertFalse(selection.withdrawsSpark(0uL))
-    }
-
-    @Test
-    fun `savings selection leaves a spark balance too small to move, so the channels still move`() {
-        val selection = SavingsSelection()
-
-        assertFalse(selection.withdrawsSpark(SPARK_SATS, isSparkTooSmall = true))
-        assertEquals(listOf(CHANNEL_A), selection.channels(listOf(CHANNEL_A)))
-    }
-
-    @Test
-    fun `savings selection moves only the picked channels and spark`() {
-        val channelsOnly = SavingsSelection(channelIds = persistentSetOf(CHANNEL_B.channelId), includesSpark = false)
-        val sparkOnly = SavingsSelection(channelIds = persistentSetOf(), includesSpark = true)
-
-        assertFalse(channelsOnly.isAll)
-        assertEquals(listOf(CHANNEL_B), channelsOnly.channels(listOf(CHANNEL_A, CHANNEL_B)))
-        assertFalse(channelsOnly.withdrawsSpark(SPARK_SATS))
-        assertFalse(sparkOnly.isAll)
-        assertTrue(sparkOnly.channels(listOf(CHANNEL_A, CHANNEL_B)).isEmpty())
-        assertTrue(sparkOnly.withdrawsSpark(SPARK_SATS))
-    }
-
-    @Test
-    fun `entering transfer to savings drops a pick left from an abandoned visit`() {
-        sut.setSavingsSelection(SavingsSelection(channelIds = persistentSetOf("closed-since"), includesSpark = false))
-
-        sut.beginSavingsTransfer()
-
-        assertEquals(SavingsSelection(), sut.savingsSelection.value)
-    }
-
-    @Test
     fun `transfer to savings with only spark withdraws spark and closes no channel`() = test {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
         sut.loadSparkWithdrawFee(SPARK_SATS)
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
 
         assertFalse(sut.hasChannelsToClose())
-        assertTrue(sut.closeSelectedChannels().isEmpty())
+        assertTrue(sut.closeConfirmedChannels().isEmpty())
         verify(sparkRepo).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
         verify(lightningRepo, never()).awaitPeerConnected(any())
         verify(lightningRepo, never()).closeChannel(any(), any(), anyOrNull())
@@ -129,7 +88,7 @@ class TransferViewModelTest : BaseUnitTest() {
         // A regtest Savings wallet reads its own chain unless the node is pointed at Spark's.
         sut.sharesNodeChain = { false }
 
-        sut.closeSelectedChannels()
+        sut.closeConfirmedChannels()
 
         verify(sparkRepo, never()).withdrawAll(any(), any())
         assertTrue(sut.isSparkWithdrawFailed.value, "the withdrawal was skipped without telling the user")
@@ -152,7 +111,7 @@ class TransferViewModelTest : BaseUnitTest() {
         )
 
         assertFalse(committed)
-        sut.closeSelectedChannels()
+        sut.closeConfirmedChannels()
         verify(sparkRepo, never()).withdrawAll(any(), any())
     }
 
@@ -171,7 +130,7 @@ class TransferViewModelTest : BaseUnitTest() {
         )
 
         assertFalse(committed)
-        sut.closeSelectedChannels()
+        sut.closeConfirmedChannels()
         verify(sparkRepo, never()).withdrawAll(any(), any())
     }
 
@@ -188,7 +147,7 @@ class TransferViewModelTest : BaseUnitTest() {
         )
 
         assertTrue(committed)
-        sut.closeSelectedChannels()
+        sut.closeConfirmedChannels()
         verify(sparkRepo).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
     }
 
@@ -206,7 +165,7 @@ class TransferViewModelTest : BaseUnitTest() {
         )
         repriceSpark()
 
-        sut.closeSelectedChannels()
+        sut.closeConfirmedChannels()
 
         verify(sparkRepo).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
     }
@@ -223,7 +182,7 @@ class TransferViewModelTest : BaseUnitTest() {
         sparkState.value = SparkState(balanceSats = SPARK_SATS)
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_B), withdrawSpark = false)
 
-        assertTrue(sut.closeSelectedChannels().isEmpty())
+        assertTrue(sut.closeConfirmedChannels().isEmpty())
         verify(sparkRepo, never()).withdrawAll(any(), any())
         verify(lightningRepo).closeChannel(CHANNEL_B, false, null)
         verify(lightningRepo, never()).closeChannel(CHANNEL_A, false, null)
@@ -236,7 +195,7 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A), withdrawSpark = true)
 
-        assertTrue(sut.closeSelectedChannels().isEmpty())
+        assertTrue(sut.closeConfirmedChannels().isEmpty())
 
         assertTrue(sut.isSparkWithdrawFailed.value)
         verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
@@ -251,7 +210,7 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A, CHANNEL_B), withdrawSpark = true)
 
-        assertTrue(sut.closeSelectedChannels().isEmpty())
+        assertTrue(sut.closeConfirmedChannels().isEmpty())
         verify(sparkRepo).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
         verify(lightningRepo).closeChannel(CHANNEL_A, false, null)
         verify(lightningRepo).closeChannel(CHANNEL_B, false, null)
@@ -268,7 +227,7 @@ class TransferViewModelTest : BaseUnitTest() {
         assertFalse(sut.isSparkFeePricing.value)
 
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
-        sut.closeSelectedChannels()
+        sut.closeConfirmedChannels()
 
         assertTrue(sut.isSparkWithdrawFailed.value)
         verify(sparkRepo, never()).withdrawAll(any(), any())
@@ -280,8 +239,8 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
 
-        sut.closeSelectedChannels()
-        sut.closeSelectedChannels()
+        sut.closeConfirmedChannels()
+        sut.closeConfirmedChannels()
 
         verify(sparkRepo, times(1)).withdrawAll(CLAIM_ADDRESS, SPARK_FEE)
     }
@@ -329,7 +288,7 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         advanceUntilIdle()
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
-        sut.closeSelectedChannels()
+        sut.closeConfirmedChannels()
 
         verify(sparkRepo).withdrawAll(eq("bcrt1qrestored"), any())
         verify(sparkRepo, never()).withdrawAll(eq(CLAIM_ADDRESS), any())
@@ -355,7 +314,7 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         advanceUntilIdle()
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
-        sut.closeSelectedChannels()
+        sut.closeConfirmedChannels()
         whenever(sparkRepo.estimateWithdrawAllFeeSats(CLAIM_ADDRESS)).thenReturn(Result.success(SPARK_FEE + 200uL))
 
         sut.loadSparkWithdrawFee(SPARK_SATS)
@@ -372,7 +331,7 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         advanceUntilIdle()
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A), withdrawSpark = true)
-        val progress = launch { sut.closeSelectedChannels() }
+        val progress = launch { sut.closeConfirmedChannels() }
         runCurrent()
 
         progress.cancel()
@@ -390,13 +349,13 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         advanceUntilIdle()
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A), withdrawSpark = true)
-        val first = launch { sut.closeSelectedChannels() }
+        val first = launch { sut.closeConfirmedChannels() }
         runCurrent()
         first.cancel()
 
         // A second transfer is confirmed while the first still waits on Spark's withdrawal.
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_B), withdrawSpark = false)
-        sut.closeSelectedChannels()
+        sut.closeConfirmedChannels()
         withdrawn.complete(Result.success(Unit))
         advanceUntilIdle()
 
@@ -412,13 +371,13 @@ class TransferViewModelTest : BaseUnitTest() {
         sut.loadSparkWithdrawFee(SPARK_SATS)
         advanceUntilIdle()
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_A), withdrawSpark = true)
-        val first = launch { sut.closeSelectedChannels() }
+        val first = launch { sut.closeConfirmedChannels() }
         runCurrent()
         first.cancel()
 
         // The transfer is confirmed again while its withdrawal is still going out.
         sut.onTransferToSavingsConfirm(channels = listOf(CHANNEL_B), withdrawSpark = true)
-        val second = launch { sut.closeSelectedChannels() }
+        val second = launch { sut.closeConfirmedChannels() }
         runCurrent()
         withdrawn.complete(Result.success(Unit))
         advanceUntilIdle()

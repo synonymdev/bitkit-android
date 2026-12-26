@@ -39,26 +39,6 @@ class LnurlService @Inject constructor(
         Logger.warn("Failed to request LNURL withdraw", it, context = TAG)
     }
 
-    suspend fun requestLnurlChannel(url: String): Result<LnurlChannelResponse> = runCatching {
-        Logger.debug("Requesting LNURL channel request via: '$url'", context = TAG)
-
-        val response: HttpResponse = client.get(url)
-        Logger.debug("Http call: $response", context = TAG)
-
-        if (!response.status.isSuccess()) {
-            throw HttpError("requestLnurlChannel error: '${response.status.description}'", response.status.value)
-        }
-
-        val parsedResponse = response.body<LnurlChannelResponse>()
-
-        when (parsedResponse.status == "ERROR") {
-            true -> throw HttpError("requestLnurlChannel error: '${parsedResponse.reason}'", response.status.value)
-            else -> parsedResponse
-        }
-    }.onFailure {
-        Logger.warn("Failed to request LNURL channel", it, context = TAG)
-    }
-
     companion object {
         private const val TAG = "LnurlService"
     }
@@ -75,10 +55,4 @@ data class LnurlWithdrawResponse(
     val minWithdrawable: Long? = null,
     val maxWithdrawable: Long? = null,
     val balanceCheck: String? = null,
-)
-
-@Serializable
-data class LnurlChannelResponse(
-    val status: String? = null,
-    val reason: String? = null,
 )

@@ -11,7 +11,6 @@ import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.SortDirection
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Before
@@ -19,7 +18,6 @@ import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.ConfirmationStatus
-import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.LightningBalance
 import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
@@ -71,7 +69,6 @@ class TransferRepoTest : BaseUnitTest() {
     private val settingsStore = mock<SettingsStore> {
         on { data } doReturn flowOf(SettingsData())
     }
-    private val nodeEvents = MutableSharedFlow<Event>()
 
     companion object Fixtures {
         private const val ID_ORDER = "test-order-id"
@@ -83,7 +80,6 @@ class TransferRepoTest : BaseUnitTest() {
     @Before
     fun setUp() {
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
-        whenever(lightningRepo.nodeEvents).thenReturn(nodeEvents)
         whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(emptyList()))
 
         sut = TransferRepo(

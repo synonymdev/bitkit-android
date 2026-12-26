@@ -21,7 +21,6 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.ChannelDataMigration
-import org.lightningdevkit.ldknode.PeerDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
@@ -405,17 +404,6 @@ class WalletViewModelTest : BaseUnitTest() {
         sut.onPullToRefresh()
 
         verify(walletRepo).syncNodeAndWallet(SyncSource.MANUAL)
-    }
-
-    @Test
-    fun `disconnectPeer should call lightningRepo disconnectPeer`() = test {
-        val testPeer = PeerDetails.of("nodeId", "host", "9735")
-        val testError = Exception("Test error")
-        whenever(lightningRepo.disconnectPeer(testPeer)).thenReturn(Result.failure(testError))
-
-        sut.disconnectPeer(testPeer)
-
-        verify(lightningRepo).disconnectPeer(testPeer)
     }
 
     @Test

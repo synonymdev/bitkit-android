@@ -11,8 +11,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.repositories.SparkDeposit
-import to.bitkit.ui.components.ChannelStatusUi
-import to.bitkit.ui.components.LightningChannel
+import to.bitkit.ui.components.SparkBalanceBar
 import to.bitkit.ui.theme.AppThemeSurface
 import kotlin.test.assertEquals
 import kotlin.time.Duration.Companion.seconds
@@ -94,14 +93,7 @@ class SparkDetailScreenTest {
     private fun setBar(isReceiving: Boolean) {
         composeRule.setContent {
             AppThemeSurface {
-                LightningChannel(
-                    capacity = 580_000L,
-                    localBalance = 580_000L,
-                    remoteBalance = 0L,
-                    status = ChannelStatusUi.OPEN,
-                    showReceiving = isReceiving,
-                    receivingUnlimited = isReceiving,
-                )
+                SparkBalanceBar(balanceSats = 580_000L, isReceiving = isReceiving)
             }
         }
     }

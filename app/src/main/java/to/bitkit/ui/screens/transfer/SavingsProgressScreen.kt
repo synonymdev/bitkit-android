@@ -123,7 +123,7 @@ private suspend fun runChannelClose(
     onGiveUp: () -> Unit,
 ) {
     val closesChannels = transfer.hasChannelsToClose()
-    val channelsFailedToCoopClose = transfer.closeSelectedChannels()
+    val channelsFailedToCoopClose = transfer.closeConfirmedChannels()
 
     if (channelsFailedToCoopClose.isEmpty()) {
         wallet.refreshState()

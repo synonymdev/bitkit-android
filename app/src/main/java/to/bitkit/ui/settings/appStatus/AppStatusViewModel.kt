@@ -20,7 +20,6 @@ import to.bitkit.models.BackupItemStatus
 import to.bitkit.models.HealthState
 import to.bitkit.repositories.AppHealthState
 import to.bitkit.repositories.HealthRepo
-import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.SparkExitFundingState
 import to.bitkit.repositories.SparkExitRecord
 import to.bitkit.repositories.SparkExitRepo
@@ -32,7 +31,6 @@ import android.text.format.DateFormat as AndroidDateFormat
 class AppStatusViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val healthRepo: HealthRepo,
-    private val lightningRepo: LightningRepo,
     private val sparkExitRepo: SparkExitRepo,
     private val sparkRepo: SparkRepo,
     private val cacheStore: CacheStore,
@@ -49,18 +47,12 @@ class AppStatusViewModel @Inject constructor(
         combine(
             healthRepo.healthState,
             cacheStore.backupStatuses,
-            lightningRepo.lightningState,
             sparkExitRepo.state,
             sparkRepo.state,
-        ) { healthState, backupStatuses, lightningState, exitState, sparkState ->
+        ) { healthState, backupStatuses, exitState, sparkState ->
             AppStatusUiState(
                 health = healthState,
                 backupSubtitle = computeBackupSubtitle(healthState.backups, backupStatuses),
-                nodeSubtitle = when (healthState.node) {
-                    HealthState.ERROR -> context.getString(R.string.settings__status__lightning_node__error)
-                    HealthState.READY -> context.getString(R.string.settings__status__lightning_node__ready)
-                    else -> lightningState.nodeLifecycleState.uiText(context)
-                },
                 exitStep = exitState.record.exitStep(exitState.fundingState),
                 hasSparkState = sparkState.hasReadState,
             )
@@ -95,7 +87,6 @@ class AppStatusViewModel @Inject constructor(
 data class AppStatusUiState(
     val health: AppHealthState = AppHealthState(),
     val backupSubtitle: String = "",
-    val nodeSubtitle: String = "",
     /** Null while no emergency exit runs. */
     val exitStep: ExitStep? = null,
     /** Spark read its state, so its detail shows the last known balance and payments, also while it is offline. */

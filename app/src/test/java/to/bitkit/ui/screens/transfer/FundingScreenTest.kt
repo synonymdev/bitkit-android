@@ -66,12 +66,12 @@ class FundingScreenTest {
     }
 
     @Test
-    fun `spark lists savings, hardware, other wallet and manual setup in that order`() {
+    fun `spark lists savings, hardware and other wallet in that order`() {
         composeRule.setContent {
             AppThemeSurface { FundingScreen(canFundWithSpark = true) }
         }
 
-        val tops = listOf("FundTransfer", "FundHardware", "FundReceive", "FundManual")
+        val tops = listOf("FundTransfer", "FundHardware", "FundReceive")
             .map { composeRule.onNodeWithTag(it).getUnclippedBoundsInRoot().top }
 
         assertTrue(tops.zipWithNext().all { (above, below) -> above < below }, "tops are $tops")
