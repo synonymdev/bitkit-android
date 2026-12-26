@@ -971,6 +971,36 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a list read before a kept decline was sent doesn't tell how the request stands since`() = runTest {
+        val open = requestList(request(1, OneTimeRequestStatus.OPEN))
+        val kept = WalletException.OutcomeUnknown(keptFailure())
+        whenever(wallet.rejectRequest(any(), anyOrNull())).thenAnswer { throw kept }
+        // The list comes from before, or was asked for before and comes only once the decline was sent.
+        for (isUnderWay in listOf(false, true)) {
+            whenever(wallet.requests()).thenReturn(open)
+            sut.decline(sut.incomingRequests().single().id)
+            val answers = CompletableDeferred<Unit>().apply { if (!isUnderWay) complete(Unit) }
+            whenever(wallet.requests()).doSuspendableAnswer {
+                answers.await()
+                open
+            }
+            val shown = async(UnconfinedTestDispatcher(testScheduler)) { sut.incomingRequests().single().status }
+
+            sut.receive(wallet)
+            if (isUnderWay) answers.complete(Unit)
+            assertEquals(PaykitIncomingRequest.Status.DECLINED, shown.await(), "$isUnderWay")
+
+            // Its record can't be opened now.
+            whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
+            assertEquals(PaykitIncomingRequest.Status.DECLINED, sut.incomingRequests().single().status, "$isUnderWay")
+
+            whenever(wallet.requests()).thenReturn(open)
+            sut.notifyChanged()
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status, "$isUnderWay")
+        }
+    }
+
+    @Test
     fun `a read that overlaps the one that opened the record doesn't bring its decline back`() = runTest {
         suspend fun status() = sut.incomingRequests().single().status
         val open = request(1, OneTimeRequestStatus.OPEN)
@@ -4467,6 +4497,38 @@ class PaykitWalletRequestsTest {
         assertEquals("receipt", order.receiptMsgId)
         assertNull(order.usdtReceived)
         assertFalse(order.isPaidInUsdt)
+    }
+
+    @Test
+    fun `a paid request keeps the usdt transfer that paid it when an older proof names another one`() = runTest {
+        val credited = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
+        val paid = PaykitSentRequest(
+            id = "id",
+            payer = PAYER,
+            sats = 0uL,
+            note = "",
+            createdAtMs = 0L,
+            requestHash = HASH.toHex(),
+            status = PaykitSentRequest.Status.PAID,
+            usdtUnits = 5uL,
+            usdtReceived = credited,
+        )
+        whenever(wallet.payeeActivity())
+            .thenReturn(activityList(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")))
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            sut.onUsdtReceived("a1", PaykitUsdtReceived("0xab:2", units = 4uL, receivedAtMs = 8L))
+            null
+        }
+        // Its receipt can still be missing here, as after a restore.
+        for (receiptMsgId in listOf("receipt", null)) {
+            orders.save(listOf(paid.copy(receiptMsgId = receiptMsgId)))
+
+            sut.followOrders(wallet)
+
+            val order = orders.load().single()
+            assertEquals(credited, order.usdtReceived, "$receiptMsgId")
+            assertEquals(PaykitSentRequest.Status.PAID, order.status, "$receiptMsgId")
+        }
     }
 
     @Test

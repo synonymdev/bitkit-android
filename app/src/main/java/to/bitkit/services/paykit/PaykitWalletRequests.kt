@@ -542,8 +542,9 @@ class PaykitWalletRequests internal constructor(
     private var keptEnds = emptySet<String>()
     private var keptCancels = emptySet<String>()
 
-    // The requests whose end was sent or refused for good since, by key, until their record is read again.
-    private var sentEnds = emptySet<String>()
+    // The requests whose end was sent or refused for good since, by key, each with the news as of then, until their
+    // record is read again.
+    private var sentEnds = emptyMap<String, Long>()
 
     // The requests and periods a payment went out for, or may have, by key: Paykit can still read one open then. A
     // failed attempt takes its request out again, also when the feed brings the failure before the pay call returns.
@@ -604,10 +605,11 @@ class PaykitWalletRequests internal constructor(
         // Before the requests, as each call may wait for the wallet, and one that Paykit says is paid is shown at once.
         val blocked = blockedRead.of(wallet)
         val rails = readPaymentRails(wallet)
+        val askedAt = news.get()
         val list = if (isShared) oneTimeRead.of(wallet) else wallet.requests()
         val listed = listedRequests.complete(list.entries, list.leftOut, wallet)
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
-        val ended = shownEnded(list.entries.map { PaykitIncomingRequest.key(it.id) })
+        val ended = shownEnded(list.entries.map { PaykitIncomingRequest.key(it.id) }, askedAt)
         val received = listed.entries.filter { it.status != OneTimeRequestStatus.BLOCKED }.mapNotNull { request ->
             PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let {
                 val key = PaykitIncomingRequest.key(request.id)
@@ -637,6 +639,7 @@ class PaykitWalletRequests internal constructor(
 
     private suspend fun readRecurringRequests(): List<PaykitIncomingRequest> {
         val wallet = openWallet()
+        val askedAt = news.get()
         val list = recurringRead.of(wallet)
         val listed = listedRecurring.complete(list.entries, list.leftOut, wallet)
         val nowMs = clock.nowMs()
@@ -648,7 +651,7 @@ class PaykitWalletRequests internal constructor(
         val dismissedPeriods = dismissedPeriods(wallet)
         val rails = paymentRails(paymentsRead.of(wallet).filter { it.period != null })
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
-        val ended = shownEnded(list.entries.map { PaykitIncomingRequest.key(it.id) })
+        val ended = shownEnded(list.entries.map { PaykitIncomingRequest.key(it.id) }, askedAt)
         val requests = listed.entries.mapNotNull { entry ->
             val payee = PubkyPublicKeyFormat.fromBytes(entry.id.payee) ?: return@mapNotNull null
             val key = PaykitIncomingRequest.key(entry.id)
@@ -1399,7 +1402,7 @@ class PaykitWalletRequests internal constructor(
         synchronized(keptEndsLock) {
             keptEnds = emptySet()
             keptCancels = emptySet()
-            sentEnds = emptySet()
+            sentEnds = emptyMap()
         }
         receiptsAskedAtMs.clear()
         synchronized(ordersLock) {
@@ -2320,18 +2323,25 @@ class PaykitWalletRequests internal constructor(
     // that still waits for a key or another record changes them once it is there.
     private fun onKeptSent(ends: Set<String>, cancels: Set<String>) = synchronized(keptEndsLock) {
         // Not what a read meanwhile found sent already, as its record may have been read since.
-        sentEnds += ends intersect keptEnds
+        val sent = ends intersect keptEnds
+        if (sent.isNotEmpty()) {
+            // The lists read before now don't tell how these stand.
+            expireReads()
+            val sentAt = news.get()
+            sentEnds += sent.associateWith { sentAt }
+        }
         keptEnds -= ends
         keptCancels -= cancels
     }
 
     /**
      * The requests that read as ended whatever is known of their record: Paykit still keeps the end, or can't open the
-     * record since that was sent, so that it stays as it was before. [listed] are the ones just read.
+     * record since that was sent, so that it stays as it was before. [listed] are the ones just read, for who asked as
+     * of the news [askedAt]: what was sent only after that isn't in them.
      */
-    private fun shownEnded(listed: List<String>): Set<String> = synchronized(keptEndsLock) {
-        sentEnds -= listed.toSet()
-        keptEnds + sentEnds
+    private fun shownEnded(listed: List<String>, askedAt: Long): Set<String> = synchronized(keptEndsLock) {
+        sentEnds = sentEnds.filterNot { (key, sentAt) -> sentAt <= askedAt && key in listed }
+        keptEnds + sentEnds.keys
     }
 
     /**
@@ -2744,12 +2754,14 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    // It stays with the first request whose proof names it, as one transfer never shows with two.
+    // It stays with the first request whose proof names it, as one transfer never shows with two. A paid request keeps
+    // what paid it, whatever an older proof names.
     private fun keepUncredited(received: PaykitUsdtReceived, hash: String, wallet: NativeWallet): Boolean =
         mutateOrders(wallet) { orders ->
             if (orders.any { it.usdtReceived?.transfer == received.transfer }) return@mutateOrders orders
             orders.map {
-                if (it.requestHash == hash && it.receiptMsgId == null) it.copy(usdtReceived = received) else it
+                val isOpen = it.receiptMsgId == null && it.status != PaykitSentRequest.Status.PAID
+                if (it.requestHash == hash && isOpen) it.copy(usdtReceived = received) else it
             }
         }
 

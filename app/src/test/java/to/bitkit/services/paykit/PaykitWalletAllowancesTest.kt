@@ -1343,6 +1343,19 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `no allowance resumes while which ones the user ended can't be read`() = runTest {
+        whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
+        val unreadable = File(folder.root, "allowances.json").apply { writeText("not a state") }
+
+        sut.afterReceive(wallet)
+        verify(wallet, never()).resumeAllowanceExecutor(any())
+
+        assertTrue(unreadable.delete())
+        sut.afterReceive(wallet)
+        verify(wallet).resumeAllowanceExecutor(RECORD)
+    }
+
+    @Test
     fun `an allowance the user ended isn't taken for a new one with its contact`() = runTest {
         whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED)))
         whenever(wallet.proposeExecutableAllowance(any(), any(), any()))

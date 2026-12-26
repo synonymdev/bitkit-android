@@ -531,10 +531,14 @@ class PaykitWalletAllowances internal constructor(
 
     /**
      * Ends the Allowances again that the user ended and [views] still list as open, as after a call that never went
-     * out. One that isn't listed can still come. Returns all the user ended, none of which is resumed.
+     * out. One that isn't listed can still come. Returns all the user ended, none of which is resumed: while that can't
+     * be read, all of [views].
      */
     private suspend fun endAgain(views: List<AllowanceView>, wallet: NativeWallet): Set<String> {
-        val ending = journal.load().endingAllowances
+        val ending = runCatching { journal.read().endingAllowances }.getOrElse { error ->
+            Logger.warn("Failed to read which allowances the user ended", error, context = TAG)
+            return views.map { it.record.toHex() }.toSet()
+        }
         if (ending.isEmpty()) return emptySet()
         val listed = views.filter { it.record.toHex() in ending }
         val over = listed.filter { it.status in OVER }.map { it.record.toHex() }.toSet()
