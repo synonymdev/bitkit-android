@@ -551,6 +551,10 @@ object PaykitStopReason {
     fun of(text: String?): String? = text?.payeeLine()
 }
 
+/** Whether something Paykit had kept to send it later was refused for good, so that it never goes out. */
+internal fun WalletReceiveReport.hasRefusedKept(): Boolean =
+    events.any { (it.data as? WalletEventData.Delivery)?.event is DeliveryEvent.BatchRefused }
+
 /** Where one read of the feed ended. */
 enum class PaykitFeedReadEnd {
     /** At the end of the feed, with every record listed and everything this wallet kept sent. */
@@ -574,20 +578,30 @@ enum class PaykitFeedReadEnd {
 
     companion object {
         fun of(report: WalletReceiveReport): PaykitFeedReadEnd {
-            val events = report.events.map { it.data }
-            val keepsBatches = events.any {
-                it is WalletEventData.Delivery && it.event is DeliveryEvent.KeptBatchesWaiting
-            }
-            val isDeferred = events.any { it is WalletEventData.Inbox && it.event is InboxEvent.ProtocolDeferred }
+            val isDeferred = report.events.map { it.data }
+                .any { it is WalletEventData.Inbox && it.event is InboxEvent.ProtocolDeferred }
             return when {
                 // Entries a refused certificate or a missing key holds back aren't in the records either.
                 report.stopped || report.certificateRefused != null -> INCOMPLETE
                 report.more -> MORE
-                report.recordsUnlisted != null || report.scopeKeysAwaited || keepsBatches -> INCOMPLETE
+                report.recordsUnlisted != null || report.scopeKeysAwaited || keepsBatches(report) -> INCOMPLETE
                 isDeferred -> DEFERRED
                 else -> COMPLETE
             }
         }
+
+        /**
+         * Whether a read got to the end of the feed with all this wallet did itself sent and listed. That needs none of
+         * the keys it may still wait for, which can take until the identity's signer is online, weeks later.
+         */
+        fun hasAllOwn(report: WalletReceiveReport): Boolean {
+            val isAtEnd = !report.stopped && !report.more && !report.accountGone
+            val isListed = report.certificateRefused == null && report.recordsUnlisted == null
+            return isAtEnd && isListed && !keepsBatches(report)
+        }
+
+        private fun keepsBatches(report: WalletReceiveReport): Boolean = report.events.map { it.data }
+            .any { it is WalletEventData.Delivery && it.event is DeliveryEvent.KeptBatchesWaiting }
     }
 }
 

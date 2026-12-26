@@ -1072,12 +1072,14 @@ class PubkyRepo @Inject constructor(
     /**
      * Pubky Ring removed Bitkit from [pubky]: its profile is disconnected as after a session that can't be restored,
      * and the user is told so. The identity stays saved, so its public profile still shows. Its session ends too, so
-     * nothing here acts for it any more.
+     * nothing here acts for it any more. This can come long after the removal, as once the wallet closed: an identity
+     * Ring approved again meanwhile stays signed in.
      */
     suspend fun disconnectRemovedIdentity(pubky: String): Result<Unit> = withContext(ioDispatcher) {
         identityChange {
             withInitializedLock<Unit> {
                 if (!PubkyPublicKeyFormat.matches(_publicKey.value, pubky)) return@withInitializedLock
+                if (!paykitWalletService.isRemovedByRing(pubky)) return@withInitializedLock
                 clearAuthenticatedState(clearCachedProfile = false, preserveStoredIdentity = true)
                 _sessionRestorationFailed.update { true }
                 withTimeoutOrNull(SIGN_OUT_NETWORK_TIMEOUT) {
@@ -2690,7 +2692,19 @@ class PubkyRepo @Inject constructor(
 
         override fun requireCurrent(): Unit = this@PubkyRepo.requireCurrent(signIn)
 
-        override suspend fun secretKey(): String? = managedSecretKeyFor(publicKey).also { requireCurrent(signIn) }
+        override suspend fun secretKey(): String? {
+            val secretKey = managedSecretKeyFor(publicKey)
+            requireCurrent(signIn)
+            if (secretKey == null) checkRingSharesNoKey()
+            return secretKey
+        }
+
+        // Ring also gives no key while it can't be reached or can't read its own, which passes.
+        private suspend fun checkRingSharesNoKey() {
+            val pubky = SharedPubkyContract.ringPubky(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name))
+            if (pubky != publicKey.removePrefix(PUBKY_PREFIX)) return
+            check(pubky !in sharedPubkyClient.listRingIdentities().getOrThrow()) { "Ring credential unavailable" }
+        }
 
         override suspend fun deleted(): Set<String> {
             readStoredDeletedContacts(signIn)
@@ -2777,19 +2791,22 @@ class PubkyRepo @Inject constructor(
                 val unresolved = lookups.filterValues { it == null }.mapValues { named.getValue(it.key).name }
                 contactWriteMutex.withLock {
                     requireContactWritable(signIn)
-                    paykitWalletService.importContacts(contacts.map { it.publicKey })
+                    // Read again, as the user can have deleted one while the profiles were looked up.
+                    val stored = pubkyStore.data.first().ringContacts[key].orEmpty().map { it.publicKey }.toSet()
+                    val moved = contacts.map { it.publicKey }.filterTo(mutableSetOf()) { it in stored }
+                    paykitWalletService.importContacts(moved.toList())
                     // A remembered name lists its contact, so the wallet must have kept it: one it blocks is left out.
                     val kept = if (unresolved.isEmpty()) {
                         emptySet()
                     } else {
-                        paykitWalletService.contacts().mapTo(mutableSetOf()) { it.ensurePubkyPrefix() }
+                        paykitWalletService.contacts().map { it.ensurePubkyPrefix() }.toSet().intersect(moved)
                     }
-                    val moved = contacts.mapTo(mutableSetOf()) { it.publicKey }
                     updateStoreWhile(signIn) { data ->
                         // Contacts a restore kept for the identity meanwhile stay for the next load.
                         val left = data.ringContacts[key].orEmpty().filterNot { it.publicKey in moved }
                         // An edit of no known identity is claimed as the contact loads, unless it has one by then.
-                        val unedited = names - data.contactEdits[UNKNOWN_EDIT_IDENTITY].orEmpty().keys
+                        val unedited = names.filterKeys { it in moved } -
+                            data.contactEdits[UNKNOWN_EDIT_IDENTITY].orEmpty().keys
                         data.copy(
                             ownerPublicKey = signIn.publicKey,
                             ringContacts = data.withRingContacts(key, left),
@@ -2799,9 +2816,9 @@ class PubkyRepo @Inject constructor(
                         )
                     }
                     requireCurrent(signIn)
+                    Logger.info("Moved '${moved.size}' Ring contacts to the Paykit wallet", context = TAG)
                 }
                 notifyBackupStateChanged()
-                Logger.info("Moved '${contacts.size}' Ring contacts to the Paykit wallet", context = TAG)
             }
         }.onFailure {
             // A sign-out closes the wallet under the move: that is the sign-out's.

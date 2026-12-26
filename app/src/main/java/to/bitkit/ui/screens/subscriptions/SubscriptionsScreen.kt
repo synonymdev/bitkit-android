@@ -31,6 +31,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,8 +65,9 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.ext.UiDateStyle
@@ -81,6 +83,9 @@ import to.bitkit.models.PaykitExchangeRate
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.paykitRate
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitRequestsError
@@ -170,7 +175,7 @@ fun SubscriptionsScreen(
             allowancesContent = { topPadding ->
                 AllowancesScreen(
                     topPadding = topPadding,
-                    onClickAdd = { onAllowance(AllowanceRoute.Set) },
+                    onClickAdd = { onAllowance(AllowanceRoute.Set(listed = it)) },
                     onClickAllowance = {
                         val route = if (it.isAnswerable) AllowanceRoute.Review(it.id) else AllowanceRoute.Details(it.id)
                         onAllowance(route)
@@ -227,9 +232,14 @@ internal fun SubscriptionsContent(
                 paymentsContent(headerHeight)
             } else if (selectedTab == SubscriptionTab.Allowances) {
                 allowancesContent(headerHeight)
-            } else if (!uiState.hasLoaded) {
+            } else if (!uiState.hasLoaded && !hasVisibleSubscriptions) {
                 // Whether there are subscriptions isn't known yet.
-                WalletPausedOnly(card = walletPausedCard, topPadding = headerHeight)
+                ListLoading(
+                    testTag = "SubscriptionsLoading",
+                    topPadding = headerHeight + 32.dp,
+                    walletPausedCard = walletPausedCard,
+                    modifier = Modifier.fillMaxSize()
+                )
             } else if (!hasVisibleSubscriptions) {
                 SubscriptionEmptyState(
                     walletPausedCard = walletPausedCard,
@@ -528,7 +538,14 @@ internal fun SubscriptionDetailContent(
             actions = { DrawerNavIcon() },
         )
         if (subscription == null) {
-            if (!hasLoaded) return@Column
+            if (!hasLoaded) {
+                ListLoading(
+                    testTag = "SubscriptionDetailLoading",
+                    topPadding = 0.dp,
+                    modifier = Modifier.weight(1f)
+                )
+                return@Column
+            }
             FillHeight()
             BodyM(
                 text = stringResource(R.string.subscriptions__unavailable),
@@ -791,29 +808,45 @@ fun SubscriptionSheet(
     initialRoute: SubscriptionRoute,
     onClose: () -> Unit,
     onPay: (PaykitFirstPayment) -> Unit,
-    onLockChange: (Boolean) -> Unit,
+    isClosing: () -> Boolean = { false },
     requestNotifications: () -> Unit = rememberSubscriptionNotificationsRequest(),
 ) {
     var route by remember(initialRoute) { mutableStateOf(initialRoute) }
     var previousRoute by remember(initialRoute) { mutableStateOf<SubscriptionRoute?>(null) }
-    var isAccepting by remember(initialRoute) { mutableStateOf(false) }
-    var isCancelling by remember(initialRoute) { mutableStateOf(false) }
+    // The answer given in this sheet, which can be closed meanwhile: it then goes on without it.
+    var isAnswering by remember(initialRoute) { mutableStateOf(false) }
     // It closes already, or the payment's sheet takes its place: closing it again would close the next sheet.
     var isLeaving by remember(initialRoute) { mutableStateOf(false) }
+    // A swipe that did nothing goes back, so the next one is a whole one again.
+    var failures by remember(initialRoute) { mutableIntStateOf(0) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val underWay by viewModel.underWay.collectAsStateWithLifecycle()
+    val subject = Subject.Subscription(initialRoute.id)
+    // Also one from a sheet closed before this one.
+    val isWorking = isAnswering || isLeaving || subject in underWay
     val subscription = uiState.subscriptions.firstOrNull { it.id == route.id }
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val now = rememberSubscriptionNow(listOfNotNull(subscription).toImmutableList())
-
-    // One that is gone meanwhile leaves only its sheet to close.
-    val isLocked = isAccepting || (isCancelling && subscription != null)
+    // In the sheet's scope, as a step leaves when the subscription is gone before its call returns.
     val scope = rememberCoroutineScope()
+    val leave = {
+        if (!isLeaving) {
+            isLeaving = true
+            onClose()
+        }
+    }
 
-    LaunchedEffect(isLocked) { onLockChange(isLocked) }
-    LaunchedEffect(route, subscription, isAccepting, uiState.hasLoaded, now) {
+    LaunchedEffect(route, subscription, isAnswering, uiState.hasLoaded, now) {
         val proposalIsUnavailable = route is SubscriptionRoute.Review &&
             subscription?.isProposalVisible(now) != true
-        if (uiState.hasLoaded && !isAccepting && !isLeaving && proposalIsUnavailable) onClose()
+        if (uiState.hasLoaded && !isAnswering && proposalIsUnavailable) leave()
+    }
+    LaunchedEffect(viewModel, initialRoute) {
+        viewModel.awaitDone(initialRoute) {
+            // An acceptance made in this sheet says itself what comes next.
+            route is SubscriptionRoute.Cancel || !isAnswering && route !is SubscriptionRoute.Success
+        }
+        leave()
     }
 
     Box(
@@ -824,50 +857,52 @@ fun SubscriptionSheet(
             .testTag("SubscriptionSheet")
     ) {
         if (subscription == null) {
-            if (uiState.hasLoaded) SubscriptionUnavailable(onClose = onClose)
+            if (uiState.hasLoaded && !isWorking) SubscriptionUnavailable(onClose = onClose)
             return@Box
         }
         when (route) {
-            is SubscriptionRoute.Review -> SubscriptionReview(
-                subscription = subscription,
-                now = now,
-                contact = contacts.contactFor(subscription),
-                onDetails = {
-                    if (!isAccepting) {
-                        previousRoute = route
-                        route = SubscriptionRoute.Details(subscription.id)
-                    }
-                },
-                onSubscribe = {
-                    requestNotifications()
-                    isAccepting = true
-                    try {
-                        viewModel.subscribe(subscription).onSuccess { acceptance ->
-                            when (acceptance) {
-                                // Nothing says yet that the subscription runs, so its proposal stays in the list.
-                                PaykitSubscriptionAcceptance.Kept -> {
-                                    isLeaving = true
-                                    onClose()
-                                }
+            is SubscriptionRoute.Review -> key(failures) {
+                SubscriptionReview(
+                    subscription = subscription,
+                    now = now,
+                    contact = contacts.contactFor(subscription),
+                    onDetails = {
+                        if (!isWorking) {
+                            previousRoute = route
+                            route = SubscriptionRoute.Details(subscription.id)
+                        }
+                    },
+                    onSubscribe = {
+                        requestNotifications()
+                        isAnswering = true
+                        scope.launch {
+                            val result = viewModel.subscribe(subscription)
+                            result?.onSuccess { acceptance ->
+                                when (acceptance) {
+                                    // Nothing says yet that the subscription runs, so its proposal stays in the list.
+                                    PaykitSubscriptionAcceptance.Kept -> leave()
 
-                                is PaykitSubscriptionAcceptance.Sent -> if (acceptance.due != null) {
-                                    isLeaving = true
-                                    onPay(acceptance.due)
-                                } else {
-                                    route = SubscriptionRoute.Success(subscription.id)
+                                    // The payment of a sheet the user closes already opens later, to be reviewed.
+                                    // Asked right now, as the sheet can close before this is drawn again.
+                                    is PaykitSubscriptionAcceptance.Sent -> if (isClosing()) {
+                                        leave()
+                                    } else if (acceptance.due != null) {
+                                        isLeaving = true
+                                        onPay(acceptance.due)
+                                    } else {
+                                        route = SubscriptionRoute.Success(subscription.id)
+                                    }
                                 }
+                            }?.onFailure {
+                                if (it is PaykitRequestsError.Unavailable || it is PaykitRequestsError.Expired) leave()
                             }
-                        }.onFailure {
-                            if (it is PaykitRequestsError.Unavailable || it is PaykitRequestsError.Expired) {
-                                isLeaving = true
-                                onClose()
-                            }
-                        }.isSuccess
-                    } finally {
-                        isAccepting = false
-                    }
-                },
-            )
+                            if (result?.isSuccess != true && !isLeaving) failures++
+                            isAnswering = false
+                        }
+                    },
+                    isWorking = isWorking,
+                )
+            }
             is SubscriptionRoute.Success -> SubscriptionSuccess(onClose = onClose, paymentType = null)
             is SubscriptionRoute.Details -> SubscriptionMoreInfo(
                 subscription = subscription,
@@ -877,32 +912,44 @@ fun SubscriptionSheet(
                     previousRoute = null
                 },
             )
-            is SubscriptionRoute.Cancel -> SubscriptionCancel(
-                subscription = subscription,
-                contact = contacts.contactFor(subscription),
-                onDetails = {
-                    if (!isCancelling) {
-                        previousRoute = route
-                        route = SubscriptionRoute.Details(subscription.id)
-                    }
-                },
-                onCancel = {
-                    isCancelling = true
-                    // In the sheet's scope, as this step leaves when the subscription is gone before the call returns.
-                    scope.async {
-                        val result = try {
-                            viewModel.cancel(subscription)
-                        } finally {
-                            isCancelling = false
+            is SubscriptionRoute.Cancel -> key(failures) {
+                SubscriptionCancel(
+                    subscription = subscription,
+                    contact = contacts.contactFor(subscription),
+                    onDetails = {
+                        if (!isWorking) {
+                            previousRoute = route
+                            route = SubscriptionRoute.Details(subscription.id)
                         }
-                        val hasEnded = result.isSuccess || result.exceptionOrNull() is PaykitRequestsError.Unavailable
-                        if (hasEnded) onClose()
-                        hasEnded
-                    }.await()
-                },
-            )
+                    },
+                    onCancel = {
+                        isAnswering = true
+                        scope.launch {
+                            // It closes as soon as the call went through.
+                            val result = viewModel.cancel(subscription)
+                            result?.onFailure { if (it is PaykitRequestsError.Unavailable) leave() }
+                            if (result?.isSuccess != true && !isLeaving) failures++
+                            isAnswering = false
+                        }
+                    },
+                    isWorking = isWorking,
+                )
+            }
         }
     }
+}
+
+/**
+ * Waits until the action a sheet at [route] was opened for went through, and that [closes] the sheet. Another action on
+ * the same subscription can still end late, and leaves it open.
+ */
+private suspend fun SubscriptionsViewModel.awaitDone(route: SubscriptionRoute, closes: () -> Boolean) {
+    val action = when (route) {
+        is SubscriptionRoute.Review -> Action.ACCEPT
+        is SubscriptionRoute.Cancel -> Action.END
+        else -> awaitCancellation()
+    }
+    wentThrough.first { it == Done(action, Subject.Subscription(route.id)) && closes() }
 }
 
 @Composable
@@ -934,7 +981,7 @@ fun SubscriptionFirstPaymentProgress(
         contact = contact,
         now = rememberSubscriptionNow(persistentListOf(subscription)),
         onDetails = null,
-        onSubscribe = { true },
+        onSubscribe = {},
         isPaying = true,
         modifier = modifier
     )
@@ -946,12 +993,11 @@ internal fun SubscriptionReview(
     contact: PubkyProfile,
     now: Instant,
     onDetails: (() -> Unit)?,
-    onSubscribe: suspend () -> Boolean,
+    onSubscribe: () -> Unit,
     modifier: Modifier = Modifier,
+    isWorking: Boolean = false,
     isPaying: Boolean = false,
 ) {
-    var loading by remember { mutableStateOf(isPaying) }
-    val scope = rememberCoroutineScope()
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -1004,18 +1050,13 @@ internal fun SubscriptionReview(
                 }
         )
         FillHeight()
-        if (loading || subscription.isProposalActionable(now)) {
+        if (isWorking || isPaying || subscription.isProposalActionable(now)) {
             SwipeToConfirm(
                 text = stringResource(R.string.subscriptions__swipe_to_subscribe),
                 color = if (subscription.takesOnlyUsdt) Colors.Usdt else Colors.Brand,
-                loading = loading,
+                loading = isWorking || isPaying,
                 confirmed = isPaying,
-                onConfirm = {
-                    loading = true
-                    scope.launch {
-                        if (!onSubscribe()) loading = false
-                    }
-                },
+                onConfirm = onSubscribe,
                 modifier = Modifier.testTag("SubscriptionSubscribeSwipe")
             )
         }
@@ -1154,10 +1195,9 @@ private fun SubscriptionCancel(
     subscription: PaykitSubscription,
     contact: PubkyProfile,
     onDetails: () -> Unit,
-    onCancel: suspend () -> Boolean,
+    onCancel: () -> Unit,
+    isWorking: Boolean,
 ) {
-    var loading by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1206,13 +1246,8 @@ private fun SubscriptionCancel(
                 }
             ),
             color = Colors.Brand,
-            loading = loading,
-            onConfirm = {
-                loading = true
-                scope.launch {
-                    if (!onCancel()) loading = false
-                }
-            },
+            loading = isWorking,
+            onConfirm = onCancel,
             modifier = Modifier.testTag("SubscriptionCancelSwipe")
         )
         VerticalSpacer(16.dp)

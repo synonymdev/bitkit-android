@@ -65,6 +65,7 @@ fun ReceiveSheet(
     // The request's ViewModels are this presentation's, cleared once the sheet is gone.
     requestViewModelStoreOwner: ViewModelStoreOwner = rememberViewModelStoreOwner("receive:$presentationId"),
     createRequestViewModel: CreatePaymentRequestViewModel = hiltViewModel(requestViewModelStoreOwner),
+    isClosing: Boolean = false,
 ) {
     val wallet = requireNotNull(walletViewModel)
     val navController = rememberNavController()
@@ -79,6 +80,8 @@ fun ReceiveSheet(
     LaunchedEffect(startRoute) {
         if (startRoute is ReceiveRoute.PaymentRequestAmount) createRequestViewModel.start(startRoute.publicKey)
     }
+    // A request being sent is left as the sheet begins to close, and not only once it is off screen.
+    LaunchedEffect(isClosing) { if (isClosing) createRequestViewModel.leaveSend() }
     val createRequestState by createRequestViewModel.uiState.collectAsStateWithLifecycle()
     val requestTargets by createRequestViewModel.targets.collectAsStateWithLifecycle()
     LaunchedEffect(createRequestState.sent?.id) {

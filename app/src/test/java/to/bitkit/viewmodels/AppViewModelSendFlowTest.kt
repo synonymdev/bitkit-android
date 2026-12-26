@@ -18547,6 +18547,251 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `closing send while continue quotes a contact's fee frees the next send`() = test {
+        val quote = holdSpendingQuote()
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        assertTrue(sut.sendUiState.value.isLoading)
+
+        assertNextSendPaysOnce(quote)
+    }
+
+    @Test
+    fun `closing send while a picked balance quotes a contact's fee frees the next send`() = test {
+        val quote = holdSpendingQuote(savings = 100_000u)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+        enterContactAmount(5_000u)
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isLoading)
+
+        assertNextSendPaysOnce(quote)
+    }
+
+    @Test
+    fun `an amount typed while continue quotes a contact's fee gets a quote of its own`() = test {
+        val quote = holdSpendingQuote()
+        openContact(private = { listOf(onchainDestination(1u)) })
+
+        sut.sendEffect.test {
+            enterContactAmount(5_000u)
+            assertAnotherAmountIsQuotedAlone(quote)
+            expectNoEvents()
+
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, expectMostRecentItem())
+        }
+        assertEquals(PaykitRouteUi.SpendingOnchain(400u), sut.sendUiState.value.spendingOnchain)
+        assertEquals(400L, sut.sendUiState.value.lightningFeeSats)
+    }
+
+    @Test
+    fun `an amount typed while a picked balance quotes a contact's fee gets a quote of its own`() = test {
+        val quote = holdSpendingQuote(savings = 100_000u)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        sut.setSendEvent(SendEvent.AmountChange(5_000u))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+            advanceUntilIdle()
+            assertAnotherAmountIsQuotedAlone(quote)
+            expectNoEvents()
+            assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, expectMostRecentItem())
+        }
+        assertEquals(PaykitRouteUi.SpendingOnchain(400u), sut.sendUiState.value.spendingOnchain)
+    }
+
+    @Test
+    fun `a balance picked while continue quotes a contact's fee takes the quote's place`() = test {
+        val quote = holdSpendingQuote(savings = 100_000u)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            enterContactAmount(5_000u)
+            assertTrue(sut.sendUiState.value.isLoading)
+            sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+            advanceUntilIdle()
+            assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+            assertFalse(sut.sendUiState.value.isLoading)
+
+            quote.complete(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        assertEquals(5_000uL, sut.sendUiState.value.amount)
+        assertNull(sut.sendUiState.value.spendingOnchain)
+    }
+
+    @Test
+    fun `the amount reported again while continue quotes a contact's fee is paid at that fee`() = test {
+        val quote = holdSpendingQuote()
+        val onchain = onchainDestination(1u)
+        openContact(private = { listOf(onchain) })
+
+        sut.sendEffect.test {
+            enterContactAmount(5_000u)
+            sut.setSendEvent(SendEvent.AmountChange(5_000u))
+            advanceUntilIdle()
+            quote.complete(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, expectMostRecentItem())
+        }
+        stubContactPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
+        confirmCurrentPayment()
+
+        verifyBlocking(paykitRequests) {
+            payContact(
+                any(),
+                check { assertEquals(5_000uL to 300uL, it.amountSats to it.spendingFeeCapSats) },
+                eq(onchain.copy(amount = PaykitBitcoin.amount(5_000u))),
+                any(),
+            )
+        }
+    }
+
+    @Test
+    fun `a refused amount reported again can be continued`() = test {
+        val quote = holdSpendingQuote()
+        openContact(private = { listOf(onchainDestination(1u)) })
+        enterContactAmount(5_000u)
+        quote.complete(PaykitSpendingQuote.NoRoute)
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+
+        sut.setSendEvent(SendEvent.AmountChange(5_000u))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `a picked balance left before its quote begins asks for none`() = test {
+        val restore = CompletableDeferred<Boolean>()
+        holdSpendingQuote(savings = 100_000u)
+        openContact(private = { listOf(onchainDestination(1u)) })
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        sut.setSendEvent(SendEvent.AmountChange(5_000u))
+        advanceUntilIdle()
+        clearInvocations(paykitRails)
+        whenever(backupRepo.hasPendingWalletRestore()).doSuspendableAnswer { restore.await() }
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+
+        sut.setSendEvent(SendEvent.AmountChange(7_000u))
+        restore.complete(false)
+        advanceUntilIdle()
+
+        verifyBlocking(paykitRails, never()) { spendingOnchainQuote(any(), any(), any(), any()) }
+        assertEquals(7_000uL, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+        assertFalse(sut.sendUiState.value.isLoading)
+    }
+
+    @Test
+    fun `leaving amount ends the quote continue waits for`() = test {
+        val leaves = listOf({ sut.onAmountLeft() }, { sut.setSendEvent(SendEvent.AmountReset) })
+        for (leave in leaves) {
+            val quote = holdSpendingQuote()
+            openContact(private = { listOf(onchainDestination(1u)) })
+
+            sut.sendEffect.test {
+                enterContactAmount(5_000u)
+                assertTrue(sut.sendUiState.value.isLoading)
+                cancelAndIgnoreRemainingEvents()
+            }
+            sut.sendEffect.test {
+                leave()
+                advanceUntilIdle()
+                assertFalse(sut.sendUiState.value.isLoading)
+
+                quote.complete(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+            assertNull(sut.sendUiState.value.spendingOnchain)
+            assertNull(sut.sendUiState.value.lightningFeeSats)
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a new quote after a refused swipe goes on when amount leaves the back stack`() = test {
+        reviewContactFromSpending(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+        stubContactFailed(PaykitPaymentFailure.FEE_CHANGED)
+        val quote = holdSpendingQuote()
+
+        sut.sendEffect.test {
+            confirmCurrentPayment()
+            sut.onAmountLeft()
+            quote.complete(PaykitSpendingQuote.Fee(350u, swapProvider = null))
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+        assertEquals(PaykitRouteUi.SpendingOnchain(350u), sut.sendUiState.value.spendingOnchain)
+    }
+
+    private fun holdSpendingQuote(savings: ULong = 0u): CompletableDeferred<PaykitSpendingQuote> {
+        val quote = CompletableDeferred<PaykitSpendingQuote>()
+        balanceState.value = BalanceState(maxSendOnchainSats = savings, maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
+        whenever { paykitRails.spendingOnchainQuote(any(), any(), any(), any()) }.doSuspendableAnswer { quote.await() }
+        return quote
+    }
+
+    /** Closes the send that waits for [quote] and pays a request in the next one, which the late quote leaves alone. */
+    private suspend fun TestScope.assertNextSendPaysOnce(quote: CompletableDeferred<PaykitSpendingQuote>) {
+        val bolt11 = "lnbcrt1nextsend"
+        stubLightningScan(bolt11, 2_000u)
+        sut.hideSheet()
+        advanceUntilIdle()
+        openRequest(incomingRequest(id = 2), lightningDestination(bolt11))
+        stubPaid(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "hash")
+        assertTrue(sut.sendUiState.value.canSwipeToPay())
+
+        confirmCurrentPayment()
+        verifyBlocking(paykitRequests) { payReviewedRequest() }
+
+        quote.complete(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+        advanceUntilIdle()
+        verifyBlocking(paykitRequests) { payReviewedRequest() }
+        verifyBlocking(paykitRequests, never()) { payReviewedContact() }
+        assertEquals("hash", sut.successSendUiState.value.paymentHashOrTxId)
+    }
+
+    /** Types another amount than the one [quote] is for, which ends that quote and shows nothing of it. */
+    private suspend fun TestScope.assertAnotherAmountIsQuotedAlone(quote: CompletableDeferred<PaykitSpendingQuote>) {
+        whenever { paykitRails.spendingOnchainQuote(any(), eq(7_000u), any(), any()) }
+            .thenReturn(PaykitSpendingQuote.Fee(400u, swapProvider = null))
+        assertTrue(sut.sendUiState.value.isLoading)
+
+        sut.setSendEvent(SendEvent.AmountChange(7_000u))
+        advanceUntilIdle()
+        assertEquals(7_000uL, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isLoading)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+
+        quote.complete(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+        advanceUntilIdle()
+        assertNull(sut.sendUiState.value.spendingOnchain)
+        assertNotEquals(300L, sut.sendUiState.value.lightningFeeSats)
+        assertEquals(7_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
     fun `a contact spending can't pay any way any more is told why`() = test {
         reviewContactFromSpending(PaykitSpendingQuote.Fee(300u, swapProvider = null))
         stubContactFailed(PaykitPaymentFailure.WITHDRAWAL_SETTLING)

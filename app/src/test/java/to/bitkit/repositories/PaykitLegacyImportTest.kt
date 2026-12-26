@@ -195,7 +195,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         var contacts = setOf<String>()
         var blocked = setOf<String>()
         var deleted = setOf<String>()
-        var secretKey: String? = SECRET_KEY
+        var secretKey: () -> String? = { SECRET_KEY }
         var beforeChange: suspend (String) -> Unit = {}
         var onDeletedRead: () -> Unit = {}
         var isCurrent = true
@@ -204,7 +204,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         val changes = mutableListOf<String>()
 
         override val publicKey = ACCOUNT
-        override suspend fun secretKey() = secretKey
+        override suspend fun secretKey() = secretKey.invoke()
         override fun requireCurrent() = check(isCurrent) { "Signed out" }
         override suspend fun deleted() = deleted.also { onDeletedRead() }
 
@@ -932,7 +932,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
     @Test
     fun `an identity whose key Ring doesn't share takes the backup's contacts and is done`() = test {
-        list.secretKey = null
+        list.secretKey = { null }
         keep(export = true)
         reader.export = { UPLOADED }
 
@@ -940,7 +940,66 @@ class PaykitLegacyImportTest : BaseUnitTest() {
 
         assertEquals(emptyList(), reader.fetches)
         assertEquals(setOf(SAVED, REMOVED), list.contacts)
+        assertEquals(setOf(BLOCKED), list.blocked)
         assertTrue(isDone())
+    }
+
+    @Test
+    fun `a state read before is final too once Ring doesn't share the key`() = test {
+        reader.server = { CURRENT }
+        list.beforeChange = { if (it == SAVED) throw AppError("cut short") }
+        assertFailsWith<AppError> { sut.run(list) }
+
+        list.beforeChange = {}
+        list.secretKey = { null }
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf(SAVED), list.contacts)
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `while Ring is away the older copy blocks nobody, and the homeserver is asked at the next start`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        list.secretKey = { throw AppError("Ring unavailable") }
+
+        assertFalse(sut.run(list))
+
+        assertEquals(emptyList(), reader.fetches)
+        assertEquals(setOf(SAVED, REMOVED), list.contacts)
+        assertEquals(emptySet(), list.blocked)
+        assertFalse(sut.areBlocksIn())
+        assertFalse(isDone())
+
+        // After that backup one contact was deleted on 3.2, the blocked one added back and a request paid.
+        openToken.value = 2
+        sut = createSut()
+        list.secretKey = { SECRET_KEY }
+        reader.server = {
+            state(CURRENT.contacts + contact(BLOCKED, "Bob"), REMOVED, attempts = CURRENT.paymentAttempts)
+        }
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf(SAVED, BLOCKED), list.peers().contacts)
+        assertEquals(setOf(REMOVED), list.blocked)
+        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT).keys)
+        assertTrue(isDone())
+    }
+
+    @Test
+    fun `a sign-out while the key is read ends the import`() = test {
+        keep(export = true)
+        reader.export = { UPLOADED }
+        list.secretKey = {
+            list.isCurrent = false
+            throw AppError("Signed out")
+        }
+
+        assertFails { sut.run(list) }
+
+        assertEquals(emptyList(), list.changes)
+        assertEquals(emptyMap(), names())
     }
 
     @Test
@@ -1264,15 +1323,10 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     fun `a payment whose receipt was sent on 3_2 still says so`() = test {
         keepReceipts()
         reader.server = { state(emptyList(), receipts = RECEIPTS) }
-        whenever { activityRepo.getActivities(txType = PaymentType.RECEIVED) }
-            .thenReturn(Result.failure(AppError("database")))
-
-        assertFailsWith<AppError> { sut.run(list) }
-        assertEquals(emptyMap(), sentReceipts.statuses.first())
-
         receivedOn32()
         // One Paykit sent from here is still on its way.
         sentReceipts.add("message", listOf(LIGHTNING))
+
         assertTrue(sut.run(list))
 
         val sent = PaykitReceiptStatus.SENT
@@ -1282,9 +1336,118 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         val before = sentReceipts.sent()
         openToken.value = 2
         assertTrue(sut.run(list))
-        assertEquals(3, reader.fetches.size)
+        assertEquals(2, reader.fetches.size)
         assertEquals(before, sentReceipts.sent())
         assertEquals(statuses, sentReceipts.statuses.first())
+    }
+
+    @Test
+    fun `a receipt sent on 3_2 waits for its payment after the import is done, without the homeserver`() = test {
+        keepReceipts()
+        reader.server = { state(listOf(contact(SAVED, "Alex")), receipts = RECEIPTS) }
+        val sent = PaykitReceiptStatus.SENT
+
+        // Right after a restore the activity may not be readable yet, or hold a part.
+        activityAnswers(Result.failure(AppError("database")))
+        assertTrue(sut.run(list))
+        sut.tellEndedPlans(sut.endedPlans.value!!) {}
+        assertTrue(isDone())
+        assertEquals(setOf(SAVED), list.contacts)
+        assertEquals(mapOf("0xreceived:1" to sent), sentReceipts.statuses.first())
+
+        reader.server = { unavailable() }
+        isOnline.value = ConnectivityState.DISCONNECTED
+        list.contacts = emptySet()
+        received(lightning(LIGHTNING))
+        restart()
+        assertEquals(mapOf("0xreceived:1" to sent, LIGHTNING to sent), sentReceipts.statuses.first())
+
+        received(lightning(LIGHTNING), onchain(ONCHAIN))
+        restart()
+        val all = listOf("0xreceived:1", LIGHTNING, ONCHAIN).associateWith { sent }
+        assertEquals(all, sentReceipts.statuses.first())
+
+        val reads = mockingDetails(activityRepo).invocations.size
+        restart()
+        assertEquals(reads, mockingDetails(activityRepo).invocations.size, "Nothing is left to look for")
+        assertEquals(1, reader.fetches.size)
+        assertEquals(emptySet(), list.contacts, "Whom the user deleted since doesn't come back")
+    }
+
+    @Test
+    fun `a receipt sent on 3_2 has its whole day from the first look, also after an import cut short`() = test {
+        keepReceipts()
+        reader.server = { state(listOf(contact(SAVED, "Alex")), receipts = RECEIPTS) }
+        list.beforeChange = { throw AppError("cut short") }
+        assertFailsWith<AppError> { sut.run(list) }
+
+        now += 24.hours
+        list.beforeChange = {}
+        reader.server = { unavailable() }
+        received()
+        restart()
+        receivedOn32()
+        restart()
+
+        assertEquals(setOf(LIGHTNING, ONCHAIN, "0xreceived:1"), sentReceipts.statuses.first().keys)
+    }
+
+    @Test
+    fun `receipts of 3_2 that another phone's backup brings meanwhile are kept`() = test {
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
+        suspend fun bring(id: String) {
+            val receipts = """{"since":${now.toEpochMilliseconds()},"occasions":{"$id":"payer|request|"}}"""
+            val backup = """{"legacyImport":{"${identity.toHex()}":{"receipts":$receipts}}}"""
+            walletBackup.update { it + Json.decodeFromString<PaykitWalletBackup>(backup) }
+        }
+        fun left() = walletBackup.load().legacyReceipts(identity).keys
+        var next = "during the look"
+        keepReceipts()
+        reader.server = {
+            bring("during the read")
+            state(emptyList(), receipts = RECEIPTS)
+        }
+        whenever { activityRepo.getActivities(txType = PaymentType.RECEIVED) }.doSuspendableAnswer {
+            bring(next)
+            Result.success(listOf(lightning(LIGHTNING)))
+        }
+
+        assertTrue(sut.run(list))
+        val missing = RECEIPTS[2].receiptId
+        assertEquals(setOf("during the read", "during the look", missing), left())
+
+        sut.tellEndedPlans(sut.endedPlans.value!!) {}
+        now += 24.hours
+        next = "during the last look"
+        restart()
+        assertEquals(setOf("during the last look"), left())
+    }
+
+    @Test
+    fun `a receipt sent on 3_2 waits a day for its payment, from the first look for it`() = test {
+        keepReceipts()
+        assertFails { sut.run(list) }
+
+        // The import alone took a day.
+        now += 24.hours
+        reader.server = { state(emptyList(), receipts = RECEIPTS) }
+        received()
+        restart()
+
+        now += 23.hours
+        received(lightning(LIGHTNING))
+        restart()
+
+        // Also when the activity can't be read then.
+        now += 1.hours
+        activityAnswers(Result.failure(AppError("database")))
+        restart()
+
+        received(lightning(LIGHTNING), onchain(ONCHAIN))
+        restart()
+        val found = listOf("0xreceived:1", LIGHTNING).associateWith { PaykitReceiptStatus.SENT }
+        assertEquals(found, sentReceipts.statuses.first())
+        assertTrue(isDone())
     }
 
     @Test
@@ -1310,6 +1473,13 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertEquals(emptyMap(), sentReceipts.statuses.first())
     }
 
+    private suspend fun restart() {
+        openToken.value += 1
+        sut = createSut()
+        assertTrue(sut.run(list))
+        sut.endedPlans.value?.let { sut.tellEndedPlans(it) {} }
+    }
+
     /** What 3.2 kept of [RECEIPTS]: all but one were sent, and that one only by another identity. */
     private fun keepReceipts() {
         val transfer = """{"identity":"$ACCOUNT","transferId":"0xReceived:1","requestId":{"counterparty":"$SAVED"}}"""
@@ -1321,9 +1491,12 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         )
     }
 
-    private fun receivedOn32() {
-        val activities = listOf(lightning(LIGHTNING), onchain(ONCHAIN), lightning(UNSENT), lightning(PAYEES))
-        whenever { activityRepo.getActivities(txType = PaymentType.RECEIVED) }.thenReturn(Result.success(activities))
+    private fun receivedOn32() = received(lightning(LIGHTNING), onchain(ONCHAIN), lightning(UNSENT), lightning(PAYEES))
+
+    private fun received(vararg activities: Activity) = activityAnswers(Result.success(activities.toList()))
+
+    private fun activityAnswers(activities: Result<List<Activity>>) {
+        whenever { activityRepo.getActivities(txType = PaymentType.RECEIVED) }.thenReturn(activities)
     }
 
     private fun lightning(id: String) = Activity.Lightning(

@@ -615,8 +615,7 @@ fun ContentView(
         val hwSendUiState by hwSendViewModel.uiState.collectAsStateWithLifecycle()
         var receiveBlocking by remember(currentSheet) { mutableStateOf(false) }
         var receiveUsdt by remember(currentSheet) { mutableStateOf(false) }
-        // A subscription or Allowance change under way locks its sheet, as Send does.
-        var isPaymentSheetLocked by remember(currentSheet) { mutableStateOf(false) }
+        var isSheetClosing by remember(currentSheet) { mutableStateOf(false) }
         // A sheet's ViewModels outlive an Activity recreation, and go once the sheet no longer shows that presentation.
         val presentationStores = presentationViewModelStores()
         LaunchedEffect(currentSheet) { presentationStores.retain { keepsPresentationStore(currentSheet, it) } }
@@ -628,8 +627,7 @@ fun ContentView(
             is Sheet.PubkyAuth -> true
             else -> false
         }
-        val canDismissSheet = !receiveBlocking && !isPaymentSheetLocked &&
-            (currentSheet !is Sheet.Send || hwSendUiState.canLeave)
+        val canDismissSheet = !receiveBlocking && (currentSheet !is Sheet.Send || hwSendUiState.canLeave)
         var homeWalletPageRequest by remember { mutableIntStateOf(0) }
         var isSendConfirmLocked by remember { mutableStateOf(false) }
         var homeWidgetsPageRequest by remember { mutableIntStateOf(0) }
@@ -660,6 +658,7 @@ fun ContentView(
                     if (!isSeenWhenUncovered || isIntroUncovered) appViewModel.onSheetVisible(currentSheet)
                 },
                 dismissEnabled = !isSendConfirmLocked && canDismissSheet,
+                onClosingChange = { isSheetClosing = it },
                 sheetDragHandle = { SheetDragHandle(topPadding = if (usesFlatSheetStyle) 8.dp else 12.dp) },
                 sheetHandlePlacement = when (currentSheet) {
                     is Sheet.Widgets -> SheetHandlePlacement.ContentOverlay
@@ -707,6 +706,7 @@ fun ContentView(
                                     isOffline = connectivityState != ConnectivityState.CONNECTED,
                                     presentationId = receiveSheetPresentationKey(sheet),
                                     requestViewModelStoreOwner = rememberViewModelStoreOwner(receiveStoreKey(sheet)),
+                                    isClosing = isSheetClosing,
                                 )
                             }
                         }
@@ -718,6 +718,7 @@ fun ContentView(
                                 onClose = { appViewModel.hideSheet() },
                                 viewModel = hiltViewModel(viewModelStoreOwner = owner),
                                 amountInputViewModel = hiltViewModel(viewModelStoreOwner = owner),
+                                isClosing = isSheetClosing,
                             )
                         }
 
@@ -728,7 +729,7 @@ fun ContentView(
                             initialRoute = sheet.route,
                             onClose = { appViewModel.hideSheet() },
                             onPay = { appViewModel.openFirstPayment(it, from = sheet) },
-                            onLockChange = { isPaymentSheetLocked = it },
+                            isClosing = { isSheetClosing },
                         )
 
                         is Sheet.Allowance -> AllowanceSheet(
@@ -737,7 +738,6 @@ fun ContentView(
                             viewModel = hiltViewModel(
                                 viewModelStoreOwner = rememberViewModelStoreOwner(allowanceStoreKey(sheet)),
                             ),
-                            onLockChange = { isPaymentSheetLocked = it },
                         )
 
                         Sheet.PaymentRequests -> PaymentRequestsSheet(

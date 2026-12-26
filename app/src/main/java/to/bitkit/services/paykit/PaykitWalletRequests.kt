@@ -52,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -123,8 +124,6 @@ class PaykitWalletRequests internal constructor(
     /** Which of the requests an Allowance pays, given the ones a payment was already begun for. */
     private val covered: suspend (List<PaykitIncomingRequest>, Set<String>) -> PaykitCoveredRequests =
         { _, _ -> PaykitCoveredRequests() },
-    /** No Allowance pays the request with this key any more, also after a restart. */
-    private val leaveToUser: (key: String, canWrite: () -> Boolean) -> Unit = { _, _ -> },
     /** The user changed something in Paykit, or a payment ended, which Paykit's own store holds. */
     private val onStoreChanged: () -> Unit = {},
     /**
@@ -152,6 +151,7 @@ class PaykitWalletRequests internal constructor(
     private val isOpen: (NativeWallet?) -> Boolean = { it === wallet() },
     /** Whether all records of the wallet's account were listed and reconciled since the server lost it. */
     private val isReconciledSinceLoss: (NativeWallet) -> Boolean = { false },
+    private val underWay: PaykitActionsUnderWay = PaykitActionsUnderWay(),
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -316,6 +316,7 @@ class PaykitWalletRequests internal constructor(
         automaticPayments: Lazy<PaykitAutomaticPayments>,
         storeBackups: PaykitStoreBackups,
         contactLists: Lazy<PaykitContactLists>,
+        underWay: PaykitActionsUnderWay,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().nativeWallet },
@@ -354,7 +355,6 @@ class PaykitWalletRequests internal constructor(
         onBackupChanged = walletBackup::onRecordsChanged,
         scheduleReminders = { reminders.get().reschedule(it) },
         covered = { incoming, tried -> automaticPayments.get().covered(incoming, tried) },
-        leaveToUser = { key, canWrite -> automaticPayments.get().leaveToUser(key, canWrite) },
         onStoreChanged = { walletService.get().onStoreChanged() },
         onMessageLeft = { walletService.get().onMessageLeft(it) },
         isPaused = { walletService.get().isPaused.value },
@@ -368,6 +368,7 @@ class PaykitWalletRequests internal constructor(
         listedWallet = { walletService.get().listedWallet },
         isOpen = { walletService.get().isOpen(it) },
         isReconciledSinceLoss = { walletService.get().isReconciledSinceLoss(it) },
+        underWay = underWay,
     )
 
     /** Whether another phone goes on with the wallet: its requests are shown here, and wait for no answer. */
@@ -402,6 +403,16 @@ class PaykitWalletRequests internal constructor(
     // The wallet whose last read left more of the feed or of its records, or stopped at an event with more behind it.
     @Volatile
     private var behind: NativeWallet? = null
+
+    private data class WholeRead(val wallet: NativeWallet, val number: Long)
+
+    // The last read that brought all its wallet did itself.
+    @Volatile
+    private var wholeRead: WholeRead? = null
+
+    // How many reads had begun by the end of the last proposal that Paykit may not list, see [onProposalUnlisted].
+    @Volatile
+    private var readsAtProposal = 0L
 
     // The reads of the feed. One is under way from what is looked at before it until it is over.
     private data class FeedReads(val begun: Long = 0, val underWay: Int = 0)
@@ -465,6 +476,22 @@ class PaykitWalletRequests internal constructor(
     /** Moves on once the store or its identity is another one, so no list read before counts any more. */
     val storeVersion: StateFlow<Long> = _storeVersion.asStateFlow()
 
+    private val lastRecurring = LastRead<List<PaykitIncomingRequest>>()
+    private val lastBlocked = LastRead<Set<String>>()
+
+    /** What a read gave last, however old, null once the store is another one. */
+    private inner class LastRead<T : Any> {
+        @Volatile
+        private var last: Pair<Long, T>? = null
+
+        val value: T? get() = last?.takeIf { (store, _) -> store == _storeVersion.value }?.second
+
+        suspend fun keep(read: suspend () -> T): T {
+            val store = _storeVersion.value
+            return read().also { last = store to it }
+        }
+    }
+
     private val _paying = MutableStateFlow<Set<String>>(emptySet())
 
     /**
@@ -495,8 +522,7 @@ class PaykitWalletRequests internal constructor(
         notifyChanged()
     }
 
-    // The requests and periods the user began to pay since the app started, by key, and the requests they ended whose
-    // end Paykit kept.
+    // The requests and periods the user began to pay since the app started, by key.
     private val answeredByHand = ConcurrentHashMap.newKeySet<String>()
 
     // The requests the user ended whose end Paykit kept, by key, and the orders whose cancel it kept, by ID. Their
@@ -592,14 +618,17 @@ class PaykitWalletRequests internal constructor(
      * The recurring requests contacts sent this identity, with each period due since the user subscribed. Those of a
      * payee it blocked are left out, as on Bitkit 3.2, unless a payment of a period may have gone out.
      */
-    suspend fun recurringRequests(): List<PaykitIncomingRequest> = dueChange.reading {
+    suspend fun recurringRequests(): List<PaykitIncomingRequest> =
+        lastRecurring.keep { dueChange.reading(::readRecurringRequests) }
+
+    private suspend fun readRecurringRequests(): List<PaykitIncomingRequest> {
         val wallet = openWallet()
         val list = recurringRead.of(wallet)
         val listed = listedRecurring.complete(list.entries, list.leftOut, wallet)
         val nowMs = clock.nowMs()
         if (listed.entries.isEmpty()) {
             dueChange.schedule(emptyList(), nowMs)
-            return@reading emptyList()
+            return emptyList()
         }
         val blocked = blockedRead.of(wallet)
         val dismissedPeriods = dismissedPeriods(wallet)
@@ -628,8 +657,19 @@ class PaykitWalletRequests internal constructor(
         }
         val expiriesMs = requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }
         dueChange.schedule(expiriesMs + requests.mapNotNull { nextStartMs(it, nowMs) }, nowMs)
-        requests
+        return requests
     }
+
+    /**
+     * The recurring requests and the sent ones as last read, null before that. It is for a screen that opens while the
+     * wallet, which takes one call at a time, waits for its server: its lists can take as long as that call.
+     */
+    suspend fun lastSubscriptions(): Pair<List<PaykitIncomingRequest>, List<PaykitSentRequest>>? =
+        withContext(ioDispatcher) {
+            val recurring = lastRecurring.value ?: return@withContext null
+            val blocked = lastBlocked.value ?: return@withContext null
+            recurring to sentRequests(blocked)
+        }
 
     // One past its deadline is paid by nobody any more, so it stays as it is.
     private suspend fun withPeriodsBeforeLoss(
@@ -704,8 +744,7 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The keys of the requests a payment was ever begun for, by the user or under an Allowance. One of the user's that
-     * was refused before its attempt counts here until the app restarts, and [PaykitAutomaticPayments] keeps it. One
-     * whose end Paykit kept counts too: were that refused, no Allowance pays what the user declined.
+     * was refused before its attempt counts here until the app restarts, and [PaykitAutomaticPayments] keeps it.
      */
     suspend fun triedRequests(): Set<String> =
         withContext(ioDispatcher) { journal.attempts().mapNotNull { it.paysFor }.toSet() + answeredByHand }
@@ -1152,7 +1191,7 @@ class PaykitWalletRequests internal constructor(
 
     // One read ends after a few pages, and the cancellation can be on a later one. The user waits meanwhile, so no
     // further read begins after a while. Answers where the last one ended.
-    private suspend fun catchUp(wallet: NativeWallet): PaykitFeedReadEnd {
+    internal suspend fun catchUp(wallet: NativeWallet): PaykitFeedReadEnd {
         val startedAtMs = clock.nowMs()
         repeat(MAX_FEED_READS) {
             val end = readFeed(wallet)
@@ -1631,11 +1670,8 @@ class PaykitWalletRequests internal constructor(
             val key = PaykitIncomingRequest.key(id)
             closeRequests { PaykitIncomingRequest.isOf(it, key) }
             val hadEnded = ending(
-                onKept = {
-                    answeredByHand += key
-                    synchronized(keptEndsLock) { keptEnds += key }
-                    leaveToUser(key) { isOpen(wallet) }
-                },
+                // Until the record says so, Paykit itself leaves the request to the user, also after a restart.
+                onKept = { synchronized(keptEndsLock) { keptEnds += key } },
             ) { answer(wallet) }
             notifyChanged()
             onStoreChanged()
@@ -1693,7 +1729,7 @@ class PaykitWalletRequests internal constructor(
 
     // Whom the user blocked, from the wallet's own copy: nothing asks the server.
     private suspend fun blockedPeers(wallet: NativeWallet): Set<String> =
-        wallet.blockedCounterparties().map { it.toHex() }.toSet()
+        lastBlocked.keep { wallet.blockedCounterparties().map { it.toHex() }.toSet() }
 
     // The event of another app's block comes before Paykit's own list has it, which a later read without events brings.
     private suspend fun isBlockListChanged(wallet: NativeWallet): Boolean {
@@ -1712,7 +1748,8 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Sends a request to [payer] for [price], payable to [endpoints], and keeps the order. When [watch] lets it keep
-     * none, nothing goes out, and this ends as canceled.
+     * none, nothing goes out, and this ends as canceled. The sign-in it is made in can end first, as [isCurrent] tells:
+     * it then fails with [PubkyContactError.SignInChanged], and nothing goes out either.
      */
     suspend fun sendRequest(
         payer: String,
@@ -1721,6 +1758,7 @@ class PaykitWalletRequests internal constructor(
         expiresAtMs: Long?,
         endpoints: List<ListEndpoint>,
         watch: PaykitSendWatch? = null,
+        isCurrent: () -> Boolean = { true },
     ): PaykitSentRequest = withContext(ioDispatcher) {
         val wallet = openWallet()
         val order = PaykitSentRequest(
@@ -1736,7 +1774,7 @@ class PaykitWalletRequests internal constructor(
             usdtUnits = price.usdtUnits,
             appId = runSuspendCatching { wallet.appId().toHex() }.getOrNull(),
         )
-        send(order, price.rates, endpoints, wallet, watch)
+        send(order, price.rates, endpoints, wallet, watch, isCurrent)
     }
 
     /** Where a request asks for USDT: this wallet's own address, the same for every request. */
@@ -1746,9 +1784,7 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Proposes the subscription [draft] to [payer]. It names no destination: each period is paid to the endpoints the
-     * payer finds then, of the kinds the user accepts. The sign-in it is made in can end first, as [isCurrent] tells:
-     * it then fails with [PubkyContactError.SignInChanged], and nothing goes out. [watch] is asked as for
-     * [sendRequest].
+     * payer finds then, of the kinds the user accepts. [watch] and [isCurrent] are asked as for [sendRequest].
      */
     suspend fun sendSubscription(
         payer: String,
@@ -1793,7 +1829,7 @@ class PaykitWalletRequests internal constructor(
         endpoints: List<ListEndpoint>?,
         wallet: NativeWallet,
         watch: PaykitSendWatch?,
-        isCurrent: () -> Boolean = { true },
+        isCurrent: () -> Boolean,
     ): PaykitSentRequest {
         val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: throw PaykitRequestsError.InvalidPublicKey()
         // Asked with the wallet in hand: it is the sign-in's own, and one closed since sends nothing.
@@ -1843,7 +1879,8 @@ class PaykitWalletRequests internal constructor(
     ): PaykitSentRequest {
         val sent = runSuspendCatching { wallet.sendRequest(peer, draft) }
             .getOrElse { return lookedUp(order, it, wallet, watch) }
-        onStoreChanged()
+        // One Paykit keeps is sent by the next read of the feed, and by no pass before that.
+        if (sent.delivery is MessageDelivery.Kept) onMessageLeft(true) else onStoreChanged()
 
         // A payment to the request's own address may have been found meanwhile, which stays.
         fun PaykitSentRequest.sent() = copy(
@@ -2011,14 +2048,15 @@ class PaykitWalletRequests internal constructor(
 
     /** The requests this identity sent, without those to a contact it blocked, as on Bitkit 3.2. */
     suspend fun sentRequests(): List<PaykitSentRequest> = sentExpiry.reading {
-        val blocked = wallet()?.let { blockedRead.of(it) }.orEmpty()
+        sentRequests(wallet()?.let { blockedRead.of(it) }.orEmpty()).also { sent ->
+            sentExpiry.schedule(sent.filter { it.isUnanswered }.mapNotNull { it.expiresAtMs }, clock.nowMs())
+        }
+    }
+
+    private fun sentRequests(blocked: Set<String>): List<PaykitSentRequest> =
         synchronized(ordersLock) { orders.load() }
             .filterNot { PubkyPublicKeyFormat.toBytes(it.payer)?.toHex() in blocked }
             .sortedByDescending { it.createdAtMs }
-            .also { sent ->
-                sentExpiry.schedule(sent.filter { it.isUnanswered }.mapNotNull { it.expiresAtMs }, clock.nowMs())
-            }
-    }
 
     /**
      * The sent requests for the wallet's backup, by ID, each with its receipt when that is in [receipts]; throws when
@@ -2027,8 +2065,27 @@ class PaykitWalletRequests internal constructor(
     fun backup(receipts: List<PaykitReceipt> = emptyList()): Map<String, PaykitBackedUpRequest> =
         backedUp(synchronized(ordersLock) { orders.load() }, receipts)
 
-    /** Adds a backup's [requests] missing here. The feed finds their records by request hash. */
-    fun restore(requests: List<PaykitSentRequest>, wallet: NativeWallet) {
+    /**
+     * Has [keep] keep the sent requests elsewhere and then forgets them, as another identity goes on with their file:
+     * also one that can't be decoded, which would keep that identity from its own. No wallet may be open.
+     */
+    fun putAwaySent(keep: (List<PaykitSentRequest>) -> Unit) = synchronized(ordersLock) {
+        val sent = try {
+            orders.load()
+        } catch (e: SerializationException) {
+            Logger.warn("Failed to decode the sent requests: '${PaykitWalletService.describe(e)}'", context = TAG)
+            null
+        }
+        keep(sent.orEmpty())
+        if (sent == null || sent.isNotEmpty()) orders.save(emptyList()) { isOpen(null) }
+        receivedContacts = null
+    }
+
+    /**
+     * Adds a backup's [requests] missing here. The feed finds their records by request hash. [wallet] is the open one,
+     * null while none is.
+     */
+    fun restore(requests: List<PaykitSentRequest>, wallet: NativeWallet?) {
         val isChanged = mutateOrders(wallet) { orders ->
             val known = orders.mapTo(mutableSetOf()) { it.id }
             orders + requests.filter { it.id !in known }
@@ -2082,15 +2139,16 @@ class PaykitWalletRequests internal constructor(
      * Ends the open requests of the app [appId], which was removed from its identity or leaves it, as nobody can pay
      * them any more. Paykit's record of one reads requested to the identity's next app too. One paid before still shows
      * it. The feed still decides one whose send is unclear, which fails when it never went out. [wallet] is the open
-     * one, null while none is. [endsUnknown] also ends those whose app isn't known here, once the whole profile goes.
-     * Without [endsSent] only those end that never went out: the app may still be there, so the payer can pay the rest.
-     * A subscription is one of them then, as what waits to be sent goes with the app's store.
+     * one, null while none is. Without [endsSent] only those end that never went out: the app may still be there, so
+     * the payer can pay the rest. [endsUnknown] also ends those whose app isn't known here, once the whole profile
+     * goes, or a subscription that waits to be sent, which goes with the app's store. They can be the next app's once
+     * there is one.
      */
     fun onAppRemoved(
         appId: String,
         wallet: NativeWallet?,
-        endsUnknown: Boolean = false,
         endsSent: Boolean = true,
+        endsUnknown: Boolean = !endsSent,
     ) {
         val nowMs = clock.nowMs()
         fun isEnding(order: PaykitSentRequest) =
@@ -2099,7 +2157,7 @@ class PaykitWalletRequests internal constructor(
         val isChanged = runCatching {
             mutateOrders(wallet) { orders ->
                 orders.map {
-                    val isOfApp = it.appId == appId || it.appId == null && (endsUnknown || !endsSent)
+                    val isOfApp = it.appId == appId || it.appId == null && endsUnknown
                     if (isOfApp && isEnding(it)) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it
                 }
             }
@@ -2175,9 +2233,15 @@ class PaykitWalletRequests internal constructor(
         return try {
             onReading(wallet) { begun.underWay == 1 && reads.get() == begun }
             val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
+            val start = underWay.feedReadBegins()
             wallet.receive().also { report ->
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
-                onKeptSent(ends, cancels, end = PaykitFeedReadEnd.of(report))
+                val end = PaykitFeedReadEnd.of(report)
+                if (PaykitFeedReadEnd.hasAllOwn(report)) wholeRead = WholeRead(wallet, begun.begun)
+                onKeptSent(ends, cancels, end)
+                // Also in a read that leaves more, as what was kept is sent before the feed is read.
+                if (report.hasRefusedKept()) underWay.onRefused()
+                if (PaykitFeedReadEnd.hasAllOwn(report)) underWay.feedWasRead(start)
             }
         } finally {
             reads.updateAndGet { it.copy(underWay = it.underWay - 1) }
@@ -2227,6 +2291,18 @@ class PaykitWalletRequests internal constructor(
         _receivedLists.update { lists -> lists + senders.associateWith { lists.getOrDefault(it, 0) + 1 } }
     }
 
+    /**
+     * Whether a feed read of [wallet] since it opened brought all it did itself, see [PaykitFeedReadEnd.hasAllOwn], and
+     * began after the last [onProposalUnlisted].
+     */
+    fun wasReadWhole(wallet: NativeWallet): Boolean =
+        wholeRead?.let { it.wallet === wallet && it.number > readsAtProposal } == true
+
+    /** A proposal ended that may be on its way without Paykit listing it, which only a read from now on can tell. */
+    fun onProposalUnlisted() {
+        readsAtProposal = reads.get().begun
+    }
+
     /** Reads the feed of [wallet] again, and returns whether that got to its end, with every record there. */
     suspend fun readToEnd(wallet: NativeWallet): Boolean = withContext(ioDispatcher) {
         runSuspendCatching { isReadToEnd(wallet) }.getOrElse {
@@ -2270,8 +2346,15 @@ class PaykitWalletRequests internal constructor(
             val payment = unanswered.firstOrNull { (it.attemptId ?: plans.attemptId) == attemptId && it.isShown() }
             payment?.outcomes?.add(outcome) == true
         }
-        applyOutcomes(others, wallet) { false }
+        // One Paykit is still unsure of is no news: it is asked for again, and shows until then that it may be paid.
+        applyOutcomes(others, wallet) { it is PaymentOutcome.Uncertain }
     }
+
+    /** The payments that Paykit couldn't tell of, until it told how they ended. */
+    fun uncertainPayments(): Set<String> = runCatching { ledger.load() }
+        .onFailure { Logger.warn("Failed to read what Paykit told of its payments", it, context = TAG) }
+        .getOrDefault(emptyMap())
+        .filterValues { it == PaykitOutcomeRank.NEEDS_CHECK }.keys
 
     // The feed and a payment's own answer both hand outcomes over, so the ledger is read and written by one at a time.
     private suspend fun applyOutcomes(
@@ -2319,28 +2402,29 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun keepUnfinished() = withContext(ioDispatcher) {
         outcomesMutex.withLock {
-            val outcomes = ledger.load()
-            for (attempt in journal.attempts()) {
-                val told = outcomes[attempt.attemptId] ?: PaykitOutcomeRank.OPEN
-                val isKept = when (told) {
-                    PaykitOutcomeRank.OPEN ->
-                        attempt.state == PaykitMethodAttempt.State.SUBMITTING ||
-                            attempt.state == PaykitMethodAttempt.State.PAID && attempt.paysFor != null
-
-                    PaykitOutcomeRank.PAID -> attempt.paysFor != null
-                    // One to check was kept as it was told.
-                    PaykitOutcomeRank.NEEDS_CHECK, PaykitOutcomeRank.FAILED -> false
-                }
-                if (!isKept) continue
-                effects()?.keepUnanswered(
-                    attempt = attempt,
-                    requestHash = attempt.paysFor?.let(PaykitIncomingRequest::requestHash),
-                    periodStartsAt = attempt.paysFor?.let(PaykitIncomingRequest::periodStartsAt),
-                    isToldPaid = told == PaykitOutcomeRank.PAID,
-                )
+            unfinishedPayments().forEach { (attempt, isToldPaid) ->
+                effects()?.keepUnanswered(attempt, attempt.requestHash, attempt.periodStartsAt, isToldPaid)
             }
         }
         notifyChanged()
+    }
+
+    /** The payments [keepUnfinished] warns of, each with whether Paykit told that it was paid. */
+    fun unfinishedPayments(): List<Pair<PaykitMethodAttempt, Boolean>> {
+        val outcomes = ledger.load()
+        return journal.attempts().mapNotNull { attempt ->
+            val told = outcomes[attempt.attemptId] ?: PaykitOutcomeRank.OPEN
+            val isKept = when (told) {
+                PaykitOutcomeRank.OPEN ->
+                    attempt.state == PaykitMethodAttempt.State.SUBMITTING ||
+                        attempt.state == PaykitMethodAttempt.State.PAID && attempt.paysFor != null
+
+                PaykitOutcomeRank.PAID -> attempt.paysFor != null
+                // One to check was kept as it was told.
+                PaykitOutcomeRank.NEEDS_CHECK, PaykitOutcomeRank.FAILED -> false
+            }
+            if (isKept) attempt to (told == PaykitOutcomeRank.PAID) else null
+        }
     }
 
     /** What happened around the payments since the app started. */
@@ -2771,9 +2855,13 @@ class PaykitWalletRequests internal constructor(
     /** The closed wallet's store goes or is replaced. Called before [onReset], which has the lists read again. */
     fun onStoreReplaced() = _storeVersion.update { it + 1 }
 
+    /** The identity signed out: what it had under way is nothing to the next one. */
+    fun forgetActions() = underWay.reset()
+
     /** The wallet opened, closed or lost its store: its requests are read again before they count as synced. */
     fun onReset() {
         isSynced = false
+        wholeRead = null
         lastRead = null
         behind = null
         verifiedPayments.clear()
@@ -2788,8 +2876,8 @@ class PaykitWalletRequests internal constructor(
 /** What a payment outcome does in the app before Paykit is told it was handled. */
 interface PaykitOutcomeEffects {
     /**
-     * [isShown] leaves telling the [outcome] to the screen that made the payment, as the Send sheet, which shows it or
-     * has it told once it closes.
+     * With [isShown] nothing is told of the [outcome] here: the screen that made the payment, as the Send sheet, shows
+     * it or has it told once it closes, or Paykit still asks how the payment ended.
      */
     suspend fun apply(
         outcome: PaymentOutcome,

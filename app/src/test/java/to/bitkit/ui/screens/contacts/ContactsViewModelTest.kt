@@ -61,6 +61,7 @@ class ContactsViewModelTest : BaseUnitTest() {
         whenever(paykitWalletService.startsInProgress).thenReturn(walletStarts)
         whenever(paykitWalletService.openToken).thenReturn(openToken)
         whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(false)
+        whenever { ringSignInRepo.needsApproval() }.thenReturn(false)
         whenever(pubkyRepo.pendingImportContacts).thenReturn(pendingImportContacts)
         whenever(context.getString(R.string.common__error)).thenReturn("Error")
         whenever(context.getString(R.string.profile__auth_error_title)).thenReturn("Authorization Failed")
@@ -275,6 +276,39 @@ class ContactsViewModelTest : BaseUnitTest() {
         openToken.value = 1L
         advanceUntilIdle()
         assertFalse(sut.uiState.value.canRetryWallet)
+    }
+
+    @Test
+    fun `the contacts of a ring identity stay with the retry until ring has approved bitkit`() = test {
+        contacts.value = listOf(PubkyProfile.placeholder(CONTACT_KEY))
+        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(true)
+        whenever { ringSignInRepo.retryPaykitWallet() }
+            .thenReturn(Result.failure(AppError("not installed")), Result.success(true))
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService, ringSignInRepo)
+        backgroundScope.launch { sut.uiState.collect {} }
+        sut.refresh()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.needsApproval)
+
+        // The first start finds out that another installation signs.
+        walletStarts.value = 1
+        advanceUntilIdle()
+        whenever { ringSignInRepo.needsApproval() }.thenReturn(true)
+        walletStarts.value = 0
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.needsApproval)
+
+        repeat(2) {
+            sut.retryWallet()
+            advanceUntilIdle()
+            assertTrue(sut.uiState.value.needsApproval)
+            assertEquals(listOf(CONTACT_KEY), sut.uiState.value.contacts.map { it.publicKey })
+        }
+
+        openToken.value = 1L
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.needsApproval)
+        assertEquals(listOf(CONTACT_KEY), sut.uiState.value.contacts.map { it.publicKey })
     }
 
     @Test

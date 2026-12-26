@@ -53,6 +53,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.NodeRunTimeoutError
 import to.bitkit.repositories.PaykitReceivingMethodsRepo
 import to.bitkit.repositories.PaykitRequestTargetsRepo
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.WalletRepo
@@ -157,7 +158,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     /** The wallet keeps each order, as it still may, and then waits for Paykit's answer, one of [paykit] each. */
     private suspend fun keepsThenAwaits(vararg paykit: CompletableDeferred<PaykitSentRequest>) {
         val answers = ArrayDeque(paykit.toList())
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any())).doSuspendableAnswer {
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).doSuspendableAnswer {
             val watch = it.getArgument<PaykitSendWatch>(5)
             assertTrue(watch.mayKeep())
             watch.onKept(kept)
@@ -169,7 +170,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     fun `send offers a fresh invoice for the amount on the spending rail`() = test {
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
         val sent = PaykitSentRequest(id = "sent", payer = PAYER, sats = 25_000uL, note = "Dinner", createdAtMs = 0)
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any())).thenReturn(sent)
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(sent)
         val sut = createSut()
         sut.start(PAYER)
         sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
@@ -187,6 +188,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             eq((NOW + 7.days).toEpochMilliseconds()),
             endpoints.capture(),
             any(),
+            any(),
         )
         assertEquals(listOf(ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)), endpoints.firstValue)
         verify(walletRepo, never()).newRequestAddress(any())
@@ -198,7 +200,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         whenever(walletRepo.getOnchainAddress()).thenReturn("bcrt1qreceive")
         whenever(walletRepo.newRequestAddress(PAYER))
             .thenReturn(Result.success("bcrt1qfirst"), Result.success("bcrt1qsecond"))
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any())).thenReturn(
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(
             PaykitSentRequest(id = "sent", payer = PAYER, sats = 25_000uL, note = "", createdAtMs = 0),
         )
 
@@ -212,7 +214,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         }
 
         val endpoints = argumentCaptor<List<ListEndpoint>>()
-        verify(requests, times(2)).sendRequest(any(), any(), any(), anyOrNull(), endpoints.capture(), any())
+        verify(requests, times(2)).sendRequest(any(), any(), any(), anyOrNull(), endpoints.capture(), any(), any())
         assertEquals(listOf("bcrt1qfirst", "bcrt1qsecond"), endpoints.allValues.map { it.single().payload })
     }
 
@@ -253,7 +255,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     fun `two quick taps on Send take one address and send one request`() = test {
         val address = CompletableDeferred<Result<String>>()
         whenever(walletRepo.newRequestAddress(PAYER)).doSuspendableAnswer { address.await() }
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any())).thenReturn(
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(
             PaykitSentRequest(id = "sent", payer = PAYER, sats = 25_000uL, note = "", createdAtMs = 0),
         )
         val sut = createSut()
@@ -266,13 +268,13 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(walletRepo, times(1)).newRequestAddress(any())
-        verify(requests, times(1)).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
+        verify(requests, times(1)).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
     }
 
     @Test
     fun `a note too long for the invoice description is kept for the payment that pays it`() = test {
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any())).thenReturn(
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(
             PaykitSentRequest(id = "sent", payer = PAYER, sats = 25_000uL, note = "", createdAtMs = 0),
         )
         // 220 three-byte characters: within the note's length, past the invoice description's 639 bytes.
@@ -325,7 +327,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
             .thenReturn(Result.failure(SdkException.SparkException("transport error")), Result.success(INVOICE))
         val sent = PaykitSentRequest(id = "sent", payer = PAYER, sats = 25_000uL, note = "Dinner", createdAtMs = 0)
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any())).thenReturn(sent)
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(sent)
         val sut = createSut()
         sut.start(PAYER)
         sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
@@ -339,7 +341,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
 
             assertEquals("Please try again.", awaitItem().description)
         }
-        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
         assertEquals(filledIn, sut.uiState.value)
 
         sut.send()
@@ -399,7 +401,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         }
         // One that still reaches the wallet may not keep its order there, so it isn't sent.
         val watches = argumentCaptor<PaykitSendWatch>()
-        verify(requests, atLeast(0)).sendRequest(any(), any(), any(), anyOrNull(), any(), watches.capture())
+        verify(requests, atLeast(0)).sendRequest(any(), any(), any(), anyOrNull(), any(), watches.capture(), any())
         assertTrue(watches.allValues.none { it.mayKeep() })
         verify(activityRepo, never()).keepRequestNote(any(), any())
     }
@@ -429,7 +431,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             assertFalse(sut.uiState.value.isSending)
             advanceUntilIdle()
         }
-        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
     }
 
     @Test
@@ -445,7 +447,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             assertEquals(CHECK_CONNECTION, awaitItem().description)
         }
         verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
-        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
     }
 
     @Test
@@ -458,7 +460,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
                 val invoice = invoices.removeFirst()
                 withContext(NonCancellable) { invoice.await() }
             }
-            whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any())).thenReturn(kept)
+            whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(kept)
             val sut = ViewModelStore().filledIn()
 
             ToastEventBus.events.test {
@@ -479,7 +481,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
 
             val endpoints = argumentCaptor<List<ListEndpoint>>()
             verify(requests, times(1))
-                .sendRequest(any(), any(), any(), anyOrNull(), endpoints.capture(), any())
+                .sendRequest(any(), any(), any(), anyOrNull(), endpoints.capture(), any(), any())
             assertEquals("lnbcrt1second", endpoints.firstValue.single().payload)
             assertEquals(kept, sut.uiState.value.sent)
         }
@@ -508,7 +510,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
                 expectNoEvents()
             }
         }
-        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
     }
 
     @Test
@@ -527,7 +529,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         paykit.complete(sent)
         advanceUntilIdle()
 
-        verify(requests, times(1)).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
+        verify(requests, times(1)).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
         assertEquals(sent, sut.uiState.value.sent)
         assertFalse(sut.uiState.value.isSending)
     }
@@ -561,7 +563,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
                 assertEquals(TRY_AGAIN, awaitItem().description)
             }
             assertEquals(failed, sut.uiState.value.sent)
-            verify(requests, times(1)).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
+            verify(requests, times(1)).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
         }
 
     @Test
@@ -592,7 +594,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
                 assertNull(sut.uiState.value.sent)
                 assertEquals(isNextSent, sut.uiState.value.isSending)
                 sut.send()
-                verify(requests, times(2)).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
+                verify(requests, times(2)).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
                 val next = kept.copy(id = "next")
                 second.complete(next)
                 advanceUntilIdle()
@@ -603,15 +605,17 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a request whose sheet closed once its order was kept says only that it was refused`() = test {
+    fun `a request whose sheet closed once its order was kept says only that it was refused or failed`() = test {
         whenever(context.getString(R.string.other__try_again)).thenReturn(TRY_AGAIN)
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(context.getString(R.string.settings__support__title_unsuccess)).thenReturn("Failed to send")
         val sent = CompletableDeferred<PaykitSentRequest>()
         val refused = CompletableDeferred<PaykitSentRequest>()
-        keepsThenAwaits(sent, refused)
+        val undelivered = CompletableDeferred<PaykitSentRequest>()
+        keepsThenAwaits(sent, refused, undelivered)
 
         ToastEventBus.events.test {
-            repeat(2) {
+            repeat(3) {
                 val store = ViewModelStore()
                 store.filledIn().send()
                 store.clear()
@@ -623,29 +627,88 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             advanceUntilIdle()
 
             assertEquals(TRY_AGAIN, awaitItem().description)
+            undelivered.complete(kept.copy(status = PaykitSentRequest.Status.FAILED))
+            advanceUntilIdle()
+
+            assertEquals("Failed to send", awaitItem().description)
+            expectNoEvents()
         }
     }
 
     @Test
     fun `a sign-out or another sign-in is told nothing of a request sent before it`() = test {
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
-        val signOut = CompletableDeferred<PaykitSentRequest>()
-        val another = CompletableDeferred<PaykitSentRequest>()
-        keepsThenAwaits(signOut, another)
-        for ((refused, next) in listOf(signOut to null, another to PubkySignIn("bob", generation = 2L))) {
-            signIn.value = PubkySignIn("alice", generation = 1L)
-            val store = ViewModelStore()
+        val ends = listOf<(CompletableDeferred<PaykitSentRequest>) -> Unit>(
+            { it.complete(kept.copy(status = PaykitSentRequest.Status.FAILED)) },
+            { it.completeExceptionally(WalletException.NotJoined()) },
+        )
+        for (next in listOf(null, PubkySignIn("bob", generation = 2L))) {
+            for (end in ends) {
+                signIn.value = PubkySignIn("alice", generation = 1L)
+                val paykit = CompletableDeferred<PaykitSentRequest>()
+                keepsThenAwaits(paykit)
+                val store = ViewModelStore()
 
-            ToastEventBus.events.test {
-                store.filledIn().send()
-                store.clear()
-                signIn.value = next
-                refused.completeExceptionally(WalletException.NotJoined())
-                advanceUntilIdle()
+                ToastEventBus.events.test {
+                    store.filledIn().send()
+                    store.clear()
+                    signIn.value = next
+                    end(paykit)
+                    advanceUntilIdle()
 
-                expectNoEvents()
+                    expectNoEvents()
+                }
             }
         }
+    }
+
+    @Test
+    fun `another sign-in is never shown a request sent before it, whether it is queued or sent by then`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        for (isQueuedFirst in listOf(false, true)) {
+            for (next in listOf(null, PubkySignIn("bob", generation = 2L))) {
+                signIn.value = PubkySignIn("alice", generation = 1L)
+                val paykit = CompletableDeferred<PaykitSentRequest>()
+                keepsThenAwaits(paykit)
+                val sut = ViewModelStore().filledIn()
+                sut.send()
+                advanceTimeBy(1.seconds)
+
+                signIn.value = next
+                if (isQueuedFirst) advanceTimeBy(6.seconds)
+                assertNull(sut.uiState.value.sent)
+                paykit.complete(kept)
+                advanceUntilIdle()
+
+                assertNull(sut.uiState.value.sent)
+                assertFalse(sut.uiState.value.isSending)
+            }
+        }
+    }
+
+    @Test
+    fun `a request goes out only in the sign-in it was begun in, and ends quietly after it`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        val answers = mutableListOf<Boolean>()
+        whenever(
+            requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any()),
+        ).doSuspendableAnswer {
+            val isCurrent = it.getArgument<() -> Boolean>(6)
+            answers += isCurrent()
+            signIn.value = PubkySignIn("bob", generation = 2L)
+            answers += isCurrent()
+            throw PubkyContactError.SignInChanged
+        }
+        val sut = ViewModelStore().filledIn()
+
+        ToastEventBus.events.test {
+            sut.send()
+            advanceUntilIdle()
+
+            expectNoEvents()
+        }
+        assertEquals(listOf(true, false), answers)
+        assertFalse(sut.uiState.value.isSending)
     }
 
     @Test
@@ -659,7 +722,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             createdAtMs = 0,
             status = PaykitSentRequest.Status.SENDING,
         )
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any())).thenReturn(kept)
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(kept)
         val sut = createSut()
         sut.start(PAYER)
         sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
@@ -703,7 +766,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     fun `a request whose wallet closed before its order was kept can be sent again`() = test {
         whenever(context.getString(R.string.other__try_again)).thenReturn(TRY_AGAIN)
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any()))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any()))
             .doSuspendableAnswer { throw PaykitWalletClosedError() }
         val sut = ViewModelStore().filledIn()
 
@@ -721,7 +784,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     fun `a contact that can't receive requests is named as the reason, and the request can be sent again`() = test {
         whenever(context.getString(R.string.wallet__payment_request_recipient_unavailable)).thenReturn("saved contact")
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any()))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any()))
             .doSuspendableAnswer { throw PaykitRequestsError.RecipientUnavailable() }
         val sut = createSut()
         sut.start(PAYER)
@@ -742,7 +805,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     fun `a request being sent keeps the amount, note, expiry and rails it is sent with`() = test {
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
         val sending = CompletableDeferred<PaykitSentRequest>()
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any()))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any()))
             .doSuspendableAnswer { sending.await() }
         val sut = createSut()
         sut.start(PAYER)
@@ -796,7 +859,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
         whenever(walletRepo.newRequestAddress(PAYER)).thenReturn(Result.success("bcrt1qfirst"))
         whenever(requests.usdtEndpoint()).thenReturn(usdt)
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any())).thenReturn(sent)
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(sent)
         val sut = createSut()
         sut.start(PAYER)
         sut.setAmount(PaykitAmount(PaykitAsset.USD, 2_500uL))
@@ -807,7 +870,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
 
         val price = argumentCaptor<PaykitRequestPrice>()
         val endpoints = argumentCaptor<List<ListEndpoint>>()
-        verify(requests).sendRequest(eq(PAYER), price.capture(), eq(""), anyOrNull(), endpoints.capture(), any())
+        verify(requests).sendRequest(eq(PAYER), price.capture(), eq(""), anyOrNull(), endpoints.capture(), any(), any())
         assertEquals(PaykitAmount(PaykitAsset.USD, 2_500uL), price.firstValue.amount)
         assertEquals(
             listOf(ConversionRate("btc", "0.00001"), ConversionRate("usdt", "1")),
@@ -821,7 +884,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     fun `a request paykit fails to send shows a retry hint`() = test {
         whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again.")
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any()))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any()))
             .doSuspendableAnswer { throw WalletException.RetryLater(mock<WalletFailure>()) }
         val sut = createSut()
         sut.start(PAYER)
@@ -842,7 +905,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         whenever(context.getString(R.string.subscriptions__phone_paused_description)).thenReturn("Another phone")
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
         val paused = pausedWalletError()
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any()))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any()))
             .doSuspendableAnswer { throw paused }
         val sut = createSut()
         sut.start(PAYER)
@@ -872,7 +935,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
 
             assertEquals("no rate", awaitItem().description)
         }
-        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
         assertFalse(sut.uiState.value.isSending)
     }
 
@@ -895,7 +958,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     fun `a dollar request is held to the dust limit again as it is built`() = test {
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
         whenever(walletRepo.newRequestAddress(PAYER)).thenReturn(Result.success("bcrt1qfirst"))
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any())).thenReturn(
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(
             PaykitSentRequest(id = "sent", payer = PAYER, sats = 10uL, note = "", createdAtMs = 0),
         )
         val sut = createSut()
@@ -909,7 +972,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         val endpoints = argumentCaptor<List<ListEndpoint>>()
-        verify(requests).sendRequest(any(), any(), any(), anyOrNull(), endpoints.capture(), any())
+        verify(requests).sendRequest(any(), any(), any(), anyOrNull(), endpoints.capture(), any(), any())
         assertEquals(listOf(ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)), endpoints.firstValue)
         verify(walletRepo, never()).newRequestAddress(any())
     }
@@ -926,7 +989,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.send()
         advanceUntilIdle()
 
-        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
         assertFalse(sut.uiState.value.isSending)
         assertFalse(sut.uiState.value.canSend)
     }
@@ -976,14 +1039,14 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
 
             assertEquals("no rate", awaitItem().description)
         }
-        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any())
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
     }
 
     @Test
     fun `a rate that has aged by the time of sending leaves USDT out of the request and its price`() = test {
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
         whenever(walletRepo.newRequestAddress(PAYER)).thenReturn(Result.success("bcrt1qfirst"))
-        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any())).thenReturn(kept)
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(kept)
         val sut = createRatedSut()
         sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
         advanceUntilIdle()
@@ -993,7 +1056,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         val price = argumentCaptor<PaykitRequestPrice>()
-        verify(requests).sendRequest(any(), price.capture(), any(), anyOrNull(), any(), any())
+        verify(requests).sendRequest(any(), price.capture(), any(), anyOrNull(), any(), any(), any())
         assertEquals(bitcoin(25_000uL), price.firstValue)
         verify(requests, never()).usdtEndpoint()
     }
