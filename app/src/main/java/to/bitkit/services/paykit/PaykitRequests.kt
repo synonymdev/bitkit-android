@@ -763,8 +763,8 @@ data class PaykitSentRequest(
     /** With what [other], the same request from a wallet backup, knows and this one lacks. */
     fun filledFrom(other: PaykitSentRequest): PaykitSentRequest {
         val isUnclear = isSendUnclear && other.requestHash != null
-        val isPaidUnknown = paidAtMs == null && status != Status.PAID && other.paidAtMs != null
-        // It says that the request is paid, and what paid it. Paykit's record may not be on this phone to say so.
+        val isPaidUnknown = paidAtMs == null && status != Status.PAID && other.status == Status.PAID
+        // It says what paid the request. Paykit's record may not be on this phone to say so, nor that it is paid.
         val receipted = if (receiptMsgId == null && other.receiptMsgId != null) other else this
         return copy(
             requestHash = if (isUnclear) other.requestHash else requestHash,
@@ -778,7 +778,8 @@ data class PaykitSentRequest(
             paidWith = if (isPaidUnknown) other.paidWith else paidWith,
             paidAtMs = if (isPaidUnknown) other.paidAtMs else paidAtMs,
             receiptMsgId = receipted.receiptMsgId,
-            usdtReceived = receipted.usdtReceived ?: other.usdtReceived.takeIf { receipted.receiptMsgId == null },
+            usdtReceived = receipted.usdtReceived
+                ?: other.usdtReceived.takeIf { receipted.receiptMsgId == other.receiptMsgId },
         )
     }
 

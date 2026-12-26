@@ -351,7 +351,51 @@ class PaykitBackedUpRecordsTest {
                 assertEquals(listOf(holder, whole.copy(usdtReceived = null)), orders.load(), payment)
                 assertNull(orders.load().last().usdtResult)
             }
+
+            // Nor does it keep the transfer from the request it paid, which comes back later.
+            orders.save(emptyList())
+            sut.restore(wallet)
+            val other = JsonObject(paid + ("requestHash" to JsonPrimitive(holder.requestHash)))
+            val credited = JsonObject(mapOf(IDENTITY.toHex() to JsonObject(mapOf(holder.id to other))))
+            saved.update { backup("sentRequests" to credited) }
+
+            sut.restore(wallet)
+
+            assertEquals(listOf(null, whole.usdtReceived), orders.load().map { it.usdtReceived }, payment)
+            assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, orders.load().last().usdtResult)
         }
+    }
+
+    @Test
+    fun `a request that another phone knows is paid is paid here, also before its receipt is sent`() = runTest {
+        enroll(IDENTITY)
+        val paid = sample.sent().getValue(DOLLAR_REQUEST).jsonObject - "receipt"
+        saved.update { merged(paid, paid) }
+        val expected = sampleOrders().last().copy(receiptMsgId = null)
+        orders.save(listOf(expected.copy(status = PaykitSentRequest.Status.REQUESTED, usdtReceived = null)))
+
+        sut.restore(wallet)
+
+        assertEquals(listOf(expected), orders.load())
+    }
+
+    @Test
+    fun `a request with its receipt takes the usdt transfer from a copy with the same one only`() = runTest {
+        enroll(IDENTITY)
+        val paid = sample.sent().getValue(DOLLAR_REQUEST).jsonObject
+        saved.update { merged(paid, paid) }
+        val whole = sampleOrders().last()
+        orders.save(listOf(whole.copy(usdtReceived = null)))
+
+        sut.restore(wallet)
+
+        assertEquals(listOf(whole), orders.load())
+        assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, orders.load().single().usdtResult)
+
+        val another = whole.copy(receiptMsgId = "another", usdtReceived = null)
+        orders.save(listOf(another))
+        sut.restore(wallet)
+        assertEquals(listOf(another), orders.load())
     }
 
     @Test
