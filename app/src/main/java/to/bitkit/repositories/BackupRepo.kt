@@ -747,28 +747,29 @@ class BackupRepo @Inject constructor(
     suspend fun markPaykitRecordsChanged() {
         // A restore notes the wallet as backed up once it ends.
         restoreInProgress.first { !it }
-        runSuspendCatching {
-            cacheStore.update { data ->
-                synchronized(lifecycleLock) {
-                    if (resetting || _isWiping.value) return@update data
-                    val status = data.backupStatuses[BackupCategory.WALLET] ?: BackupItemStatus()
-                    val required = maxOf(currentTimeMillis(), status.required + 1, status.synced + 1)
-                    val due = status.copy(required = required)
-                    data.copy(backupStatuses = data.backupStatuses + (BackupCategory.WALLET to due))
-                }
-            }
-        }.onFailure { Logger.error("Failed to mark the wallet backup for Paykit's records", it, context = TAG) }
+        val native = vssClients.owners.value ?: return
+        val owner = synchronized(lifecycleLock) { BackupOwner(generation, native) }
+        // No observer may have taken the wallet on yet. The next one makes up for a write that fails here.
+        retainRequiredMark(owner, BackupCategory.WALLET) {
+            generation == owner.generation && !resetting && !_isWiping.value
+        }
     }
 
-    private suspend fun markBackupRequired(owner: Observation, category: BackupCategory) {
-        val original = owner.generation
-        val key = RequiredBackupKey(original.generation, original.native.generation, category)
+    private suspend fun markBackupRequired(owner: Observation, category: BackupCategory) =
+        retainRequiredMark(owner.generation, category)
+
+    private suspend fun retainRequiredMark(
+        owner: BackupOwner,
+        category: BackupCategory,
+        isCurrent: () -> Boolean = { ownsState(owner) },
+    ) {
+        val key = RequiredBackupKey(owner.generation, owner.native.generation, category)
         val version = synchronized(lifecycleLock) {
-            if (!ownsState(original)) return
+            if (!isCurrent()) return
             requiredMarkVersion += 1
             requiredMarkVersion.also { pendingRequiredMarks[key] = it }
         }
-        writeRequiredMark(key, version, original)
+        writeRequiredMark(key, version, owner, isCurrent)
     }
 
     private suspend fun flushRequiredMarks(owner: BackupOwner) {
@@ -781,16 +782,20 @@ class BackupRepo @Inject constructor(
         }
     }
 
-    private suspend fun writeRequiredMark(key: RequiredBackupKey, version: Long, owner: BackupOwner) =
-        withContext(NonCancellable) {
-            runSuspendCatching {
-                if (updateBackupRequired(key.category, owner)) {
-                    synchronized(lifecycleLock) {
-                        if (pendingRequiredMarks[key] == version) pendingRequiredMarks.remove(key)
-                    }
+    private suspend fun writeRequiredMark(
+        key: RequiredBackupKey,
+        version: Long,
+        owner: BackupOwner,
+        isCurrent: () -> Boolean = { ownsState(owner) },
+    ) = withContext(NonCancellable) {
+        runSuspendCatching {
+            if (updateBackupRequired(key.category, owner, isCurrent)) {
+                synchronized(lifecycleLock) {
+                    if (pendingRequiredMarks[key] == version) pendingRequiredMarks.remove(key)
                 }
-            }.onFailure { Logger.error("Failed to retain backup required for '${key.category}'", it, context = TAG) }
-        }
+            }
+        }.onFailure { Logger.error("Failed to retain backup required for '${key.category}'", it, context = TAG) }
+    }
 
     private suspend fun markBackupRequired(category: BackupCategory, expectedGeneration: BackupOwner) =
         withContext(NonCancellable) {
@@ -798,8 +803,12 @@ class BackupRepo @Inject constructor(
             updateBackupRequired(category, expectedGeneration)
         }
 
-    private suspend fun updateBackupRequired(category: BackupCategory, expectedGeneration: BackupOwner): Boolean {
-        val updated = updateBackupStatus(category, expectedGeneration) {
+    private suspend fun updateBackupRequired(
+        category: BackupCategory,
+        expectedGeneration: BackupOwner,
+        isCurrent: () -> Boolean = { ownsState(expectedGeneration) },
+    ): Boolean {
+        val updated = updateBackupStatus(category, expectedGeneration, isCurrent) {
             failedBackupRequired -= category
             it.copy(required = maxOf(currentTimeMillis(), it.required + 1, it.synced + 1))
         }
@@ -810,13 +819,14 @@ class BackupRepo @Inject constructor(
     private suspend fun updateBackupStatus(
         category: BackupCategory,
         expectedGeneration: BackupOwner,
+        isCurrent: () -> Boolean = { ownsState(expectedGeneration) },
         transform: (BackupItemStatus) -> BackupItemStatus,
     ): Boolean {
         var updated = false
         cacheStore.update { data ->
             synchronized(lifecycleLock) {
                 // Reset drains admitted writers before advancing the generation or clearing clients.
-                updated = ownsState(expectedGeneration)
+                updated = isCurrent()
                 if (!updated) return@update data
                 val status = data.backupStatuses[category] ?: BackupItemStatus()
                 data.copy(backupStatuses = data.backupStatuses + (category to transform(status)))

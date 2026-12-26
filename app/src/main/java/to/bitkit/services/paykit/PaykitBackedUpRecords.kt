@@ -121,7 +121,11 @@ data class PaykitBackedUpRequest(
         fun toSent() = PaykitReceipt(payments.map { it.lowercase() }, msgId, PaykitReceiptStatus.SENT)
     }
 
-    /** Null for a request priced in something this version can't show. */
+    /**
+     * Null for a request priced in something this version can't show. Where the backups of two phones were merged, the
+     * receipt can come from another one than the status and the USDT transfer. It says that the request is paid, and by
+     * which payment.
+     */
     fun toOrder(id: String): PaykitSentRequest? {
         if (sats == 0uL && usdCents == null) return null
         return PaykitSentRequest(
@@ -135,12 +139,15 @@ data class PaykitBackedUpRequest(
             address = address,
             requestHash = requestHash,
             // The iOS app keeps a payment without a proof beside the status.
-            status = PaykitSentRequest.Status.valueOf((if (paidAt != null) Status.PAID else status).name),
+            status = PaykitSentRequest.Status.valueOf(
+                (if (paidAt != null || receipt != null) Status.PAID else status).name
+            ),
             usdCents = usdCents,
             paidAtMs = paidAt,
             paidWith = paidWith?.let { PaykitMethodAttempt.Rail.valueOf(it.name) },
             usdtUnits = usdtUnits,
-            usdtReceived = usdtReceived?.let { PaykitUsdtReceived(it.transfer, it.units, it.receivedAt) },
+            usdtReceived = usdtReceived?.takeIf { receipt == null || it.transfer in receipt.payments }
+                ?.let { PaykitUsdtReceived(it.transfer, it.units, it.receivedAt) },
             receiptMsgId = receipt?.msgId,
         )
     }

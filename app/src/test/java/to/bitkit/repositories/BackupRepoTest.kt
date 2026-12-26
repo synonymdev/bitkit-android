@@ -1375,6 +1375,32 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a mark for paykit's records that couldn't be saved is made up for once observing starts`() = test {
+        val statuses = MutableStateFlow(emptyMap<BackupCategory, BackupItemStatus>())
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+        var failsToSave = true
+        whenever { cacheStore.update(any()) }.doSuspendableAnswer {
+            if (failsToSave) throw IOException("mark could not be stored")
+            val transform = it.getArgument<(AppCacheData) -> AppCacheData>(0)
+            statuses.update { saved -> transform(AppCacheData(backupStatuses = saved)).backupStatuses }
+        }
+        sut.markPaykitRecordsChanged()
+        assertTrue(statuses.value.isEmpty())
+        failsToSave = false
+        try {
+            sut.startObservingBackups()
+            advanceTimeBy(61_000)
+            runCurrent()
+
+            verify(vssBackupClient, times(1)).putObject(any(), any())
+            verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), any())
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
     fun `a change of paykit's records is marked once a restore has ended, and not during a wipe`() = test {
         val statuses = MutableStateFlow(emptyMap<BackupCategory, BackupItemStatus>())
         stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
