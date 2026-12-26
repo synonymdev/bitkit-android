@@ -434,9 +434,11 @@ internal fun PaymentRequestDetailsContent(
     onNoteChange: (String) -> Unit,
     onExpirationChange: (PaymentRequestExpiration) -> Unit,
     onToggleMethod: (PaykitPaymentOption) -> Unit,
-    onSend: () -> Unit,
+    onSend: (ImmutableList<String>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Read once as this is composed: Send hands over what is shown, not what the state holds at the tap.
+    val shownMethods = uiState.selectedMethods
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -532,7 +534,7 @@ internal fun PaymentRequestDetailsContent(
                 PaykitAcceptedMethods(
                     title = stringResource(R.string.wallet__payment_request_accepted_methods),
                     availableMethods = uiState.availableMethods,
-                    selectedMethods = uiState.selectedMethods,
+                    selectedMethods = shownMethods,
                     testTagPrefix = "PaymentRequest",
                     onClickMethod = onToggleMethod,
                 )
@@ -544,7 +546,7 @@ internal fun PaymentRequestDetailsContent(
             textStyle = AppTextStyles.BodySSB.copy(letterSpacing = 0.sp),
             enabled = !uiState.isSending && uiState.canSend,
             isLoading = uiState.isSending,
-            onClick = onSend,
+            onClick = { onSend(shownMethods) },
             icon = {
                 Icon(
                     painter = painterResource(R.drawable.ic_paper_plane_tilt),

@@ -125,7 +125,7 @@ class PaykitLeftRecordsTest {
             sats = 1_000uL,
             note = "Note of $id",
             createdAtMs = 5,
-            requestHash = "22".repeat(32).takeIf { status != SENDING },
+            requestHash = "hash of $id".takeIf { status != SENDING },
             msgId = "message of $id",
             appId = appId,
             status = status,

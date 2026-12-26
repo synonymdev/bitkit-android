@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.serialization.json.Json
 import org.junit.Test
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
@@ -25,6 +26,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.ConnectivityRepo
@@ -39,6 +41,7 @@ import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.security.WipeState
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.memoryKeychain
 import to.bitkit.usecases.WipeStep
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
@@ -76,6 +79,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     private val backupRepo = mock<BackupRepo> {
         onBlocking { finishPaykitStoreBackup() } doReturn Result.success(Unit)
     }
+    private val walletBackupStore = PaykitWalletBackupStore(memoryKeychain(), Json)
     private val signerIdMerges = MutableStateFlow(0)
     private val backedUpRecords = mock<PaykitBackedUpRecords> { on { signerIdMerges } doReturn signerIdMerges }
     private val sut =
@@ -91,6 +95,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             { settingsStore },
             { backedUpRecords },
             { backupRepo },
+            { walletBackupStore },
             testDispatcher,
         )
 
@@ -116,6 +121,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
             lazy("settings", settingsStore),
             lazy("records", backedUpRecords),
             lazy("backup", backupRepo),
+            lazy("changes", walletBackupStore),
             StandardTestDispatcher(testScheduler),
         )
 
@@ -123,13 +129,26 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         assertTrue(resolved.isEmpty())
 
         runCurrent()
-        assertEquals(setOf("lightning", "pubky", "wallet", "ring", "wipe", "settings"), resolved.toSet())
+        assertEquals(setOf("lightning", "pubky", "wallet", "ring", "wipe", "settings", "changes"), resolved.toSet())
         verify(ringSignInRepo).resume()
 
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         pubkySignIn.value = PubkySignIn("pubky-key", 1)
         runCurrent()
         assertTrue("connectivity" in resolved)
+    }
+
+    @Test
+    fun `each change of the records marks the wallet backup, also without a node, a sign-in or a screen`() = test {
+        // Before the starter runs, too.
+        walletBackupStore.onRecordsChanged()
+        started()
+        advanceUntilIdle()
+        verifyBlocking(backupRepo, times(1)) { markPaykitRecordsChanged() }
+
+        walletBackupStore.onRecordsChanged()
+        advanceUntilIdle()
+        verifyBlocking(backupRepo, times(2)) { markPaykitRecordsChanged() }
     }
 
     @Test

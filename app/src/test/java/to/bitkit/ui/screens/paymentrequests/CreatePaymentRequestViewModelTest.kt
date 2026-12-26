@@ -74,6 +74,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -176,7 +177,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.setNote(" Dinner ")
         sut.toggleMethod(PaykitPaymentOption.Savings)
 
-        sut.send()
+        sut.tapSend()
         advanceUntilIdle()
 
         val endpoints = argumentCaptor<List<ListEndpoint>>()
@@ -208,7 +209,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             sut.start(PAYER)
             sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
             sut.toggleMethod(PaykitPaymentOption.Spending)
-            sut.send()
+            sut.tapSend()
             advanceUntilIdle()
         }
 
@@ -262,7 +263,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
         sut.toggleMethod(PaykitPaymentOption.Spending)
 
-        repeat(2) { sut.send() }
+        repeat(2) { sut.tapSend() }
         address.complete(Result.success("bcrt1qfirst"))
         advanceUntilIdle()
 
@@ -284,7 +285,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.setNote(note)
         sut.toggleMethod(PaykitPaymentOption.Savings)
 
-        sut.send()
+        sut.tapSend()
         advanceUntilIdle()
 
         verify(lightningRepo).createInvoice(anyOrNull(), eq(""), any(), any())
@@ -335,7 +336,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         val filledIn = sut.uiState.value
 
         ToastEventBus.events.test {
-            sut.send()
+            sut.tapSend()
             advanceUntilIdle()
 
             assertEquals("Please try again.", awaitItem().description)
@@ -343,7 +344,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
         assertEquals(filledIn, sut.uiState.value)
 
-        sut.send()
+        sut.tapSend()
         advanceUntilIdle()
 
         assertEquals(sent, sut.uiState.value.sent)
@@ -359,7 +360,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.toggleMethod(PaykitPaymentOption.Spending)
 
         ToastEventBus.events.test {
-            sut.send()
+            sut.tapSend()
             advanceUntilIdle()
 
             assertEquals("Please try again.", awaitItem().description)
@@ -386,7 +387,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
                 sut.setAmount(PaykitAmount(PaykitAsset.USD, 2_500uL))
                 // Too long for an invoice, so it would be kept for the payment of one.
                 sut.setNote("支".repeat(220))
-                sut.send()
+                sut.tapSend()
                 runCurrent()
                 assertTrue(sut.uiState.value.isSending, method)
 
@@ -420,7 +421,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.setAmount(PaykitAmount(PaykitAsset.USD, 2_500uL))
 
         ToastEventBus.events.test {
-            sut.send()
+            sut.tapSend()
             advanceTimeBy(9.seconds)
             runCurrent()
             assertTrue(sut.uiState.value.isSending)
@@ -440,7 +441,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         val sut = ViewModelStore().filledIn()
 
         ToastEventBus.events.test {
-            sut.send()
+            sut.tapSend()
 
             assertFalse(sut.uiState.value.isSending)
             assertEquals(CHECK_CONNECTION, awaitItem().description)
@@ -463,7 +464,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             val sut = ViewModelStore().filledIn()
 
             ToastEventBus.events.test {
-                sut.send()
+                sut.tapSend()
                 online.value = ConnectivityState.CONNECTING
                 runCurrent()
                 assertTrue(sut.uiState.value.isSending)
@@ -474,7 +475,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
                 assertFalse(sut.uiState.value.isSending)
             }
             online.value = ConnectivityState.CONNECTED
-            sut.send()
+            sut.tapSend()
             late.complete(Result.success(INVOICE))
             advanceUntilIdle()
 
@@ -499,7 +500,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             val sut = store.filledIn()
 
             ToastEventBus.events.test {
-                sut.send()
+                sut.tapSend()
                 assertTrue(sut.uiState.value.isSending, name)
                 leave(sut, store)
                 if (name == "back") assertFalse(sut.uiState.value.isSending)
@@ -518,11 +519,11 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         val paykit = CompletableDeferred<PaykitSentRequest>()
         keepsThenAwaits(paykit)
         val sut = ViewModelStore().filledIn()
-        sut.send()
+        sut.tapSend()
 
         sut.leaveSend()
         sut.startFromContacts()
-        sut.send()
+        sut.tapSend()
         assertTrue(sut.uiState.value.isSending)
         val sent = kept.copy(status = PaykitSentRequest.Status.REQUESTED)
         paykit.complete(sent)
@@ -545,7 +546,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
             val sut = ViewModelStore().filledIn()
 
             ToastEventBus.events.test {
-                sut.send()
+                sut.tapSend()
                 advanceTimeBy(4.seconds)
                 runCurrent()
                 assertTrue(sut.uiState.value.isSending)
@@ -580,19 +581,19 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
                 val second = CompletableDeferred<PaykitSentRequest>()
                 val sut = ViewModelStore().filledIn()
                 keepsThenAwaits(first, second)
-                sut.send()
+                sut.tapSend()
                 advanceTimeBy(6.seconds)
                 assertEquals(kept, sut.uiState.value.sent)
                 sut.startFromContacts()
                 sut.fillIn()
-                if (isNextSent) sut.send()
+                if (isNextSent) sut.tapSend()
 
                 end(first)
                 runCurrent()
 
                 assertNull(sut.uiState.value.sent)
                 assertEquals(isNextSent, sut.uiState.value.isSending)
-                sut.send()
+                sut.tapSend()
                 verify(requests, times(2)).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
                 val next = kept.copy(id = "next")
                 second.complete(next)
@@ -616,7 +617,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         ToastEventBus.events.test {
             repeat(3) {
                 val store = ViewModelStore()
-                store.filledIn().send()
+                store.filledIn().tapSend()
                 store.clear()
             }
             sent.complete(kept)
@@ -649,7 +650,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
                 val store = ViewModelStore()
 
                 ToastEventBus.events.test {
-                    store.filledIn().send()
+                    store.filledIn().tapSend()
                     store.clear()
                     signIn.value = next
                     end(paykit)
@@ -670,7 +671,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
                 val paykit = CompletableDeferred<PaykitSentRequest>()
                 keepsThenAwaits(paykit)
                 val sut = ViewModelStore().filledIn()
-                sut.send()
+                sut.tapSend()
                 advanceTimeBy(1.seconds)
 
                 signIn.value = next
@@ -701,7 +702,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         val sut = ViewModelStore().filledIn()
 
         ToastEventBus.events.test {
-            sut.send()
+            sut.tapSend()
             advanceUntilIdle()
 
             expectNoEvents()
@@ -728,7 +729,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.toggleMethod(PaykitPaymentOption.Savings)
 
         ToastEventBus.events.test {
-            sut.send()
+            sut.tapSend()
             advanceUntilIdle()
 
             expectNoEvents()
@@ -744,7 +745,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         val sut = ViewModelStore().filledIn()
 
         ToastEventBus.events.test {
-            sut.send()
+            sut.tapSend()
             advanceTimeBy(1.seconds)
             paykit.completeExceptionally(WalletException.Closed())
             runCurrent()
@@ -770,7 +771,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         val sut = ViewModelStore().filledIn()
 
         ToastEventBus.events.test {
-            sut.send()
+            sut.tapSend()
             advanceUntilIdle()
 
             assertEquals(TRY_AGAIN, awaitItem().description)
@@ -791,7 +792,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.toggleMethod(PaykitPaymentOption.Savings)
 
         ToastEventBus.events.test {
-            sut.send()
+            sut.tapSend()
             advanceUntilIdle()
 
             assertEquals("saved contact", awaitItem().description)
@@ -811,7 +812,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
         sut.setNote("Dinner")
         sut.toggleMethod(PaykitPaymentOption.Savings)
-        sut.send()
+        sut.tapSend()
         runCurrent()
         val before = sut.uiState.value
 
@@ -864,7 +865,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.setAmount(PaykitAmount(PaykitAsset.USD, 2_500uL))
         advanceUntilIdle()
 
-        sut.send()
+        sut.tapSend()
         advanceUntilIdle()
 
         val price = argumentCaptor<PaykitRequestPrice>()
@@ -891,7 +892,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.toggleMethod(PaykitPaymentOption.Savings)
 
         ToastEventBus.events.test {
-            sut.send()
+            sut.tapSend()
             advanceUntilIdle()
 
             assertEquals("Please try again.", awaitItem().description)
@@ -912,7 +913,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.toggleMethod(PaykitPaymentOption.Savings)
 
         ToastEventBus.events.test {
-            sut.send()
+            sut.tapSend()
             advanceUntilIdle()
 
             assertEquals("Paused" to "Another phone", awaitItem().let { it.title to it.description })
@@ -929,7 +930,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         ToastEventBus.events.test {
-            sut.send()
+            sut.tapSend()
             advanceUntilIdle()
 
             assertEquals("no rate", awaitItem().description)
@@ -967,7 +968,7 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         val rated = CurrencyState(rates = persistentListOf(usdRate("100000")))
         whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(rated))
 
-        sut.send()
+        sut.tapSend()
         advanceUntilIdle()
 
         val endpoints = argumentCaptor<List<ListEndpoint>>()
@@ -985,12 +986,180 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         val rated = CurrencyState(rates = persistentListOf(usdRate("100000")))
         whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(rated))
 
-        sut.send()
-        advanceUntilIdle()
+        whenever(context.getString(R.string.common__error)).thenReturn("Error")
 
+        ToastEventBus.events.test {
+            sut.tapSend()
+            advanceUntilIdle()
+
+            assertEquals("Error", awaitItem().title)
+        }
         verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
         assertFalse(sut.uiState.value.isSending)
         assertFalse(sut.uiState.value.canSend)
+    }
+
+    @Test
+    fun `a way that took the place of the one shown is not sent, and the user is told`() = test {
+        whenever(context.getString(R.string.common__error)).thenReturn("Error")
+        // Everything it would take to send the ways the state holds now.
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(walletRepo.newRequestAddress(PAYER)).thenReturn(Result.success("bcrt1qfirst"))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(kept)
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+
+        ToastEventBus.events.test {
+            sut.send(persistentListOf(USDT))
+            advanceUntilIdle()
+
+            assertEquals("Error", awaitItem().title)
+        }
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
+        assertFalse(sut.uiState.value.isSending)
+    }
+
+    @Test
+    fun `a fresh rate offers a bitcoin request every way`() = test {
+        val sut = createRatedSut()
+
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+
+        assertEquals(listOf(LIGHTNING, ONCHAIN, USDT), sut.uiState.value.selectedMethods)
+    }
+
+    @Test
+    fun `an old rate leaves USDT out of a bitcoin request that has another way`() = test {
+        whenever(clock.now()).thenReturn(NOW + 11.minutes)
+        val sut = createRatedSut()
+
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+
+        assertEquals(listOf(LIGHTNING, ONCHAIN), sut.uiState.value.selectedMethods)
+    }
+
+    @Test
+    fun `an old rate leaves bitcoin out of a dollar request that has USDT`() = test {
+        whenever(clock.now()).thenReturn(NOW + 11.minutes)
+        val sut = createRatedSut()
+
+        sut.setAmount(PaykitAmount(PaykitAsset.USD, 2_500uL))
+        assertEquals(listOf(USDT), sut.uiState.value.selectedMethods)
+        val usdt = ListEndpoint(USDT, "0xabc")
+        whenever(requests.usdtEndpoint()).thenReturn(usdt)
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(kept)
+
+        sut.tapSend()
+        advanceUntilIdle()
+
+        val price = argumentCaptor<PaykitRequestPrice>()
+        val endpoints = argumentCaptor<List<ListEndpoint>>()
+        verify(requests)
+            .sendRequest(any(), price.capture(), any(), anyOrNull(), endpoints.capture(), any(), any())
+        assertNull(price.firstValue.sats)
+        assertEquals(25_000_000uL, price.firstValue.usdtUnits)
+        assertEquals(listOf(usdt), endpoints.firstValue)
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
+    }
+
+    @Test
+    fun `a request for USDT alone keeps it at an old rate and says that the rate is missing`() = test {
+        whenever(context.getString(R.string.wallet__payment_request_rate_unavailable)).thenReturn("no rate")
+        whenever(clock.now()).thenReturn(NOW + 11.minutes)
+        val sut = createRatedSut()
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        sut.toggleMethod(PaykitPaymentOption.Spending)
+        sut.toggleMethod(PaykitPaymentOption.Savings)
+
+        assertEquals(listOf(USDT), sut.uiState.value.selectedMethods)
+        ToastEventBus.events.test {
+            sut.tapSend()
+            advanceUntilIdle()
+
+            assertEquals("no rate", awaitItem().description)
+        }
+        verify(requests, never()).sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())
+    }
+
+    @Test
+    fun `a rate that has aged by the time of sending leaves USDT out of the request and its price`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(walletRepo.newRequestAddress(PAYER)).thenReturn(Result.success("bcrt1qfirst"))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(kept)
+        val sut = createRatedSut()
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        advanceUntilIdle()
+        whenever(clock.now()).thenReturn(NOW + 11.minutes)
+
+        sut.tapSend()
+        advanceUntilIdle()
+
+        val price = argumentCaptor<PaykitRequestPrice>()
+        verify(requests).sendRequest(any(), price.capture(), any(), anyOrNull(), any(), any(), any())
+        assertEquals(bitcoin(25_000uL), price.firstValue)
+        verify(requests, never()).usdtEndpoint()
+    }
+
+    @Test
+    fun `a rate that turns fresh as Send is tapped adds no way the screen didn't show`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(walletRepo.newRequestAddress(PAYER)).thenReturn(Result.success("bcrt1qfirst"))
+        whenever(requests.usdtEndpoint()).thenReturn(ListEndpoint(USDT, "0xabc"))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(kept)
+        val later = NOW + 11.minutes
+        whenever(clock.now()).thenReturn(later)
+        val sut = createRatedSut()
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        advanceUntilIdle()
+        assertEquals(listOf(LIGHTNING, ONCHAIN), sut.uiState.value.selectedMethods)
+        // The fresh rate comes only after the screen was last drawn.
+        val rate = usdRate("100000").copy(lastUpdatedAt = later.toEpochMilliseconds())
+        whenever(currencyRepo.currencyState)
+            .thenReturn(MutableStateFlow(CurrencyState(rates = persistentListOf(rate))))
+
+        sut.tapSend()
+        advanceUntilIdle()
+
+        val price = argumentCaptor<PaykitRequestPrice>()
+        verify(requests).sendRequest(any(), price.capture(), any(), anyOrNull(), any(), any(), any())
+        assertEquals(bitcoin(25_000uL), price.firstValue)
+        verify(requests, never()).usdtEndpoint()
+    }
+
+    @Test
+    fun `a way the state gains after the screen showed the others is not sent`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(walletRepo.newRequestAddress(PAYER)).thenReturn(Result.success("bcrt1qfirst"))
+        whenever(requests.usdtEndpoint()).thenReturn(ListEndpoint(USDT, "0xabc"))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(kept)
+        val later = NOW + 11.minutes
+        whenever(clock.now()).thenReturn(later)
+        val sut = createRatedSut()
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        val shown = sut.uiState.value.selectedMethods
+        assertEquals(listOf(LIGHTNING, ONCHAIN), shown)
+        val rate = usdRate("100000").copy(lastUpdatedAt = later.toEpochMilliseconds())
+        currencyState.update { it.copy(rates = persistentListOf(rate)) }
+        advanceUntilIdle()
+        assertEquals(listOf(LIGHTNING, ONCHAIN, USDT), sut.uiState.value.selectedMethods)
+
+        sut.send(shown)
+        advanceUntilIdle()
+
+        val price = argumentCaptor<PaykitRequestPrice>()
+        verify(requests).sendRequest(any(), price.capture(), any(), anyOrNull(), any(), any(), any())
+        assertEquals(bitcoin(25_000uL), price.firstValue)
+        verify(requests, never()).usdtEndpoint()
+    }
+
+    /** Send as tapped on a screen that shows the state as it stands. */
+    private fun CreatePaymentRequestViewModel.tapSend() = send(uiState.value.selectedMethods)
+
+    private fun createRatedSut(): CreatePaymentRequestViewModel {
+        receivingMethods.value = listOf(LIGHTNING, ONCHAIN, USDT)
+        currencyState.update { it.copy(rates = persistentListOf(usdRate("100000"))) }
+        return createSut().also { it.start(PAYER) }
     }
 
     @Test

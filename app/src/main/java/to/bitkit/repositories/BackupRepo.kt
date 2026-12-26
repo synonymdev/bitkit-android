@@ -645,7 +645,7 @@ class BackupRepo @Inject constructor(
 
         observeBackupChanges(owner, pubkyRepo.backupStateVersion, BackupCategory.METADATA)
         observeBackupChanges(owner, onchainSendAttemptStore.backupStateVersion, BackupCategory.WALLET)
-        observeBackupChanges(owner, paykitWalletBackupStore.backupStateVersion, BackupCategory.WALLET)
+
         observeBackupChanges(
             owner,
             usdtRepo.get().state.map { it.transfers }.distinctUntilChanged(),
@@ -738,6 +738,26 @@ class BackupRepo @Inject constructor(
                 checkForFailedBackups(owner)
             }
         }
+    }
+
+    /**
+     * Marks the wallet backup as due for a change of Paykit's records. Paykit reads its feed without the node, which
+     * the observers wait for, and the app can be closed before that runs.
+     */
+    suspend fun markPaykitRecordsChanged() {
+        // A restore notes the wallet as backed up once it ends.
+        restoreInProgress.first { !it }
+        runSuspendCatching {
+            cacheStore.update { data ->
+                synchronized(lifecycleLock) {
+                    if (resetting || _isWiping.value) return@update data
+                    val status = data.backupStatuses[BackupCategory.WALLET] ?: BackupItemStatus()
+                    val required = maxOf(currentTimeMillis(), status.required + 1, status.synced + 1)
+                    val due = status.copy(required = required)
+                    data.copy(backupStatuses = data.backupStatuses + (BackupCategory.WALLET to due))
+                }
+            }
+        }.onFailure { Logger.error("Failed to mark the wallet backup for Paykit's records", it, context = TAG) }
     }
 
     private suspend fun markBackupRequired(owner: Observation, category: BackupCategory) {

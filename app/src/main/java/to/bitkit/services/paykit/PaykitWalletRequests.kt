@@ -2002,17 +2002,23 @@ class PaykitWalletRequests internal constructor(
     /** Whether a send under way asks for the same as [order], so that nothing in their records tells the two apart. */
     private fun hasTwinInFlight(order: PaykitSentRequest, orders: List<PaykitSentRequest>): Boolean {
         val inFlight = synchronized(ordersLock) { sendsInFlight - order.id }
-        return orders.any {
-            it.id in inFlight && it.amount == order.amount && it.note == order.note && it.invoice == order.invoice &&
-                it.address == order.address && it.recurrence == order.recurrence &&
-                PubkyPublicKeyFormat.matches(it.payer, order.payer)
-        }
+        return orders.any { it.id in inFlight && it.hasTermsOf(order) }
     }
+
+    private fun PaykitSentRequest.hasTermsOf(other: PaykitSentRequest): Boolean =
+        amount == other.amount && note == other.note && invoice == other.invoice && address == other.address &&
+            recurrence == other.recurrence &&
+            isSameExpiry(expiresAtMs?.toULong(), other.expiresAtMs?.toULong()) &&
+            PubkyPublicKeyFormat.matches(payer, other.payer)
+
+    // An order from the backup of an iPhone has its time rounded to the millisecond, where its terms have it cut off.
+    private fun isSameExpiry(one: ULong?, other: ULong?): Boolean =
+        if (one == null || other == null) one == other else maxOf(one, other) - minOf(one, other) <= 1uL
 
     /**
      * The record of [order]'s request, by the payment reference it was sent with. A note is the reference of every
-     * request that carries it, so the payer, the amount and the order's own invoice or address, or a subscription's
-     * periods, must be the record's too, and one that another order holds is not this one's.
+     * request that carries it, so the payer, the amount, the expiry and the order's own invoice or address, or a
+     * subscription's periods, must be the record's too, and one that another order holds is not this one's.
      */
     private fun recordOf(
         order: PaykitSentRequest,
@@ -2030,6 +2036,7 @@ class PaykitWalletRequests internal constructor(
             hash != null && hash !in linked && record.paymentReference == reference &&
                 record.recurring == (order.recurrence != null) && record.recurrence == order.recurrence &&
                 record.payer.contentEquals(peer) && record.amount == amount &&
+                isSameExpiry(record.proposalExpiresAtMs, order.expiresAtMs?.toULong()) &&
                 bitcoin.toSet() == setOfNotNull(order.invoice, order.address)
         }
     }
@@ -2086,16 +2093,35 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * Adds a backup's [requests] missing here. The feed finds their records by request hash. [wallet] is the open one,
-     * null while none is.
+     * Adds a backup's [requests] missing here, and to the others what only the backup knows. The feed finds their
+     * records by request hash. [wallet] is the open one, null while none is.
      */
     fun restore(requests: List<PaykitSentRequest>, wallet: NativeWallet?) {
-        val isChanged = mutateOrders(wallet) { orders ->
-            val known = orders.mapTo(mutableSetOf()) { it.id }
-            orders + requests.filter { it.id !in known }
-        }
+        val isChanged = mutateOrders(wallet) { orders -> requests.fold(orders, ::withCopy) }
         if (isChanged) notifyChanged()
     }
+
+    private fun withCopy(orders: List<PaykitSentRequest>, backedUp: PaykitSentRequest): List<PaykitSentRequest> {
+        val hash = backedUp.requestHash
+        // One here already can have another ID there: a phone without its order lists it anew from Paykit's record.
+        val order = orders.firstOrNull { it.id == backedUp.id || hash != null && it.requestHash == hash }
+            // Or this phone doesn't know that it went out.
+            ?: orders.filter { hash != null && it.isSendUnclear && it.hasCarriedTermsOf(backedUp) }.singleOrNull()
+        // One transfer shows with one request only: the one it was credited to.
+        val holders = orders.filter {
+            it !== order && it.usdtReceived != null && it.usdtReceived.transfer == backedUp.usdtReceived?.transfer
+        }
+        val isHeld = holders.any { backedUp.receiptMsgId == null || it.receiptMsgId != null }
+        val copy = if (isHeld) backedUp.copy(usdtReceived = null) else backedUp
+        val others = if (isHeld) orders else orders.map { if (it in holders) it.copy(usdtReceived = null) else it }
+        return if (order == null) others + copy else others.map { if (it === order) it.filledFrom(copy) else it }
+    }
+
+    // The other phone can have listed it from Paykit's record, which has the note as it was carried.
+    private fun PaykitSentRequest.hasCarriedTermsOf(other: PaykitSentRequest): Boolean =
+        usdtUnits == other.usdtUnits &&
+            copy(note = PaykitPaymentReference.carried(note))
+                .hasTermsOf(other.copy(note = PaykitPaymentReference.carried(other.note)))
 
     private fun backedUp(
         orders: List<PaykitSentRequest>,
@@ -2231,14 +2257,18 @@ class PaykitWalletRequests internal constructor(
         refreshReceipts(wallet)
     }
 
-    /** Reads the feed of [wallet]. Nothing is paid under an Allowance meanwhile, nor after a read that left more. */
-    suspend fun receive(wallet: NativeWallet): WalletReceiveReport {
+    /**
+     * Reads the feed of [wallet]. Nothing is paid under an Allowance meanwhile, nor after a read that left more.
+     * [onAnswered] gets the wallet's answer before anything else happens with it.
+     */
+    suspend fun receive(wallet: NativeWallet, onAnswered: (WalletReceiveReport) -> Unit = {}): WalletReceiveReport {
         val begun = reads.updateAndGet { FeedReads(it.begun + 1, it.underWay + 1) }
         return try {
             onReading(wallet) { begun.underWay == 1 && reads.get() == begun }
             val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
             val start = underWay.feedReadBegins()
             wallet.receive().also { report ->
+                onAnswered(report)
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
                 val hasAllOwn = PaykitFeedReadEnd.hasAllOwn(report)
                 if (hasAllOwn) {
@@ -2368,11 +2398,11 @@ class PaykitWalletRequests internal constructor(
         applyOutcomes(others, wallet) { it is PaymentOutcome.Uncertain }
     }
 
-    /** The payments that Paykit couldn't tell of, until it told how they ended. */
-    fun uncertainPayments(): Set<String> = runCatching { ledger.load() }
+    /** The payments that Paykit couldn't tell of, until it told how they ended. Null while they can't be read. */
+    fun uncertainPayments(): Set<String>? = runCatching { ledger.load() }
         .onFailure { Logger.warn("Failed to read what Paykit told of its payments", it, context = TAG) }
-        .getOrDefault(emptyMap())
-        .filterValues { it == PaykitOutcomeRank.NEEDS_CHECK }.keys
+        .getOrNull()
+        ?.filterValues { it == PaykitOutcomeRank.NEEDS_CHECK }?.keys
 
     // The feed and a payment's own answer both hand outcomes over, so the ledger is read and written by one at a time.
     private suspend fun applyOutcomes(
@@ -2565,8 +2595,8 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * Each order takes on the status of its record in [records], and a subscription no order is of gets one; returns
-     * whether an order changed. One whose cancel Paykit kept stays canceled until that is [decided].
+     * Each order takes on the status of its record in [records], and a request no order is of gets one; returns whether
+     * an order changed. One whose cancel Paykit kept stays canceled until that is [decided].
      */
     private suspend fun follow(
         records: List<PayeeRequest>,
@@ -2574,8 +2604,10 @@ class PaykitWalletRequests internal constructor(
         decided: Set<String> = emptySet(),
     ): Boolean {
         val deliveries = deliveriesUnderWay(wallet)
+        // Until then a record can still be of an order whose send ended unclear.
+        val isReadWhole = lastRead?.wallet === wallet
         return mutateOrders(wallet) { saved ->
-            val orders = saved + unlistedSubscriptions(records, saved)
+            val orders = saved + unlisted(records.filter { it.recurring || isReadWhole }, saved)
             orders.indices.fold(orders) { updated, index ->
                 val current = updated[index]
                 val hash = current.requestHash ?: return@fold updated
@@ -2601,16 +2633,25 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    // A restore brings back Paykit's records without the orders. An order whose send is unclear may be of a record too.
-    private fun unlistedSubscriptions(
-        records: List<PayeeRequest>,
-        orders: List<PaykitSentRequest>,
-    ): List<PaykitSentRequest> = records.filter { it.recurring }.filter { record ->
-        val hash = record.requestHash?.toHex()
-        orders.none { order ->
-            order.requestHash?.let { it == hash } ?: (recordOf(order, listOf(record), orders) != null)
+    // A restore brings back Paykit's records without the orders, or without those sent after the last backup. A record
+    // that may be of an order whose send ended unclear, or is under way, is left to that one.
+    private fun unlisted(records: List<PayeeRequest>, orders: List<PaykitSentRequest>): List<PaykitSentRequest> {
+        val listed = orders.mapNotNullTo(mutableSetOf()) { it.requestHash }
+        val unclear = orders.filter { it.isSendUnclear }
+        return records.mapNotNull { record ->
+            val hash = record.requestHash?.toHex()?.takeIf { it !in listed } ?: return@mapNotNull null
+            val request = if (record.recurring) record.toSentSubscription() else PaykitSentRequest.ofOwn(record)
+            request?.takeIf { unclear.none { it.mayBeOf(record) } }?.also { listed += hash }
         }
-    }.mapNotNull { it.toSentSubscription() }
+    }
+
+    // Whether [record], which no order holds, may be of this one, whose send is unclear.
+    private fun PaykitSentRequest.mayBeOf(record: PayeeRequest): Boolean {
+        val isAlike = recurrence == null && !record.recurring &&
+            PaykitPaymentReference.of(note, id) == record.paymentReference &&
+            PubkyPublicKeyFormat.toBytes(payer).contentEquals(record.payer)
+        return isAlike || recordOf(this, listOf(record), orders = emptyList()) != null
+    }
 
     private fun List<PeriodView>.toBillingPeriods() =
         map { it.billingPeriod.toPaykitBillingPeriod() }.sortedBy { it.startsAt }
@@ -2761,10 +2802,14 @@ class PaykitWalletRequests internal constructor(
         val hasChanged = runSuspendCatching {
             val ended = deliveriesUnderWay(wallet).mapValues { status(it.value) }
                 .filterValues { it != PaykitSentRequest.Status.SENDING }
-            mutateOrders(wallet) { orders ->
-                orders.map { order ->
-                    val status = ended[order.msgId]?.takeIf { order.status == PaykitSentRequest.Status.SENDING }
-                    if (status == null) order else order.copy(status = status)
+            if (ended.isEmpty()) {
+                false
+            } else {
+                mutateOrders(wallet) { orders ->
+                    orders.map { order ->
+                        val status = ended[order.msgId]?.takeIf { order.status == PaykitSentRequest.Status.SENDING }
+                        if (status == null) order else order.copy(status = status)
+                    }
                 }
             }
         }.onFailure {
