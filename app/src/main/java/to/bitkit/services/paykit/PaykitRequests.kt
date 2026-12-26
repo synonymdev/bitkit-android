@@ -582,9 +582,6 @@ enum class PaykitFeedReadEnd {
     INCOMPLETE,
     ;
 
-    /** Whether what Paykit kept to send later was sent or refused for good by then. */
-    val hasSentAll: Boolean get() = this == COMPLETE || this == DEFERRED
-
     companion object {
         fun of(report: WalletReceiveReport): PaykitFeedReadEnd {
             return when {
@@ -598,8 +595,9 @@ enum class PaykitFeedReadEnd {
         }
 
         /**
-         * Whether a read got to the end of the feed with all this wallet did itself sent and listed. That needs none of
-         * the keys it may still wait for, which can take until the identity's signer is online, weeks later.
+         * Whether a read got to the end of the feed with all this wallet did itself sent, or refused for good, and
+         * listed. That needs none of the keys it may still wait for, which can take until the identity's signer is
+         * online, weeks later.
          */
         fun hasAllOwn(report: WalletReceiveReport): Boolean {
             val isAtEnd = !report.stopped && !report.more && !report.accountGone

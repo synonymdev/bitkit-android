@@ -65,6 +65,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -72,6 +73,7 @@ import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -488,7 +490,7 @@ class PaykitWalletSubscriptionsTest {
                         report(more = true),
                         report(stopped = true),
                         report(keptBatches()),
-                        report(deferred()),
+                        report(keptBatches(), scopeKeysAwaited = true),
                     )
                     for (report in unfinished) {
                         read(report)
@@ -501,6 +503,60 @@ class PaykitWalletSubscriptionsTest {
                 }
             }
         }
+
+    @Test
+    fun `a kept cancel ends as its record says also while a key or a record of others is awaited`() = runTest {
+        val kept = keptError()
+        whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw kept }
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        for (report in listOf(report(scopeKeysAwaited = true), report(deferred()))) {
+            for (isRestarted in listOf(false, true)) {
+                sut = createSut()
+                orders.save(listOf(created()))
+                read(report) { sut.cancelSubscription("id") }
+                assertEquals(
+                    PaykitSentRequest.Status.CANCELLED,
+                    orders.load().single().status,
+                    "The read began before the cancel",
+                )
+
+                if (isRestarted) sut = createSut()
+                read(report)
+
+                assertEquals(PaykitSentRequest.Status.ACCEPTED, orders.load().single().status, "$isRestarted")
+                assertFalse(orders.load().single().isCancelKept)
+            }
+        }
+    }
+
+    @Test
+    fun `a cancel kept just as the orders follow their records counts until a later read`() = runTest {
+        val saved = orders
+        saved.save(listOf(created()))
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        val kept = keptError()
+        whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw kept }
+        var cancelsNext = false
+        orders = spy(saved)
+        doAnswer {
+            if (cancelsNext) {
+                cancelsNext = false
+                runBlocking { sut.cancelSubscription("id") }
+            }
+            saved.load()
+        }.whenever(orders).load()
+        sut = createSut()
+        read()
+
+        cancelsNext = true
+        sut.followOrders(wallet)
+
+        assertFalse(cancelsNext)
+        assertEquals(PaykitSentRequest.Status.CANCELLED, saved.load().single().status)
+        assertTrue(saved.load().single().isCancelKept)
+        read()
+        assertEquals(PaykitSentRequest.Status.ACCEPTED, saved.load().single().status)
+    }
 
     @Test
     fun `a subscription open again after its kept cancel was refused can be canceled again`() = runTest {
@@ -2219,12 +2275,17 @@ class PaykitWalletSubscriptionsTest {
         WalletException.OutcomeUnknown(it)
     }
 
-    private fun report(vararg events: WalletEvent, more: Boolean = false, stopped: Boolean = false) =
-        mock<WalletReceiveReport> {
-            on { this.events } doReturn events.toList()
-            on { this.more } doReturn more
-            on { this.stopped } doReturn stopped
-        }
+    private fun report(
+        vararg events: WalletEvent,
+        more: Boolean = false,
+        stopped: Boolean = false,
+        scopeKeysAwaited: Boolean = false,
+    ) = mock<WalletReceiveReport> {
+        on { this.events } doReturn events.toList()
+        on { this.more } doReturn more
+        on { this.stopped } doReturn stopped
+        on { this.scopeKeysAwaited } doReturn scopeKeysAwaited
+    }
 
     private fun keptBatches() =
         WalletEvent(ByteArray(1), emptyList(), WalletEventData.Delivery(DeliveryEvent.KeptBatchesWaiting(1uL, "code")))

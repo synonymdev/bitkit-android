@@ -120,7 +120,8 @@ class PaykitActionsUnderWay(
                     if (isUnderWay(on, entry)) onFailed(it)
                 }
             } finally {
-                if (entry.endedAt == null || entry.isListed) leave(on, entry) else onAwaitsRead()
+                if (entry.endedAt == null || entry.isListed) leave(on, entry)
+                if (isUnderWay(on, entry)) onAwaitsRead()
             }
         }
     }

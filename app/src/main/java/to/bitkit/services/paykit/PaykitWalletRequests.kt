@@ -531,6 +531,9 @@ class PaykitWalletRequests internal constructor(
     private var keptEnds = emptySet<String>()
     private var keptCancels = emptySet<String>()
 
+    // The requests whose end was sent or refused for good since, by key, until their record is read again.
+    private var sentEnds = emptySet<String>()
+
     // The requests and periods a payment went out for, or may have, by key: Paykit can still read one open then. A
     // failed attempt takes its request out again, also when the feed brings the failure before the pay call returns.
     private val sentOutLock = Any()
@@ -593,7 +596,7 @@ class PaykitWalletRequests internal constructor(
         val list = if (isShared) oneTimeRead.of(wallet) else wallet.requests()
         val listed = listedRequests.complete(list.entries, list.leftOut, wallet)
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
-        val ended = synchronized(keptEndsLock) { keptEnds }
+        val ended = shownEnded(list.entries.map { PaykitIncomingRequest.key(it.id) })
         val received = listed.entries.filter { it.status != OneTimeRequestStatus.BLOCKED }.mapNotNull { request ->
             PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let {
                 val key = PaykitIncomingRequest.key(request.id)
@@ -634,7 +637,7 @@ class PaykitWalletRequests internal constructor(
         val dismissedPeriods = dismissedPeriods(wallet)
         val rails = paymentRails(paymentsRead.of(wallet).filter { it.period != null })
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
-        val ended = synchronized(keptEndsLock) { keptEnds }
+        val ended = shownEnded(list.entries.map { PaykitIncomingRequest.key(it.id) })
         val requests = listed.entries.mapNotNull { entry ->
             val payee = PubkyPublicKeyFormat.fromBytes(entry.id.payee) ?: return@mapNotNull null
             val key = PaykitIncomingRequest.key(entry.id)
@@ -1381,6 +1384,7 @@ class PaykitWalletRequests internal constructor(
         synchronized(keptEndsLock) {
             keptEnds = emptySet()
             keptCancels = emptySet()
+            sentEnds = emptySet()
         }
         receiptsAskedAtMs.clear()
         synchronized(ordersLock) {
@@ -2266,33 +2270,48 @@ class PaykitWalletRequests internal constructor(
             wallet.receive().also { report ->
                 onAnswered(report)
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
-                val end = PaykitFeedReadEnd.of(report)
-                if (PaykitFeedReadEnd.hasAllOwn(report)) wholeRead = WholeRead(wallet, begun.begun)
-                onKeptSent(ends, cancels, end)
+                val hasAllOwn = PaykitFeedReadEnd.hasAllOwn(report)
+                if (hasAllOwn) {
+                    wholeRead = WholeRead(wallet, begun.begun)
+                    onKeptSent(ends, cancels)
+                }
                 // Also in a read that leaves more, as what was kept is sent before the feed is read.
                 if (report.hasRefusedKept()) underWay.onRefused()
-                if (PaykitFeedReadEnd.hasAllOwn(report)) underWay.feedWasRead(start)
+                if (hasAllOwn) underWay.feedWasRead(start)
             }
         } finally {
             reads.updateAndGet { it.copy(underWay = it.underWay - 1) }
         }
     }
 
-    // After a read to the [end] what Paykit kept was sent or refused for good, so the records say how the requests
-    // stand. A message that waits then can still be the payer's answer to an order.
-    private fun onKeptSent(ends: Set<String>, cancels: Set<String>, end: PaykitFeedReadEnd) =
-        synchronized(keptEndsLock) {
-            if (end.hasSentAll) keptEnds -= ends
-            if (end == PaykitFeedReadEnd.COMPLETE) keptCancels -= cancels
-        }
+    // What Paykit kept was sent or refused for good, so the records say how the requests stand. An answer of the payer
+    // that still waits for a key or another record changes them once it is there.
+    private fun onKeptSent(ends: Set<String>, cancels: Set<String>) = synchronized(keptEndsLock) {
+        // Not what a read meanwhile found sent already, as its record may have been read since.
+        sentEnds += ends intersect keptEnds
+        keptEnds -= ends
+        keptCancels -= cancels
+    }
 
-    /** The orders whose kept cancel was sent or refused for good by now, by ID. */
+    /**
+     * The requests that read as ended whatever is known of their record: Paykit still keeps the end, or can't open the
+     * record since that was sent, so that it stays as it was before. [listed] are the ones just read.
+     */
+    private fun shownEnded(listed: List<String>): Set<String> = synchronized(keptEndsLock) {
+        sentEnds -= listed.toSet()
+        keptEnds + sentEnds
+    }
+
+    /**
+     * The orders whose kept cancel was sent or refused for good by now, by ID. For one from before the wallet opened
+     * the first whole read since then tells.
+     */
     private fun decidedCancels(wallet: NativeWallet): Set<String> {
-        if (lastRead?.wallet !== wallet) return emptySet()
+        if (wholeRead?.wallet !== wallet) return emptySet()
+        // The orders first: a cancel on its way is noted as waiting before its order says so.
+        val kept = synchronized(ordersLock) { orders.load() }.filter { it.isCancelKept }
         val waiting = synchronized(keptEndsLock) { keptCancels }
-        return synchronized(ordersLock) { orders.load() }
-            .filter { it.isCancelKept && it.id !in waiting }
-            .mapTo(mutableSetOf()) { it.id }
+        return kept.filter { it.id !in waiting }.mapTo(mutableSetOf()) { it.id }
     }
 
     /**

@@ -1474,12 +1474,11 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Everyone this identity blocked, from the open wallet's own copy, which asks no server. Null while no wallet is
-     * open, and after an enrollment until its feed was read whole, which tells the request lists to reload.
+     * open, and after an enrollment until [noteFirstRead], which tells the request lists to reload.
      */
     suspend fun blockedPeers(): Set<String>? = withContext(ioDispatcher) {
         val wallet = nativeWallet ?: return@withContext null
-        val isUnread = !requests.get().isSynced &&
-            KeychainPaykitEnrollmentStateStore(keychain, json).load()?.isEnrolledUnread == true
+        val isUnread = KeychainPaykitEnrollmentStateStore(keychain, json).load()?.isEnrolledUnread == true
         if (isUnread) return@withContext null
         whileOpen { wallet.blockedCounterparties() }.mapNotNullTo(mutableSetOf(), PubkyPublicKeyFormat::fromBytes)
     }
@@ -2505,6 +2504,7 @@ class PaykitWalletService @Inject constructor(
             }
             launch { contactLists.get().follow(wallet) }
             launch { locksReaders.get().run(wallet) }
+            launch { noteFirstRead(wallet, reads.filterNotNull().filter { it.hasAllOwn }) }
             // As the wallet opened they couldn't be read when its server was away, and nothing else reads them again.
             launch {
                 reads.filterNotNull().filter { it.isAtEnd }.collect {
@@ -2600,6 +2600,29 @@ class PaykitWalletService @Inject constructor(
                 storeBackups.awaitPayScreenClosed()
                 requests.get().paymentNews.first { !it.isPaying }
                 reconciling.withLock { if (unreconciledEnrollment(wallet) != null) reconcile(wallet, read) }
+            }
+        }
+    }
+
+    /**
+     * Notes a new app's first whole read after one of [reads], once its wallet knows whom the user blocked. A read gets
+     * to its end without that list too, which the wallet then has as empty, so this asks the server for it. Only what
+     * waits for the note waits for the answer. One that fails follows the next of them, also at a later open.
+     */
+    private suspend fun noteFirstRead(wallet: NativeWallet, reads: Flow<FeedRead>) {
+        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+        var isOwed = true
+        reads.takeWhile { isOwed }.collect {
+            besideFeed(wallet, "note the first read of a new Paykit app") {
+                val unread = stateStore.load()
+                    ?.takeIf { it.isEnrolledUnread && it.appId == wallet.appId().toHex() }
+                isOwed = unread != null
+                if (unread == null) return@besideFeed
+                letListsBeRead(wallet)
+                allowList(wallet)
+                // Anew, as the app can be removed or reconciled meanwhile.
+                stateStore.load()?.takeIf { it.appId == unread.appId }?.let { stateStore.save(it.read()) }
+                requests.get().notifyChanged()
             }
         }
     }
@@ -2958,6 +2981,8 @@ class PaykitWalletService @Inject constructor(
         /** Nothing more can be read now, also when the feed stopped at an event. */
         val isRead: Boolean,
         val isAtEnd: Boolean,
+        /** See [PaykitFeedReadEnd.hasAllOwn]. */
+        val hasAllOwn: Boolean,
         /** Its number among those with no message left waiting, null for another one. */
         val wholeRead: Long?,
         /** The account's, which rises when it starts again. */
@@ -2990,7 +3015,8 @@ class PaykitWalletService @Inject constructor(
         if (report.events.any { it.isRegisteredElsewhere } && checkPause(wallet)) return true
         if (reconciled?.generation != report.generation) reconciled = null
         val end = requests.get().onRead(wallet, report)
-        contactLists.get().onRead(removals, hasSentAll = end.hasSentAll)
+        val hasAllOwn = PaykitFeedReadEnd.hasAllOwn(report)
+        contactLists.get().onRead(removals, hasSentAll = hasAllOwn)
         // After that, as the lists read anew once they hear of it.
         if (report.stopped) {
             lookForLoss(wallet, lossVersion)
@@ -3010,7 +3036,6 @@ class PaykitWalletService @Inject constructor(
         // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
         // reached yet.
         val isAtEnd = isListed && !report.more && !report.stopped
-        if (isAtEnd) saveFirstRead(wallet)
         requests.get().showRead(wallet, hasEvents = report.events.isNotEmpty())
         if (isAtEnd) {
             requests.get().onSynced()
@@ -3019,7 +3044,8 @@ class PaykitWalletService @Inject constructor(
         // The screens ask for what this brought right now, and the next read would take the wallet before them.
         if (report.events.isNotEmpty()) withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) }
         val isRead = isListed && (report.stopped || !report.more)
-        wasRead(FeedRead(number, end, isListed, isRead, isAtEnd, wholeRead, report.generation, gone))
+        val read = FeedRead(number, end, isListed, isRead, isAtEnd, hasAllOwn, wholeRead, report.generation, gone)
+        wasRead(read)
         passes.onRead(report, mayHaveSettled = !wasReconciled)
         // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
         if (report.stopped) {
@@ -3122,16 +3148,6 @@ class PaykitWalletService @Inject constructor(
 
     private val WalletEvent.isRegisteredElsewhere: Boolean
         get() = (data as? WalletEventData.Account)?.event is AccountEvent.RegisteredElsewhere
-
-    // Saved, so a later open knows it without a read. One that fails is saved at the first whole read of that open.
-    private suspend fun saveFirstRead(wallet: NativeWallet) {
-        if (requests.get().isSynced) return
-        runSuspendCatching {
-            val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
-            val state = stateStore.load()?.takeIf { it.isEnrolledUnread }
-            if (state != null && state.appId == wallet.appId().toHex()) stateStore.save(state.read())
-        }.onFailure { Logger.warn("Failed to save a Paykit app's first read: '${describe(it)}'", context = TAG) }
-    }
 
     private suspend fun handleNotices(wallet: NativeWallet) {
         wallet.notices().forEach {
