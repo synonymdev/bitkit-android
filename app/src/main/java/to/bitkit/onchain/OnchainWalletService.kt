@@ -238,6 +238,8 @@ class OnchainWalletService @Inject constructor(
     /** Stops the wallet of [walletIndex] if it is open, then deletes its store and its floors. */
     suspend fun wipe(walletIndex: Int) = withContext(NonCancellable) {
         storeTurn.withLock {
+            // Before anything is deleted: with floors that cannot be read now, the store would go and its record stay
+            floorStore.load(walletIndex)
             if (opened?.walletIndex == walletIndex) stopLocked().getOrThrow()
             // A wallet whose stop failed may still hold the store, which then could never be deleted
             stopUnstopped()
@@ -267,6 +269,8 @@ class OnchainWalletService @Inject constructor(
     private suspend fun payOwedScan(open: OpenedWallet) {
         val stopGap = owedScanStopGap(open) ?: return
         val shared = owedScanTurn.withLock {
+            // Not for a wallet that was stopped meanwhile: its stop has looked for a scan to end already
+            if (opened !== open) throw OnchainWalletNotOpen()
             open.owedScan ?: scope.async {
                 try {
                     runSuspendCatching { scan(open, stopGap) }
@@ -769,7 +773,9 @@ class OnchainWalletService @Inject constructor(
     private suspend fun stopLocked(): Result<Unit> {
         val current = opened ?: return Result.success(Unit)
         opened = null
-        current.owedScan?.cancel()
+        // In the turn in which an owed scan starts, so that none starts unseen. No holder of that turn waits for the
+        // store turn, which this call holds.
+        owedScanTurn.withLock { current.owedScan?.cancel() }
         return stopHandle(current.wallet)
     }
 

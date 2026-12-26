@@ -2,6 +2,7 @@ package to.bitkit.onchain
 
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStoreFactory
+import androidx.datastore.core.Serializer
 import com.synonym.bitkitcore.AddressType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -196,6 +197,39 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
 
         assertEquals(OnchainWalletFloors(requiredGap = 1_000u, requestedGap = 1u), store.load(0))
         assertEquals(OnchainWalletFloors(requiredGap = 200u), store.load(1))
+    }
+
+    @Test
+    fun `a read after one that failed reads the file again`() = test {
+        val file = File.createTempFile("floors", ".json")
+        file.writeText("""{"wallets":{"0":{"floors":{"nativeSegwit:0":7}}}}""")
+        var reads = 0
+        val failingOnce = object : Serializer<OnchainRevealFloorData> by OnchainRevealFloorSerializer {
+            override suspend fun readFrom(input: InputStream): OnchainRevealFloorData {
+                if (++reads == 1) throw IOException("EIO")
+                return OnchainRevealFloorSerializer.readFrom(input)
+            }
+        }
+        val job = Job()
+        try {
+            val store = OnchainRevealFloorStore(
+                DataStoreFactory.create(
+                    serializer = failingOnce,
+                    scope = CoroutineScope(testDispatcher + job),
+                    produceFile = { file },
+                )
+            )
+
+            assertFailsWith<IOException> { store.load(0) }
+
+            assertEquals(7u, store.load(0)?.floorOf(SEGWIT))
+            assertEquals(2, reads)
+            store.update(1) { OnchainWalletFloors().raise(SEGWIT, 3u) }
+            assertEquals(7u, OnchainRevealFloorSerializer.readFrom(file.inputStream()).wallets["0"]?.floorOf(SEGWIT))
+        } finally {
+            job.cancel()
+            file.delete()
+        }
     }
 
     // DataStore keeps what it read and wrote in memory, so a session does not notice that the file is gone, and its

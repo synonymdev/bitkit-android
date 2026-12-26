@@ -1995,6 +1995,46 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe deletes nothing while the floors cannot be read, and finishes when they can`() = test {
+        givenUsedWallet()
+        givenFloors(walletIndex = 1, floors = OnchainWalletFloors().raise(SEGWIT, 9u))
+        doAnswer { throw IOException("EIO") }.doCallRealMethod().whenever(floorStore).load(0)
+
+        assertFailsWith<IOException> { sut.wipe(0) }
+
+        assertTrue(STORE_PATH in stores)
+        assertEquals(7u, floors()?.floorOf(SEGWIT))
+
+        sut.wipe(0)
+
+        assertFalse(STORE_PATH in stores)
+        assertNull(floors())
+        assertEquals(9u, floors(1)?.floorOf(SEGWIT))
+    }
+
+    @Test(timeout = 30_000)
+    fun `a sync of a wallet that was stopped starts no owed scan`() = test {
+        val wallet = wallet()
+        val syncing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(wallet.sync()).doSuspendableAnswer {
+            syncing.complete(Unit)
+            release.await()
+            fullScanResult()
+        }
+        stubOpen(wallet)
+        sut.open(0, requiredGap = 200u)
+        val sync = async { runCatching { sut.sync() } }
+        syncing.await()
+
+        sut.stop()
+        release.complete(Unit)
+
+        assertTrue(sync.await().exceptionOrNull() is OnchainWalletNotOpen)
+        verify(wallet, never()).fullScan(any())
+    }
+
+    @Test
     fun `a wipe first stops again a wallet whose stop had failed`() = test {
         val stuck = wallet()
         whenever(stuck.stop()).thenAnswer { throw OnchainWalletException.Internal("panic") }.thenReturn(Unit)
