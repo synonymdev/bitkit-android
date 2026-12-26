@@ -1125,10 +1125,15 @@ class PaykitWalletPaymentMethodTest {
         assertFailsWith<MethodException.Unknown> { sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)) }
         rails.plan = usdtPlan(feeCap = 100uL)
         assertEquals(MethodOutcome.Pending, sut.pay(usdtPayment("usdt")))
-        usdt.onTransfer = { awaitCancellation() }
+        var isUsdtAsked = false
+        usdt.onTransfer = {
+            isUsdtAsked = true
+            awaitCancellation()
+        }
 
         val following = launch { sut.followOpenAttempts(journal.open) }
         advanceTimeBy(3.seconds)
+        assertTrue(isUsdtAsked)
         rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
         rails.paymentChanges.emit(Unit)
         runCurrent()

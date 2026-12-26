@@ -3235,20 +3235,23 @@ class PaykitWalletRequestsTest {
         advanceTimeBy(5.seconds)
         assertTrue(waiting.isActive)
 
-        var isKnown = false
-        val payment = mock<PaymentEntry> {
-            on { attemptId } doReturn "attempt"
-            on { stage } doReturn PaymentStage.FINISHED
-            on { paidByMethod } doAnswer { isKnown }
-        }
-        whenever(wallet.payments()).thenReturn(listOf(payment))
+        val takenForFailed = finishedPayment(isPaid = false)
+        whenever(wallet.payments()).thenReturn(listOf(takenForFailed))
         sut.expireReads()
         advanceTimeBy(5.seconds)
         assertTrue(waiting.isActive)
 
-        isKnown = true
+        val paid = finishedPayment(isPaid = true)
+        whenever(wallet.payments()).thenReturn(listOf(paid))
+        sut.handleOutcomes(listOf(PaymentOutcome.Paid("attempt", "message")), wallet)
         advanceTimeBy(2.seconds)
         assertTrue(waiting.isCompleted)
+    }
+
+    private fun finishedPayment(isPaid: Boolean) = mock<PaymentEntry> {
+        on { attemptId } doReturn "attempt"
+        on { stage } doReturn PaymentStage.FINISHED
+        on { paidByMethod } doReturn isPaid
     }
 
     private fun usdtAttempt(attemptId: String, createdAtMs: Long) = lightningAttempt().copy(
