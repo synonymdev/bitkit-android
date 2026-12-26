@@ -2,17 +2,17 @@ package to.bitkit.ui.components
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,6 +23,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import to.bitkit.ui.scaffold.SheetTopBar
+import to.bitkit.ui.settings.lightning.SparkExitButtonPair
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.theme.Colors
 
@@ -57,6 +58,10 @@ fun ColumnScope.SheetIntroIcon(
     }
 }
 
+/**
+ * An intro sheet with its buttons pinned at the bottom. Where the sheet is too short, the artwork shrinks first, then
+ * the title and description scroll above the buttons.
+ */
 @Composable
 fun SheetIntro(
     navTitle: String,
@@ -87,39 +92,48 @@ fun SheetIntro(
         Column(
             modifier = Modifier.padding(horizontal = 32.dp),
         ) {
-            if (isImageIcon) {
-                SheetIntroIcon(icon = image, modifier = Modifier.testTag("${testTag}Image"))
-            } else {
-                Box(
-                    contentAlignment = Alignment.BottomCenter,
+            Column(modifier = Modifier.weight(1f)) {
+                if (isImageIcon) {
+                    SheetIntroIcon(icon = image, modifier = Modifier.testTag("${testTag}Image"))
+                } else {
+                    Box(
+                        contentAlignment = Alignment.BottomCenter,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    ) {
+                        Image(
+                            painter = painterResource(image),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth(SHEET_INTRO_IMAGE_WIDTH_FRACTION)
+                                .heightIn(max = 320.dp)
+                                .testTag("${testTag}Image")
+                        )
+                    }
+                }
+
+                // Measured before the artwork, which gets what is left.
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
                 ) {
-                    Image(
-                        painter = painterResource(image),
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth(SHEET_INTRO_IMAGE_WIDTH_FRACTION)
-                            .heightIn(max = 320.dp)
-                            .testTag("${testTag}Image")
+                    VerticalSpacer(32.dp)
+                    Display(
+                        text = title,
+                        color = Colors.White,
+                        modifier = Modifier.testTag("${testTag}Title")
+                    )
+                    VerticalSpacer(8.dp)
+                    BodyM(
+                        text = description,
+                        color = Colors.White64,
+                        modifier = Modifier.testTag("${testTag}Description")
                     )
                 }
             }
-
-            VerticalSpacer(32.dp)
-            Display(
-                text = title,
-                color = Colors.White,
-                modifier = Modifier.testTag("${testTag}Title")
-            )
-            VerticalSpacer(8.dp)
-            BodyM(
-                text = description,
-                color = Colors.White64,
-                modifier = Modifier.testTag("${testTag}Description")
-            )
             VerticalSpacer(32.dp)
 
             SheetIntroButtons(
@@ -159,28 +173,21 @@ private fun SheetIntroButtons(
         return
     }
 
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag(testTag)
+    SparkExitButtonPair(
+        secondaryLabel = cancelText,
+        primaryLabel = continueText,
+        modifier = modifier.testTag(testTag),
     ) {
         SecondaryButton(
             text = cancelText,
-            fullWidth = false,
             onClick = onCancel,
-            modifier = Modifier
-                .weight(1f)
-                .testTag(cancelTestTag)
+            modifier = Modifier.testTag(cancelTestTag)
         )
         PrimaryButton(
             text = continueText,
-            fullWidth = false,
             onClick = onContinue,
             isLoading = continueLoading,
-            modifier = Modifier
-                .weight(1f)
-                .testTag(continueTestTag)
+            modifier = Modifier.testTag(continueTestTag)
         )
     }
 }
