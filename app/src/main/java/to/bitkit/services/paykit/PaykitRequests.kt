@@ -747,6 +747,9 @@ data class PaykitSentRequest(
     /** Whether its send ended, or the app was closed, before anything said that the request went out. */
     val isSendUnclear: Boolean get() = requestHash == null && status != Status.FAILED
 
+    /** Whether it never went out. One Paykit has a record of may have reached the payer though its delivery failed. */
+    val wasNeverSent: Boolean get() = requestHash == null && status == Status.FAILED
+
     /** The request as it went out, which [record] shows. */
     fun linkedTo(record: PayeeRequest) = copy(
         requestHash = record.requestHash?.toHex(),

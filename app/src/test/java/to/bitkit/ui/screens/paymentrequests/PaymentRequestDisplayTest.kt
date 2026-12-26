@@ -5,6 +5,7 @@ import org.junit.Test
 import to.bitkit.R
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitSentRequest
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -36,6 +37,29 @@ class PaymentRequestDisplayTest {
         assertEquals(
             R.string.wallet__payment_request_pending,
             PaymentRequestDisplay.statusRes(accepted, nowMs = 5_000),
+        )
+    }
+
+    @Test
+    fun `only a sent request without a record says that it failed to send`() {
+        val failed = PaykitSentRequest(
+            id = "order",
+            payer = "pubkyalice",
+            sats = 1_000uL,
+            note = "",
+            createdAtMs = 0,
+            status = PaykitSentRequest.Status.FAILED,
+        )
+
+        assertEquals(R.string.settings__support__title_unsuccess, PaymentRequestDisplay.statusRes(failed))
+        // Its delivery failed, but it may have reached the payer.
+        assertEquals(
+            R.string.wallet__payment_request_status_unavailable,
+            PaymentRequestDisplay.statusRes(failed.copy(requestHash = "ab")),
+        )
+        assertEquals(
+            R.string.wallet__payment_request_status_unavailable,
+            PaymentRequestDisplay.statusRes(PaykitIncomingRequest.Status.UNAVAILABLE),
         )
     }
 

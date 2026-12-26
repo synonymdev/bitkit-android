@@ -1337,6 +1337,7 @@ private fun PaykitSubscription.rowSubtitle(now: Instant): String {
 /** The string and date behind the row subtitle, or null when it shows the frequency. */
 internal fun PaykitSubscription.rowSubtitleSpec(now: Instant): Pair<Int, Instant?>? = when {
     isProposalVisible(now) || !isRecurrenceSupported -> null
+    wasNeverSent -> R.string.settings__support__title_unsuccess to null
     hasFailed -> R.string.wallet__payment_request_status_unavailable to null
     runsUntilPaidThrough(now) -> when {
         isUnavailable -> R.string.wallet__payment_request_status_unavailable to null
@@ -1394,6 +1395,7 @@ internal fun PaykitSubscription.hasEnded(now: Instant): Boolean = isExpired(now)
 @StringRes
 internal fun PaykitSubscription.statusRes(now: Instant): Int = when {
     isProposalVisible(now) -> R.string.subscriptions__pending
+    wasNeverSent -> R.string.settings__support__title_unsuccess
     hasFailed || isUnavailable && runsUntilPaidThrough(now) -> R.string.wallet__payment_request_status_unavailable
     runsUntilPaidThrough(now) -> R.string.subscriptions__active
     else -> R.string.subscriptions__expired

@@ -74,8 +74,11 @@ internal object PaymentRequestDisplay {
         request.isUnanswered && request.expiresAtMs?.let { it <= nowMs } == true
 
     @StringRes
-    fun statusRes(request: PaykitSentRequest, nowMs: Long = nowMillis()): Int =
-        if (isExpired(request, nowMs)) R.string.wallet__payment_request_status_expired else statusRes(request.status)
+    fun statusRes(request: PaykitSentRequest, nowMs: Long = nowMillis()): Int = when {
+        isExpired(request, nowMs) -> R.string.wallet__payment_request_status_expired
+        request.wasNeverSent -> R.string.settings__support__title_unsuccess
+        else -> statusRes(request.status)
+    }
 
     /** Whether a sent request still waits for the payer's answer. */
     fun isActive(request: PaykitSentRequest, nowMs: Long = nowMillis()): Boolean =
