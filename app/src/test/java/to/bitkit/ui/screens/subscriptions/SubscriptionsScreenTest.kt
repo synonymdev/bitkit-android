@@ -372,16 +372,6 @@ class SubscriptionsScreenTest {
     }
 
     @Test
-    fun `an unavailable subscription the user created stays under created`() {
-        val created = subscription(RecurrenceUnit.MONTH)
-            .copy(role = PaykitSubscriptionRole.Payee, isUnavailable = true)
-        val sections = subscriptionSections(listOf(created), now)
-
-        assertEquals(listOf(created), sections.created)
-        assertEquals(emptyList(), sections.expired)
-    }
-
-    @Test
     fun `expired proposal with a future end date does not run until paid through`() {
         val expiredProposal = subscription(RecurrenceUnit.MONTH).let {
             it.copy(

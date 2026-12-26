@@ -1019,8 +1019,22 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         val sut = createRatedSut()
 
         sut.setAmount(PaykitAmount(PaykitAsset.USD, 2_500uL))
-
         assertEquals(listOf(USDT), sut.uiState.value.selectedMethods)
+        val usdt = ListEndpoint(USDT, "0xabc")
+        whenever(requests.usdtEndpoint()).thenReturn(usdt)
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(kept)
+
+        sut.send()
+        advanceUntilIdle()
+
+        val price = argumentCaptor<PaykitRequestPrice>()
+        val endpoints = argumentCaptor<List<ListEndpoint>>()
+        verify(requests)
+            .sendRequest(any(), price.capture(), any(), anyOrNull(), endpoints.capture(), any(), any())
+        assertNull(price.firstValue.sats)
+        assertEquals(25_000_000uL, price.firstValue.usdtUnits)
+        assertEquals(listOf(usdt), endpoints.firstValue)
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
     }
 
     @Test
@@ -1051,6 +1065,32 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
         sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
         advanceUntilIdle()
         whenever(clock.now()).thenReturn(NOW + 11.minutes)
+
+        sut.send()
+        advanceUntilIdle()
+
+        val price = argumentCaptor<PaykitRequestPrice>()
+        verify(requests).sendRequest(any(), price.capture(), any(), anyOrNull(), any(), any(), any())
+        assertEquals(bitcoin(25_000uL), price.firstValue)
+        verify(requests, never()).usdtEndpoint()
+    }
+
+    @Test
+    fun `a rate that turns fresh as Send is tapped adds no way the screen didn't show`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(walletRepo.newRequestAddress(PAYER)).thenReturn(Result.success("bcrt1qfirst"))
+        whenever(requests.usdtEndpoint()).thenReturn(ListEndpoint(USDT, "0xabc"))
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any(), any(), any())).thenReturn(kept)
+        val later = NOW + 11.minutes
+        whenever(clock.now()).thenReturn(later)
+        val sut = createRatedSut()
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        advanceUntilIdle()
+        assertEquals(listOf(LIGHTNING, ONCHAIN), sut.uiState.value.selectedMethods)
+        // The fresh rate comes only after the screen was last drawn.
+        val rate = usdRate("100000").copy(lastUpdatedAt = later.toEpochMilliseconds())
+        whenever(currencyRepo.currencyState)
+            .thenReturn(MutableStateFlow(CurrencyState(rates = persistentListOf(rate))))
 
         sut.send()
         advanceUntilIdle()
