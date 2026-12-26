@@ -1346,13 +1346,17 @@ class PaykitWalletService @Inject constructor(
     }.await()
 
     // Notes whether the signer stopped. It signs again only once the user starts the account again, though the wallet
-    // itself goes on. That it does sign only its periodic work tells, as some calls work for a stopped one too. Any
-    // other failure, as without a connection, tells nothing of it.
+    // itself goes on. That it does sign only its periodic work tells, as some calls work for a stopped one too. That
+    // another app signs leaves nothing to start here. Any other failure, as without a connection, tells nothing of it.
     private suspend fun <T> notingSigner(call: suspend (note: (WalletException?) -> Unit) -> T): T {
         val lossVersion = accountLoss.version
         val note: (WalletException?) -> Unit = { error ->
             when {
-                error == null || error is WalletException.NotSigner -> accountLoss.signerFound(State.None, lossVersion)
+                error == null -> accountLoss.signerFound(State.None, lossVersion)
+                // Where Ring has the key, its state says nothing of a refusal.
+                error is WalletException.NotSigner ->
+                    accountLoss.signedElsewhere(lossVersion, keepsRefused = ringPubky() == null)
+
                 isSignerStopped(error) -> noteSignerStopped(lossVersion)
             }
         }

@@ -89,6 +89,15 @@ class PaykitAccountLoss @Inject constructor(
         if (version == this.version && !isRefused(signerState, state)) set(signerState = state)
     }
 
+    /**
+     * A call that began at [version] found that another app signs, so there is nothing to start here. With
+     * [keepsRefused] a start that Paykit refused here stays with Ring until this device's signer signs again.
+     */
+    fun signedElsewhere(version: Int, keepsRefused: Boolean) = synchronized(lock) {
+        val isRefused = keepsRefused && signerState is State.InRing
+        if (version == this.version && !isRefused) set(signerState = State.None)
+    }
+
     // Whether Paykit already refused to start again here what [found] would offer.
     private fun isRefused(current: State, found: State): Boolean =
         current is State.InRing && found == State.Lost(current.loss)

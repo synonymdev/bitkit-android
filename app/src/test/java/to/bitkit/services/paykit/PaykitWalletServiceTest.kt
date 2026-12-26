@@ -8875,6 +8875,17 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
         assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.InRing(null), accountLoss.offered.value)
         assertTrue(service.isReconciled(wallet))
+
+        // That another app signs doesn't have this one sign again.
+        val inRing = PaykitAccountLoss.State.InRing(null)
+        val shown = listOf(WalletException.NotSigner(), stopped, null, stopped).map { error ->
+            whenever(host.resumeAppApprovals(any(), any()))
+                .thenReturn(ResumedAppApprovals(ByteArray(16), emptyList(), error))
+            service.withSigner { it.resumeAppApprovals() }
+            accountLoss.offered.value
+        }
+        val offered = PaykitAccountLoss.State.Lost(null)
+        assertEquals(listOf(inRing, inRing, PaykitAccountLoss.State.None, offered), shown)
     }
 
     @Test
