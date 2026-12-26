@@ -2689,9 +2689,11 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     fun `the look waits while an account owes a scan`() = test {
         val both = listOf(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
         val wallet = wallet(both)
-        whenever(wallet.fullScan(200u))
-            .thenReturn(fullScanResult())
-            .thenReturn(fullScanResult(both.map { OnchainWalletAccount(it, 0u) }))
+        // A sync can scan twice, so the answer does not go by the number of the call
+        var isTaprootCovered = false
+        whenever(wallet.fullScan(200u)).thenAnswer {
+            if (isTaprootCovered) fullScanResult(both.map { OnchainWalletAccount(it, 0u) }) else fullScanResult()
+        }
         stubOpen(wallet)
         openImported(200u)
 
@@ -2700,6 +2702,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertEquals(200u, owedGap(TAPROOT))
         verify(pump, never()).hideUnlisted(any())
 
+        isTaprootCovered = true
         sut.sync()
 
         assertNull(owedGap(TAPROOT))

@@ -1010,31 +1010,35 @@ class ActivityService(
         }
 
     /**
-     * Writes the transaction-details row of [event]'s transaction again as it is stored, or from the event when none
-     * is stored and the event lists the transaction. For the pump, which asks with it whether the database takes a
-     * write after an event failed. Returns false when there is no row to write.
+     * Writes the transaction-details row of [event]'s transaction again as it is stored. When none is stored it is
+     * written from the event and deleted again, in the same turn of the queue. For the pump, which asks with it
+     * whether the database takes a write after an event failed: it throws when the database does not.
      */
-    suspend fun rewriteOnchainEventDetails(event: OnchainWalletEvent, walletId: String = defaultWalletId): Boolean =
+    suspend fun rewriteOnchainEventDetails(event: OnchainWalletEvent, walletId: String = defaultWalletId) {
         ServiceQueue.CORE.background {
-            val listed = when (val kind = event.kind) {
-                is OnchainWalletEventKind.Received -> kind.transaction
-                is OnchainWalletEventKind.Confirmed -> kind.transaction
-                else -> null
-            }
-            val details = getBitkitCoreTransactionDetails(walletId = walletId, txId = event.txid)
-                ?: listed?.let {
-                    BitkitCoreTransactionDetails(
-                        walletId = walletId,
-                        txId = event.txid,
-                        amountSats = it.amountSats,
-                        inputs = it.inputs,
-                        outputs = it.outputs,
-                    )
+            val stored = getBitkitCoreTransactionDetails(walletId = walletId, txId = event.txid)
+            if (stored != null) {
+                upsertTransactionDetails(listOf(stored))
+            } else {
+                val listed = when (val kind = event.kind) {
+                    is OnchainWalletEventKind.Received -> kind.transaction
+                    is OnchainWalletEventKind.Confirmed -> kind.transaction
+                    else -> null
                 }
-                ?: return@background false
-            upsertTransactionDetails(listOf(details))
-            true
+                val probe = BitkitCoreTransactionDetails(
+                    walletId = walletId,
+                    txId = event.txid,
+                    amountSats = listed?.amountSats ?: 0,
+                    inputs = listed?.inputs.orEmpty(),
+                    outputs = listed?.outputs.orEmpty(),
+                )
+                upsertTransactionDetails(listOf(probe))
+                // bitkit-core's apply leaves the row out for some payments, so the probe must not leave one
+                deleteTransactionDetails(walletId = walletId, txId = event.txid)
+            }
+            Unit
         }
+    }
 
     /** The on-chain activities of [txids], by txid. An activity's id can be another value than its txid. */
     suspend fun onchainActivitiesByTxId(

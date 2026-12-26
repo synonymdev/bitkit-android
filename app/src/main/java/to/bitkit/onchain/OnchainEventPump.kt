@@ -111,8 +111,10 @@ data class OnchainListedTransaction(
  * What the rest of the app does when the wallet's list of transactions changes. The switch to the bitkit-core wallet
  * sets these; until then they do nothing.
  *
- * They are called in the pump's turn and are plain functions, so none of them can wait there: each hands its work on,
- * to a channel or a coroutine of its own.
+ * They are called in the pump's turn and never wait there. They are plain functions so that none can suspend, and a
+ * receiver must not block with a synchronous wait either: it launches a coroutine of its own, or sends to a channel,
+ * and returns. A wipe and the look for unlisted activities hold the wallet's turn while they wait for the pump's, so
+ * an effect that waited for the wallet would hang for ever.
  *
  * @property listed The transactions one read of events lists. Called at least once per event, so it must hold when
  * repeated: the send attempt that made a transaction and the address reservations follow it.
@@ -207,11 +209,11 @@ interface OnchainEventActivities {
     suspend fun apply(events: List<OnchainWalletEvent>)
 
     /**
-     * Writes the details row of [event]'s transaction again as it is stored, or from the event when none is stored
-     * and the event lists the transaction: the row an apply writes first, so nothing is left that an apply would not
-     * leave. It tells whether the database takes a write. False when there is no row to write.
+     * Asks whether the database takes a write, and throws when it does not: the details row of [event]'s transaction
+     * is written again as it is stored. When none is stored it is written from the event and deleted again, so that
+     * no row stays that an apply left out on purpose. Dying between the two can leave that one row.
      */
-    suspend fun writeDetails(event: OnchainWalletEvent): Boolean
+    suspend fun writeDetails(event: OnchainWalletEvent)
 
     /** The on-chain activities of [txids], by txid. An activity's id can be another value than its txid. */
     suspend fun byTxid(txids: Collection<String>): Map<String, OnchainActivity>
@@ -322,6 +324,10 @@ class OnchainEventPump @Inject constructor(
     @Volatile
     private var effects = OnchainEventEffects()
 
+    // The failures counted since the app started. An event is counted once per start at most, so that the syncs of
+    // one session do not give it up: the three attempts are three starts. Guarded by turn.
+    private val counted = mutableSetOf<Counted>()
+
     fun setEffects(effects: OnchainEventEffects) {
         this.effects = effects
     }
@@ -332,7 +338,10 @@ class OnchainEventPump @Inject constructor(
      * store no further read.
      */
     suspend fun forgetFailures(walletIndex: Int) {
-        turn.withLock { failureStore.save(walletIndex, OnchainEventFailures()) }
+        turn.withLock {
+            failureStore.save(walletIndex, OnchainEventFailures())
+            counted.removeAll { it.walletIndex == walletIndex }
+        }
     }
 
     /**
@@ -453,19 +462,20 @@ class OnchainEventPump @Inject constructor(
     // Counts a failure of `event` and says whether it is given up now
     private suspend fun giveUp(drain: Drain, event: OnchainWalletEvent, error: Throwable): Boolean {
         val walletIndex = drain.walletIndex
+        val count = Counted(walletIndex, event.id, event.txid)
+        if (count in counted) return false
         // Only when the database took a real write in this drain is the event at fault and not the database: no
         // event is given up for a full disk. An event applied before this one is such a write. Without one, the
-        // details row of the event's transaction is written again as it is. An empty apply would prove nothing:
-        // bitkit-core commits it without touching the disk.
-        val tookWrite = drain.hasWritten ||
-            runSuspendCatching { activities.writeDetails(event) }.getOrDefault(false)
+        // details row of the event's transaction is written. An empty apply would prove nothing: bitkit-core commits
+        // it without touching the disk.
+        val tookWrite = drain.hasWritten || runSuspendCatching { activities.writeDetails(event) }.isSuccess
         if (!tookWrite) return false
         val failures = failureStore.load(walletIndex)
         val attempts = 1 + (failures.failing?.takeIf { it.id == event.id && it.txid == event.txid }?.attempts ?: 0)
         if (attempts < MAX_ATTEMPTS) {
             // An attempt that cannot be written down is not counted: the next drain reads the old count
             val failing = OnchainEventFailures.Failing(event.id, event.txid, attempts)
-            failureStore.save(walletIndex, failures.copy(failing = failing))
+            if (failureStore.save(walletIndex, failures.copy(failing = failing))) counted += count
             Logger.warn("Failed to apply event '${event.id}', attempt '$attempts': ${redacted(error)}", context = TAG)
             return false
         }
@@ -648,6 +658,8 @@ class OnchainEventPump @Inject constructor(
 }
 
 internal const val MS_PER_SECOND = 1_000L
+
+private data class Counted(val walletIndex: Int, val id: ULong, val txid: String)
 
 private class Drain(val wallet: OnchainWalletInterface, val walletIndex: Int) {
     var applied = 0

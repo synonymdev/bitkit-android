@@ -860,28 +860,47 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an event with no row to write is counted only in a drain that applied another event`() = pumpTest {
-        nextEventId = 10uL
+    fun `an event that fails alone is counted after a write of its details`() = pumpTest {
         val failing = evicted()
         activities.failingEvents = setOf(failing.id)
-        store.pending += failing
-        repeat(OnchainEventPump.MAX_ATTEMPTS + 2) { assertFailsWith<IllegalStateException> { drain() } }
 
-        assertEquals(OnchainEventFailures(), failureStore().load(0))
+        assertFailsWith<IllegalStateException> { drain(failing) }
 
-        nextEventId = 5uL
-        store.pending.add(0, received(OTHER_TX))
-        assertFailsWith<IllegalStateException> { drain() }
-
-        assertEquals(OnchainEventFailures.Failing(failing.id, TX, 1), failureStore().load(0).failing)
-        assertEquals(listOf(failing), store.pending)
-
-        // Alone again, with a row of its transaction to write
-        assertFailsWith<IllegalStateException> { drain() }
         assertEquals(1, failureStore().load(0).failing?.attempts)
-        activities.details += TX
+        assertEquals(1, activities.probeWrites)
+    }
+
+    @Test
+    fun `an event that fails after another was applied is counted without a write of its own`() = pumpTest {
+        val before = received(TX)
+        val failing = received(OTHER_TX)
+        activities.failingEvents = setOf(failing.id)
+
+        assertFailsWith<IllegalStateException> { drain(before, failing) }
+
+        assertEquals(1, failureStore().load(0).failing?.attempts)
+        assertEquals(0, activities.probeWrites)
+    }
+
+    @Test
+    fun `an event is counted once for all the drains of one start of the app`() = pumpTest {
+        val failing = received()
+        activities.failingEvents = setOf(failing.id)
+        store.pending += failing
+        val pump = pump()
+
+        repeat(OnchainEventPump.MAX_ATTEMPTS + 2) { assertFailsWith<IllegalStateException> { pump.drain(store, 0) } }
+
+        assertEquals(1, failureStore().load(0).failing?.attempts)
+        assertEquals(1, activities.probeWrites)
+
+        // The next start counts again
         assertFailsWith<IllegalStateException> { drain() }
         assertEquals(2, failureStore().load(0).failing?.attempts)
+
+        pump.forgetFailures(0)
+        assertFailsWith<IllegalStateException> { pump.drain(store, 0) }
+        assertEquals(1, failureStore().load(0).failing?.attempts)
     }
 
     @Test
@@ -1299,8 +1318,8 @@ private class FakeEventActivities : OnchainEventActivities {
     /** As bitkit-core's database on a full disk: every write fails, and an apply of no events succeeds. */
     var isDiskFull = false
 
-    /** The txids with a transaction-details row. */
-    val details = mutableSetOf<String>()
+    /** How often the details row of a transaction was written to see whether the database takes a write. */
+    var probeWrites = 0
 
     /** Writes of `seenAt`: bitkit-core takes one call, and one commit, per activity. */
     var seenWrites = 0
@@ -1329,19 +1348,16 @@ private class FakeEventActivities : OnchainEventActivities {
         deleted.forEach { byId.remove(it) }
     }
 
-    override suspend fun writeDetails(event: OnchainWalletEvent): Boolean = call("writeDetails") {
-        val isListed = event.kind is OnchainWalletEventKind.Received || event.kind is OnchainWalletEventKind.Confirmed
-        if (event.txid !in details && !isListed) return@call false
-        if (isDiskFull) throw IOException("disk full")
-        details += event.txid
-        true
+    // A row that is stored is written again; one that is not is written and deleted
+    override suspend fun writeDetails(event: OnchainWalletEvent) {
+        call("writeDetails") {
+            if (isDiskFull) throw IOException("disk full")
+            probeWrites++
+        }
     }
 
     private fun applyOne(event: OnchainWalletEvent) {
         val stored = of(event.txid)
-        if (event.kind is OnchainWalletEventKind.Received || event.kind is OnchainWalletEventKind.Confirmed) {
-            details += event.txid
-        }
         when (val kind = event.kind) {
             is OnchainWalletEventKind.Received -> found(event, kind.transaction, stored, blockTime = null)
             is OnchainWalletEventKind.Confirmed -> found(event, kind.transaction, stored, kind.blockTime)

@@ -56,6 +56,7 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
     /** The transaction-details rows in the database, and the lists written to it. */
     private val details = mutableListOf<TransactionDetails>()
     private val detailWrites = mutableListOf<List<TransactionDetails>>()
+    private val detailDeletes = mutableListOf<String>()
 
     private fun coreTest(
         cached: AppCacheData = AppCacheData(),
@@ -109,6 +110,11 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
         val upsertDetails = binding.getMethod("upsertTransactionDetails", List::class.java)
         native.`when`<Any?> { getDetails.invoke(null, anyString(), anyString()) }.thenAnswer { call ->
             details.firstOrNull { it.walletId == call.getArgument(0) && it.txId == call.getArgument(1) }
+        }
+        val deleteDetails = binding.getMethod("deleteTransactionDetails", String::class.java, String::class.java)
+        native.`when`<Any?> { deleteDetails.invoke(null, anyString(), anyString()) }.thenAnswer {
+            detailDeletes += it.getArgument<String>(1)
+            true
         }
         native.`when`<Any?> { upsertDetails.invoke(null, any<List<TransactionDetails>>()) }.thenAnswer {
             detailWrites += it.getArgument<List<TransactionDetails>>(0)
@@ -273,19 +279,23 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
         details += stored
         details += stored.copy(walletId = HARDWARE_WALLET, amountSats = 1)
 
-        assertTrue(sut.rewriteOnchainEventDetails(received(TXID)))
-        assertTrue(sut.rewriteOnchainEventDetails(evicted(TXID)))
+        sut.rewriteOnchainEventDetails(received(TXID))
+        sut.rewriteOnchainEventDetails(evicted(TXID))
 
         assertEquals(listOf(listOf(stored), listOf(stored)), detailWrites)
+        assertEquals(emptyList(), detailDeletes)
     }
 
     @Test
-    fun `details that are not stored are written from an event that lists its transaction, and else not`() =
-        coreTest {
-            assertTrue(sut.rewriteOnchainEventDetails(received(TXID)))
-            assertFalse(sut.rewriteOnchainEventDetails(evicted(OTHER_TXID)))
+    fun `details that are not stored are written from the event and deleted again`() = coreTest {
+        sut.rewriteOnchainEventDetails(received(TXID))
+        sut.rewriteOnchainEventDetails(evicted(OTHER_TXID))
 
-            val written = TransactionDetails(WalletScope.default, TXID, 1_000, emptyList(), emptyList())
-            assertEquals(listOf(listOf(written)), detailWrites)
-        }
+        val written = listOf(
+            TransactionDetails(WalletScope.default, TXID, 1_000, emptyList(), emptyList()),
+            TransactionDetails(WalletScope.default, OTHER_TXID, 0, emptyList(), emptyList()),
+        )
+        assertEquals(written.map { listOf(it) }, detailWrites)
+        assertEquals(listOf(TXID, OTHER_TXID), detailDeletes)
+    }
 }
