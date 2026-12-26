@@ -595,6 +595,32 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `what a read left behind by a payment brings is dropped once another wallet is open`() = runTest {
+        var open = wallet
+        val effects = mock<PaykitOutcomeEffects>()
+        val sut = createSut(
+            effects = effects,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            openWallet = { open },
+        )
+        val answer = CompletableDeferred<WalletReceiveReport>()
+        val report = receiveReport()
+        whenever(wallet.receive()).doSuspendableAnswer { answer.await() }
+        whenever(wallet.paymentOutcomes()).thenReturn(listOf(paidOutcome))
+        assertEquals(unanswered, sut.pay(RequestId(PAYER_BYTES, HASH), byHand))
+
+        val next = mock<NativeWallet>()
+        open = next
+        sut.onReset()
+        answer.complete(report)
+        runCurrent()
+
+        verify(wallet).paymentOutcomes()
+        verify(wallet, never()).acknowledgePaymentOutcome(any())
+        verifyNoInteractions(effects, next)
+    }
+
+    @Test
     fun `a wallet was read whole once a read brought all it did itself, until it closes or opens again`() =
         runTest {
             for (report in listOf(
