@@ -2800,6 +2800,37 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a screen gets the attempt of its own payment as Paykit begins it`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val began = mutableListOf<String>()
+        val screen = object : PaykitPaymentScreen {
+            override fun isShown() = true
+
+            override fun onBegan(attemptId: String) {
+                began += attemptId
+            }
+        }
+        val beganWhilePaying = mutableListOf<List<String>>()
+        var attemptId = "attempt"
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            sut.journal.begin(lightningAttempt().copy(attemptId = attemptId, paymentHash = attemptId))
+            stage.began(attemptId)
+            beganWhilePaying += began.toList()
+            PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid(attemptId, "message")), emptyList())
+        }
+
+        sut.pay(RequestId(PAYER_BYTES, HASH), plan, reviewed, screen)
+        attemptId = "another"
+        sut.pay(RequestId(PAYER_BYTES, ByteArray(32) { 1 }), plan, reviewed) { true }
+        stage.began("none")
+
+        assertEquals(listOf(listOf("attempt"), listOf("attempt")), beganWhilePaying)
+        assertEquals(listOf("attempt"), began)
+        assertEquals("attempt", sut.attempt("attempt")?.paymentHash)
+        assertNull(sut.attempt("none"))
+    }
+
+    @Test
     fun `the amount of a Lightning payment made for Paykit is known by its payment hash`() = runTest {
         sut.journal.begin(lightningAttempt())
         sut.journal.begin(

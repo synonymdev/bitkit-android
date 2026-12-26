@@ -246,7 +246,9 @@ import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPayment
 import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.services.paykit.PaykitPaymentPlan
+import to.bitkit.services.paykit.PaykitPaymentScreen
 import to.bitkit.services.paykit.PaykitRailNotSent
+import to.bitkit.services.paykit.PaykitRailOnchainSend
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitRingShopAnswer
 import to.bitkit.services.paykit.PaykitRingShopEnding
@@ -13865,6 +13867,131 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         return toldByToasts()
     }
 
+    /** How a contact is paid in ways whose payment hash Send doesn't know by itself. */
+    private enum class ContactWay { LNURL, SWAP }
+
+    /** What Paykit knows of the payment of [hash], which goes out in this way. */
+    private fun ContactWay.stubAttempt(hash: String?): PaykitMethodAttempt {
+        val attempt = when (this) {
+            ContactWay.LNURL -> paykitAttempt(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = hash)
+            ContactWay.SWAP -> paykitAttempt(PaykitMethodAttempt.Rail.ONCHAIN)
+        }
+        val swap = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SWAP, REGTEST_ADDRESS, 2_000u, 0L, holdHash = hash)
+        whenever(paykitRails.onchainRecord("attempt")).thenReturn(swap.takeIf { this == ContactWay.SWAP })
+        whenever { paykitRequests.attempt("attempt") }.thenReturn(attempt)
+        return attempt
+    }
+
+    /** Swipes for a contact's request paid in this [way], which waits for the returned answer of Paykit. */
+    private suspend fun TestScope.payContactBy(way: ContactWay): CompletableDeferred<PaykitPayment> {
+        val lnurl = "lnurl1contactway"
+        val pay = LnurlPayData(lnurl, "https://example.com", 1_000uL, 9_000_000uL, "[]", null, false, null)
+        whenever(coreService.decode(lnurl)).thenReturn(Scanner.LnurlPay(pay))
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever { paykitRails.spendingOnchainQuote(any(), any(), any(), any()) }
+            .thenReturn(PaykitSpendingQuote.Fee(300u, swapProvider = "Provider"))
+        way.stubAttempt(hash = null)
+        val answer = CompletableDeferred<PaykitPayment>()
+        whenever { payReviewedRequest() }.doSuspendableAnswer {
+            it.getArgument<PaykitPaymentScreen>(3).onBegan("attempt")
+            answer.await()
+        }
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openRequest(
+            incomingRequest(),
+            when (way) {
+                ContactWay.LNURL ->
+                    paykitDestination(PaykitBitcoin.LIGHTNING_LNURL, lnurl, PaykitBitcoin.amount(2_000u))
+                ContactWay.SWAP -> onchainDestination(2_000u)
+            },
+        )
+        confirmCurrentPayment()
+        verifyBlocking(paykitRequests) { payReviewedRequest() }
+        clearInvocations(paykitRequests)
+        return answer
+    }
+
+    @Test
+    fun `another payment that ends leaves a contact's one as it is until its own end`() = test {
+        val told = stubPaymentMessages()
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        for (way in ContactWay.entries) {
+            for (isEventFirst in listOf(true, false)) {
+                val name = "$way $isEventFirst"
+                val answer = payContactBy(way)
+                val shown = sut.sendUiState.value
+                val ownHash = "${testSendHash++}"
+                val hashes = List(4) { "${testSendHash++}" }
+                effects.clear()
+                val toldBefore = told.size
+
+                // Before the contact's payment goes out, and once it did.
+                emitNodeEvent(Event.PaymentSuccessful(hashes[0], hashes[0], null, null))
+                emitNodeEvent(Event.PaymentFailed(hashes[1], hashes[1], reason = null))
+                advanceUntilIdle()
+                val attempt = way.stubAttempt(ownHash)
+                emitNodeEvent(Event.PaymentSuccessful(hashes[2], hashes[2], null, null))
+                emitNodeEvent(Event.PaymentFailed(hashes[3], hashes[3], reason = null))
+                emitNodeEvent(Event.PaymentFailed(null, null, reason = null))
+                advanceUntilIdle()
+
+                val messages = listOf(
+                    "PendingPaymentSucceededToast",
+                    "PaymentFailedToast",
+                    "PendingPaymentSucceededToast",
+                    "PaymentFailedToast",
+                    "PaymentFailedToast",
+                )
+                assertEquals(messages, told.drop(toldBefore), name)
+                assertEquals(emptyList(), effects, name)
+                assertEquals(shown, sut.sendUiState.value, name)
+
+                suspend fun reportSuccess() = emitNodeEvent(Event.PaymentSuccessful(ownHash, ownHash, null, null))
+                if (isEventFirst) reportSuccess()
+                advanceUntilIdle()
+                assertEquals(isEventFirst, SendEffect.PaymentSuccess in effects, name)
+                answer.complete(PaykitPayment(PAID, attempt))
+                advanceUntilIdle()
+                if (!isEventFirst) reportSuccess()
+                advanceUntilIdle()
+
+                assertEquals(setOf<SendEffect>(SendEffect.PaymentSuccess), effects.toSet(), name)
+                assertEquals(ownHash, sut.successSendUiState.value.paymentHashOrTxId, name)
+                assertEquals(messages, told.drop(toldBefore), name)
+                sut.hideSheet()
+                advanceUntilIdle()
+            }
+        }
+        collected.cancel()
+    }
+
+    @Test
+    fun `a contact's payment that fails shows its error alone`() = test {
+        val told = stubPaymentMessages()
+        val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        for (isEventFirst in listOf(true, false)) {
+            val answer = payContactBy(ContactWay.LNURL)
+            val attempt = ContactWay.LNURL.stubAttempt("0a").copy(state = PaykitMethodAttempt.State.FAILED)
+            effects.clear()
+
+            if (isEventFirst) emitNodeEvent(Event.PaymentFailed("0a", "0a", reason = null))
+            advanceUntilIdle()
+            answer.complete(PaykitPayment(failed, attempt))
+            advanceUntilIdle()
+            if (!isEventFirst) emitNodeEvent(Event.PaymentFailed("0a", "0a", reason = null))
+            advanceUntilIdle()
+
+            assertIs<SendEffect.NavigateToError>(effects.single(), "$isEventFirst")
+            assertEquals(emptyList(), told, "$isEventFirst")
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+        collected.cancel()
+    }
+
     @Test
     fun `a payment's event opens its success over a send whose payment hash isn't known`() = test {
         whenever(context.getString(any())).thenReturn("text")
@@ -13877,13 +14004,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(coreService.decode(lnurl)).thenReturn(Scanner.LnurlPay(pay))
         val spending = BalanceState(maxSendLightningSats = 100_000u)
 
-        assertTrue(opensOverPaidRequest("0a", spending, onchainDestination(2_000u)), "A swap")
+        assertFalse(opensOverPaidRequest("0a", spending, onchainDestination(2_000u)), "A swap")
         whenever { paykitRails.spendingOnchainQuote(any(), any(), any(), any()) }
             .thenReturn(PaykitSpendingQuote.Fee(300u, swapProvider = null))
         assertFalse(opensOverPaidRequest("0d", spending, onchainDestination(2_000u)), "A withdrawal from Spark")
         whenever(lightningRepo.canSend(any())).thenReturn(true)
         val destination = paykitDestination(PaykitBitcoin.LIGHTNING_LNURL, lnurl, PaykitBitcoin.amount(2_000u))
-        assertTrue(opensOverPaidRequest("0b", spending, destination), "An LNURL of the contact")
+        assertFalse(opensOverPaidRequest("0b", spending, destination), "An LNURL of the contact")
 
         val input = "lnurl1quickpay"
         val data = LnurlPayData(input, "https://example.com", 1_000_000uL, 1_000_000uL, "[]", null, false, null)
@@ -13933,8 +14060,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertTrue(sut.beginSend(hardwareWalletId = null))
         stubSentActivity()
         sut.sendEffect.test {
-            emitNodeEvent(Event.PaymentSuccessful("010203", "010203", paymentPreimage = null, feePaidMsat = null))
             paid.complete(Result.success("010203"))
+            runCurrent()
+            emitNodeEvent(Event.PaymentSuccessful("010203", "010203", paymentPreimage = null, feePaidMsat = null))
             advanceUntilIdle()
             assertEquals(SendEffect.PaymentSuccess, awaitItem())
         }
@@ -18229,18 +18357,18 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubLightningScan(bolt11, 2_000u)
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
         openRequest(incomingRequest(), lightningDestination(bolt11))
-        var isShown: (() -> Boolean)? = null
+        var screen: PaykitPaymentScreen? = null
         whenever { payReviewedRequest() }.doSuspendableAnswer {
-            isShown = it.getArgument(3)
+            screen = it.getArgument(3)
             finishPayment.await()
         }
         confirmCurrentPayment()
-        assertEquals(true, isShown?.invoke())
+        assertEquals(true, screen?.isShown())
 
         sut.sendEffect.test {
             sut.hideSheet()
             advanceUntilIdle()
-            assertEquals(false, isShown?.invoke())
+            assertEquals(false, screen?.isShown())
             finishPayment.complete(PaykitPayment(PAID, null))
             advanceUntilIdle()
             expectNoEvents()

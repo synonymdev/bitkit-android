@@ -864,8 +864,12 @@ class PaykitPaymentPlans {
     var attemptId: String? = null
         private set
 
+    @Volatile
+    private var onBegan: (String) -> Unit = {}
+
     fun began(attemptId: String) {
         this.attemptId = attemptId
+        onBegan(attemptId)
     }
 
     /** Set while Paykit only asks where a payment would go: no plan is staged then, and nothing is paid. */
@@ -888,16 +892,23 @@ class PaykitPaymentPlans {
     /**
      * Stages [plan] while [body] pays; a second payment waits for the first, so neither reads the other's plan. A
      * caller that ends meanwhile, as when its sheet closes, ends neither: Paykit pays on, and asks the method later.
+     * [onBegan] gets the attempt that pays the plan.
      */
-    suspend fun <T> during(plan: PaykitPaymentPlan, body: suspend () -> T): T = mutex.withLock {
+    suspend fun <T> during(
+        plan: PaykitPaymentPlan,
+        onBegan: (attemptId: String) -> Unit = {},
+        body: suspend () -> T,
+    ): T = mutex.withLock {
         withContext(NonCancellable) {
             attemptId = null
             current = plan
+            this@PaykitPaymentPlans.onBegan = onBegan
             try {
                 body()
             } finally {
                 current = null
                 attemptId = null
+                this@PaykitPaymentPlans.onBegan = {}
             }
         }
     }

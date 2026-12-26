@@ -245,6 +245,7 @@ import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPayment
 import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.services.paykit.PaykitPaymentPlan
+import to.bitkit.services.paykit.PaykitPaymentScreen
 import to.bitkit.services.paykit.PaykitRailNotSent
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitRingReturn
@@ -661,6 +662,10 @@ class AppViewModel @Inject constructor(
     /** Whether [activeContactPayment] was handed to Paykit: its end is shown and its review never closes by itself. */
     @Volatile
     private var isContactPaymentUnderWay = false
+
+    /** The Paykit attempt that pays [activeContactPayment], with the [sendSession] that made it. */
+    @Volatile
+    private var contactAttempt: Pair<Long, String>? = null
 
     // The key of the request whose review last said that it expired.
     private var keyToldExpired: String? = null
@@ -1671,8 +1676,10 @@ class AppViewModel @Inject constructor(
                 return
             }
             if (outcome.sessionNotified) return
+            // Paykit's answer tells the one of the contact in Send.
             val isTold = closeActiveSendForFailedPayment(paymentHash, event.reason) ||
-                pendingPaymentRepo.isEndTold(paymentHash, isPaid = false)
+                pendingPaymentRepo.isEndTold(paymentHash, isPaid = false) ||
+                contactPaymentHash().equals(paymentHash, ignoreCase = true)
             if (isTold) return
         }
         notifyPaymentFailed(event.reason)
@@ -1698,17 +1705,25 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Whether the payment Send shows can't be the Lightning one of [paymentHash]. The hash isn't known here for a
-     * contact's LNURL or swap, so it can be any but QuickPay's, which is made for the request [quickPayId].
+     * Whether Send shows another payment than the Lightning one of [paymentHash], made by QuickPay for the request
+     * [quickPayId] if set. One that can't be told to be its own is another.
      */
-    private fun isOfAnotherSend(paymentHash: String, quickPayId: String?): Boolean {
+    private suspend fun isOfAnotherSend(paymentHash: String, quickPayId: String?): Boolean {
+        val contactHash = contactPaymentHash()
         if (_currentSheet.value !is Sheet.Send) return false
         val send = _sendUiState.value
         val isContactPayment = activeContactPayment != null
         if (isContactPayment && (!isContactPaymentUnderWay || !send.paysOverLightning())) return true
-        val shown = send.lightningPaymentHash()
-            ?: return quickPayId != _quickPayData.value?.id || quickPayId == null && !isContactPayment
+        val shown = contactHash ?: send.lightningPaymentHash()
+            ?: return quickPayId == null || quickPayId != _quickPayData.value?.id
         return !shown.equals(paymentHash, ignoreCase = true)
+    }
+
+    /** What the payment that Send makes to a contact is listed by, once Paykit knows it. */
+    private suspend fun contactPaymentHash(): String? {
+        val (session, attemptId) = contactAttempt ?: return null
+        val attempt = paykitRequests.attempt(attemptId) ?: return null
+        return shownPayment(attempt).first.takeIf { it.isNotEmpty() && session == sendSession }
     }
 
     /** Whether a Lightning payment goes out for this send. A swap's one does, and a Spark withdrawal has none. */
@@ -3641,11 +3656,18 @@ class AppViewModel @Inject constructor(
         session: Long,
     ): Result<PaykitPayment> = runSuspendCatching {
         isContactPaymentUnderWay = true
+        contactAttempt = null
         // Closing the sheet never stops the payment, which then reports how it ended by itself.
-        val isShown = { session == sendSession }
+        val screen = object : PaykitPaymentScreen {
+            override fun isShown() = session == sendSession
+
+            override fun onBegan(attemptId: String) {
+                if (isShown()) contactAttempt = session to attemptId
+            }
+        }
         when (val request = payment.request) {
-            null -> paykitRequests.payContact(payment.publicKey, plan, destination, isShown)
-            else -> paykitRequests.payRequest(request, plan, destination, isShown)
+            null -> paykitRequests.payContact(payment.publicKey, plan, destination, screen)
+            else -> paykitRequests.payRequest(request, plan, destination, screen)
         }
     }.recoverCatching { error ->
         PaykitPayment(thrownRefusal(error, payment, plan) ?: throw error, attempt = null)
