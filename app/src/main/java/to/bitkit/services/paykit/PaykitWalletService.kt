@@ -482,6 +482,9 @@ class PaykitWalletService @Inject constructor(
 
     private val readsBegun = AtomicLong()
 
+    // The reads that got to the end of the feed with no message left waiting, also while one is still handled.
+    private val wholeReadsAnswered = AtomicLong()
+
     // The numbers of the last feed read that was handed on, and of the last whose requests and payments were gone
     // through.
     @Volatile
@@ -2547,7 +2550,7 @@ class PaykitWalletService @Inject constructor(
         readFeed(wallet, passes) {
             handedRead = it.number
             // Before what follows the read, which else takes it for the next one.
-            if (it.isAtEnd && !it.isDeferred) wholeReads.update { count -> count + 1 }
+            it.wholeRead?.let { number -> wholeReads.value = number }
             reads.value = it
         }
         beside.cancel()
@@ -2685,13 +2688,13 @@ class PaykitWalletService @Inject constructor(
     // refuses to pay or decline their requests.
     private suspend fun followPayments(wallet: NativeWallet, wholeReads: StateFlow<Long>) {
         val key = signInId.value to wallet.appId().toHex()
-        if (!isNodeRunning() && readPayments(wallet).orEmpty().any { it.isOpen }) resumePayments(wallet, wholeReads)
+        if (!isNodeRunning() && readPayments(wallet).orEmpty().any { it.isOpen }) resumePayments(wallet)
         lightningRepo.get().lightningState
             .map { it.nodeLifecycleState.isRunning() }
             .distinctUntilChanged()
             .collectLatest { isNodeRunning ->
                 if (isNodeRunning) {
-                    resumes.run(key, { readPayments(wallet) }, wholeReads) { resumePayments(wallet, wholeReads, it) }
+                    resumes.run(key, { readPayments(wallet) }, wholeReads) { resumePayments(wallet, it) }
                 }
             }
     }
@@ -2856,7 +2859,6 @@ class PaykitWalletService @Inject constructor(
      */
     private suspend fun resumePayments(
         wallet: NativeWallet,
-        wholeReads: StateFlow<Long>,
         known: Set<String> = emptySet(),
     ): PaykitUncertainPayments? {
         letListsBeRead(wallet)
@@ -2867,7 +2869,7 @@ class PaykitWalletService @Inject constructor(
                 val outcomes = settling { wallet.resumePayments() }
                 Logger.info("Resumed Paykit payments with '${outcomes.size}' outcomes", context = TAG)
                 val uncertain = outcomes.filterIsInstance<PaymentOutcome.Uncertain>().map { it.attemptId }.toSet()
-                resumed = PaykitUncertainPayments(uncertain, wholeReads.value)
+                resumed = PaykitUncertainPayments(uncertain, wholeReadsAnswered.get())
                 requests.get().handleOutcomes(outcomes, wallet)
             } finally {
                 // It can leave messages to send, also when it fails. They wait for the outcomes, as the wallet takes
@@ -2954,8 +2956,8 @@ class PaykitWalletService @Inject constructor(
         /** Nothing more can be read now, also when the feed stopped at an event. */
         val isRead: Boolean,
         val isAtEnd: Boolean,
-        /** A message in it still waits, also when [end] names something else that does. */
-        val isDeferred: Boolean,
+        /** Its number among those with no message left waiting, null for another one. */
+        val wholeRead: Long?,
         /** The account's, which rises when it starts again. */
         val generation: ULong,
         /** The contacts noted as gone as it began, see [PaykitWalletAllowances.onReading]. */
@@ -2978,6 +2980,14 @@ class PaykitWalletService @Inject constructor(
         val report = runSuspendCatching { requests.get().receive(wallet) }
             .onFailure { lookForLoss(wallet, lossVersion, it) }
             .getOrThrow()
+        // Payments can't resume before the records are listed.
+        val isListed = report.recordsUnlisted == null
+        // Read whole since the open: the requests it brought can now be presented. A read with more to come, stopped at
+        // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
+        // reached yet.
+        val isAtEnd = isListed && !report.more && !report.stopped
+        // Counted here, as Paykit can answer how the payments ended before what this read brought is handled.
+        val wholeRead = if (isAtEnd && !report.hasDeferred()) wholeReadsAnswered.incrementAndGet() else null
         // The phone that goes on hears of the other one too, so Paykit says which of them this is.
         if (report.events.any { it.isRegisteredElsewhere } && checkPause(wallet)) return true
         if (reconciled?.generation != report.generation) reconciled = null
@@ -2992,16 +3002,10 @@ class PaykitWalletService @Inject constructor(
         storeBackups.onRead(wallet, report)
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
-        // Payments can't resume before the records are listed.
-        val isListed = report.recordsUnlisted == null
         val wasReconciled = isReconciled(wallet)
         // A read that began before the account started again accounts for nothing after it. The next one does.
         val isCurrent = accountLoss.version == lossVersion
         val reconciliation = if (isCurrent) finishReconciliation(wallet, report.generation) else null
-        // Read whole since the open: the requests it brought can now be presented. A read with more to come, stopped at
-        // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
-        // reached yet.
-        val isAtEnd = isListed && !report.more && !report.stopped
         if (isAtEnd) saveFirstRead(wallet)
         requests.get().showRead(wallet, hasEvents = report.events.isNotEmpty())
         if (isAtEnd) {
@@ -3011,7 +3015,7 @@ class PaykitWalletService @Inject constructor(
         // The screens ask for what this brought right now, and the next read would take the wallet before them.
         if (report.events.isNotEmpty()) withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) }
         val isRead = isListed && (report.stopped || !report.more)
-        wasRead(FeedRead(number, end, isListed, isRead, isAtEnd, report.hasDeferred(), report.generation, gone))
+        wasRead(FeedRead(number, end, isListed, isRead, isAtEnd, wholeRead, report.generation, gone))
         passes.onRead(report, mayHaveSettled = !wasReconciled)
         // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
         if (report.stopped) {

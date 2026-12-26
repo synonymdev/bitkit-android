@@ -42,8 +42,8 @@ internal val PaymentEntry.isOpen: Boolean
     get() = stage != PaymentStage.FINISHED && stage != PaymentStage.ABANDONED
 
 /**
- * The payments Paykit couldn't tell of, also before. [wholeReads] are those of its feed there were by that answer, as
- * what the next one brings can decide them.
+ * The payments Paykit couldn't tell of, also before. [wholeReads] are those of its feed the wallet had answered by
+ * then, as what the next one brings can decide them.
  */
 internal data class PaykitUncertainPayments(val attemptIds: Set<String>, val wholeReads: Long)
 
@@ -74,7 +74,8 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
      * Has Paykit ask by [resume], one call at a time, which names the payments it couldn't tell of, null when it
      * couldn't ask. It gets those named last, for when it can't look up the ones from before. [wallet] names the
      * wallet, also when it is closed and opened again, and [payments] reads what it keeps, null when that fails.
-     * [wholeReads] counts the reads that got to the end of its feed with no message left waiting.
+     * [wholeReads] has the number of the last read that got to the end of its feed with no message left waiting, once
+     * what that brought is handled.
      */
     suspend fun run(
         wallet: Any,
@@ -137,7 +138,7 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
             open = entries?.open()
             if (named == null) {
                 // A question that failed after a read is made up for after the next one.
-                uncertainSince = readsBefore.takeIf { uncertainSince != null }
+                uncertainSince = uncertainSince?.coerceAtLeast(readsBefore)
                 return
             }
             val reads = named.wholeReads

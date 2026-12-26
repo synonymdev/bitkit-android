@@ -4683,6 +4683,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a read still handled when paykit answers isn't the one an uncertain payment waits for`() = feedTest {
+        val wallet = mock<NativeWallet>()
+        var reads = 0
+        stubReads(wallet) {
+            if (++reads == 4) awaitCancellation()
+            if (reads > 1) delay(20.seconds)
+            report()
+        }
+        whenever(wallet.unacknowledgedEvents()).doSuspendableAnswer {
+            if (reads == 2) delay(15.seconds)
+            emptyList()
+        }
+        val payment = paymentEntry { PaymentStage.PAYING }
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        val resumedAt = mutableListOf<Long>()
+        whenever(wallet.resumePayments()).doSuspendableAnswer {
+            resumedAt += testScheduler.currentTime / 1_000
+            if (resumedAt.size == 1) delay(30.seconds)
+            listOf(PaymentOutcome.Uncertain("first"))
+        }
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(80.seconds)
+
+        assertEquals(listOf(0L, 55), resumedAt)
+    }
+
+    @Test
     fun `a payment called uncertain before is asked for again when its end couldn't be handled`() = feedTest {
         val paid = PaymentOutcome.Paid("first", "message")
         val wallet = mock<NativeWallet>()
