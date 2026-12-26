@@ -85,9 +85,15 @@ class PaykitWalletAllowancesTest {
 
     /** Runs at each read of the file while nothing was written. */
     private var onEmptyRead: () -> Unit = {}
+
+    /** Runs at each read of the file. */
+    private var onFileRead: () -> Unit = {}
     private val journal by lazy {
+        val file = object : File(folder.root, "allowances.json") {
+            override fun exists(): Boolean = super.exists().also { onFileRead() }
+        }
         PaykitAllowanceJournal(
-            PaykitJsonFile(File(folder.root, "allowances.json"), PaykitAllowanceState.serializer()) {
+            PaykitJsonFile(file, PaykitAllowanceState.serializer()) {
                 PaykitAllowanceState().also { onEmptyRead() }
             },
         )
@@ -475,6 +481,61 @@ class PaykitWalletAllowancesTest {
         create().onShown(CONTACT, RECORD.toHex())
         assertEquals(mapOf(RECORD.toHex() to LIMITS), walletBackup.load().allowanceLimits(IDENTITY))
         assertEquals(emptyMap(), journal.read().openTries)
+    }
+
+    @Test
+    fun `a save that could keep neither its allowance nor its dollars stays open once that was shown`() = runTest {
+        val temporary = File(folder.root, "allowances.json.tmp")
+        val sent = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true, terms = TERMS)
+        val listed = listOf(RECORD.toHex())
+        for (isListed in listOf(false, true)) {
+            clearInvocations(wallet)
+            var isFull = false
+            var kept: String? = null
+            whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
+                if (isFull) throw IOException("full")
+                kept = it.getArgument(1)
+            }
+            whenever(keychain.loadString(any())).thenAnswer { kept }
+            whenever(wallet.allowances()).thenReturn(allowanceList())
+            whenever(wallet.proposeExecutableAllowance(any(), any(), any())).doSuspendableAnswer {
+                isFull = temporary.mkdir()
+                SentAllowance(RECORD, "id", "message", mock())
+            }
+            val shown = create()
+            assertTrue(shown.propose(CONTACT, TERMS, LIMITS).isSuccess)
+            isFull = !temporary.delete()
+            whenever(wallet.allowances()).thenReturn(allowanceList(sent))
+            if (isListed) shown.refresh()
+
+            shown.onShown(CONTACT, RECORD.toHex())
+
+            val next = create()
+            assertEquals(ALREADY_SET, next.propose(CONTACT, TERMS, OTHER_LIMITS, listed).exceptionOrNull(), "$isListed")
+            assertEquals(LIMITS, next.entries.value?.single()?.limits, "$isListed")
+            verify(wallet).proposeExecutableAllowance(any(), any(), any())
+            next.onShown(CONTACT, RECORD.toHex())
+            assertEquals(emptyMap(), journal.read().openTries, "$isListed")
+        }
+    }
+
+    @Test
+    fun `a save stays open while it can't be read as its allowance is shown`() = runTest {
+        var isFull = true
+        whenever(keychain.upsertString(any(), any())).doSuspendableAnswer { if (isFull) throw IOException("full") }
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
+        isFull = false
+
+        onFileRead = {
+            onFileRead = {}
+            throw IOException("unreadable")
+        }
+        sut.onShown(CONTACT, RECORD.toHex())
+
+        assertEquals(LIMITS, journal.read().openTries.values.single().limits)
     }
 
     @Test

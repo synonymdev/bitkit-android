@@ -518,13 +518,19 @@ class PaykitWalletAllowances internal constructor(
     /**
      * The user got to see the Allowance with [id] for the contact with [publicKey], a new one or one there was already,
      * so from now on they can set another one beside it. While nothing else has the limits of its try, that one stays.
+     * So does one that doesn't know its Allowance, unless this is another one: the next try finds what came of it.
      */
     fun onShown(publicKey: String, id: String) {
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: return
         val wallet = wallet() ?: return
         scope.launch {
             val key = runSuspendCatching { tryKey(wallet, peer) }.getOrNull() ?: return@launch
-            val limits = journal.load().openTries[key]?.takeIf { it.allowanceId == id }?.limits
+            val attempt = runCatching { journal.read().openTries[key] }.onFailure {
+                Logger.warn("Failed to read the try of an allowance that was shown", it, context = TAG)
+            }.getOrNull() ?: return@launch
+            val isAnother = _entries.value?.firstOrNull { it.id == id }?.let { !attempt.isOf(it) } == true
+            if (attempt.allowanceId == null && !isAnother) return@launch
+            val limits = attempt.limits?.takeIf { attempt.allowanceId == id }
             if (limits != null && !keepLimits(id, limits, wallet)) return@launch
             noteTry(key, wallet) { it?.afterShown(id) }
         }
