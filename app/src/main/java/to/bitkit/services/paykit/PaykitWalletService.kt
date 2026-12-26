@@ -553,7 +553,7 @@ class PaykitWalletService @Inject constructor(
      */
     val isFirstReadUnreached: StateFlow<Boolean> = _isFirstReadUnreached.asStateFlow()
 
-    // The waits servers asked for as they refused a start. A sign-out ends none.
+    // The waits servers asked for as they refused a start. A sign-out ends none, a wipe all.
     @Volatile
     private var serverWaits: List<ServerWait> = emptyList()
 
@@ -1934,6 +1934,9 @@ class PaykitWalletService @Inject constructor(
         forgetWallet()
         allowSignerRestore()
         removeStore { store.wipe() }
+        // Under the lock a start notes one with, so this ends also what came during the wipe.
+        serverWaits = emptyList()
+        mayStartAt = null
     }
 
     private fun forgetWallet() {

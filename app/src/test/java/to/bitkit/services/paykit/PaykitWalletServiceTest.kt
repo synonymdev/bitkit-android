@@ -2314,6 +2314,44 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe ends the waits, also one that came during it, and a sign-out keeps them`() = feedTest {
+        val limited = mock<WalletFailure> { on { retryAfterMs() } doReturn 60_000uL }
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        var asks = 0
+        var answer = CompletableDeferred<Unit>()
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).doSuspendableAnswer {
+            asks++
+            answer.await()
+            throw WalletException.RetryLater(limited)
+        }
+        val ends = mapOf<String, suspend (PaykitWalletService) -> Unit>(
+            "sign-out" to { it.signOut() },
+            "wipe" to { it.wipe() },
+        )
+        for ((name, end) in ends) {
+            for (comesDuringIt in listOf(false, true)) {
+                val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+                answer = CompletableDeferred()
+                asks = 0
+                val start = launch { service.tryStart(DISPATCH_ORIGIN) }
+                runCurrent()
+                if (!comesDuringIt) answer.complete(Unit)
+                runCurrent()
+                val ending = launch { end(service) }
+                runCurrent()
+                answer.complete(Unit)
+                joinAll(start, ending)
+                assertEquals(1, asks, "$name $comesDuringIt")
+                if (name == "wipe") assertEquals(Duration.ZERO, service.askedToWait, "$comesDuringIt")
+
+                service.tryStart(DISPATCH_ORIGIN)
+                assertEquals(if (name == "wipe") 2 else 1, asks, "$name $comesDuringIt")
+            }
+        }
+    }
+
+    @Test
     fun `a wait holds also when the start it came for is cancelled before it ends`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
         val limited = mock<WalletFailure> { on { retryAfterMs() } doReturn 60_000uL }
