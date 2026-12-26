@@ -677,6 +677,37 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
     }
 
+    // A reopen does not end this scan, so its result arrives for a wallet that is no longer the open one
+    @Test(timeout = 30_000)
+    fun `a full scan that ends after its store was replaced again pays nothing`() = test {
+        givenUsedWallet()
+        val first = wallet()
+        val second = wallet()
+        val scanning = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(first.fullScan(WIDEST_STOP_GAP)).doSuspendableAnswer {
+            scanning.complete(Unit)
+            release.await()
+            fullScanResult()
+        }
+        stubOpen(
+            OnchainWalletException.StoreCorrupt("unreadable"),
+            first,
+            OnchainWalletException.StoreCorrupt("again"),
+            second,
+        )
+        sut.open(0, null)
+
+        val scan = async { sut.fullScan(WIDEST_STOP_GAP) }
+        scanning.await()
+        sut.open(0, null)
+        release.complete(Unit)
+        scan.await()
+
+        assertEquals(WIDEST_STOP_GAP, owedGap())
+        assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
+    }
+
     @Test
     fun `a new address asked for during a recovery waits for it and is refused`() = test {
         givenUsedWallet()
@@ -1012,20 +1043,17 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `floors in a record without a tag are not taken over, and its gap is kept`() = test {
+    fun `floors in a record without a tag are not taken over, and the widest scan is owed`() = test {
         stores += STORE_PATH
         floorData.updateData {
-            val untagged = OnchainWalletFloors(isStoreCreated = true, requiredGap = 200u)
-                .raise(SEGWIT, 7u)
-                .scanned(200u, listOf(SEGWIT))
-            OnchainRevealFloorData(mapOf("0" to untagged))
+            OnchainRevealFloorData(mapOf("0" to OnchainWalletFloors(isStoreCreated = true).raise(SEGWIT, 7u)))
         }
         val wallet = wallet()
         stubOpen(wallet)
 
         val result = sut.open(0, null)
 
-        assertEquals(200u, result.owedScanStopGap)
+        assertEquals(WIDEST_STOP_GAP, result.owedScanStopGap)
         assertNull(floors()?.floorOf(SEGWIT))
         verify(wallet, never()).revealReceiveAddressesToAccount(any(), any(), any())
         assertEquals(SEED_TAG, floorStore.load(0)?.walletTag)

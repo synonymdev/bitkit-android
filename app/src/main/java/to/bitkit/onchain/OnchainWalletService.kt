@@ -591,8 +591,8 @@ class OnchainWalletService @Inject constructor(
     // The record gets the tag of the wallet that opened, which is returned. A record with another tag is of another
     // seed or network: a wipe removed that wallet's store and not its record. Its floors, its scans and its gap say
     // nothing about this wallet. A record without a tag was written before a wallet opened with it and has no floors
-    // of its own: floors in one cannot be told from another wallet's and are dropped with its scans, and its gap is
-    // kept. What the caller asked for is about this wallet and is kept.
+    // of its own: floors in one cannot be told from another wallet's and are dropped with its scans. They can also
+    // be this wallet's, so the widest scan is owed. What the caller asked for is about this wallet and is kept.
     private suspend fun adoptFloors(wallet: OnchainWalletInterface, walletIndex: Int): String {
         val tag = wallet.tag()
         floorStore.update(walletIndex) { floors ->
@@ -600,7 +600,7 @@ class OnchainWalletService @Inject constructor(
                 floors == null || floors.walletTag == tag -> floors
                 floors.walletTag != null -> null
                 floors.floors.isEmpty() -> floors
-                else -> OnchainWalletFloors(requiredGap = floors.requiredGap)
+                else -> OnchainWalletFloors(requiredGap = WIDEST_STOP_GAP)
             }
             if (floors != null && own !== floors) Logger.warn("Dropped floors of another wallet", context = TAG)
             val required = (own ?: OnchainWalletFloors())
