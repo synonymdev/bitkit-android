@@ -116,7 +116,9 @@ private fun Content(
                         .padding(horizontal = 16.dp)
                 ) {
                     uiState.spendingSats?.let { SpendingBalance(sats = it) }
-                    uiState.spark?.let { SparkItem(spark = it, onClick = onClickSpark) }
+                    uiState.spark?.let {
+                        SparkItem(spark = it, isUnreachable = uiState.isSparkUnreachable, onClick = onClickSpark)
+                    }
                     when (uiState.status) {
                         SpendingStatus.CONNECTING -> Box(
                             contentAlignment = Alignment.Center,
@@ -159,7 +161,7 @@ private fun Content(
                                     .weight(1f)
                                     .testTag("add_connection_button")
                             )
-                        } else if (uiState.status == SpendingStatus.UNREACHABLE) {
+                        } else if (uiState.isSparkUnreachable) {
                             PrimaryButton(
                                 text = stringResource(R.string.common__retry),
                                 onClick = onRetry,
@@ -208,6 +210,7 @@ private fun SparkUnreachable() {
 @Composable
 private fun SparkItem(
     spark: SparkUi,
+    isUnreachable: Boolean,
     onClick: () -> Unit,
 ) {
     Column(
@@ -234,7 +237,15 @@ private fun SparkItem(
             )
         }
         VerticalSpacer(8.dp)
-        SparkBalanceBar(balanceSats = spark.balanceSats.toLong(), isReceiving = spark.isReceiving)
+        when {
+            spark.balanceSats != null -> SparkBalanceBar(
+                balanceSats = spark.balanceSats.toLong(),
+                isReceiving = spark.isReceiving,
+            )
+
+            isUnreachable -> BodyM(text = stringResource(R.string.settings__status__spark__error), color = Colors.Red)
+            else -> BodyM(text = stringResource(R.string.settings__status__spark__pending), color = Colors.Yellow)
+        }
         VerticalSpacer(16.dp)
         HorizontalDivider()
     }
@@ -338,6 +349,10 @@ private fun PreviewConnecting() {
 @Composable
 private fun PreviewUnreachable() {
     AppThemeSurface {
-        Content(uiState = SpendingSettingsUiState(status = SpendingStatus.UNREACHABLE, spendingSats = 50_000uL))
+        Content(uiState = SpendingSettingsUiState(
+                status = SpendingStatus.UNREACHABLE,
+                isSparkUnreachable = true,
+                spendingSats = 50_000uL,
+            ))
     }
 }

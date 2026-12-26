@@ -1439,6 +1439,7 @@
     <string name="lightning__connection_closed__description">Los fondos de tu saldo de gasto se han transferido a tus ahorros.</string>
     <string name="lightning__savings_confirm__amount_too_low">La cantidad es demasiado baja para transferirla a ahorros.</string>
     <string name="lightning__savings_confirm__spark_fee">Comisión de Spark</string>
+    <string name="lightning__savings_confirm__spark_pending">Tu saldo de Spark aún no está listo para moverse. Si transfieres ahora, se queda en tu saldo de gastos.</string>
     <string name="lightning__savings_spark_failed">Tu saldo con tecnología de Spark no se ha podido pasar a ahorros y se queda en tu saldo de gastos.</string>
     <string name="lightning__savings_spark_failed_channels">Los fondos de tu canal se están moviendo a ahorro, pero tu saldo de Spark no se pudo mover y permanece en tu saldo de gasto.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Conectando&lt;/accent&gt;\na la red</string>

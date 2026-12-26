@@ -1444,6 +1444,7 @@
     <string name="lightning__connection_closed__description">I fondi sul tuo saldo di spesa sono stati trasferiti ai tuoi risparmi.</string>
     <string name="lightning__savings_confirm__amount_too_low">L\'importo è troppo basso per essere trasferito ai risparmi.</string>
     <string name="lightning__savings_confirm__spark_fee">Commissione Spark</string>
+    <string name="lightning__savings_confirm__spark_pending">Il tuo saldo Spark non è ancora pronto per essere spostato. Se trasferisci ora, resta nel tuo saldo di spesa.</string>
     <string name="lightning__savings_spark_failed">Il tuo saldo basato su Spark non ha potuto spostarsi nei risparmi e resta nel tuo saldo di spesa.</string>
     <string name="lightning__savings_spark_failed_channels">I fondi del tuo canale vengono spostati nei risparmi, ma il tuo saldo Spark non è stato spostato e resta nel tuo saldo di spesa.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Connessione&lt;/accent&gt;\nalla rete</string>

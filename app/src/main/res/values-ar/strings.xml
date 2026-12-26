@@ -1420,6 +1420,7 @@
     <string name="lightning__connection_closed__title">تم إغلاق الاتصال</string>
     <string name="lightning__savings_confirm__amount_too_low">المبلغ منخفض جدًا للتحويل إلى المدخرات.</string>
     <string name="lightning__savings_confirm__spark_fee">رسوم Spark</string>
+    <string name="lightning__savings_confirm__spark_pending">رصيد Spark ليس جاهزًا للنقل بعد. إذا حوّلت الآن، فسيبقى في رصيد الإنفاق.</string>
     <string name="lightning__savings_spark_failed">تعذّر نقل رصيدك المدعوم بـ Spark إلى المدخرات ويبقى في رصيد الإنفاق.</string>
     <string name="lightning__savings_spark_failed_channels">أموال قنواتك في طريقها إلى المدخرات، لكن رصيد Spark الخاص بك تعذّر نقله ويبقى في رصيد الإنفاق.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;جارٍ الاتصال&lt;/accent&gt;\nبالشبكة</string>

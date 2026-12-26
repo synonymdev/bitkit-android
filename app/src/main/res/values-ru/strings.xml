@@ -1461,6 +1461,7 @@
     <string name="hardware__wallet_mismatch">На этом устройстве другой кошелёк, а не тот, который вы сопрягли. Подключите сопряжённый кошелёк или добавьте этот как новый аппаратный кошелёк.</string>
     <string name="lightning__savings_confirm__amount_too_low">Сумма слишком мала для перевода в сбережения.</string>
     <string name="lightning__savings_confirm__spark_fee">Комиссия Spark</string>
+    <string name="lightning__savings_confirm__spark_pending">Баланс Spark ещё не готов к переводу. Если выполнить перевод сейчас, он останется на балансе расходов.</string>
     <string name="lightning__savings_spark_failed">Баланс на базе Spark не удалось перевести в сбережения, он остаётся в балансе расходов.</string>
     <string name="lightning__savings_spark_failed_channels">Средства ваших каналов переводятся в сбережения, но баланс Spark перевести не удалось, он остаётся на балансе расходов.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Подключение&lt;/accent&gt;\nк сети</string>

@@ -1439,6 +1439,7 @@
     <string name="lightning__connection_closed__title">Verbinding Gesloten</string>
     <string name="lightning__savings_confirm__amount_too_low">Bedrag is te laag om naar spaargeld over te boeken.</string>
     <string name="lightning__savings_confirm__spark_fee">Spark-vergoeding</string>
+    <string name="lightning__savings_confirm__spark_pending">Je Spark-saldo kan nog niet worden verplaatst. Als je nu overboekt, blijft het in je bestedingssaldo.</string>
     <string name="lightning__savings_spark_failed">Je saldo via Spark kon niet naar spaargeld en blijft in je bestedingssaldo.</string>
     <string name="lightning__savings_spark_failed_channels">Je kanaalfondsen worden naar spaargeld overgeboekt, maar je Spark-saldo kon niet worden verplaatst en blijft in je bestedingssaldo.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Verbinden&lt;/accent&gt;\nmet netwerk</string>

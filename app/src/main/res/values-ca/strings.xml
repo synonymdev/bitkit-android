@@ -1441,6 +1441,7 @@
     <string name="lightning__connection_closed__description">Els fons del teu saldo de despesa s\'han transferit als teus estalvis.</string>
     <string name="lightning__savings_confirm__amount_too_low">L\'import és massa baix per transferir-lo a estalvis.</string>
     <string name="lightning__savings_confirm__spark_fee">Tarifa de Spark</string>
+    <string name="lightning__savings_confirm__spark_pending">El teu saldo Spark encara no està a punt per moure\'s. Si transfereixes ara, es queda al teu saldo de despesa.</string>
     <string name="lightning__savings_spark_failed">El teu saldo amb tecnologia de Spark no s\'ha pogut moure als estalvis i es queda al teu saldo de despesa.</string>
     <string name="lightning__savings_spark_failed_channels">Els fons dels teus canals es mouen als estalvis, però el teu saldo de Spark no s\'ha pogut moure i es queda al teu saldo de despesa.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Connectant&lt;/accent&gt;\na la xarxa</string>

@@ -1446,6 +1446,7 @@
     <string name="hardware__wallet_mismatch">Este dispositivo contém uma carteira diferente da que você pareou. Conecte a carteira pareada ou adicione esta como uma nova carteira de hardware.</string>
     <string name="lightning__savings_confirm__amount_too_low">O valor é baixo demais para transferir para a poupança.</string>
     <string name="lightning__savings_confirm__spark_fee">Taxa do Spark</string>
+    <string name="lightning__savings_confirm__spark_pending">Seu saldo Spark ainda não está pronto para ser movido. Se você transferir agora, ele continua no seu saldo de gastos.</string>
     <string name="lightning__savings_spark_failed">Seu saldo com tecnologia Spark não pôde ser movido para a poupança e continua no saldo de gastos.</string>
     <string name="lightning__savings_spark_failed_channels">Os fundos dos seus canais estão sendo movidos para a poupança, mas seu saldo Spark não pôde ser movido e fica no seu saldo de gastos.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Conectando&lt;/accent&gt;\nà rede</string>

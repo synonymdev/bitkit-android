@@ -19,6 +19,7 @@ import to.bitkit.repositories.HealthRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.LogsRepo
+import to.bitkit.repositories.SparkExitEarlierAddress
 import to.bitkit.repositories.SparkExitRepo
 import to.bitkit.repositories.SparkExitState
 import to.bitkit.repositories.SparkRepo
@@ -27,7 +28,9 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SpendingSettingsViewModelTest : BaseUnitTest() {
@@ -39,6 +42,7 @@ class SpendingSettingsViewModelTest : BaseUnitTest() {
     private val balanceState = MutableStateFlow(BalanceState())
     private val healthState = MutableStateFlow(AppHealthState())
     private val sparkState = MutableStateFlow(SparkState())
+    private val exitState = MutableStateFlow(SparkExitState())
 
     @Before
     fun setUp() {
@@ -151,13 +155,41 @@ class SpendingSettingsViewModelTest : BaseUnitTest() {
         assertEquals(50_000uL, sut.uiState.value.spendingSats)
     }
 
+    @Test
+    fun `an unread spark an earlier exit keeps listed has no balance and can be retried`() = test {
+        val earlier = SparkExitEarlierAddress(
+            address = "bcrt1qearlier",
+            path = "m/84'/1'/7797'/0/0",
+            kind = SparkExitEarlierAddress.Kind.KEPT_CHANGE,
+            sats = 294uL,
+            atMillis = 0L,
+        )
+        exitState.value = SparkExitState(earlierAddresses = listOf(earlier))
+        sparkState.value = SparkState(isSupported = true, hasStartFailed = true)
+        val sut = createViewModel()
+        advanceUntilIdle()
+
+        assertEquals(SpendingStatus.LISTED, sut.uiState.value.status)
+        assertNull(assertNotNull(sut.uiState.value.spark).balanceSats, "an unknown balance reads as 0")
+        assertTrue(sut.uiState.value.isSparkUnreachable)
+        sut.onPullToRefresh()
+        advanceUntilIdle()
+        verify(sparkRepo).retryStart()
+
+        sparkState.value = SparkState(isSupported = true, isReady = true, hasReadState = true)
+        advanceUntilIdle()
+
+        assertEquals(0uL, sut.uiState.value.spark?.balanceSats)
+        assertFalse(sut.uiState.value.isSparkUnreachable)
+    }
+
     private fun createViewModel() = SpendingSettingsViewModel(
         context = mock<Context>(),
         bgDispatcher = testDispatcher,
         lightningRepo = lightningRepo,
         logsRepo = mock<LogsRepo>(),
         sparkRepo = sparkRepo,
-        sparkExitRepo = mock<SparkExitRepo> { on { state } doReturn MutableStateFlow(SparkExitState()) },
+        sparkExitRepo = mock<SparkExitRepo> { on { state } doReturn exitState },
         healthRepo = mock<HealthRepo> { on { healthState } doReturn this@SpendingSettingsViewModelTest.healthState },
         walletRepo = mock<WalletRepo> { on { balanceState } doReturn this@SpendingSettingsViewModelTest.balanceState },
     )

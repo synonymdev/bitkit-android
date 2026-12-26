@@ -1422,6 +1422,7 @@
     <string name="lightning__connection_closed__title">Η Σύνδεση Έκλεισε</string>
     <string name="lightning__savings_confirm__amount_too_low">Το ποσό είναι πολύ χαμηλό για μεταφορά στις αποταμιεύσεις.</string>
     <string name="lightning__savings_confirm__spark_fee">Τέλος Spark</string>
+    <string name="lightning__savings_confirm__spark_pending">Το υπόλοιπό σας στο Spark δεν είναι ακόμα έτοιμο για μεταφορά. Αν κάνετε τη μεταφορά τώρα, παραμένει στο υπόλοιπο δαπανών.</string>
     <string name="lightning__savings_spark_failed">Το υπόλοιπό σας στο Spark δεν μεταφέρθηκε στις αποταμιεύσεις και παραμένει στο υπόλοιπο δαπανών.</string>
     <string name="lightning__savings_spark_failed_channels">Τα κεφάλαια του καναλιού σου μεταφέρονται στις αποταμιεύσεις, αλλά το υπόλοιπό σου στο Spark δεν μπόρεσε να μεταφερθεί και παραμένει στο υπόλοιπο δαπανών σου.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Σύνδεση&lt;/accent&gt;\nστο δίκτυο</string>

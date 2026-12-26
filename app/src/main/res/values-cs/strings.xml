@@ -1446,6 +1446,7 @@
     <string name="hardware__wallet_mismatch">Toto zařízení obsahuje jinou peněženku než tu, kterou jste spárovali. Připojte spárovanou peněženku, nebo tuto přidejte jako novou hardwarovou peněženku.</string>
     <string name="lightning__savings_confirm__amount_too_low">Částka je příliš nízká pro převod do úspor.</string>
     <string name="lightning__savings_confirm__spark_fee">Poplatek Spark</string>
+    <string name="lightning__savings_confirm__spark_pending">Zůstatek Spark ještě není připraven k přesunu. Pokud převod provedete teď, zůstane ve vašem zůstatku na útratu.</string>
     <string name="lightning__savings_spark_failed">Váš zůstatek ve Spark se nepodařilo přesunout do úspor a zůstává ve výdajovém zůstatku.</string>
     <string name="lightning__savings_spark_failed_channels">Prostředky z vašich kanálů se přesouvají do úspor, ale váš zůstatek ve Spark se nepodařilo přesunout a zůstává ve zůstatku pro výdaje.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Připojování&lt;/accent&gt;\nk síti</string>

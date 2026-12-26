@@ -302,6 +302,7 @@
     <string name="lightning__savings_confirm__amount_too_low">Amount is too low to transfer to savings.</string>
     <string name="lightning__savings_confirm__label">Transfer to savings</string>
     <string name="lightning__savings_confirm__spark_fee">Spark fee</string>
+    <string name="lightning__savings_confirm__spark_pending">Your Spark balance isn\'t ready to move yet. If you transfer now, it stays in your spending balance.</string>
     <string name="lightning__savings_interrupted__nav_title">Transfer\n&lt;accent&gt;interrupted&lt;/accent&gt;</string>
     <string name="lightning__savings_interrupted__text">Funds were not transferred yet. Bitkit will try to initiate the transfer during the next &lt;accent&gt;30 minutes&lt;/accent&gt;. Please keep your app open.</string>
     <string name="lightning__savings_interrupted__title">Keep Bitkit\n&lt;accent&gt;open&lt;/accent&gt;</string>

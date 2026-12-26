@@ -77,14 +77,16 @@ class SpendingSettingsViewModel @Inject constructor(
                 // The balance Home shows holds more than Spark does, so channels hold the rest.
                 val hasFundsOutsideSpark = spendingSats > sparkState.shownSpendingSats
                 val health = sparkState.health(isOnline)
+                val isSparkUnreachable = !sparkState.isReady && health == HealthState.ERROR
                 SpendingSettingsUiState(
                     spark = spark,
+                    isSparkUnreachable = isSparkUnreachable,
                     spendingSats = spendingSats.takeIf { hasFundsOutsideSpark },
                     status = when {
                         spark != null -> SpendingStatus.LISTED
                         // Only a Spark wallet that was read, or a build without Spark, can be called empty.
                         !sparkState.isReady && health == HealthState.PENDING -> SpendingStatus.CONNECTING
-                        !sparkState.isReady && health == HealthState.ERROR -> SpendingStatus.UNREACHABLE
+                        isSparkUnreachable -> SpendingStatus.UNREACHABLE
                         hasFundsOutsideSpark -> SpendingStatus.LISTED
                         else -> SpendingStatus.EMPTY
                     },
@@ -98,7 +100,7 @@ class SpendingSettingsViewModel @Inject constructor(
     fun onRetry() = sparkRepo.retryStart()
 
     fun onPullToRefresh() {
-        if (_uiState.value.status == SpendingStatus.UNREACHABLE) sparkRepo.retryStart()
+        if (_uiState.value.isSparkUnreachable) sparkRepo.retryStart()
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true) }
             refreshObservedState()
@@ -132,6 +134,8 @@ data class SpendingSettingsUiState(
     val isRefreshing: Boolean = false,
     val status: SpendingStatus = SpendingStatus.CONNECTING,
     val spark: SparkUi? = null,
+    /** Spark failed to start or the device is offline, so it can be retried, also while an exit keeps it listed. */
+    val isSparkUnreachable: Boolean = false,
     /** The whole spending balance, shown while channels hold part of it. */
     val spendingSats: ULong? = null,
 )
@@ -152,8 +156,8 @@ enum class SpendingStatus {
 
 /** The Spark wallet behind the spending balance, present once it holds a balance or a deposit. */
 data class SparkUi(
-    /** The balance shown, which can be a kept figure while Spark reads 0. */
-    val balanceSats: ULong,
+    /** The balance shown, which can be a kept figure while Spark reads 0; null until Spark was read. */
+    val balanceSats: ULong?,
     val deposits: ImmutableList<SparkDepositUi> = persistentListOf(),
     val withdrawals: ImmutableList<SparkWithdrawal> = persistentListOf(),
     val recoverableFundsSats: ULong = 0uL,
@@ -171,7 +175,7 @@ data class SparkUi(
      * The emergency exit is offered while Spark holds funds, also a kept balance while it reads 0, and leads to its
      * progress while it shows one.
      */
-    val showsExit get() = balanceSats > 0uL || recoverableFundsSats > 0uL || showsExitResult
+    val showsExit get() = (balanceSats ?: 0uL) > 0uL || recoverableFundsSats > 0uL || showsExitResult
 }
 
 data class SparkDepositUi(
@@ -183,6 +187,9 @@ data class SparkDepositUi(
     val grossSats: ULong
         get() = if (deposit.isClaimed) deposit.amountSats.safe() + deposit.feeSats.safe() else deposit.amountSats
 }
+
+/** The balance to show, or null while Spark was never read, when an emergency exit can still list it. */
+internal val SparkState.knownBalanceSats: ULong? get() = shownBalanceSats.takeIf { isReady || hasReadState }
 
 internal suspend fun SparkState.toUi(
     lightningRepo: LightningRepo,
@@ -201,7 +208,7 @@ internal suspend fun SparkState.toUi(
         return null
     }
     return SparkUi(
-        balanceSats = shownBalanceSats,
+        balanceSats = knownBalanceSats,
         deposits = deposits.map {
             SparkDepositUi(it, if (it.isClaimed) null else lightningRepo.onchainConfirmations(it.txid))
         }.toImmutableList(),

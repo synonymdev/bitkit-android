@@ -1,10 +1,13 @@
 package to.bitkit.ui.screens.transfer
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -70,15 +73,51 @@ class SavingsConfirmScreenTest {
         assertEquals(1, retries)
     }
 
+    @Test
+    fun `channels leave spark out until it is priced, and spark alone waits`() {
+        assertEquals(0uL, sparkSatsToMove(12_000uL, null, isSparkTooSmall = false, hasChannels = true))
+        assertEquals(12_000uL, sparkSatsToMove(12_000uL, 1_470uL, isSparkTooSmall = false, hasChannels = true))
+        assertEquals(12_000uL, sparkSatsToMove(12_000uL, null, isSparkTooSmall = false, hasChannels = false))
+        assertEquals(0uL, sparkSatsToMove(500uL, null, isSparkTooSmall = true, hasChannels = false))
+    }
+
+    @Test
+    fun `channels can be swiped while spark is still being priced`() {
+        val swipes = mutableListOf<Pair<ULong, ULong?>>()
+        setContent(
+            channelsAmount = 50_000u,
+            sparkAmount = 0u,
+            isSparkStaying = true,
+            isSparkPending = true,
+            onSwipeConfirm = { sats, fee -> swipes.add(sats to fee) },
+        )
+
+        composeRule.onNodeWithTag("SavingsSparkStays").assertExists()
+        composeRule.onNodeWithText("ready to move yet", substring = true).assertExists()
+        composeRule.onNodeWithText("SPARK FEE", substring = true, ignoreCase = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("SavingsSparkFeeRetry").assertDoesNotExist()
+        composeRule.onNodeWithTag("GRAB").performTouchInput {
+            down(center)
+            repeat(15) { moveBy(Offset(x = 21.dp.toPx(), y = 0f)) }
+            up()
+        }
+        composeRule.mainClock.advanceTimeBy(2_000)
+        composeRule.waitForIdle()
+
+        assertEquals(listOf<Pair<ULong, ULong?>>(0uL to null), swipes)
+    }
+
     private fun setContent(
         channelsAmount: ULong = 0u,
         sparkAmount: ULong = 12_000u,
         isSparkFeePricing: Boolean = false,
         isSparkQuoteFailed: Boolean = false,
         isSparkStaying: Boolean = false,
+        isSparkPending: Boolean = false,
         isSparkUnpriced: Boolean = false,
         isSparkTooSmall: Boolean = false,
         onSparkFeeRetry: () -> Unit = {},
+        onSwipeConfirm: (ULong, ULong?) -> Boolean = { _, _ -> true },
     ) {
         composeRule.setContent {
             AppThemeSurface {
@@ -90,8 +129,10 @@ class SavingsConfirmScreenTest {
                     isSparkUnpriced = isSparkUnpriced,
                     isSparkQuoteFailed = isSparkQuoteFailed,
                     isSparkStaying = isSparkStaying,
+                    isSparkPending = isSparkPending,
                     isSparkTooSmall = isSparkTooSmall,
                     onSparkFeeRetry = onSparkFeeRetry,
+                    onSwipeConfirm = onSwipeConfirm,
                 )
             }
         }

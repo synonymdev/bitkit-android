@@ -1441,6 +1441,7 @@
     <string name="hardware__wallet_mismatch">Cet appareil contient un autre portefeuille que celui que vous avez associé. Connectez le portefeuille associé ou ajoutez celui-ci comme nouveau portefeuille matériel.</string>
     <string name="lightning__savings_confirm__amount_too_low">Le montant est trop faible pour être transféré vers l\'épargne.</string>
     <string name="lightning__savings_confirm__spark_fee">Frais Spark</string>
+    <string name="lightning__savings_confirm__spark_pending">Votre solde Spark n\'est pas encore prêt à être transféré. Si vous transférez maintenant, il reste dans votre solde de dépenses.</string>
     <string name="lightning__savings_spark_failed">Votre solde basé sur Spark n\'a pas pu être transféré vers l\'épargne et reste dans votre solde de dépenses.</string>
     <string name="lightning__savings_spark_failed_channels">Les fonds de votre canal passent à l\'épargne, mais votre solde Spark n\'a pas pu être déplacé et reste dans votre solde dépenses.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Connexion&lt;/accent&gt;\nau réseau</string>
