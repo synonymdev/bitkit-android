@@ -353,7 +353,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         val duringBroadcast = requireNotNull(f.saved)
         assertNull(coordinator.settle())
         assertEquals(duringBroadcast, f.saved)
-        assertFalse(Json.decodeFromString<OnchainSendAttempt>(duringBroadcast).hasPositiveEvidence)
+        assertTrue(!Json.decodeFromString<OnchainSendAttempt>(duringBroadcast).hasPositiveEvidence)
         finish.complete(Unit)
         // It is read once the retry ended with an outcome that is not known.
         assertEquals(OnchainSendOutcome.Accepted(firstTxid), retry.await().getOrThrow())
