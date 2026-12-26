@@ -1285,12 +1285,17 @@ class PaykitWalletService @Inject constructor(
             val publicKey = pubkyService.publicKeyFromSecret(secretKeyHex)
             if (!PubkyPublicKeyFormat.matches(publicKey, wallet.publicKey)) throw PaykitWalletClosedError()
             val identitySecret = secretKeyHex.fromHex()
+            val lossVersion = accountLoss.version
             try {
                 notingSigner { note ->
                     block(
-                        PaykitSdkSigner(host, identitySecret, grantApprover(secretKeyHex), note) { path ->
-                            pubkyService.endAppGrants(path, secretKeyHex)
-                        }
+                        PaykitSdkSigner(
+                            host = host,
+                            identitySecret = identitySecret,
+                            grants = grantApprover(secretKeyHex),
+                            onPeriodicWork = note,
+                            onUnfinishedStart = { noteSignerStopped(lossVersion) },
+                        ) { path -> pubkyService.endAppGrants(path, secretKeyHex) }
                     )
                 }
             } catch (error: WalletException.NotSigner) {

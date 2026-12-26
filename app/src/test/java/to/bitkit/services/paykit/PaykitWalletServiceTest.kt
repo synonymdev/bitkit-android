@@ -8632,6 +8632,44 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start of the account that the app was closed in is offered again and finished by one tap`() = feedTest {
+        val host = mock<WalletHost>()
+        val refused = WalletException.ApprovalRefused()
+        whenever(host.reviewApp(any(), any())).doSuspendableAnswer { throw refused }
+        val (service, wallet) = losingWallet(host) { report() }
+        whenever(wallet.accountLoss()).thenReturn(null)
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        runCurrent()
+
+        // Neither the refusal of one app nor that of a step of the periodic work says that the signer waits for it.
+        assertFailsWith<WalletException.ApprovalRefused> { service.withSigner { it.reviewApp("link") } }
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
+        whenever(host.resumeAppApprovals(any(), any()))
+            .thenReturn(ResumedAppApprovals(ByteArray(16), emptyList(), refused))
+        service.withSigner { it.resumeAppApprovals() }
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
+
+        var isFinished = false
+        whenever(host.startAccountAgain(any(), any(), any(), eq(null))).doSuspendableAnswer {
+            isFinished = true
+            NEW_SIGNER
+        }
+        whenever(host.resumeAppApprovals(any(), any())).doSuspendableAnswer {
+            if (!isFinished) throw refused
+            ResumedAppApprovals(ByteArray(16), emptyList(), null)
+        }
+        assertFailsWith<WalletException.ApprovalRefused> { service.withSigner { it.resumeAppApprovals() } }
+        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(null), accountLoss.offered.value)
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
+
+        enrolling { assertTrue(service.startAccountAgain()) }
+        service.withSigner { it.resumeAppApprovals() }
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
+        verifyBlocking(host) { startAccountAgain(any(), eq(byteArrayOf(5)), any(), eq(null)) }
+        verifyBlocking(host, never()) { surveyAccountStart(any(), any(), any()) }
+    }
+
+    @Test
     fun `a phone that another one took over from offers no start for its own signer`() = feedTest {
         val host = mock<WalletHost>()
         val (service, wallet) = losingWallet(host) { report() }
