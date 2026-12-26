@@ -2287,9 +2287,10 @@ class PaykitWalletRequests internal constructor(
     // What Paykit kept was sent or refused for good, so the records say how the requests stand. An answer of the payer
     // that still waits for a key or another record changes them once it is there.
     private fun onKeptSent(ends: Set<String>, cancels: Set<String>) = synchronized(keptEndsLock) {
+        // Not what a read meanwhile found sent already, as its record may have been read since.
+        sentEnds += ends intersect keptEnds
         keptEnds -= ends
         keptCancels -= cancels
-        sentEnds += ends
     }
 
     /**

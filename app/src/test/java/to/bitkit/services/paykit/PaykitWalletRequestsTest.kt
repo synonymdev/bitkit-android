@@ -304,7 +304,7 @@ class PaykitWalletRequestsTest {
     private suspend fun read(report: WalletReceiveReport = receiveReport(), meanwhile: suspend () -> Unit = {}) {
         var next = meanwhile
         whenever(wallet.receive()).doSuspendableAnswer {
-            next().also { next = {} }
+            next.also { next = {} }()
             report
         }
         sut.onRead(wallet, sut.receive(wallet))
@@ -967,6 +967,24 @@ class PaykitWalletRequestsTest {
             read()
             assertEquals(PaykitIncomingRequest.Status.PAYABLE, status())
         }
+    }
+
+    @Test
+    fun `a read that overlaps the one that opened the record doesn't bring its decline back`() = runTest {
+        suspend fun status() = sut.incomingRequests().single().status
+        val open = request(1, OneTimeRequestStatus.OPEN)
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        val kept = WalletException.OutcomeUnknown(keptFailure())
+        whenever(wallet.rejectRequest(any(), anyOrNull())).thenAnswer { throw kept }
+        sut.decline(sut.incomingRequests().single().id)
+
+        read(receiveReport(scopeKeysAwaited = true)) {
+            read()
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, status(), "The server refused it, as the record says")
+            whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
+        }
+
+        assertEquals(PaykitIncomingRequest.Status.PAYABLE, status())
     }
 
     @Test
