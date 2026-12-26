@@ -8,6 +8,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -22,6 +23,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.synonym.paykit.AllowanceStatus
+import com.synonym.paykit.AllowanceView
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Before
@@ -41,6 +44,7 @@ import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.env.Env
+import to.bitkit.ext.fromHex
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.repositories.PaykitRequestTargetsRepo
@@ -48,6 +52,8 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitActionsUnderWay
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowancePause
+import to.bitkit.services.paykit.PaykitPausedAllowance
+import to.bitkit.services.paykit.PaykitPausedAllowances
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.LocalAppViewModel
@@ -77,8 +83,8 @@ class AllowancesScreenTest {
     private val currencyRepo: CurrencyRepo = mock()
     private val settingsStore: SettingsStore = mock()
 
-    private val entries = MutableStateFlow<List<PaykitAllowance>?>(listOf(entry()))
-    private val pause = MutableStateFlow<PaykitAllowancePause?>(PaykitAllowancePause.LEDGER_BEHIND)
+    private val entries = MutableStateFlow<List<PaykitAllowance>?>(listOf(entry("01")))
+    private val pause = MutableStateFlow<PaykitPausedAllowances?>(pauseOf(PaykitAllowancePause.LEDGER_BEHIND))
     private val hasLedgerAlarm = MutableStateFlow(false)
     private var isHostShown by mutableStateOf(true)
     private var allowanceClicks = 0
@@ -149,6 +155,58 @@ class AllowancesScreenTest {
     }
 
     @Test
+    fun `resume is only for allowances on the screen, not for a paused one that its list lacks`() {
+        val listed = paused("01")
+        pauseFor(listed, paused("03"))
+
+        click("AllowancesResume")
+        repeat(Env.PIN_LENGTH) { click("N1") }
+
+        // Waits for the check too.
+        composeRule.onNodeWithTag("N1").assertDoesNotExist()
+        verifyBlocking(walletAllowances) { resumeAutomaticPayments(listOf(listed)) }
+    }
+
+    @Test
+    fun `resume is only for the allowances the card shows, not for one paused before the screen shows it`() {
+        val (shown, later) = listOf(paused("01"), paused("02"))
+        entries.value = listOf(entry("01"), entry("02"))
+        pauseFor(shown)
+        val resume = composeRule.onNodeWithTag("AllowancesResume").fetchSemanticsNode().config[SemanticsActions.OnClick]
+
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+        composeRule.runOnUiThread {
+            pauseFor(shown, later)
+            resume.action?.invoke()
+        }
+        repeat(Env.PIN_LENGTH) { click("N1") }
+
+        // Waits for the check too.
+        composeRule.onNodeWithTag("N1").assertDoesNotExist()
+        verifyBlocking(walletAllowances) { resumeAutomaticPayments(listOf(shown)) }
+        verifyBlocking(walletAllowances, never()) { resumeAutomaticPayments(listOf(shown, later)) }
+        composeRule.onNodeWithTag("AllowancesResume").assertExists()
+    }
+
+    @Test
+    fun `an allowance paused while the pin is entered waits for a yes of its own`() {
+        val (shown, later) = listOf(paused("01"), paused("02"))
+        entries.value = listOf(entry("01"), entry("02"))
+        pauseFor(shown)
+        click("AllowancesResume")
+        composeRule.onNodeWithTag("N1").assertExists()
+
+        pauseFor(shown, later)
+        repeat(Env.PIN_LENGTH) { click("N1") }
+
+        // Waits for the check too.
+        composeRule.onNodeWithTag("N1").assertDoesNotExist()
+        verifyBlocking(walletAllowances) { resumeAutomaticPayments(listOf(shown)) }
+        verifyBlocking(walletAllowances, never()) { resumeAutomaticPayments(listOf(shown, later)) }
+        composeRule.onNodeWithTag("AllowancesResume").assertExists()
+    }
+
+    @Test
     fun `back on the pin leaves payments paused and resume asks again`() {
         click("AllowancesResume")
         composeRule.onNodeWithTag("N1").assertExists()
@@ -182,13 +240,13 @@ class AllowancesScreenTest {
         composeRule.onNodeWithText(ledgerBehind).assertExists()
         composeRule.onNodeWithText(restored).assertDoesNotExist()
 
-        pause.value = PaykitAllowancePause.RESTORED
+        pause.value = pauseOf(PaykitAllowancePause.RESTORED)
 
         composeRule.onNodeWithText(restored).assertExists()
         composeRule.onNodeWithText(ledgerBehind).assertDoesNotExist()
         composeRule.onNodeWithTag("AllowancesResume").assertExists()
 
-        pause.value = PaykitAllowancePause.UNAVAILABLE
+        pause.value = pauseOf(PaykitAllowancePause.UNAVAILABLE)
 
         composeRule.onNodeWithTag("AllowancesPaused").assertExists()
         composeRule.onNodeWithTag("AllowancesResume").assertDoesNotExist()
@@ -203,7 +261,7 @@ class AllowancesScreenTest {
         val restored = composeRule.activity.getString(R.string.subscriptions__allowances_paused_restore_description)
         val ended = composeRule.activity.getString(R.string.subscriptions__allowances_paused_ended_description)
         PaykitAllowancePause.entries.forEach {
-            pause.value = it
+            pause.value = pauseOf(it)
 
             val isAsked = it == PaykitAllowancePause.RESTORED_MAYBE_ENDED
             composeRule.onAllNodesWithText(ended).assertCountEquals(if (isAsked) 1 else 0)
@@ -294,14 +352,24 @@ class AllowancesScreenTest {
         composeRule.onNodeWithTag("AllowancesResume").assertExists()
     }
 
+    private fun paused(id: String) =
+        PaykitPausedAllowance(mock(), mock<AllowanceView> { on { record } doReturn id.fromHex() }, resume = null)
+
+    private fun pauseFor(vararg allowances: PaykitPausedAllowance) {
+        pause.value = pauseOf(PaykitAllowancePause.RESTORED, *allowances)
+    }
+
+    private fun pauseOf(reason: PaykitAllowancePause, vararg allowances: PaykitPausedAllowance) =
+        PaykitPausedAllowances(reason, allowances.toList().toImmutableList())
+
     // Buttons drop clicks closer together than their debounce, which a fresh test clock always is.
     private fun click(tag: String) {
         ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
         composeRule.onNodeWithTag(tag).performClick()
     }
 
-    private fun entry() = PaykitAllowance(
-        id = "entry-1",
+    private fun entry(id: String) = PaykitAllowance(
+        id = id,
         counterparty = LEO_KEY,
         role = PaykitAllowance.Role.ALLOWER,
         lifecycle = AllowanceStatus.ACCEPTED,

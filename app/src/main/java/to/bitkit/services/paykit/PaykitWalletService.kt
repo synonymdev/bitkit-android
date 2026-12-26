@@ -13,6 +13,7 @@ import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.NoticeSubject
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentMethod
+import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.ReconciliationFinish
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletConfig
@@ -2482,6 +2483,7 @@ class PaykitWalletService @Inject constructor(
         allowances.get().refreshLedgerAlarm(wallet)
         val passes = PaykitSendPasses().also { sendPasses = it }
         val reads = MutableStateFlow<FeedRead?>(null)
+        val wholeReads = MutableStateFlow(0L)
         val beside = launch {
             launch {
                 passes.run(before = { letListsBeRead(wallet) }) {
@@ -2516,9 +2518,9 @@ class PaykitWalletService @Inject constructor(
                 }
             }
             launch {
-                // Paykit resumes no payment before the records are listed.
-                reads.first { it?.isRead == true }
-                besideFeed(wallet, "resume payments") { followPayments(wallet) }
+                // Paykit repeats no payment before it read the whole feed.
+                reads.first { it?.isAtEnd == true }
+                besideFeed(wallet, "resume payments") { followPayments(wallet, wholeReads) }
             }
             // A Ring sign-in shares nothing before it knows whether its pubky has a profile.
             pubkyRepo.get().awaitRingAdoption()
@@ -2544,6 +2546,8 @@ class PaykitWalletService @Inject constructor(
         }
         readFeed(wallet, passes) {
             handedRead = it.number
+            // Before what follows the read, which else takes it for the next one.
+            if (it.isAtEnd) wholeReads.update { count -> count + 1 }
             reads.value = it
         }
         beside.cancel()
@@ -2679,14 +2683,14 @@ class PaykitWalletService @Inject constructor(
     // While the node is off the payment method can tell nothing, so the resumes start anew each time it runs. Only a
     // payment Paykit still has open doesn't wait for that: it can finish some without the method, and until then it
     // refuses to pay or decline their requests.
-    private suspend fun followPayments(wallet: NativeWallet) {
+    private suspend fun followPayments(wallet: NativeWallet, wholeReads: StateFlow<Long>) {
         val key = signInId.value to wallet.appId().toHex()
         if (!isNodeRunning() && readPayments(wallet).orEmpty().any { it.isOpen }) resumePayments(wallet)
         lightningRepo.get().lightningState
             .map { it.nodeLifecycleState.isRunning() }
             .distinctUntilChanged()
             .collectLatest { isNodeRunning ->
-                if (isNodeRunning) resumes.run(key, { readPayments(wallet) }) { resumePayments(wallet) }
+                if (isNodeRunning) resumes.run(key, { readPayments(wallet) }, wholeReads) { resumePayments(wallet) }
             }
     }
 
@@ -2843,26 +2847,31 @@ class PaykitWalletService @Inject constructor(
         requests.get().expireReads()
     }
 
-    /** Lets Paykit ask how its open payments ended and handles what it learned. False when it couldn't ask. */
-    private suspend fun resumePayments(wallet: NativeWallet): Boolean {
+    /**
+     * Lets Paykit ask how its open payments ended and handles what it learned. Returns the payments it couldn't tell
+     * of, now or before, as it says so only once for each, to whichever call asks first. Null when it couldn't ask.
+     */
+    private suspend fun resumePayments(wallet: NativeWallet): Set<String>? {
         letListsBeRead(wallet)
         return runSuspendCatching {
-            try {
-                val outcomes = settling { wallet.resumePayments() }
-                Logger.info("Resumed Paykit payments with '${outcomes.size}' outcomes", context = TAG)
-                requests.get().handleOutcomes(outcomes, wallet)
+            val outcomes = try {
+                settling { wallet.resumePayments() }.also {
+                    Logger.info("Resumed Paykit payments with '${it.size}' outcomes", context = TAG)
+                    requests.get().handleOutcomes(it, wallet)
+                }
             } finally {
                 // It can leave messages to send, also when it fails. They wait for the outcomes, as the wallet takes
                 // one call at a time.
                 sendQueued()
             }
+            val uncertain = outcomes.filterIsInstance<PaymentOutcome.Uncertain>().map { it.attemptId }
             // The payment method tells nothing once the node stopped under it.
-            isNodeRunning()
+            (requests.get().uncertainPayments() + uncertain).takeIf { isNodeRunning() }
         }.onFailure {
             // A wallet shut down under the resume has no feed left to read.
             if (it is WalletException.Closed) throw it
             Logger.warn("Failed to resume Paykit payments: '${describe(it)}'", context = TAG)
-        }.getOrDefault(false)
+        }.getOrNull()
     }
 
     /**

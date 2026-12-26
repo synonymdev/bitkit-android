@@ -51,6 +51,7 @@ import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowancePause
 import to.bitkit.services.paykit.PaykitPausedAllowance
+import to.bitkit.services.paykit.PaykitPausedAllowances
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
@@ -131,17 +132,18 @@ class AllowancesViewModel @Inject constructor(
         authorization,
         combine(walletAllowances.automaticPaymentPause, walletAllowances.hasLedgerAlarm) { pause, hasAlarm ->
             // Paykit pays nothing while the alarm stands, so there is nothing to resume.
-            if (hasAlarm) PaykitAllowancePause.UNAVAILABLE else pause
+            if (hasAlarm) PaykitPausedAllowances(PaykitAllowancePause.UNAVAILABLE, persistentListOf()) else pause
         },
     ) { allowances, contacts, (underWay, isResuming, failures), authorization, pause ->
+        val listed = allowances ?: persistentListOf()
         AllowancesUiState(
             isLoaded = allowances != null,
-            allowances = allowances ?: persistentListOf(),
+            allowances = listed,
             contacts = contacts,
             underWay = underWay,
             isResuming = isResuming,
             authorization = authorization,
-            automaticPaymentPause = pause,
+            automaticPaymentPause = pause?.among(listed),
             failures = failures,
         )
     }.stateIn(
@@ -159,7 +161,13 @@ class AllowancesViewModel @Inject constructor(
         viewModelScope.launch { targetsRepo.loadContactsIfNeeded() }
     }
 
-    fun propose(contact: PubkyProfile, perPaymentUsd: Int, monthlyUsd: Int) {
+    /** Sets a new Allowance beside those the user has [seen], by ID. */
+    fun propose(
+        contact: PubkyProfile,
+        perPaymentUsd: Int,
+        monthlyUsd: Int,
+        seen: List<String> = emptyList(),
+    ) {
         val terms = terms(perPaymentUsd, monthlyUsd)
         if (terms == null) {
             viewModelScope.launch { toastError(context.getString(R.string.subscriptions__allowance_error_unavailable)) }
@@ -171,7 +179,7 @@ class AllowancesViewModel @Inject constructor(
             // One sent again before it is listed would let the contact take up to twice the limits.
             val isListed: (String?) -> Boolean = { id -> walletAllowances.entries.value?.any { it.id == id } == true }
             runAction(Action.PROPOSE, subject, isListed) {
-                walletAllowances.propose(contact.publicKey, terms, limits)
+                walletAllowances.propose(contact.publicKey, terms, limits, seen)
             }
         }
     }
@@ -199,11 +207,9 @@ class AllowancesViewModel @Inject constructor(
         }
     }
 
-    fun resumeAutomaticPayments() {
-        // What the user sees now is what they confirm, whatever is read while they do.
-        val paused = walletAllowances.paused
-        authorizeThen(isGated = true, isBusy = { isResuming.value }) { resume(paused) }
-    }
+    /** The user's yes for the Allowances of [pause] as the screen shows it, whatever is read before they confirm it. */
+    fun resumeAutomaticPayments(pause: PaykitPausedAllowances) =
+        authorizeThen(isGated = true, isBusy = { isResuming.value }) { resume(pause.allowances) }
 
     fun onAuthorized() {
         val action = authorizedAction ?: return
@@ -294,6 +300,12 @@ class AllowancesViewModel @Inject constructor(
         val perPaymentSats = currencyRepo.convertFiatToSats(BigDecimal(perPaymentUsd), USD).getOrNull() ?: return null
         val monthlySats = currencyRepo.convertFiatToSats(BigDecimal(monthlyUsd), USD).getOrNull() ?: return null
         return PaykitWalletAllowances.terms(perPaymentSats, monthlySats)
+    }
+
+    // What is paused can reach the screen before its list does, and Resume says yes only to those the user sees.
+    private fun PaykitPausedAllowances.among(listed: List<AllowanceUi>): PaykitPausedAllowances {
+        val ids = listed.map { it.id }.toSet()
+        return copy(allowances = allowances.filter { it.id in ids }.toImmutableList())
     }
 
     private fun PaykitAllowance.toUi(contacts: List<PubkyProfile>, now: Instant): AllowanceUi {
@@ -419,7 +431,7 @@ data class AllowancesUiState(
     val underWay: ImmutableMap<Subject, Action> = persistentMapOf(),
     val isResuming: Boolean = false,
     val authorization: AllowanceAuthorization? = null,
-    val automaticPaymentPause: PaykitAllowancePause? = null,
+    val automaticPaymentPause: PaykitPausedAllowances? = null,
     /** Failed actions so far: a swipe starts over on each. */
     val failures: Int = 0,
 )

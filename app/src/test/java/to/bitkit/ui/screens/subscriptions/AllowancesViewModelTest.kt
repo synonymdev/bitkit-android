@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import com.synonym.paykit.AllowanceStatus
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -46,6 +47,7 @@ import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowancePause
 import to.bitkit.services.paykit.PaykitPausedAllowance
+import to.bitkit.services.paykit.PaykitPausedAllowances
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.pausedWalletError
@@ -88,7 +90,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
     private val contacts = MutableStateFlow(listOf(profile(LEO_KEY, "Leo"), profile(MIA_KEY, "Mia")))
 
     private val targets = MutableSharedFlow<PaykitPaymentRequestTargets>(replay = 1)
-    private val pause = MutableStateFlow<PaykitAllowancePause?>(null)
+    private val pause = MutableStateFlow<PaykitPausedAllowances?>(null)
     private val hasLedgerAlarm = MutableStateFlow(false)
 
     private val actions = PaykitActionsUnderWay()
@@ -259,12 +261,13 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a ledger alarm reads as paused with nothing to resume`() = test {
-        pause.value = PaykitAllowancePause.LEDGER_BEHIND
-        assertEquals(PaykitAllowancePause.LEDGER_BEHIND, loadedState().automaticPaymentPause)
+        val behind = pauseOf(PaykitAllowancePause.LEDGER_BEHIND)
+        pause.value = behind
+        assertEquals(behind, loadedState().automaticPaymentPause)
 
         hasLedgerAlarm.value = true
 
-        assertEquals(PaykitAllowancePause.UNAVAILABLE, loadedState().automaticPaymentPause)
+        assertEquals(pauseOf(PaykitAllowancePause.UNAVAILABLE), loadedState().automaticPaymentPause)
     }
 
     @Test
@@ -290,12 +293,13 @@ class AllowancesViewModelTest : BaseUnitTest() {
     fun `saving converts the chosen dollar stops to sats once`() = test {
         val terms = PaykitWalletAllowances.terms(perPaymentSats = 5_000uL, monthlySats = 100_000uL)
         val limits = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 100)
-        whenever(walletAllowances.propose(LEO_KEY, terms, limits)).thenReturn(Result.success("entry-1"))
+        val seen = listOf("entry-1")
+        whenever(walletAllowances.propose(LEO_KEY, terms, limits, seen)).thenReturn(Result.success("entry-2"))
         val wentThrough = wentThrough()
 
-        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
+        sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100, seen)
 
-        verify(walletAllowances).propose(LEO_KEY, terms, limits)
+        verify(walletAllowances).propose(LEO_KEY, terms, limits, seen)
         assertEquals(setOf(Done(Action.PROPOSE, Subject.Contact(LEO_KEY))), wentThrough)
     }
 
@@ -306,12 +310,12 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
         sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
 
-        verify(walletAllowances, never()).propose(any(), any(), any())
+        verify(walletAllowances, never()).propose(any(), any(), any(), any())
     }
 
     @Test
     fun `a failed save keeps the sheet open and frees the button`() = test {
-        whenever(walletAllowances.propose(any(), any(), any()))
+        whenever(walletAllowances.propose(any(), any(), any(), any()))
             .thenReturn(Result.failure(PaykitAllowanceError.ContactNotLinked))
         val wentThrough = wentThrough()
 
@@ -322,7 +326,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
         assertEquals(1, loadedState().failures)
 
         sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
-        verify(walletAllowances, times(2)).propose(any(), any(), any())
+        verify(walletAllowances, times(2)).propose(any(), any(), any(), any())
     }
 
     @Test
@@ -381,7 +385,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
         // Null while nothing says whether it went out, and else the record of one that Paykit kept.
         for (record in listOf(null, "entry-1")) {
             entries.value = emptyList()
-            whenever(walletAllowances.propose(any(), any(), any())).thenReturn(Result.success(record))
+            whenever(walletAllowances.propose(any(), any(), any(), any())).thenReturn(Result.success(record))
             sut.propose(leo, perPaymentUsd = 5, monthlyUsd = 100)
             sut.onAuthorized()
 
@@ -394,9 +398,9 @@ class AllowancesViewModelTest : BaseUnitTest() {
             actions.feedWasRead(actions.feedReadBegins())
             assertTrue(loadedState().underWay.isEmpty())
         }
-        verify(walletAllowances, times(2)).propose(eq(LEO_KEY), any(), any())
+        verify(walletAllowances, times(2)).propose(eq(LEO_KEY), any(), any(), any())
 
-        whenever(walletAllowances.propose(any(), any(), any())).doSuspendableAnswer {
+        whenever(walletAllowances.propose(any(), any(), any(), any())).doSuspendableAnswer {
             entries.value = listOf(entry())
             Result.success("entry-1")
         }
@@ -433,18 +437,18 @@ class AllowancesViewModelTest : BaseUnitTest() {
     @Test
     fun `saving asks for the pin first when payments require it`() = test {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true)
-        whenever(walletAllowances.propose(any(), any(), any())).thenReturn(Result.success("entry-1"))
+        whenever(walletAllowances.propose(any(), any(), any(), any())).thenReturn(Result.success("entry-1"))
         val wentThrough = wentThrough()
 
         sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100)
 
         assertEquals(AllowanceAuthorization(useBiometrics = true), loadedState().authorization)
-        verify(walletAllowances, never()).propose(any(), any(), any())
+        verify(walletAllowances, never()).propose(any(), any(), any(), any())
         assertTrue(loadedState().underWay.isEmpty(), "Closing the sheet now sends nothing")
 
         sut.onAuthorized()
 
-        verify(walletAllowances).propose(eq(LEO_KEY), any(), any())
+        verify(walletAllowances).propose(eq(LEO_KEY), any(), any(), any())
         assertEquals(setOf(Done(Action.PROPOSE, Subject.Contact(LEO_KEY))), wentThrough)
         assertNull(loadedState().authorization)
     }
@@ -454,19 +458,18 @@ class AllowancesViewModelTest : BaseUnitTest() {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true)
         whenever(walletAllowances.resumeAutomaticPayments(any())).thenReturn(Result.success(Unit))
 
-        val shown = listOf(mock<PaykitPausedAllowance>())
-        whenever(walletAllowances.paused).thenReturn(shown)
+        val shown = pauseOf(PaykitAllowancePause.RESTORED, mock())
+        // Read since the screen last changed.
+        pause.value = pauseOf(PaykitAllowancePause.RESTORED, mock(), mock())
 
-        sut.resumeAutomaticPayments()
+        sut.resumeAutomaticPayments(shown)
 
         assertEquals(AllowanceAuthorization(useBiometrics = true), loadedState().authorization)
         verify(walletAllowances, never()).resumeAutomaticPayments(any())
-        // Read while the user confirms what they saw before.
-        whenever(walletAllowances.paused).thenReturn(listOf(mock<PaykitPausedAllowance>()))
 
         sut.onAuthorized()
 
-        verify(walletAllowances).resumeAutomaticPayments(shown)
+        verify(walletAllowances).resumeAutomaticPayments(shown.allowances)
         assertNull(loadedState().authorization)
     }
 
@@ -479,7 +482,7 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
         sut.onAuthorized()
 
-        verify(walletAllowances, never()).propose(any(), any(), any())
+        verify(walletAllowances, never()).propose(any(), any(), any(), any())
         assertNull(loadedState().authorization)
         assertTrue(loadedState().underWay.isEmpty())
     }
@@ -548,6 +551,9 @@ class AllowancesViewModelTest : BaseUnitTest() {
         runCurrent()
         return sut.uiState.value.also { assertTrue(it.isLoaded) }
     }
+
+    private fun pauseOf(reason: PaykitAllowancePause, vararg allowances: PaykitPausedAllowance) =
+        PaykitPausedAllowances(reason, allowances.toList().toImmutableList())
 
     private fun entry(
         state: AllowanceStatus = AllowanceStatus.ACCEPTED,

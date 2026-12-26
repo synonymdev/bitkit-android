@@ -2,10 +2,15 @@ package to.bitkit.ui.screens.subscriptions
 
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import com.synonym.paykit.AllowanceStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -22,6 +27,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.stub
@@ -181,12 +187,12 @@ class AllowanceSheetTest {
         whenever(currencyRepo.convertFiatToSats(any<BigDecimal>(), anyOrNull())).thenAnswer { 1_000uL }
         val answer = CompletableDeferred<Unit>()
         walletAllowances.stub {
-            onBlocking { propose(any(), any(), any()) } doSuspendableAnswer {
+            onBlocking { propose(any(), any(), any(), any()) } doSuspendableAnswer {
                 answer.await()
                 Result.success("new")
             }
         }
-        show(AllowanceRoute.Set)
+        show(AllowanceRoute.Set(emptyList()))
 
         // Left with Back once it is saved, and chosen again.
         repeat(2) {
@@ -197,7 +203,7 @@ class AllowanceSheetTest {
             composeRule.onNodeWithTag("SetAllowance").assertDoesNotExist()
         }
 
-        verifyBlocking(walletAllowances) { propose(any(), any(), any()) }
+        verifyBlocking(walletAllowances) { propose(any(), any(), any(), any()) }
         clickTag("AllowanceContact-Leo")
         assertEquals(0, closed)
 
@@ -207,8 +213,39 @@ class AllowanceSheetTest {
     }
 
     @Test
+    fun `a new allowance is saved beside those on the screen as add was tapped, not one that came since`() {
+        val leo = PubkyProfile.forDisplay(offer.counterparty, name = "Leo", imageUrl = null)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(leo)))
+        whenever(targetsRepo.targets).thenReturn(
+            flowOf(
+                PaykitPaymentRequestTargets(
+                    targets = listOf(PaykitPaymentRequestTarget(leo.publicKey)),
+                    status = PaykitPaymentRequestTargetsStatus.Loaded,
+                )
+            )
+        )
+        whenever(currencyRepo.convertFiatToSats(any<BigDecimal>(), anyOrNull())).thenAnswer { 1_000uL }
+        walletAllowances.stub {
+            onBlocking { propose(any(), any(), any(), any()) } doReturn Result.success("new")
+        }
+        show(route = null)
+        val add = composeRule.onNodeWithTag("AllowanceAdd").fetchSemanticsNode().config[SemanticsActions.OnClick]
+
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+        composeRule.runOnUiThread {
+            entries.value = listOf(offer, offer.copy(id = "since", isProposedByMe = true))
+            add.action?.invoke()
+        }
+        clickTag("AllowanceContact-Leo")
+        clickTag("AllowanceSave")
+
+        verifyBlocking(walletAllowances) { propose(any(), any(), any(), eq(listOf(offer.id))) }
+        assertEquals(1, closed)
+    }
+
+    @Test
     fun `a new allowance reads the contacts that weren't loaded yet`() {
-        show(AllowanceRoute.Set)
+        show(AllowanceRoute.Set(emptyList()))
 
         verifyBlocking(targetsRepo) { loadContactsIfNeeded() }
     }
@@ -228,7 +265,9 @@ class AllowanceSheetTest {
         composeRule.waitForIdle()
     }
 
-    private fun show(route: AllowanceRoute) {
+    /** Shows the sheet for [route], or the screen that opens one. */
+    private fun show(route: AllowanceRoute?) {
+        var shown by mutableStateOf(route)
         val viewModel = AllowancesViewModel(
             context = mock<Context> { on { getString(any()) } doReturn "" },
             walletAllowances = walletAllowances,
@@ -244,12 +283,22 @@ class AllowanceSheetTest {
         )
         composeRule.setContent {
             AppThemeSurface {
-                AllowanceSheet(
-                    route = route,
-                    onClose = { closed++ },
-                    viewModel = viewModel,
-                    requestNotifications = {},
-                )
+                val current = shown
+                if (current == null) {
+                    AllowancesScreen(
+                        topPadding = 0.dp,
+                        onClickAdd = { shown = AllowanceRoute.Set(it) },
+                        onClickAllowance = {},
+                        viewModel = viewModel,
+                    )
+                } else {
+                    AllowanceSheet(
+                        route = current,
+                        onClose = { closed++ },
+                        viewModel = viewModel,
+                        requestNotifications = {},
+                    )
+                }
             }
         }
         composeRule.waitForIdle()

@@ -43,6 +43,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.USD_SYMBOL
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowancePause
+import to.bitkit.services.paykit.PaykitPausedAllowances
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.ButtonSize
@@ -63,11 +64,14 @@ import to.bitkit.ui.utils.withAccent
 /** Row opacity for an allowance that no longer pays: ended, declined, expired or in conflict. */
 private const val INACTIVE_ROW_ALPHA = 0.64f
 
-/** The Allowances tab on the Subscriptions screen: the empty state or the allowance list, plus Add Allowance. */
+/**
+ * The Allowances tab on the Subscriptions screen: the empty state or the allowance list, plus Add Allowance, which gets
+ * the IDs of those listed.
+ */
 @Composable
 fun AllowancesScreen(
     topPadding: Dp,
-    onClickAdd: () -> Unit,
+    onClickAdd: (List<String>) -> Unit,
     onClickAllowance: (AllowanceUi) -> Unit,
     modifier: Modifier = Modifier,
     walletPausedCard: (@Composable () -> Unit)? = null,
@@ -111,10 +115,10 @@ fun AllowanceAuthorizationHost(
 private fun AllowancesContent(
     uiState: AllowancesUiState,
     topPadding: Dp,
-    onClickAdd: () -> Unit,
+    onClickAdd: (List<String>) -> Unit,
     onClickAllowance: (AllowanceUi) -> Unit,
     modifier: Modifier = Modifier,
-    onClickResume: () -> Unit = {},
+    onClickResume: (PaykitPausedAllowances) -> Unit = {},
     walletPausedCard: (@Composable () -> Unit)? = null,
 ) {
     val density = LocalDensity.current
@@ -122,7 +126,11 @@ private fun AllowancesContent(
     // While another phone goes on with the wallet nothing can be resumed here.
     val pausedCard: (@Composable () -> Unit)? = walletPausedCard ?: uiState.automaticPaymentPause?.let { pause ->
         @Composable {
-            AutomaticPaymentsPaused(pause = pause, isWorking = uiState.isResuming, onClickResume = onClickResume)
+            AutomaticPaymentsPaused(
+                pause = pause.reason,
+                isWorking = uiState.isResuming,
+                onClickResume = { onClickResume(pause) },
+            )
         }
     }
 
@@ -170,7 +178,7 @@ private fun AllowancesContent(
             VerticalSpacer(16.dp)
             PrimaryButton(
                 text = stringResource(R.string.subscriptions__allowance_add),
-                onClick = onClickAdd,
+                onClick = { onClickAdd(uiState.allowances.map { it.id }) },
                 modifier = Modifier
                     .padding(horizontal = 16.dp)
                     .testTag("AllowanceAdd")
@@ -344,7 +352,7 @@ private fun Preview2() {
         AllowancesContent(
             uiState = AllowancesUiState(
                 isLoaded = true,
-                automaticPaymentPause = PaykitAllowancePause.LEDGER_BEHIND,
+                automaticPaymentPause = PaykitPausedAllowances(PaykitAllowancePause.LEDGER_BEHIND, persistentListOf()),
                 allowances = persistentListOf(
                     previewAllowance(),
                     previewAllowance(id = "allowance-2", name = "Mia").copy(
@@ -373,7 +381,10 @@ private fun PreviewRestored() {
         AllowancesContent(
             uiState = AllowancesUiState(
                 isLoaded = true,
-                automaticPaymentPause = PaykitAllowancePause.RESTORED_MAYBE_ENDED,
+                automaticPaymentPause = PaykitPausedAllowances(
+                    PaykitAllowancePause.RESTORED_MAYBE_ENDED,
+                    persistentListOf(),
+                ),
                 allowances = persistentListOf(previewAllowance()),
             ),
             topPadding = 0.dp,

@@ -88,7 +88,7 @@ fun AllowanceSheet(
     // What the sheet is about, for a new Allowance once its contact is chosen.
     var contactKey by rememberSaveable(route) { mutableStateOf<String?>(null) }
     val subject = when (route) {
-        AllowanceRoute.Set -> contactKey?.let { Subject.Contact(it) }
+        is AllowanceRoute.Set -> contactKey?.let { Subject.Contact(it) }
         is AllowanceRoute.Review -> Subject.Allowance(route.entryId)
         is AllowanceRoute.Details -> Subject.Allowance(route.entryId)
     }
@@ -96,7 +96,7 @@ fun AllowanceSheet(
     LaunchedEffect(viewModel, route, subject) {
         // Only what this sheet is for: an acceptance can still end late, over the details of the same Allowance.
         val actions = when (route) {
-            AllowanceRoute.Set -> setOf(Action.PROPOSE)
+            is AllowanceRoute.Set -> setOf(Action.PROPOSE)
             is AllowanceRoute.Review -> setOf(Action.ACCEPT, Action.DECLINE)
             is AllowanceRoute.Details -> setOf(Action.END)
         }
@@ -109,7 +109,7 @@ fun AllowanceSheet(
     val isWorking = action != null || isLeaving
 
     // A new one needs none of those there are, so it keeps what the user entered while the wallet opens again.
-    if (!uiState.isLoaded && route != AllowanceRoute.Set) {
+    if (!uiState.isLoaded && route !is AllowanceRoute.Set) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -133,14 +133,17 @@ fun AllowanceSheet(
         modifier = Modifier.sheetHeight()
     ) {
         when (route) {
-            AllowanceRoute.Set -> {
+            is AllowanceRoute.Set -> {
                 LaunchedEffect(viewModel) { viewModel.loadContactsIfNeeded() }
                 AllowanceSetFlow(
                     contacts = uiState.contacts,
                     contactKey = contactKey,
                     isWorking = isWorking,
                     onContactChange = { contactKey = it },
-                    onSave = viewModel::propose,
+                    onSave = { contact, perPaymentUsd, monthlyUsd ->
+                        // None is set beside another one for the same contact that the user didn't see.
+                        viewModel.propose(contact, perPaymentUsd, monthlyUsd, seen = route.listed)
+                    },
                 )
             }
 
