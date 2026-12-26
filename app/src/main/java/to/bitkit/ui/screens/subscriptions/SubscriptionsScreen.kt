@@ -1328,10 +1328,10 @@ private fun PaykitSubscription.createdRowSubtitle(now: Instant): String? {
     if (!isCreatedByUser) return null
     return when {
         isProposalVisible(now) -> stringResource(
-            if (isDelivered) {
-                R.string.subscriptions__proposal_sent_status
-            } else {
-                R.string.subscriptions__proposal_queued_status
+            when {
+                isDelivered -> R.string.subscriptions__proposal_sent_status
+                isWithPaykit -> R.string.subscriptions__proposal_queued_status
+                else -> R.string.wallet__payment_request_sending
             }
         )
         isActive(now) -> stringResource(

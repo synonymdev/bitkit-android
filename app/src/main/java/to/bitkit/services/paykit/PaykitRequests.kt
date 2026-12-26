@@ -743,6 +743,9 @@ data class PaykitSentRequest(
     /** A subscription's periods, the first starting as it was made; null for a one-time request. */
     val recurrence: Recurrence? get() = frequency?.recurrence(createdAtMs)
 
+    /** Whether Paykit answered that it has the request, which then goes out by itself, also after a restart. */
+    val isWithPaykit: Boolean get() = msgId != null || requestHash != null
+
     /** Whether its send ended, or the app was closed, before anything said that the request went out. */
     val isSendUnclear: Boolean get() = requestHash == null && status != Status.FAILED
 

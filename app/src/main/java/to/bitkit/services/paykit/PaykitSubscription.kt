@@ -102,6 +102,8 @@ data class PaykitSubscription(
     val state: State,
     /** Whether a proposal this identity created reached the payer's inbox. */
     val isDelivered: Boolean = true,
+    /** Whether Paykit has a proposal this identity created, see [PaykitSentRequest.isWithPaykit]. */
+    val isWithPaykit: Boolean = true,
     /** Whether the user subscribed to it at some time. */
     val wasAccepted: Boolean = true,
     /** Whether it takes an answer now: not while another phone goes on with the wallet, nor while it is unread. */
@@ -264,6 +266,7 @@ fun PaykitSentRequest.toSubscription(): PaykitSubscription? {
             PaykitSentRequest.Status.CANCELLED -> PaykitSubscription.State.CANCELED
         },
         isDelivered = status != PaykitSentRequest.Status.SENDING && status != PaykitSentRequest.Status.FAILED,
+        isWithPaykit = isWithPaykit,
         acceptedEndpointIdentifiers = acceptedEndpointIdentifiers,
         paidPeriods = paidPeriods,
         submittedPeriods = submittedPeriods,

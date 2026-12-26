@@ -55,7 +55,7 @@ class PaykitRequestSenderTest : BaseUnitTest() {
                 .onFailure { if (it is PaykitRequestsError.RecipientUnavailable) mayDrop += watch.mayDrop() }
                 .getOrThrow()
         },
-        onQueued = { queued += it },
+        onUnanswered = { queued += it },
         onEnd = { ends += it },
     )
 
@@ -281,7 +281,7 @@ class PaykitRequestSenderTest : BaseUnitTest() {
                     watch.onKept(order)
                     sent
                 },
-                onQueued = { queued += it },
+                onUnanswered = { queued += it },
                 onEnd = { ends += it },
             )
 

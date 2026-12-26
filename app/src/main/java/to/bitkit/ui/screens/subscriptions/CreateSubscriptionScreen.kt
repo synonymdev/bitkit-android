@@ -532,6 +532,8 @@ internal fun SubscriptionProposalSent(
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Only one that Paykit has goes out by itself.
+    val isSending = !subscription.isDelivered && !subscription.hasFailed && !subscription.isWithPaykit
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -543,7 +545,7 @@ internal fun SubscriptionProposalSent(
         SheetTopBar(
             titleText = stringResource(
                 when {
-                    subscription.hasFailed -> R.string.subscriptions__subscription
+                    subscription.hasFailed || isSending -> R.string.subscriptions__subscription
                     subscription.isDelivered -> R.string.wallet__payment_request_sent_title
                     else -> R.string.subscriptions__proposal_queued_title
                 }
@@ -556,7 +558,13 @@ internal fun SubscriptionProposalSent(
                     .heightIn(min = maxHeight).testTag("SubscriptionConfirmationBody")
             ) {
                 Image(
-                    painter = painterResource(if (subscription.hasFailed) R.drawable.cross else R.drawable.check),
+                    painter = painterResource(
+                        when {
+                            subscription.hasFailed -> R.drawable.cross
+                            isSending -> R.drawable.hourglass
+                            else -> R.drawable.check
+                        }
+                    ),
                     contentDescription = null,
                     modifier = Modifier.size(256.dp).align(Alignment.CenterHorizontally)
                 )
@@ -564,12 +572,13 @@ internal fun SubscriptionProposalSent(
                     text = stringResource(
                         when {
                             subscription.hasFailed -> R.string.settings__support__title_unsuccess
+                            isSending -> R.string.wallet__payment_request_sending
                             subscription.isDelivered -> R.string.subscriptions__proposal_sent_headline
                             else -> R.string.subscriptions__proposal_queued_headline
                         }
                     ).withAccent(accentColor = Colors.Purple),
                 )
-                if (!subscription.hasFailed) {
+                if (!subscription.hasFailed && !isSending) {
                     VerticalSpacer(8.dp)
                     BodyM(
                         text = stringResource(

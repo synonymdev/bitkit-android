@@ -817,7 +817,9 @@ internal fun PaymentRequestSentContent(
     modifier: Modifier = Modifier,
 ) {
     val isFailed = sent.status == PaykitSentRequest.Status.FAILED
-    val isQueued = sent.status == PaykitSentRequest.Status.SENDING
+    // Only one that Paykit has goes out by itself.
+    val isQueued = sent.status == PaykitSentRequest.Status.SENDING && sent.isWithPaykit
+    val isSending = sent.status == PaykitSentRequest.Status.SENDING && !sent.isWithPaykit
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -829,7 +831,7 @@ internal fun PaymentRequestSentContent(
         SheetTopBar(
             titleText = stringResource(
                 when {
-                    isFailed -> R.string.wallet__payment_request
+                    isFailed || isSending -> R.string.wallet__payment_request
                     isQueued -> R.string.subscriptions__proposal_queued_title
                     else -> R.string.wallet__payment_request_sent_title
                 }
@@ -848,25 +850,37 @@ internal fun PaymentRequestSentContent(
                         .fillMaxWidth(),
                 ) {
                     Image(
-                        painter = painterResource(if (isFailed) R.drawable.cross else R.drawable.check),
+                        painter = painterResource(
+                            when {
+                                isFailed -> R.drawable.cross
+                                isSending -> R.drawable.hourglass
+                                else -> R.drawable.check
+                            }
+                        ),
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxWidth(SHEET_INTRO_IMAGE_WIDTH_FRACTION)
                             .fillMaxHeight()
-                            .testTag(if (isFailed) "PaymentRequestSentCross" else "PaymentRequestSentCheck"),
+                            .testTag(
+                                when {
+                                    isFailed -> "PaymentRequestSentCross"
+                                    isSending -> "PaymentRequestSentHourglass"
+                                    else -> "PaymentRequestSentCheck"
+                                }
+                            ),
                     )
                 }
                 Display(
                     text = stringResource(
-                        if (isFailed) {
-                            R.string.settings__support__title_unsuccess
-                        } else {
-                            R.string.wallet__payment_request_sent_headline
+                        when {
+                            isFailed -> R.string.settings__support__title_unsuccess
+                            isSending -> R.string.wallet__payment_request_sending
+                            else -> R.string.wallet__payment_request_sent_headline
                         }
                     ).withAccent(accentColor = Colors.Purple),
                 )
-                if (!isFailed) {
+                if (!isFailed && !isSending) {
                     VerticalSpacer(12.dp)
                     BodyM(
                         text = stringResource(

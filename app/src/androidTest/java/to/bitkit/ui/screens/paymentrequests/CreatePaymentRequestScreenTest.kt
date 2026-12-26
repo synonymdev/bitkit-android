@@ -300,6 +300,7 @@ class CreatePaymentRequestScreenTest {
                 note = "",
                 createdAtMs = 0,
                 status = PaykitSentRequest.Status.SENDING,
+                msgId = "message",
             )
         )
         composeTestRule.setContent {
