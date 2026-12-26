@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -31,6 +32,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import java.io.IOException
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -732,6 +734,28 @@ class UsdtRepoTest : BaseUnitTest() {
         verify(wallet, never()).checkRecentExecution("backoff")
         assertTrue(repo.refresh(true, force = true).exceptionOrNull() is UsdtException.RateLimited)
         verify(wallet, never()).syncHistory()
+    }
+
+    @Test
+    fun `a transfer is read from the wallet alone while the servers limit the requests`() = test {
+        var now = Instant.fromEpochSeconds(1_800_000_000)
+        val clock = object : Clock { override fun now() = now }
+        val sent = incoming("sent").copy(isIncoming = false, status = UsdtTransferStatus.PENDING)
+        whenever(service.wallet()).thenReturn(wallet)
+        whenever(wallet.history()).thenReturn(listOf(sent))
+        whenever(wallet.checkRecentExecution("sent")).thenThrow(UsdtException.RateLimited())
+            .thenReturn(sent.copy(status = UsdtTransferStatus.CONFIRMED))
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+        assertFailsWith<UsdtException.RateLimited> { repo.transfer("sent") }
+
+        now += 59.seconds
+        assertEquals(sent, repo.transfer("sent"))
+        assertNull(repo.transfer("unsent"))
+        assertTrue(repo.retryTransfer("sent").exceptionOrNull() is UsdtException.RateLimited)
+        verify(wallet, times(1)).checkRecentExecution(any())
+
+        now += 1.seconds
+        assertEquals(UsdtTransferStatus.CONFIRMED, repo.transfer("sent")?.status)
     }
 
     @Test
