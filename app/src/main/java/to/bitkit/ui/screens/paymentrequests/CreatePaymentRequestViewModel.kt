@@ -197,10 +197,9 @@ class CreatePaymentRequestViewModel @Inject constructor(
         if (it.isSending) it else update(it)
     }
 
-    fun send() {
+    /** [shown] are the chosen ways to be paid as the screen showed them: Send may leave one out, never add one. */
+    fun send(shown: ImmutableList<String>) {
         if (_uiState.value.isSending) return
-        // The ways to be paid as the screen shows them: Send may leave one out, never add one.
-        val shown = _uiState.value.selectedMethods
         // Read again as the request is built: the rate and its age decide which ways are offered and at what price.
         val pricedAt = clock.now()
         _uiState.update {
@@ -208,12 +207,18 @@ class CreatePaymentRequestViewModel @Inject constructor(
         }
         val state = _uiState.value
         val payer = state.payer ?: return
+        if (state.amount.atomic == 0uL) return
         val methods = state.selectedMethods.filter { it in shown }.toImmutableList()
-        if (!state.canSend || methods.isEmpty()) return
         // The user asks for it as the identity signed in now, never as one that signs in meanwhile.
         val signIn = pubkyRepo.signIn.value
         if (sender.isOffline) {
             viewModelScope.launch { showSendError(PaykitRequestsError.Offline()) }
+            return
+        }
+        if (methods.isEmpty()) {
+            viewModelScope.launch {
+                ToastEventBus.send(type = Toast.ToastType.ERROR, title = context.getString(R.string.common__error))
+            }
             return
         }
         val started = PaykitRequestSend()

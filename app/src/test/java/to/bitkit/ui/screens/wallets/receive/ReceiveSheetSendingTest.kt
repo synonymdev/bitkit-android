@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
@@ -129,13 +130,13 @@ class ReceiveSheetSendingTest {
 
         composeRule.onNodeWithTag("PaymentRequestSend").performClick()
         composeRule.waitForIdle()
-        verify(createRequest, never()).send()
+        verify(createRequest, never()).send(any())
 
         composeRule.runOnIdle { isOffline = false }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("PaymentRequestSend").performClick()
         composeRule.waitForIdle()
-        verify(createRequest).send()
+        verify(createRequest).send(requestState.value.selectedMethods)
     }
 
     @Test
