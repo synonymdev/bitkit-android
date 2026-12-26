@@ -304,6 +304,56 @@ class PaykitBackedUpRecordsTest {
             assertEquals(whole, json(sut.snapshot()).sent().getValue(DOLLAR_REQUEST))
         }
 
+    // What two phones backed up of one request, field by field: what the first has stays.
+    private fun merged(here: Map<String, JsonElement>, there: Map<String, JsonElement>) = listOf(here, there)
+        .map { JsonObject(mapOf(IDENTITY.toHex() to JsonObject(mapOf(DOLLAR_REQUEST to JsonObject(it))))) }
+        .map { backup("sentRequests" to it) }
+        .reduce { all, next -> all + next }
+
+    @Test
+    fun `the receipt of another phone's backup makes a request paid, also one that isn't here yet`() = runTest {
+        enroll(IDENTITY)
+        val paid = sample.sent().getValue(DOLLAR_REQUEST).jsonObject
+        val open = paid - "receipt" - "usdtReceived" + ("status" to JsonPrimitive("requested"))
+        saved.update { merged(open, paid) }
+        val receipted = sampleOrders().last().copy(status = PaykitSentRequest.Status.REQUESTED)
+        for (here in listOf(emptyList(), listOf(receipted))) {
+            orders.save(here)
+
+            sut.restore(wallet)
+
+            assertEquals(listOf(sampleOrders().last()), orders.load())
+            assertEquals(PaykitSentRequest.UsdtResult.VERIFIED, orders.load().single().usdtResult)
+        }
+    }
+
+    // The proof one phone knew named a transfer that didn't pay the request; the other phone knew what did.
+    @Test
+    fun `a request takes no usdt transfer that its receipt doesn't name`() = runTest {
+        enroll(IDENTITY)
+        val paid = sample.sent().getValue(DOLLAR_REQUEST).jsonObject
+        val unpaid = paid - "receipt" + ("status" to JsonPrimitive("proofReceived"))
+        val whole = sampleOrders().last()
+        val open = whole.copy(
+            status = PaykitSentRequest.Status.REQUESTED,
+            receiptMsgId = null,
+            usdtReceived = null,
+        )
+        val holder = open.copy(id = "holder", requestHash = "44".repeat(32), usdtReceived = whole.usdtReceived)
+        for (payment in listOf("11".repeat(32), "0x${"8d".repeat(32)}:3")) {
+            val receipt = Json.parseToJsonElement("""{"msgId":"$RECEIPT","payments":["$payment"]}""")
+            saved.update { merged(unpaid, paid - "usdtReceived" + ("receipt" to receipt)) }
+            for (here in listOf(emptyList(), listOf(open))) {
+                orders.save(listOf(holder) + here)
+
+                sut.restore(wallet)
+
+                assertEquals(listOf(holder, whole.copy(usdtReceived = null)), orders.load(), payment)
+                assertNull(orders.load().last().usdtResult)
+            }
+        }
+    }
+
     @Test
     fun `what the user chose is written as in the sample, and read from it`() {
         val payee = "06".repeat(32)

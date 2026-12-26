@@ -765,12 +765,11 @@ data class PaykitSentRequest(
         val isUnclear = isSendUnclear && other.requestHash != null
         val isPaidUnknown = paidAtMs == null && status != Status.PAID && other.paidAtMs != null
         // It says that the request is paid, and what paid it. Paykit's record may not be on this phone to say so.
-        val hasNewReceipt = receiptMsgId == null && other.receiptMsgId != null
-        val receipted = if (hasNewReceipt) other else this
+        val receipted = if (receiptMsgId == null && other.receiptMsgId != null) other else this
         return copy(
             requestHash = if (isUnclear) other.requestHash else requestHash,
             status = when {
-                isPaidUnknown || hasNewReceipt -> Status.PAID
+                isPaidUnknown || receipted.receiptMsgId != null -> Status.PAID
                 isUnclear && status == Status.SENDING -> other.status
                 // Paykit's record doesn't tell that the payer never got it.
                 status == Status.REQUESTED && other.status == Status.FAILED -> Status.FAILED
