@@ -206,8 +206,8 @@ class PaykitWalletAllowances internal constructor(
     private val resumedIn = mutableMapOf<String, ULong>()
 
     /**
-     * The user's last try to set an Allowance for a contact, by its key, while they don't know how that ended: it may
-     * have gone out, or there was one already.
+     * The user's last try to set an Allowance for a contact, by the bytes of its key as hex, while they don't know how
+     * that ended: it may have gone out, or there was one already.
      */
     private val lastTries = mutableMapOf<String, Try>()
 
@@ -426,9 +426,10 @@ class PaykitWalletAllowances internal constructor(
         seen: List<String> = emptyList(),
     ): Result<String> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
-        val before = synchronized(lock) { lastTries[publicKey] } ?: Try(seen, terms, limits)
+        val contact = peer.toHex()
+        val before = synchronized(lock) { lastTries[contact] } ?: Try(seen, terms, limits)
         findEarlierProposal(publicKey, wallet, before.seen)?.let {
-            synchronized(lock) { lastTries[publicKey] = before }
+            synchronized(lock) { lastTries[contact] = before }
             keepLimits(before, it, wallet)
             // Its details show what is listed.
             refresh()
@@ -443,18 +444,18 @@ class PaykitWalletAllowances internal constructor(
         }.getOrElse {
             if (!mayGoOut(it)) throw it
             val current = Try(before.seen, terms, limits)
-            synchronized(lock) { lastTries[publicKey] = current }
+            synchronized(lock) { lastTries[contact] = current }
             // After no answer a read would wait as long for the server again, so the next try makes it.
             if (PaykitWalletService.hadNoAnswer(it)) throw it
             val description = PaykitWalletService.describe(it)
             Logger.warn("Failed to tell whether an allowance went out: '$description'", context = TAG)
             val listed = runSuspendCatching { findEarlierProposal(publicKey, wallet, before.seen) }.getOrNull()
                 ?: throw it
-            synchronized(lock) { lastTries.remove(publicKey) }
+            synchronized(lock) { lastTries.remove(contact) }
             keepLimits(current, listed, wallet)
             return@act listed.id
         }
-        synchronized(lock) { lastTries.remove(publicKey) }
+        synchronized(lock) { lastTries.remove(contact) }
         // One Paykit keeps is sent by the next read of the feed, and by no pass before that.
         if (sent.delivery is MessageDelivery.Kept) onMessageLeft(true)
         sent.record.toHex().also { keepLimits(it, limits, wallet) }
@@ -486,7 +487,8 @@ class PaykitWalletAllowances internal constructor(
      * one beside it.
      */
     fun onEarlierShown(publicKey: String) {
-        synchronized(lock) { lastTries.remove(publicKey) }
+        val contact = PubkyPublicKeyFormat.toBytes(publicKey)?.toHex() ?: return
+        synchronized(lock) { lastTries.remove(contact) }
     }
 
     /**

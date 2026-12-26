@@ -280,6 +280,28 @@ class PaykitWalletAllowancesTest {
         assertNull(sut.entries.value?.single()?.limits)
     }
 
+    @Test
+    fun `a try after one that may have gone out finds that one, however the key of the contact is written`() = runTest {
+        val withoutPrefix = CONTACT.removePrefix("pubky")
+        val noAnswer = noAnswer()
+        val listed = listOf(RECORD.toHex())
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw noAnswer }
+        readsWhole = true
+        onReceive = {
+            val proposed = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)
+            whenever(wallet.allowances()).thenReturn(allowanceList(proposed))
+        }
+        assertEquals(noAnswer, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+
+        assertEquals(ALREADY_SET, sut.propose(withoutPrefix, TERMS, LIMITS, listed).exceptionOrNull())
+        verify(wallet).proposeExecutableAllowance(any(), any(), any())
+
+        sut.onEarlierShown(withoutPrefix)
+        assertEquals(noAnswer, sut.propose(CONTACT, TERMS, LIMITS, listed).exceptionOrNull(), "The user wants another")
+        verify(wallet, times(2)).proposeExecutableAllowance(any(), any(), any())
+    }
+
     // The first one came with a regular read. The list has it by the next try, but nothing says that the user looked
     // at it.
     @Test
