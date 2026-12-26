@@ -417,6 +417,9 @@ class AppViewModel @Inject constructor(
     private val _quickPayData = MutableStateFlow<QuickPayRequest?>(null)
     val quickPayData = _quickPayData.asStateFlow()
 
+    /** The Send sheet whose send has begun; see [beginSend]. */
+    private var begunSendSheet: Sheet? = null
+
     private val scanMutex = Mutex()
 
     @Volatile
@@ -9616,6 +9619,19 @@ class AppViewModel @Inject constructor(
     }
 
     fun resetQuickPay() = _quickPayData.update { null }
+
+    /**
+     * Starts an empty send for the Send sheet on screen. The same sheet built anew with its activity, as after a change
+     * of the font size, keeps the send it shows. False when no send can start now.
+     */
+    suspend fun beginSend(hardwareWalletId: String?): Boolean {
+        val sheet = currentSheet.value
+        if (sheet != null && sheet === begunSendSheet) return true
+        if (!resetSendState(hardwareWalletId = hardwareWalletId)) return false
+        resetQuickPay()
+        begunSendSheet = sheet
+        return true
+    }
 
     /**
      * Leaves QuickPay for the swipe review. QuickPay takes a fixed invoice before the scan marks its amount

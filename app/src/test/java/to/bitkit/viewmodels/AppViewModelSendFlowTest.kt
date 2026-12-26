@@ -14139,6 +14139,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send sheet built anew keeps its QuickPay, and one opened again starts an empty send`() = test {
+        val bolt11 = "lnbcrt1quickpayrebuilt"
+        enableQuickPay()
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        assertTrue(sut.beginSend(hardwareWalletId = null))
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+        val request = assertNotNull(sut.quickPayData.value)
+        val shown = sut.sendUiState.value
+
+        assertTrue(sut.beginSend(hardwareWalletId = null))
+        assertEquals(request, sut.quickPayData.value)
+        assertEquals(shown, sut.sendUiState.value)
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        assertTrue(sut.beginSend(hardwareWalletId = null))
+        assertNull(sut.quickPayData.value)
+        assertNull(sut.sendUiState.value.decodedInvoice)
+    }
+
+    @Test
     fun `hiding send sheet clears quickPayData`() = test {
         val bolt11 = "lnbcrt1quickpayhide"
         enableQuickPay()
