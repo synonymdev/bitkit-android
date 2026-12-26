@@ -5893,11 +5893,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertEquals(true, savedEnrollment()?.isEnrolledUnread)
 
             isOffline = false
-            clearInvocations(requests)
+            val told = mutableListOf<Boolean?>()
+            doAnswer { told += savedEnrollment()?.isEnrolledUnread }.whenever(requests).notifyChanged()
             read(report(scopeKeysAwaited = true))
             assertEquals(setOf(BOB), service.blockedPeers())
             assertEquals(false, savedEnrollment()?.isEnrolledUnread)
-            verify(requests).notifyChanged()
+            assertTrue(false in told, "The lists reload once it is noted")
 
             read(report())
             verifyBlocking(wallet, times(2)) { allowList() }
