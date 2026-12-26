@@ -80,7 +80,7 @@ class PaykitUsdtLiveRail @Inject constructor(
         PaykitUsdtTransfer(status, transfer.timestamp.toLong())
     }
 
-    override suspend fun proof(transferId: String, payer: String, payee: String) = usdtRepo.operation {
+    override suspend fun proof(transferId: String, payer: String, payee: String) = usdtRepo.paymentOperation {
         paymentProof(transferId, binding(payer, payee))
     }.getOrThrow()?.let {
         PaykitUsdtProfile.Proof(it.chainId, it.transactionHash, it.receiptLogIndex, it.signature)

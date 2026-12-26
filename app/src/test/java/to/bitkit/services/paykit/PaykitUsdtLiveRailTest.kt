@@ -18,6 +18,7 @@ import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.CacheStore
@@ -28,8 +29,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 class PaykitUsdtLiveRailTest : BaseUnitTest() {
@@ -140,6 +143,25 @@ class PaykitUsdtLiveRailTest : BaseUnitTest() {
         whenever(service.paymentProof("transfer", BINDING)).thenReturn(signed)
 
         assertEquals(PROOF, sut.proof("transfer", PAYER, PAYEE))
+    }
+
+    @Test
+    fun `a server that limits the requests for a proof is asked again only after a minute`() = test {
+        var now = DEADLINE
+        val clock = object : Clock {
+            override fun now() = now
+        }
+        val sut = PaykitUsdtLiveRail(UsdtRepo(service, mock<CacheStore>(), testDispatcher, clock))
+        whenever(service.paymentProof("transfer", BINDING)).thenAnswer { throw UsdtException.RateLimited() }
+        assertFailsWith<UsdtException.RateLimited> { sut.proof("transfer", PAYER, PAYEE) }
+
+        now += 59.seconds
+        assertFailsWith<UsdtException.RateLimited> { sut.proof("transfer", PAYER, PAYEE) }
+        verify(service, times(1)).paymentProof(any(), any())
+
+        now += 1.seconds
+        assertFailsWith<UsdtException.RateLimited> { sut.proof("transfer", PAYER, PAYEE) }
+        verify(service, times(2)).paymentProof(any(), any())
     }
 
     @Test
