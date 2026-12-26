@@ -9,6 +9,7 @@ import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
@@ -25,6 +26,7 @@ import javax.inject.Singleton
 
 private const val TAG = "OnchainRevealFloorStore"
 private const val FILE_NAME = "onchain_reveal_floors.json"
+private const val IMPORT_OWED_KEY = "importOwed"
 
 /** One DataStore per file and process, also when Hilt builds this store again, as it does for each device test. */
 private object OnchainRevealFloorFile {
@@ -117,6 +119,11 @@ const val ONCHAIN_RECOVERY_STOP_GAP = 1_000u
  * record is known to be of the wallet that opened.
  * @property walletTag Names the seed and network the record belongs to, see [OnchainWalletService]. A record of
  * another wallet, left by a wipe that did not finish, is dropped and not applied.
+ * @property importOwed Set for good once ldk-node may have run this seed: a caller asked for a gap at an open, the
+ * first open found files of ldk-node, or the record was lost. ldk-node handed out addresses the new store knows nothing
+ * of, so an account hands out none until the indexes ldk-node revealed are in [floors]. Only a wipe removes it.
+ * @property imported The accounts whose ldk-node indexes are in [floors], or were found to be none, or could not
+ * become a floor and are left to the recovery scan. Without [importOwed] this is not read.
  */
 @Serializable
 data class OnchainWalletFloors(
@@ -126,6 +133,8 @@ data class OnchainWalletFloors(
     val scanned: Set<String> = emptySet(),
     val requestedGap: UInt? = null,
     val walletTag: String? = null,
+    val importOwed: Boolean = false,
+    val imported: Set<String> = emptySet(),
 ) {
     fun floorOf(account: OnchainAccount): UInt? = floors[account.floorKey()]
 
@@ -173,6 +182,15 @@ data class OnchainWalletFloors(
     /** No scan so far says anything about [account]. */
     fun unscanned(account: OnchainAccount): OnchainWalletFloors = copy(scanned = scanned - account.floorKey())
 
+    /** True while [account] must not hand out an address because what ldk-node handed out of it is not known. */
+    fun isImportOwed(account: OnchainAccount): Boolean = importOwed && account.floorKey() !in imported
+
+    /** ldk-node may have run this seed. Accounts that were imported before stay so. */
+    fun oweImport(): OnchainWalletFloors = copy(importOwed = true)
+
+    /** What ldk-node revealed of [account] is in the floors, or is left to the scan the record owes. */
+    fun imported(account: OnchainAccount): OnchainWalletFloors = copy(imported = imported + account.floorKey())
+
     /** Records a full scan of [accounts] that succeeded with [stopGap]. Too small a scan changes nothing. */
     fun scanned(stopGap: UInt, accounts: Collection<OnchainAccount>): OnchainWalletFloors {
         val required = requiredGap ?: return this
@@ -180,10 +198,13 @@ data class OnchainWalletFloors(
     }
 }
 
-/** The record of a store whose own record is gone: every floor is lost, and every account owes a scan. */
-fun lostOnchainWalletFloors(): OnchainWalletFloors = OnchainWalletFloors().withLostStore()
+/**
+ * The record of a store whose own record is gone: every floor is lost, every account owes a scan, and what ldk-node
+ * handed out is read again, because the floors that held it are gone.
+ */
+fun lostOnchainWalletFloors(): OnchainWalletFloors = OnchainWalletFloors(importOwed = true).withLostStore()
 
-private fun OnchainAccount.floorKey(): String {
+internal fun OnchainAccount.floorKey(): String {
     require(addressType in ALL_ADDRESS_TYPES) { "Unsupported address type '$addressType'" }
     return "${addressType.toSettingsString()}:$accountIndex"
 }
@@ -198,8 +219,7 @@ internal object OnchainRevealFloorSerializer : Serializer<OnchainRevealFloorData
         val file = json.parseToJsonElement(input.readBytes().decodeToString()).jsonObject
         OnchainRevealFloorData(
             wallets = file["wallets"]?.jsonObject.orEmpty().mapValues { (_, record) ->
-                runCatching { json.decodeFromJsonElement<OnchainWalletFloors>(record) }
-                    .getOrElse { lostOnchainWalletFloors() }
+                runCatching { record.toWalletFloors() }.getOrElse { lostOnchainWalletFloors() }
             },
             wasUnreadable = file["wasUnreadable"]?.jsonPrimitive?.booleanOrNull ?: false,
         )
@@ -209,5 +229,12 @@ internal object OnchainRevealFloorSerializer : Serializer<OnchainRevealFloorData
 
     override suspend fun writeTo(t: OnchainRevealFloorData, output: OutputStream) {
         output.write(json.encodeToString(t).encodeToByteArray())
+    }
+
+    // A record from before the import existed that requires a gap is of a seed that was used before, so it owes
+    // the import. Every record written since has the field.
+    private fun JsonElement.toWalletFloors(): OnchainWalletFloors {
+        val floors = json.decodeFromJsonElement<OnchainWalletFloors>(this)
+        return if (IMPORT_OWED_KEY in jsonObject) floors else floors.copy(importOwed = floors.requiredGap != null)
     }
 }
