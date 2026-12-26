@@ -232,10 +232,10 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
         }
     }
 
-    // DataStore keeps what it read and wrote in memory, so a session does not notice that the file is gone, and its
-    // next write puts the whole file back
+    // DataStore answers a read from memory and starts a write from the file. So a file that is deleted during a
+    // session is noticed at the next write, which finds no record. The service treats that as a lost record.
     @Test
-    fun `a file deleted during a session keeps its records and is written again at the next write`() = test {
+    fun `a file deleted during a session is read from memory and found empty by the next write`() = test {
         val file = File.createTempFile("floors", ".json").also { it.delete() }
         val job = Job()
         try {
@@ -251,14 +251,15 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
             assertTrue(file.delete())
 
             assertEquals(7u, store.load(0)?.floorOf(SEGWIT))
-            assertFalse(file.exists())
-            assertEquals(4u, store.update(1) { it?.raise(SEGWIT, 4u) }?.floorOf(SEGWIT))
-            assertEquals(7u, store.load(0)?.floorOf(SEGWIT))
-            assertTrue(file.exists(), "in ${file.parentFile?.list()?.filter { "floors" in it }}")
+            var found: OnchainWalletFloors? = OnchainWalletFloors()
+            store.update(1) {
+                found = it
+                OnchainWalletFloors().raise(SEGWIT, 4u)
+            }
 
-            val written = OnchainRevealFloorSerializer.readFrom(file.inputStream())
-            assertEquals(7u, written.wallets["0"]?.floorOf(SEGWIT))
-            assertEquals(4u, written.wallets["1"]?.floorOf(SEGWIT))
+            assertNull(found)
+            assertNull(store.load(0))
+            assertEquals(4u, store.load(1)?.floorOf(SEGWIT))
         } finally {
             job.cancel()
             file.delete()
