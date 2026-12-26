@@ -41,6 +41,7 @@ import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -409,7 +410,10 @@ class PaykitWalletPaymentMethod(
      */
     private val onVerified: (attemptId: String, payments: List<String>, usdt: PaykitUsdtReceived?) -> Unit =
         { _, _, _ -> },
-    /** Whether the wallet that pays by this method is still open. Once closed, it hands no payment to a rail. */
+    /**
+     * Whether the wallet that pays by this method is still open. Once closed, it hands no payment to a rail and waits
+     * for no USDT server.
+     */
     private val isWalletOpen: () -> Boolean = { true },
 ) : PaymentMethod {
     companion object {
@@ -427,6 +431,8 @@ class PaykitWalletPaymentMethod(
 
         /** The pause between the lookups of recent USDT payments, one at a time as the servers limit the requests. */
         private val RECENT_LOOKUP_PAUSE = 2.seconds
+
+        private val CLOSING_POLL = 250.milliseconds
 
         /**
          * Idempotent under the attempt's key through the journal, and the journal is the history; it lives on this
@@ -1022,7 +1028,8 @@ class PaykitWalletPaymentMethod(
         val usdt = usdt ?: return MethodOutcome.Pending
         // Nothing is sent before the transfer ID is saved, so once `pay` stopped without one nothing went out.
         val transferId = attempt.usdtTransferId ?: return endUnpaid(lookup, "never sent")
-        val transfer = runSuspendCatching { usdt.transfer(transferId) }.getOrElse { return MethodOutcome.Pending }
+        val transfer = runSuspendCatching { untilClosing { usdt.transfer(transferId) } }
+            .getOrElse { return MethodOutcome.Pending }
             ?: return endUnpaid(lookup, "never sent")
         return when (transfer.status) {
             PaykitUsdtTransfer.Status.FAILED -> endUnpaid(lookup, "usdt transfer failed")
@@ -1030,7 +1037,7 @@ class PaykitWalletPaymentMethod(
             PaykitUsdtTransfer.Status.CONFIRMED -> {
                 val payer = attempt.usdtPayer ?: return MethodOutcome.Pending
                 val payee = attempt.usdtPayee ?: return MethodOutcome.Pending
-                val proof = runSuspendCatching { usdt.proof(transferId, payer, payee) }.getOrNull()
+                val proof = runSuspendCatching { untilClosing { usdt.proof(transferId, payer, payee) } }.getOrNull()
                     ?: return MethodOutcome.Pending
                 saveAfterSend(attempt.attemptId) {
                     it.copy(
@@ -1041,6 +1048,18 @@ class PaykitWalletPaymentMethod(
                 }?.let(::paidOutcome) ?: MethodOutcome.Pending
             }
         }
+    }
+
+    /**
+     * What [ask] answers. Throws once the wallet closes, as its shutdown waits for the lookups Paykit makes, and
+     * nothing cancels those.
+     */
+    private suspend fun <T> untilClosing(ask: suspend () -> T): T = coroutineScope {
+        val answer = async { ask() }
+        while (withTimeoutOrNull(CLOSING_POLL) { answer.join() } == null) {
+            if (!isWalletOpen()) throw MethodException.Unknown("wallet closed")
+        }
+        answer.await()
     }
 
     private fun endUnpaid(lookup: Lookup, reason: String, failure: PaykitPaymentFailure? = null): MethodOutcome {

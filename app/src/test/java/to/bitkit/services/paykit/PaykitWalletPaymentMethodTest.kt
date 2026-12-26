@@ -14,12 +14,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -1133,6 +1135,34 @@ class PaykitWalletPaymentMethodTest {
 
         assertEquals(mapOf("attempt" to PaykitMethodAttempt.State.PAID), journal.news.value.results)
         following.cancel()
+    }
+
+    @Test
+    fun `a usdt lookup without an answer leaves the payment open as soon as the wallet closes`() = runTest {
+        val scope = appScope(StandardTestDispatcher(testScheduler), "PaykitWalletPaymentMethodTest")
+        for (step in listOf("transfer", "proof")) {
+            var isWalletOpen = true
+            val usdt = FakeUsdt()
+            val sut = method(usdt, scope = scope, isWalletOpen = { isWalletOpen })
+            rails.plan = usdtPlan(feeCap = 100uL)
+            assertEquals(MethodOutcome.Pending, sut.pay(usdtPayment(step)))
+            usdt.transfer = PaykitUsdtTransfer(PaykitUsdtTransfer.Status.CONFIRMED, 7L)
+            when (step) {
+                "transfer" -> usdt.onTransfer = { awaitCancellation() }
+                else -> usdt.onProof = { awaitCancellation() }
+            }
+
+            // Paykit's own lookup, which it never cancels and its close waits for.
+            val lookup = async { sut.payment(step) }
+            advanceTimeBy(5.seconds)
+            assertTrue(lookup.isActive, step)
+            isWalletOpen = false
+            advanceTimeBy(1.seconds)
+
+            assertTrue(lookup.isCompleted, step)
+            assertEquals(MethodOutcome.Pending, lookup.await(), step)
+            assertEquals(PaykitMethodAttempt.State.SUBMITTING, journal.attempt(step)?.state, step)
+        }
     }
 
     @Test
@@ -2680,6 +2710,7 @@ class PaykitWalletPaymentMethodTest {
         var onSend: suspend () -> Unit = {}
         var beforeCheck: suspend () -> Unit = {}
         var onTransfer: suspend (String) -> Unit = {}
+        var onProof: suspend () -> Unit = {}
         val proof = PaykitUsdtProfile.Proof("42161", USDT_HASH, "1", "0x" + "ab".repeat(65))
         var quotedUnits: ULong? = null
         var quoteExpiresAt = Instant.DISTANT_FUTURE
@@ -2713,6 +2744,7 @@ class PaykitWalletPaymentMethodTest {
         }
 
         override suspend fun proof(transferId: String, payer: String, payee: String): PaykitUsdtProfile.Proof {
+            onProof()
             signed += payer to payee
             return proof
         }
