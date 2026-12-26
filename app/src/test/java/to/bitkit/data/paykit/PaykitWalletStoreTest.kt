@@ -70,6 +70,18 @@ class PaykitWalletStoreTest {
     }
 
     @Test
+    fun `only writes that Paykit made count`() {
+        val sut = newStore()
+        sut.acquire(NAMESPACE, owner)
+        assertTrue(sut.commitIf(NAMESPACE, owner, listOf(put("a", "1"), put("b", "2"))))
+        assertEquals(1L, sut.writes.value)
+
+        assertFalse(sut.commitIf(NAMESPACE, ByteArray(16) { 9 }, listOf(put("a", "3"))))
+        sut.get(NAMESPACE, key("a"))
+        assertEquals(1L, sut.writes.value)
+    }
+
+    @Test
     fun `a scan without a start key includes the empty key`() {
         val sut = newStore()
         sut.acquire(NAMESPACE, owner)
