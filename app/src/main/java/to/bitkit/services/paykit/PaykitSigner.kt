@@ -8,6 +8,7 @@ import com.synonym.paykit.GrantException
 import com.synonym.paykit.ResumedAppApprovals
 import com.synonym.paykit.ReviewedApp
 import com.synonym.paykit.RevokedApp
+import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
@@ -32,10 +33,12 @@ interface PaykitSigner {
     suspend fun endGrants(path: String)
 }
 
+/** The signer's calls on [host]. Each resume also tells [onPeriodicWork] why its periodic work failed, if it did. */
 class PaykitSdkSigner(
     private val host: WalletHost,
     private val identitySecret: ByteArray,
     private val grants: GrantApprover,
+    private val onPeriodicWork: (WalletException?) -> Unit,
     private val endGrantsFor: suspend (path: String) -> Unit,
 ) : PaykitSigner {
     override suspend fun apps() = host.apps(identitySecret)
@@ -44,7 +47,8 @@ class PaykitSdkSigner(
 
     override suspend fun approveApp(app: ReviewedApp) = app.approve(identitySecret, grants)
 
-    override suspend fun resumeAppApprovals() = host.resumeAppApprovals(identitySecret, grants)
+    override suspend fun resumeAppApprovals() =
+        host.resumeAppApprovals(identitySecret, grants).also { onPeriodicWork(it.periodicWorkError) }
 
     override suspend fun revokeApp(appId: ByteArray) = host.revokeApp(identitySecret, appId)
 

@@ -46,6 +46,17 @@ class PaykitSubscriptionTest {
     )
 
     @Test
+    fun `a failed proposal was never sent only while Paykit has no record of it`() {
+        val failed = sent.copy(status = PaykitSentRequest.Status.FAILED)
+
+        for ((order, wasNeverSent) in listOf(failed to true, failed.copy(requestHash = "ab") to false, sent to false)) {
+            val subscription = checkNotNull(order.toSubscription())
+            assertEquals(order.status == PaykitSentRequest.Status.FAILED, subscription.hasFailed)
+            assertEquals(wasNeverSent, subscription.wasNeverSent)
+        }
+    }
+
+    @Test
     fun `metadata a payer reads is what the payee wrote`() {
         val metadata = PaykitSubscriptionMetadata(
             description = "Every\nweek",

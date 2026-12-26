@@ -102,6 +102,8 @@ data class PaykitSubscription(
     val state: State,
     /** Whether a proposal this identity created reached the payer's inbox. */
     val isDelivered: Boolean = true,
+    /** Whether a proposal this identity created never went out, as [PaykitSentRequest.wasNeverSent] says. */
+    val wasNeverSent: Boolean = false,
     /** Whether the user subscribed to it at some time. */
     val wasAccepted: Boolean = true,
     /** Whether it takes an answer now: not while another phone goes on with the wallet, nor while it is unread. */
@@ -131,7 +133,7 @@ data class PaykitSubscription(
 
     val isCreatedByUser: Boolean get() = role == PaykitSubscriptionRole.Payee
 
-    /** Whether a proposal this identity created ended without reaching the payer. */
+    /** Whether a proposal this identity created was never sent, or its delivery failed. */
     val hasFailed: Boolean get() = state == State.REJECTED && !isDelivered
 
     val startsAt: Instant get() = recurrence.startsAt.toInstant()
@@ -264,6 +266,7 @@ fun PaykitSentRequest.toSubscription(): PaykitSubscription? {
             PaykitSentRequest.Status.CANCELLED -> PaykitSubscription.State.CANCELED
         },
         isDelivered = status != PaykitSentRequest.Status.SENDING && status != PaykitSentRequest.Status.FAILED,
+        wasNeverSent = wasNeverSent,
         acceptedEndpointIdentifiers = acceptedEndpointIdentifiers,
         paidPeriods = paidPeriods,
         submittedPeriods = submittedPeriods,

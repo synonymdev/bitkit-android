@@ -3,6 +3,8 @@ package to.bitkit.ui.screens.subscriptions
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
@@ -39,6 +41,7 @@ import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitRequestSender.Companion.ANSWER_WAIT
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
 import to.bitkit.services.paykit.PaykitWalletRequests
@@ -47,6 +50,8 @@ import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.theme.AppThemeSurface
 import java.io.IOException
 import kotlin.test.assertEquals
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
@@ -275,6 +280,51 @@ class SubscriptionSheetTest {
     }
 
     @Test
+    fun `a sheet closes when Paykit takes long to answer, also one opened again, and nothing is done twice`() {
+        val cases = listOf(
+            SubscriptionRoute.Review(proposal.key) to Action.ACCEPT,
+            SubscriptionRoute.Cancel(proposal.key) to Action.END,
+        )
+        var shown by mutableStateOf<SubscriptionRoute>(cases.first().first)
+        var presentation by mutableIntStateOf(0)
+        val viewModel = createViewModel()
+        composeRule.setContent { AppThemeSurface { key(presentation) { Sheet(shown, viewModel) } } }
+        val open = { route: SubscriptionRoute ->
+            shown = route
+            presentation++
+            composeRule.waitForIdle()
+            closed = 0
+        }
+        for ((route, action) in cases) {
+            val subject = Subject.Subscription(route.id)
+            open(route)
+            pass(ANSWER_WAIT)
+            assertEquals(0, closed, "$action: nothing is under way yet")
+
+            val answer = CompletableDeferred<Unit>()
+            CoroutineScope(Dispatchers.Unconfined).launch { actions.run(action, subject) { answer.await() } }
+            composeRule.waitForIdle()
+            pass(ANSWER_WAIT - 1.seconds)
+            assertEquals(0, closed, "$action")
+            pass(1.seconds)
+            assertEquals(1, closed, "$action")
+            assertEquals(action, actions.actions.value[subject])
+
+            open(route)
+            pass(ANSWER_WAIT - 1.seconds)
+            assertEquals(0, closed, "$action: it shows what is under way")
+            pass(1.seconds)
+            assertEquals(1, closed, "$action")
+
+            answer.complete(Unit)
+            composeRule.waitForIdle()
+            assertEquals(1, closed, "$action: it closed already")
+        }
+        verifyBlocking(requests, never()) { subscribe(any()) }
+        verifyBlocking(requests, never()) { endSubscription(any()) }
+    }
+
+    @Test
     fun `an acceptance that ends late leaves the sheet to cancel the subscription open`() {
         received = running
         show(SubscriptionRoute.Cancel(running.key))
@@ -303,6 +353,11 @@ class SubscriptionSheetTest {
             repeat(moves) { moveBy(Offset(x = width * step, y = 0f)) }
             up()
         }
+        composeRule.waitForIdle()
+    }
+
+    private fun pass(time: Duration) {
+        composeRule.mainClock.advanceTimeBy(time.inWholeMilliseconds)
         composeRule.waitForIdle()
     }
 

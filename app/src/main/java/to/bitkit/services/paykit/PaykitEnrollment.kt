@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.AccountLoss
+import com.synonym.paykit.AccountStart
 import com.synonym.paykit.EnrollmentInfo
 import com.synonym.paykit.EnrollmentRequest
 import com.synonym.paykit.LocalSigner
@@ -254,6 +255,13 @@ interface PaykitEnrollmentSteps<W> {
     /** Signs again as [signerId], and returns the signer this device is from now on. */
     suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray): LocalSigner
 
+    /** Finds the loss by which the account starts again where [signerId] can't go on. It changes nothing. */
+    suspend fun surveyAccountStart(
+        identitySecret: ByteArray,
+        signerId: ByteArray,
+        dispatchOrigin: String,
+    ): AccountStart
+
     /** Starts the account again at the server that lost it, going on as [signerId], and returns the signer as well. */
     suspend fun startAccountAgain(
         identitySecret: ByteArray,
@@ -337,6 +345,9 @@ class PaykitSdkEnrollmentSteps(
 
     override suspend fun restoreOwnSigner(identitySecret: ByteArray, signerId: ByteArray) =
         host.restoreOwnSigner(identitySecret, signerId)
+
+    override suspend fun surveyAccountStart(identitySecret: ByteArray, signerId: ByteArray, dispatchOrigin: String) =
+        host.surveyAccountStart(identitySecret, signerId, dispatchOrigin)
 
     override suspend fun startAccountAgain(
         identitySecret: ByteArray,
@@ -497,7 +508,9 @@ class PaykitEnrollmentFlow<W>(
      * Starts the account of [identity] again at the server that lost it, for [loss] as Paykit told it, and saves the ID
      * it signs by from then on. Until then it signed by the ID a restored app still waits for, or else by the saved
      * one. Without any, Paykit would take signing over from another installation, so this starts nothing and fails with
-     * [WalletException.SignerRestoreRequired].
+     * [WalletException.SignerRestoreRequired]. Where that signer can't go on, the start by [loss] does nothing, and the
+     * account starts by the loss Paykit finds then. That one isn't kept: Paykit finishes a start that had begun without
+     * it too.
      */
     suspend fun startAccountAgain(
         identity: String,
@@ -510,7 +523,14 @@ class PaykitEnrollmentFlow<W>(
         val signerId = restored?.missingSignerId?.fromHex()
             ?: walletBackup.load().signerId(publicKey)
             ?: throw WalletException.SignerRestoreRequired()
-        keep(steps.startAccountAgain(identitySecret, signerId, dispatchOrigin, loss), publicKey)
+        val start: suspend (AccountLoss?) -> LocalSigner = {
+            steps.startAccountAgain(identitySecret, signerId, dispatchOrigin, it)
+        }
+        val signer = runSuspendCatching { start(loss) }.getOrElse {
+            if (!PaykitWalletService.isSignerStopped(it)) throw it
+            start(steps.surveyAccountStart(identitySecret, signerId, dispatchOrigin).loss)
+        }
+        keep(signer, publicKey)
         // It signs here now, so nothing is left to bring back for the restored app.
         if (restored != null) endSignerRestore(restored)
     }

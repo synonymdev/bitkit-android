@@ -122,6 +122,7 @@ class PaykitWalletAllowances internal constructor(
         private const val MONTH = "month"
         private const val NOT_RESUMED = "allowance_not_resumed_after_restore"
         private const val HELD = "allowance_execution_held"
+        private const val ALREADY_ACCEPTED = "already_accepted"
 
         /** Why Paykit offers no resume where only a new Allowance pays again, see [canGoOn]. */
         private val NEEDS_NEW_ONE = setOf(
@@ -494,10 +495,16 @@ class PaykitWalletAllowances internal constructor(
             // What is open stays the user's, also what Paykit can't list as the Allowance starts.
             val earlier = requestsOf(allowance.counterparty)
             journal.update({ this.wallet() === wallet }) { it.copy(manualRequests = it.manualRequests + earlier) }
-            sending { wallet.acceptExecutableAllowance(id.fromHex(), true) }
+            accepting { wallet.acceptExecutableAllowance(id.fromHex(), true) }
         } else {
-            sending { wallet.acceptAllowance(id.fromHex()) }
+            accepting { wallet.acceptAllowance(id.fromHex()) }
         }
+    }
+
+    // The answer to an earlier yes can be lost, or come long after its sheet closed. The row still asks until the feed
+    // is read, so a second yes is one to what is accepted by then.
+    private suspend fun accepting(call: suspend () -> Unit) = sending {
+        runSuspendCatching { call() }.onFailure { if (it.walletFailure()?.code() != ALREADY_ACCEPTED) throw it }
     }
 
     suspend fun reject(id: String): Result<Unit> = act { wallet ->

@@ -268,6 +268,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         terms = PaykitWalletAllowances.terms(perPaymentSats = 10_000uL, monthlySats = 100_000uL),
         acceptanceCreatedAtMs = startsAt,
         status = AllowanceStatus.ACCEPTED,
+        endNotRecorded = false,
         executorAppId = null,
         consented = true,
         confirmationNeeded = false,

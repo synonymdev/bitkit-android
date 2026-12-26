@@ -48,8 +48,8 @@ class PaykitAccountLoss @Inject constructor(
         /** Pubky Ring manages the pubky, so the account starts again there. */
         data class InRing(override val loss: AccountLoss?) : State
 
-        /** The account is being started again. */
-        data class Running(override val loss: AccountLoss?) : State
+        /** The account is being started again. A start that fails leads back to what was [before]. */
+        data class Running(override val loss: AccountLoss?, val before: State = Lost(loss)) : State
     }
 
     private val lock = Any()
@@ -57,6 +57,16 @@ class PaykitAccountLoss @Inject constructor(
 
     /** Stays as it is while the wallet is shut down, until the sign-in ends or the user turns Paykit off. */
     val state: StateFlow<State> = _state.asStateFlow()
+
+    // What there is to start again for this device's signer alone.
+    private var signerState: State = State.None
+    private val _offered = MutableStateFlow<State>(State.None)
+
+    /**
+     * What the user can start again: the lost account as [state] has it, or else one whose signer stopped on this
+     * device. That signs nothing any more, while the wallet itself reads and pays as before.
+     */
+    val offered: StateFlow<State> = _offered.asStateFlow()
 
     /** Rises as a start or the sign-in ends, so what a read that began before that found doesn't count any more. */
     @Volatile
@@ -72,8 +82,13 @@ class PaykitAccountLoss @Inject constructor(
         val current = _state.value
         // Paykit already refused to start this one again here.
         val isRefused = current is State.InRing && state == State.Lost(current.loss)
-        if (version == this.version && current !is State.Running && !isRefused) _state.update { state }
+        if (version == this.version && current !is State.Running && !isRefused) set(state)
         _state.value != current
+    }
+
+    /** What a call of this device's signer that began at [version] found: [State.None] once it signs again. */
+    fun signerFound(state: State, version: Int) = synchronized(lock) {
+        if (version == this.version) set(signerState = state)
     }
 
     /**
@@ -81,15 +96,20 @@ class PaykitAccountLoss @Inject constructor(
      * manages the pubky.
      */
     fun begin(): State.Running? = synchronized(lock) {
-        (_state.value as? State.Lost)?.let { State.Running(it.loss) }?.also { running -> _state.update { running } }
+        val before = _state.value
+        val loss = _offered.value as? State.Lost ?: return@synchronized null
+        State.Running(loss.loss, before).also { set(it) }
     }
 
-    /** The start [begun] ended, and leaves [state]. False where the sign-in ended first, as it counts no more then. */
-    fun ended(begun: State.Running, state: State): Boolean = synchronized(lock) {
+    /**
+     * The start [begun] ended, and leaves [state]. A signer that stopped signs again then, unless the start
+     * [hasFailed]. False where the sign-in ended first, as it counts no more then.
+     */
+    fun ended(begun: State.Running, state: State, hasFailed: Boolean = false): Boolean = synchronized(lock) {
         val isCurrent = _state.value === begun
         if (isCurrent) {
             version++
-            _state.update { state }
+            set(state, signerState = if (hasFailed) signerState else State.None)
         }
         isCurrent
     }
@@ -98,7 +118,13 @@ class PaykitAccountLoss @Inject constructor(
     fun reset() = synchronized(lock) {
         version++
         lastAsked = null
-        _state.update { State.None }
+        set(State.None, signerState = State.None)
+    }
+
+    private fun set(state: State = _state.value, signerState: State = this.signerState) {
+        this.signerState = signerState
+        _state.update { state }
+        _offered.update { if (state == State.None) signerState else state }
     }
 
     /**

@@ -17,6 +17,7 @@ import to.bitkit.R
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.services.paykit.PaykitAccountLoss
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -30,20 +31,23 @@ class ContactRestartViewModel @Inject constructor(
     accountLoss: PaykitAccountLoss,
     private val walletService: PaykitWalletService,
     private val sharedPubkyClient: SharedPubkyClient,
+    private val paykitAppsRepo: PaykitAppsRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "ContactRestartViewModel"
     }
 
-    val uiState: StateFlow<ContactRestartUiState> = accountLoss.state
+    val uiState: StateFlow<ContactRestartUiState> = accountLoss.offered
         .map { it.toUiState() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, accountLoss.state.value.toUiState())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, accountLoss.offered.value.toUiState())
 
     /** It goes on when the sheet closes. */
     fun onClickRestart() {
         viewModelScope.launch {
             runSuspendCatching { walletService.startAccountAgain() }.onSuccess { isStarted ->
                 if (!isStarted) return@onSuccess
+                // An app the start left out loses its homeserver access now, not at the next return to the app.
+                paykitAppsRepo.resume()
                 ToastEventBus.send(
                     type = Toast.ToastType.SUCCESS,
                     title = context.getString(R.string.other__contact_restart__success),

@@ -17,7 +17,7 @@ class ContactRestartTimedSheet @Inject constructor(
     override val canShowAgain = true
 
     /** For the sheet to be shown as soon as there is something to start again, and closed once nothing is. */
-    val loss: StateFlow<PaykitAccountLoss.State> get() = accountLoss.state
+    val loss: StateFlow<PaykitAccountLoss.State> get() = accountLoss.offered
 
     override suspend fun shouldShow() = accountLoss.asksUser()
 

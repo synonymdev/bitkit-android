@@ -196,14 +196,12 @@ class PaykitWalletRequestsTest {
         vararg events: WalletEvent,
         stopped: Boolean = false,
         more: Boolean = false,
-        certificateRefused: PaymentRefusal? = null,
         recordsUnlisted: String? = null,
         scopeKeysAwaited: Boolean = false,
     ) = mock<WalletReceiveReport> {
         on { this.events } doReturn events.toList()
         on { this.stopped } doReturn stopped
         on { this.more } doReturn more
-        on { this.certificateRefused } doReturn certificateRefused
         on { this.recordsUnlisted } doReturn recordsUnlisted
         on { this.scopeKeysAwaited } doReturn scopeKeysAwaited
     }
@@ -784,7 +782,6 @@ class PaykitWalletRequestsTest {
             for (report in listOf(
                 receiveReport(more = true),
                 receiveReport(stopped = true),
-                receiveReport(certificateRefused = mock()),
                 receiveReport(recordsUnlisted = "code"),
                 receiveReport(keptBatches()),
             )) {
@@ -1006,7 +1003,6 @@ class PaykitWalletRequestsTest {
     @Test
     fun `the feed is read to its end only once nothing waits any more, also no record this wallet has to write`() =
         runTest {
-            val refusal = mock<PaymentRefusal>()
             val reads = listOf(
                 receiveReport() to true,
                 receiveReport(keptBatches()) to false,
@@ -1014,7 +1010,6 @@ class PaykitWalletRequestsTest {
                 receiveReport(deferred(), keptBatches()) to false,
                 receiveReport(scopeKeysAwaited = true) to false,
                 receiveReport(keptBatches(), scopeKeysAwaited = true) to false,
-                receiveReport(certificateRefused = refusal) to false,
                 receiveReport(recordsUnlisted = "listing") to false,
                 receiveReport(stopped = true) to false,
                 receiveReport(more = true) to false,
@@ -1452,6 +1447,7 @@ class PaykitWalletRequestsTest {
                             billingPeriod = BillingPeriod(0uL, 10uL),
                             details = if (isChanged) listOf(mock()) else emptyList(),
                             paid = true,
+                            recordUnread = false,
                             mayBePaid = false,
                             beingPaidHere = false,
                             credited = false,
@@ -1525,6 +1521,7 @@ class PaykitWalletRequestsTest {
             billingPeriod = BillingPeriod(0uL, 10uL),
             details = emptyList(),
             paid = true,
+            recordUnread = false,
             mayBePaid = false,
             beingPaidHere = false,
             credited = false,
@@ -2038,6 +2035,8 @@ class PaykitWalletRequestsTest {
             doubtSinceLoss.copy(afterDistrust = true),
             doubtSinceLoss.copy(earlyPin = true),
             doubtSinceLoss.copy(unverifiedHistory = true),
+            doubtSinceLoss.copy(mayBeMoved = true),
+            doubtSinceLoss.copy(claimDeletedByAge = true),
         ).map { refusal(RefusalKind.MayBePaid(it)) }
         var doubt = doubts.first()
         val asked = stubDoubt { doubt }
@@ -4016,6 +4015,55 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request counts as sent once its first try ended, and holds up no other send until then`() = runTest {
+        val queued = MessageDelivery.Queued(0uL, null)
+        val tries = listOf("a", "b").associateWith { CompletableDeferred<MessageDelivery?>() }
+        whenever(wallet.sendRequest(any(), any())).thenReturn(
+            SentRequest("a", queued, RequestId(PAYER_BYTES, HASH)),
+            SentRequest("b", queued, RequestId(PAYER_BYTES, OTHER_HASH)),
+        )
+        whenever(wallet.messageDelivery(any())).thenReturn(queued)
+        whenever(wallet.messageDeliveryAfterTry(any())).doSuspendableAnswer { call ->
+            tries.getValue(call.getArgument(0)).await()
+        }
+        suspend fun answer(msgId: String, delivery: MessageDelivery) {
+            whenever(wallet.messageDelivery(msgId)).thenReturn(delivery)
+            tries.getValue(msgId).complete(delivery)
+        }
+
+        val first = async { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
+        val second = async { sut.sendRequest(PAYER, bitcoin(2uL), "", null, emptyList()) }
+        runCurrent()
+        verify(wallet, times(2)).sendRequest(any(), any())
+        assertEquals(List(2) { PaykitSentRequest.Status.SENDING }, orders.load().map { it.status })
+        assertFalse(first.isCompleted || second.isCompleted)
+
+        answer("b", MessageDelivery.Accepted(1uL))
+        assertEquals(PaykitSentRequest.Status.REQUESTED, second.await().status)
+        assertFalse(first.isCompleted)
+        answer("a", queued)
+        assertEquals(PaykitSentRequest.Status.SENDING, first.await().status)
+
+        assertEquals(setOf(first.await(), second.await()), orders.load().toSet())
+        verify(wallet).messageDeliveryAfterTry("a")
+        verify(wallet).messageDeliveryAfterTry("b")
+        verify(wallet, times(2)).sendRequest(any(), any())
+    }
+
+    @Test
+    fun `a request whose first try can't be followed stays as being sent`() = runTest {
+        whenever(wallet.sendRequest(any(), any()))
+            .thenReturn(SentRequest("msg", MessageDelivery.Queued(0uL, null), RequestId(PAYER_BYTES, HASH)))
+        whenever(wallet.messageDeliveryAfterTry("msg")).thenThrow(WalletException.Closed())
+
+        val sent = sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
+
+        assertEquals(PaykitSentRequest.Status.SENDING, sent.status)
+        assertEquals(listOf(sent), orders.load())
+        verify(wallet, times(1)).sendRequest(any(), any())
+    }
+
+    @Test
     fun `a request that may no longer be kept leaves no order and never reaches Paykit`() = runTest {
         val changes = changesSeen()
 
@@ -5560,11 +5608,9 @@ class PaykitWalletRequestsTest {
         whenever(wallet.payeeActivity()).thenReturn(activityList())
         whenever(wallet.sendRequest(any(), any()))
             .thenAnswer { throw WalletException.OutcomeUnknown(failure("maybe_sent")) }
-        val refusal = mock<PaymentRefusal>()
         val unfinished = listOf(
             receiveReport(stopped = true),
             receiveReport(more = true),
-            receiveReport(certificateRefused = refusal),
             receiveReport(recordsUnlisted = "quota"),
             receiveReport(scopeKeysAwaited = true),
             receiveReport(keptBatches()),
@@ -5692,12 +5738,64 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitSentRequest.Status.REQUESTED to HASH.toHex(), both.status to both.requestHash)
     }
 
+    // With the same note they have the same reference, and every request for USDT has the same address.
+    @Test
+    fun `of two unclear requests for only usdt a record is the one's that expires with it`() = runTest {
+        val soon = PaykitSentRequest(
+            id = "soon",
+            payer = PAYER,
+            sats = 0uL,
+            note = "coffee",
+            createdAtMs = 0L,
+            expiresAtMs = 60_000,
+            usdCents = 500uL,
+            usdtUnits = 5_000_000uL,
+        )
+        val usdt = RequestDestination.Endpoints(listOf(ListEndpoint(PaykitUsdtProfile.IDENTIFIER, "0xabc")))
+        // Also where the backup of an iPhone has it rounded.
+        for (expiresAtMs in listOf(120_000uL, 119_999uL)) {
+            orders.save(listOf(soon, soon.copy(id = "later", expiresAtMs = 120_000)))
+            val record = sold().copy(
+                amount = Amount("usd", "5"),
+                destination = usdt,
+                proposalExpiresAtMs = expiresAtMs,
+            )
+            whenever(wallet.payeeActivity()).thenReturn(activityList(record))
+
+            sut.afterReceive(wallet)
+
+            val shown = listOf(
+                PaykitSentRequest.Status.FAILED to null,
+                PaykitSentRequest.Status.REQUESTED to HASH.toHex(),
+            )
+            assertEquals(shown, orders.load().map { it.status to it.requestHash }, "$expiresAtMs")
+        }
+    }
+
+    @Test
+    fun `a request being sent holds back no unclear one that expires at another time`() = runTest {
+        val unclear = PaykitSentRequest("unclear", PAYER, 1uL, "coffee", 0L, expiresAtMs = 60_000, invoice = "lnbc")
+        orders.save(listOf(unclear))
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        var shown = emptyList<PaykitSentRequest.Status>()
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            sut.afterReceive(wallet)
+            shown = orders.load().map { it.status }
+            SentRequest("msg", MessageDelivery.Accepted(1uL), RequestId(PAYER_BYTES, HASH))
+        }
+
+        sendCoffee()
+
+        assertEquals(listOf(PaykitSentRequest.Status.FAILED, PaykitSentRequest.Status.SENDING), shown)
+    }
+
     @Test
     fun `a record that differs in anything the request says, or belongs to another order, isn't its own`() = runTest {
         val order = PaykitSentRequest("id", PAYER, 1uL, "coffee", 0L, invoice = "lnbc")
         val linked = PaykitSentRequest("other", PAYER, 1uL, "coffee", 0L, requestHash = "ff")
         val others = listOf(
             sold(reference = "tea"),
+            sold().copy(proposalExpiresAtMs = 60_000uL),
             sold(invoice = "lnbc2"),
             sold(requestHash = byteArrayOf(-1)),
             sold().copy(payer = ByteArray(32) { 5 }),

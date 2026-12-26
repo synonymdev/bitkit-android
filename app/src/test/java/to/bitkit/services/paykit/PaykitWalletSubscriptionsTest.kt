@@ -638,6 +638,19 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a subscription without a record can't be canceled, as it may be on its way, and stays as it was`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        for (order in listOf(created(), created().copy(requestHash = null))) {
+            orders.save(listOf(order))
+
+            assertFailsWith<PaykitRequestsError.UnknownRequest> { sut.cancelSubscription("id") }
+
+            assertEquals(listOf(order), orders.load())
+        }
+        verify(wallet, never()).cancelSentRequest(any(), anyOrNull())
+    }
+
+    @Test
     fun `a subscription whose record is first looked up for its cancel confirms no payment then`() = runTest {
         orders.save(listOf(created()))
         val period = periodView(day(0))
@@ -2474,6 +2487,7 @@ class PaykitWalletSubscriptionsTest {
             billingPeriod = period,
             details = emptyList(),
             paid = true,
+            recordUnread = false,
             mayBePaid = false,
             beingPaidHere = false,
             credited = isCredited,

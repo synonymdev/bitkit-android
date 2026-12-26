@@ -38,14 +38,14 @@ import kotlin.test.assertTrue
 
 class PaykitHomeserverTest {
     @Test
-    fun `a read over the size limit is too large and other invalid input is refused`() {
+    fun `a read over the size limit is too large and other invalid input is no refusal`() {
         val tooLarge = PaykitHomeserver.readError(
             PubkyException.InvalidInput("fetch Pubky file: response exceeds 5242880 bytes"),
         )
         assertEquals(PaykitHomeserver.MAX_READ_BYTES, assertIs<HomeserverException.TooLarge>(tooLarge).limit)
 
         val malformed = PaykitHomeserver.readError(PubkyException.InvalidInput("Invalid Pubky path"))
-        assertIs<HomeserverException.Refused>(malformed)
+        assertIs<HomeserverException.Unavailable>(malformed)
     }
 
     @Test
@@ -61,14 +61,25 @@ class PaykitHomeserverTest {
     }
 
     @Test
-    fun `only a refused write is refused, and any other failed write may have applied`() {
-        val refused = listOf(
-            PubkyException.Identity("rejected"),
-            PubkyException.AuthFailed("expired"),
+    fun `only a session that doesn't cover the path is refused, and one to open again is asked for later`() {
+        val forbidden = PubkyException.Identity("Pubky session rejected (HTTP 403)")
+        assertIs<HomeserverException.Refused>(PaykitHomeserver.readError(forbidden))
+        assertIs<HomeserverException.Refused>(PaykitHomeserver.writeError(forbidden))
+
+        val ended = listOf(
+            PubkyException.Identity("Pubky session rejected (HTTP 401)"),
+            PubkyException.Identity("renew Pubky grant session (HTTP 403)"),
+            PubkyException.AuthFailed("restore Pubky session (HTTP 403)"),
             PubkyException.Refused("refused"),
         )
-        refused.forEach { assertIs<HomeserverException.Refused>(PaykitHomeserver.writeError(it)) }
+        ended.forEach {
+            assertIs<HomeserverException.Unavailable>(PaykitHomeserver.readError(it))
+            assertIs<HomeserverException.Unavailable>(PaykitHomeserver.writeError(it))
+        }
+    }
 
+    @Test
+    fun `a failed write the homeserver didn't refuse may have applied`() {
         val unsure = listOf(
             PubkyException.Transport("reset"),
             PubkyException.WriteFailed("500"),
@@ -96,9 +107,9 @@ class PaykitHomeserverTest {
 
             assertContentEquals(byteArrayOf(1), sut.get(OWN, PATH))
             assertContentEquals(byteArrayOf(2), sut.get(OTHER, PATH))
-            assertFailsWith<HomeserverException.Refused> { sut.get(OTHER, PRIVATE_PATH) }
-            assertFailsWith<HomeserverException.Refused> { sut.put(OTHER, PATH, byteArrayOf(3)) }
-            assertFailsWith<HomeserverException.Refused> { sut.delete(OTHER, PATH) }
+            assertFailsWith<HomeserverException.Unavailable> { sut.get(OTHER, PRIVATE_PATH) }
+            assertFailsWith<HomeserverException.Unavailable> { sut.put(OTHER, PATH, byteArrayOf(3)) }
+            assertFailsWith<HomeserverException.Unavailable> { sut.delete(OTHER, PATH) }
         }
     }
 
@@ -160,7 +171,7 @@ class PaykitHomeserverTest {
             val sut = PaykitHomeserver(appScope(), sessionSecret = { "secret" })
 
             assertFailsWith<HomeserverException.Refused> { sut.get(OWN, PRIVATE_PATH) }
-            assertFailsWith<HomeserverException.Refused> { sut.get(OWN, PRIVATE_PATH) }
+            assertFailsWith<HomeserverException.Unavailable> { sut.get(OWN, PRIVATE_PATH) }
         }
     }
 
@@ -178,6 +189,14 @@ class PaykitHomeserverTest {
             assertFailsWith<HomeserverException.Unavailable> { sut.get(OWN, PATH) }
             assertFailsWith<HomeserverException.Unavailable> { sut.get(OWN, PATH) }
         }
+    }
+
+    @Test
+    fun `what can't be told yet is asked for later, never guessed`() = runTest {
+        val sut = PaykitHomeserver(appScope(), sessionSecret = { "secret" })
+
+        assertFailsWith<HomeserverException.Unavailable> { sut.list(OWN, "/pub/paykit/") }
+        assertFailsWith<HomeserverException.Unavailable> { sut.sessionIsCurrent(OWN) }
     }
 
     @Test

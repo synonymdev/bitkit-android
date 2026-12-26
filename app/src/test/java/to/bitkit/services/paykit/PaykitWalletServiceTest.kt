@@ -4,6 +4,7 @@ import com.synonym.bitkitcore.PubkyException
 import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.AccountLoss
 import com.synonym.paykit.AccountLossReason
+import com.synonym.paykit.AccountStart
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
@@ -34,7 +35,6 @@ import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentOutcome
-import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.ReconciliationFinish
 import com.synonym.paykit.RecordBaseCause
@@ -5469,7 +5469,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             brought(deferred) to false,
             brought(deferred, kept) to false,
             report(scopeKeysAwaited = true) to false,
-            report(certificateRefused = mock()) to false,
         )
         stubReads(wallet, ArrayDeque(reads.map { it.first }))
         whenever(requests.onRead(any(), any())).thenAnswer { PaykitFeedReadEnd.of(it.getArgument(1)) }
@@ -6045,12 +6044,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 reports.send(report)
                 advanceTimeBy(5.seconds)
             }
-            val unfinished = listOf(
-                report(more = true),
-                report(recordsUnlisted = "retry"),
-                report(certificateRefused = mock()),
-            )
-            for (part in unfinished) {
+            for (part in listOf(report(more = true), report(recordsUnlisted = "retry"))) {
                 read(part)
                 assertNull(service.blockedPeers())
             }
@@ -6283,6 +6277,44 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         advanceTimeBy(1.minutes)
         verifyBlocking(wallet) { reconcile() }
     }
+
+    @Test
+    fun `the records of old payments are updated until nothing is left, only while nobody waits for the wallet`() =
+        feedTest {
+            val isPayScreenOpen = MutableStateFlow(false)
+            whenever(storeBackups.awaitPayScreenClosed()).doSuspendableAnswer {
+                isPayScreenOpen.first { !it }
+                Unit
+            }
+            val wallet = mock<NativeWallet>()
+            val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+            var asked = 0
+            stubReads(wallet) { reports.receive() }
+            whenever(wallet.updateHistory()).doSuspendableAnswer {
+                asked++
+                if (asked == 2) isPayScreenOpen.value = true
+                if (asked == 4) throw refusal("alarm")
+                asked < 3
+            }
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            service.runWallet(wallet)
+            suspend fun read(report: WalletReceiveReport) {
+                reports.send(report)
+                advanceTimeBy(1.minutes)
+            }
+
+            read(report(more = true))
+            assertEquals(0, asked)
+            read(report())
+            assertEquals(2, asked)
+
+            isPayScreenOpen.value = false
+            advanceTimeBy(1.minutes)
+            assertEquals(3, asked)
+
+            repeat(2) { read(report()) }
+            assertEquals(5, asked, "One that failed follows the next read")
+        }
 
     /** Keeps [state] as the keychain does, and what is saved in its place. */
     private suspend fun keepEnrollment(state: PaykitEnrollmentState?) {
@@ -7658,7 +7690,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wallet finishes its reconciliation after each read until paykit says it is done`() = test {
+    fun `a wallet finishes its reconciliation after each read, and stays reconciled once paykit says so`() = test {
         val wallet = mock<NativeWallet>()
         stubReads(wallet) { report() }
         val answers = ArrayDeque<() -> ReconciliationFinish>(
@@ -7667,20 +7699,68 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 { throw WalletException.RetryLater(mock<WalletFailure>()) },
                 { throw WalletException.Recovery(mock<WalletFailure>()) },
                 { ReconciliationFinish.Done(reconciliation()) },
+                { ReconciliationFinish.Done(null) },
+                { ReconciliationFinish.Later },
+                { throw WalletException.RetryLater(mock<WalletFailure>()) },
             ),
         )
         whenever(wallet.finishReconciliation()).thenAnswer { answers.removeFirst()() }
 
         // What automatic payments go by, which ask Paykit nothing themselves.
-        val states = List(6) {
+        val states = List(7) {
             readOnce(wallet)
             sut.isReconciled(wallet)
         }
 
-        assertEquals(List(3) { false } + List(3) { true }, states)
+        assertEquals(List(3) { false } + List(4) { true }, states)
         assertFalse(sut.isReconciled(mock()))
-        verifyBlocking(wallet, times(6)) { receive() }
-        verifyBlocking(wallet, times(4)) { finishReconciliation() }
+        verifyBlocking(wallet, times(7)) { receive() }
+        verifyBlocking(wallet, times(7)) { finishReconciliation() }
+    }
+
+    @Test
+    fun `what a key that came late opened is reconciled, handled and sent like the rest`() = feedTest {
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { report() }
+        val paid = PaymentOutcome.Paid("a", "message")
+        val finishes = ArrayDeque(
+            listOf(
+                ReconciliationFinish.Done(reconciliation()),
+                ReconciliationFinish.Done(null),
+                ReconciliationFinish.Done(null),
+                ReconciliationFinish.Done(reconciliation().copy(resolved = listOf(paid))),
+            ),
+        )
+        whenever(wallet.finishReconciliation())
+            .thenAnswer { finishes.removeFirstOrNull() ?: ReconciliationFinish.Done(null) }
+        val news = Channel<Unit>(Channel.CONFLATED)
+        whenever(wallet.feedWait(any())).doSuspendableAnswer {
+            news.receive()
+            FeedWake.READY
+        }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        service.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+        verify(requests).onReconciled()
+        clearInvocations(requests, storeBackups, wallet)
+
+        news.send(Unit)
+        advanceTimeBy(5.seconds)
+        verifyBlocking(wallet) { finishReconciliation() }
+        verify(requests, never()).onReconciled()
+        verify(requests, never()).expireReads()
+        verify(storeBackups, never()).onChanged()
+        verifyBlocking(wallet, never()) { flush() }
+
+        news.send(Unit)
+        advanceTimeBy(5.seconds)
+        verify(requests).onReconciled()
+        verify(requests).expireReads()
+        verifyBlocking(requests) { handleOutcomes(listOf(paid), wallet) }
+        verify(storeBackups, atLeastOnce()).onChanged()
+        verifyBlocking(wallet) { flush() }
+        assertTrue(service.isReconciled(wallet))
     }
 
     @Test
@@ -7701,7 +7781,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         for ((restored, reads) in listOf(reconciliation() to 2, null to 1)) {
             val wallet = mock<NativeWallet>()
             stubReads(wallet) { report() }
-            whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(restored))
+            whenever(wallet.finishReconciliation())
+                .thenReturn(ReconciliationFinish.Done(restored), ReconciliationFinish.Done(null))
             whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
 
             val service = createSut(StandardTestDispatcher(testScheduler))
@@ -7724,7 +7805,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val answers = ArrayDeque<() -> ReconciliationFinish>(
             List(3) { { ReconciliationFinish.Later } } + { ReconciliationFinish.Done(reconciliation()) },
         )
-        whenever(wallet.finishReconciliation()).thenAnswer { answers.removeFirst()() }
+        whenever(wallet.finishReconciliation())
+            .thenAnswer { answers.removeFirstOrNull()?.invoke() ?: ReconciliationFinish.Done(null) }
         // A feed without news.
         whenever(wallet.feedWait(any())).doSuspendableAnswer {
             delay(it.getArgument<Int>(0).seconds)
@@ -7945,7 +8027,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val wallet = mock<NativeWallet>()
             var read: () -> WalletReceiveReport = { report(generation = 2uL) }
             stubReads(wallet) { read() }
-            whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(reconciliation()))
+            whenever(wallet.finishReconciliation())
+                .thenReturn(ReconciliationFinish.Done(reconciliation()), ReconciliationFinish.Done(null))
             val news = Channel<Unit>(Channel.CONFLATED)
             whenever(wallet.feedWait(any())).doSuspendableAnswer {
                 news.receive()
@@ -7971,7 +8054,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             advanceTimeBy(1.seconds)
             assertEquals(listOf(false, true), told)
             assertTrue(service.isReconciled(wallet))
-            verifyBlocking(wallet, times(1)) { finishReconciliation() }
+            verify(requests).onReconciled()
         }
 
     @Test
@@ -8278,15 +8361,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an account another app started again is reconciled anew too`() = feedTest {
-        val service = createSut(StandardTestDispatcher(testScheduler))
+    fun `an account another app started again is reconciled anew too`() = test {
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(1uL, 1uL, 2uL, 2uL).map { report(generation = it) }))
+        val (done, later) = ReconciliationFinish.Done(null) to ReconciliationFinish.Later
+        whenever(wallet.finishReconciliation()).thenReturn(done, done, later, done)
 
-        service.runWallet(wallet)
-        runCurrent()
+        val states = List(4) {
+            readOnce(wallet)
+            sut.isReconciled(wallet)
+        }
 
-        verifyBlocking(wallet, times(2)) { finishReconciliation() }
+        assertEquals(listOf(true, true, false, true), states)
     }
 
     @Test
@@ -8563,6 +8649,51 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         service.shutdown()
         return result.await()
+    }
+
+    @Test
+    fun `a signer that stopped has the user start the account again, while the wallet goes on`() = feedTest {
+        val host = mock<WalletHost>()
+        val stopped = refusal("stopped")
+        whenever(host.reviewApp(any(), any())).doSuspendableAnswer { throw stopped }
+        whenever(host.apps(any())).thenReturn(emptyList())
+        whenever(host.startAccountAgain(any(), any(), any(), eq(null))).doSuspendableAnswer { throw stopped }
+        whenever(host.surveyAccountStart(any(), eq(byteArrayOf(5)), any()))
+            .thenReturn(AccountStart(ACCOUNT_LOSS, cutOff = emptyList()))
+        whenever(host.startAccountAgain(any(), any(), any(), eq(ACCOUNT_LOSS))).thenReturn(NEW_SIGNER)
+        val (service, wallet) = losingWallet(host) { report() }
+        whenever(wallet.accountLoss()).thenReturn(null)
+        val news = Channel<Unit>(Channel.CONFLATED)
+        whenever(wallet.feedWait(any())).doSuspendableAnswer {
+            news.receive()
+            FeedWake.READY
+        }
+        runCurrent()
+        val offered = PaykitAccountLoss.State.Lost(null)
+
+        assertFailsWith<WalletException.Recovery> { service.withSigner { it.reviewApp("link") } }
+        // The list of the apps is read from what the signer keeps here.
+        service.withSigner { it.apps() }
+        news.send(Unit)
+        runCurrent()
+        assertEquals<PaykitAccountLoss.State>(offered, accountLoss.offered.value)
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
+        assertTrue(service.isReconciled(wallet))
+
+        enrolling { assertTrue(service.startAccountAgain()) }
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
+        verifyBlocking(host) { startAccountAgain(any(), eq(byteArrayOf(5)), any(), eq(ACCOUNT_LOSS)) }
+
+        // Its periodic work tells it too, and that it signs again. A failure without a connection tells nothing.
+        val offline = WalletException.RetryLater(failure("transport"))
+        val shown = listOf(null, stopped, offline, null, stopped, WalletException.NotSigner()).map { error ->
+            whenever(host.resumeAppApprovals(any(), any()))
+                .thenReturn(ResumedAppApprovals(ByteArray(16), emptyList(), error))
+            service.withSigner { it.resumeAppApprovals() }
+            accountLoss.offered.value
+        }
+        val none = PaykitAccountLoss.State.None
+        assertEquals(listOf(none, offered, offered, none, offered, none), shown)
     }
 
     @Test
@@ -9246,7 +9377,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sequence: ULong = 0uL,
         generation: ULong = 1uL,
         stopped: Boolean = false,
-        certificateRefused: PaymentRefusal? = null,
         scopeKeysAwaited: Boolean = false,
     ) = mock<WalletReceiveReport> {
         on { this.generation } doReturn generation
@@ -9254,7 +9384,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         on { this.sequence } doReturn sequence
         on { this.more } doReturn more
         on { this.recordsUnlisted } doReturn recordsUnlisted
-        on { this.certificateRefused } doReturn certificateRefused
         on { this.scopeKeysAwaited } doReturn scopeKeysAwaited
         on { this.events } doReturn events
     }

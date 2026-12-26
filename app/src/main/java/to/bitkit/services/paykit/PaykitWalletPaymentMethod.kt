@@ -942,7 +942,8 @@ class PaykitWalletPaymentMethod(
         val since = running.events()
         // An unreadable journal may hide a send that went out, so the attempt stays open.
         val attempt = runSuspendCatching { journal.attempt(attemptId) }.getOrElse { return MethodOutcome.Pending }
-            ?: return null
+            // Nor is one never sent whose `pay` hasn't saved it yet, or saved it after the read.
+            ?: return MethodOutcome.Pending.takeIf { running.isMoving(attemptId, since, ownCalls = 0) }
         return outcome(attempt, since)
     }
 
