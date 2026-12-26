@@ -7,11 +7,12 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
@@ -19,12 +20,16 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitActionsUnderWay
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -42,6 +47,7 @@ import javax.inject.Inject
 class SubscriptionsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val requests: PaykitWalletRequests,
+    private val actions: PaykitActionsUnderWay,
     pubkyRepo: PubkyRepo,
 ) : ViewModel() {
     companion object {
@@ -52,6 +58,12 @@ class SubscriptionsViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(SubscriptionsUiState())
     val uiState: StateFlow<SubscriptionsUiState> = _uiState.asStateFlow()
+
+    /** What is under way now, also what a sheet closed since began. */
+    val underWay: StateFlow<ImmutableMap<Subject, Action>> = actions.actions
+
+    /** Tells of an action that went through. */
+    val wentThrough: SharedFlow<Done> = actions.wentThrough
 
     /** Each load's number: a load that finishes after a later one began is dropped, so older lists never win. */
     private val generation = AtomicLong()
@@ -70,23 +82,45 @@ class SubscriptionsViewModel @Inject constructor(
             requests.storeVersion.drop(1).collect { clear(hasLoaded = false) }
         }
         viewModelScope.launch {
+            showLast()
             // Subscribed before the first load, so a change while it runs loads again.
             merge(flowOf(Unit), requests.changes).collect { load() }
         }
     }
 
-    private suspend fun load() {
+    // Until the wallet gives its lists, which can take as long as its server lets another call wait.
+    private suspend fun showLast() {
+        val store = requests.storeVersion.value
+        // One that can't be read now is read again by the load.
+        val (recurring, sent) = runSuspendCatching { requests.lastSubscriptions() }.getOrNull() ?: return
+        if (store == requests.storeVersion.value) show(recurring, subscriptionsOf(recurring, sent), hasLoaded = false)
+    }
+
+    private fun subscriptionsOf(recurring: List<PaykitIncomingRequest>, sent: List<PaykitSentRequest>) =
+        recurring.mapNotNull { it.toSubscription() } + sent.mapNotNull { it.toSubscription() }
+
+    private fun show(
+        recurring: List<PaykitIncomingRequest>,
+        subscriptions: List<PaykitSubscription>,
+        hasLoaded: Boolean,
+    ) {
+        received = recurring.associateBy { it.key }
+        _uiState.update { it.copy(subscriptions = subscriptions.toImmutableList(), hasLoaded = hasLoaded) }
+    }
+
+    /** Reads the subscriptions, which show unless a newer read began. Null when they couldn't be read. */
+    private suspend fun load(): List<PaykitSubscription>? {
         val current = generation.incrementAndGet()
         val store = requests.storeVersion.value
         fun isCurrent() = current == generation.get() && store == requests.storeVersion.value
-        runSuspendCatching {
+        return runSuspendCatching {
             val recurring = requests.recurringRequests()
-            val sent = requests.sentRequests()
-            val subscriptions = recurring.mapNotNull { it.toSubscription() } + sent.mapNotNull { it.toSubscription() }
-            if (!isCurrent()) return@runSuspendCatching
-            received = recurring.associateBy { it.key }
-            listedStore = store
-            _uiState.update { it.copy(subscriptions = subscriptions.toImmutableList(), hasLoaded = true) }
+            val subscriptions = subscriptionsOf(recurring, requests.sentRequests())
+            if (isCurrent()) {
+                listedStore = store
+                show(recurring, subscriptions, hasLoaded = true)
+            }
+            subscriptions
         }.onFailure {
             // The wallet opens after the node, and has its list once it read its feed; the next change notification
             // loads it. Until then what it gave last stays, unless none opens any more, as after a sign-out.
@@ -97,7 +131,7 @@ class SubscriptionsViewModel @Inject constructor(
             // Any other failure ends the loading.
             if (it !is PaykitWalletClosedError && !it.isRecordsNotListed()) listedStore = store
             _uiState.update { state -> state.copy(hasLoaded = listedStore == store) }
-        }
+        }.getOrNull()
     }
 
     private fun clear(hasLoaded: Boolean) {
@@ -106,12 +140,15 @@ class SubscriptionsViewModel @Inject constructor(
         _uiState.update { it.copy(subscriptions = persistentListOf(), hasLoaded = hasLoaded) }
     }
 
-    /** Subscribes to [subscription], proposed by a contact. */
-    suspend fun subscribe(subscription: PaykitSubscription): Result<PaykitSubscriptionAcceptance> =
-        finish("subscribe to", subscription) { requests.subscribe(received(subscription)) }
+    /** Subscribes to [subscription], proposed by a contact. Null while another action on it is under way. */
+    suspend fun subscribe(subscription: PaykitSubscription): Result<PaykitSubscriptionAcceptance>? =
+        finish(Action.ACCEPT, subscription) { requests.subscribe(received(subscription)) }
 
-    /** Ends a subscription the user pays, or withdraws one they created: no later period is due. */
-    suspend fun cancel(subscription: PaykitSubscription): Result<Unit> = finish("cancel", subscription) {
+    /**
+     * Ends a subscription the user pays, or withdraws one they created: no later period is due. Null while another
+     * action on it is under way.
+     */
+    suspend fun cancel(subscription: PaykitSubscription): Result<Unit>? = finish(Action.END, subscription) {
         if (subscription.isPayer) {
             requests.endSubscription(received(subscription).id)
         } else {
@@ -123,23 +160,35 @@ class SubscriptionsViewModel @Inject constructor(
         received[subscription.id] ?: throw PaykitRequestsError.UnknownRequest()
 
     /** What the user swiped for is finished also once its sheet, and this ViewModel with it, is gone. */
-    private suspend fun <T> finish(name: String, subscription: PaykitSubscription, action: suspend () -> T): Result<T> =
-        viewModelScope.async {
-            withContext(NonCancellable) {
-                runSuspendCatching { action() }
-                    .onFailure {
-                        Logger.error("Failed to $name subscription '${subscription.id}'", it, context = TAG)
-                        ToastEventBus.sendDescribed(it, context)
-                    }
-                    // What Paykit kept changes no list yet, which a wallet waiting for its server can be long to give.
-                    .also { if (it.getOrNull() != PaykitSubscriptionAcceptance.Kept) load() }
-            }
-        }.await()
+    private suspend fun <T> finish(
+        action: Action,
+        subscription: PaykitSubscription,
+        call: suspend () -> T,
+    ): Result<T>? = viewModelScope.async {
+        actions.run(
+            action = action,
+            on = Subject.Subscription(subscription.id),
+            // What Paykit kept changes no list yet, which a wallet waiting for its server can be long to give.
+            isListed = { it != PaykitSubscriptionAcceptance.Kept && isChanged(subscription) },
+            onFailed = { ToastEventBus.sendDescribed(it, context) },
+        ) {
+            runSuspendCatching { call() }.onFailure {
+                val name = action.name.lowercase()
+                Logger.error("Failed to $name subscription '${subscription.id}'", it, context = TAG)
+            }.getOrThrow()
+        }?.onFailure { viewModelScope.launch { load() } }
+    }.await()
+
+    private suspend fun isChanged(before: PaykitSubscription): Boolean {
+        val subscriptions = load() ?: return false
+        return subscriptions.firstOrNull { it.id == before.id }?.state != before.state
+    }
 }
 
 @Immutable
 data class SubscriptionsUiState(
     /** The subscriptions contacts proposed, those the user pays or paid, and those the user created. */
     val subscriptions: ImmutableList<PaykitSubscription> = persistentListOf(),
+    /** Whether the wallet gave them to this screen. Before that they are as last read, if they were. */
     val hasLoaded: Boolean = false,
 )

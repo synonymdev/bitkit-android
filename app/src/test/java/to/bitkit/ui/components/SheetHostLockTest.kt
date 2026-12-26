@@ -42,6 +42,7 @@ class SheetHostLockTest {
     private var isOpen by mutableStateOf(true)
     private var isLocked by mutableStateOf(false)
     private var dismissCount = 0
+    private val closingChanges = mutableListOf<Boolean>()
 
     @Before
     fun setUp() {
@@ -54,6 +55,7 @@ class SheetHostLockTest {
                         isOpen = false
                     },
                     dismissEnabled = !isLocked,
+                    onClosingChange = { closingChanges += it },
                     sheets = { Box(Modifier.fillMaxWidth().height(320.dp).testTag("Sheet")) },
                     content = { Box(Modifier.fillMaxSize()) },
                 )
@@ -69,12 +71,14 @@ class SheetHostLockTest {
         clickScrim()
         composeRule.mainClock.advanceTimeUntil { sheetTop() > openTop }
         assertEquals(0, dismissCount)
+        assertEquals(listOf(true), closingChanges, "Told before the sheet is off screen")
 
         composeRule.runOnUiThread { isLocked = true }
         composeRule.mainClock.autoAdvance = true
         composeRule.waitForIdle()
 
         assertEquals(1, dismissCount)
+        assertEquals(listOf(true), closingChanges)
     }
 
     @Test
@@ -87,10 +91,12 @@ class SheetHostLockTest {
         composeRule.waitForIdle()
         composeRule.runOnUiThread { isLocked = true }
         composeRule.waitForIdle()
+        assertEquals(listOf(true, false), closingChanges)
         swipeSheetDown()
         composeRule.waitForIdle()
 
         assertEquals(1, dismissCount)
+        assertEquals(listOf(true, false), closingChanges)
         composeRule.onNodeWithTag("Sheet").assertIsDisplayed()
     }
 

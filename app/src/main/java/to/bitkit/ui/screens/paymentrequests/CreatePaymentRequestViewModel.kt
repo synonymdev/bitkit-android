@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.env.Defaults
@@ -46,7 +47,9 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PaykitPaymentRequestTargets
 import to.bitkit.repositories.PaykitReceivingMethodsRepo
 import to.bitkit.repositories.PaykitRequestTargetsRepo
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.paykitRate
 import to.bitkit.services.paykit.PaykitBitcoin
@@ -198,6 +201,8 @@ class CreatePaymentRequestViewModel @Inject constructor(
         val state = _uiState.value
         val payer = state.payer ?: return
         if (!state.canSend) return
+        // The user asks for it as the identity signed in now, never as one that signs in meanwhile.
+        val signIn = pubkyRepo.signIn.value
         if (sender.isOffline) {
             viewModelScope.launch { showSendError(PaykitRequestsError.Offline()) }
             return
@@ -205,16 +210,13 @@ class CreatePaymentRequestViewModel @Inject constructor(
         val started = PaykitRequestSend()
         sending = started
         _uiState.update { it.copy(isSending = true) }
-        // Whoever signs in meanwhile has nothing to do with it, so they aren't told how it ended.
-        val signIn = pubkyRepo.signIn.value
         sender.start(
             started = started,
-            send = { watch -> sendRequest(state, payer, watch) },
-            onQueued = { show(it, started) },
+            send = { watch -> sendRequest(state, payer, signIn, watch) },
+            onQueued = { show(it, started, signIn) },
             onEnd = { result ->
-                result.onSuccess { show(it, started) }.onFailure {
-                    Logger.error("Failed to send payment request", it, context = TAG)
-                    if (pubkyRepo.signIn.value == signIn) showSendError(it)
+                result.onSuccess { show(it, started, signIn) }.onFailure {
+                    onSendFailed(it, signIn)
                     _uiState.update { state -> if (sending === started) state.copy(isSending = false) else state }
                 }
                 // Paykit can refuse it just before it is shown as queued.
@@ -223,14 +225,34 @@ class CreatePaymentRequestViewModel @Inject constructor(
         )
     }
 
-    private fun show(sent: PaykitSentRequest, started: PaykitRequestSend) = _uiState.update {
-        val isItsScreen = sending === started && (it.isSending || it.sent?.id == sent.id)
-        if (isItsScreen) it.copy(isSending = false, sent = sent) else it
+    // The sheet shows how the request stands; once it is gone, a notice says so if the request failed.
+    private suspend fun show(sent: PaykitSentRequest, started: PaykitRequestSend, signIn: PubkySignIn?) {
+        _uiState.update {
+            val isItsScreen = sending === started && (it.isSending || it.sent?.id == sent.id)
+            if (isItsScreen) it.copy(isSending = false, sent = if (isCurrent(signIn)) sent else it.sent) else it
+        }
+        if (viewModelScope.isActive || !isCurrent(signIn)) return
+        if (sent.status == PaykitSentRequest.Status.FAILED) {
+            toastError(context.getString(R.string.settings__support__title_unsuccess))
+        }
+    }
+
+    // Whoever signs in while a request is sent has nothing to do with it, so they aren't told how it ended.
+    private fun isCurrent(signIn: PubkySignIn?): Boolean = pubkyRepo.signIn.value == signIn
+
+    private suspend fun onSendFailed(error: Throwable, signIn: PubkySignIn?) {
+        if (error == PubkyContactError.SignInChanged) {
+            Logger.info("Stopped sending a payment request after a sign-out", context = TAG)
+            return
+        }
+        Logger.error("Failed to send payment request", error, context = TAG)
+        if (isCurrent(signIn)) showSendError(error)
     }
 
     private suspend fun sendRequest(
         state: CreatePaymentRequestUiState,
         payer: String,
+        signIn: PubkySignIn?,
         watch: PaykitSendWatch,
     ): PaykitSentRequest {
         val note = state.note.trim()
@@ -245,6 +267,7 @@ class CreatePaymentRequestViewModel @Inject constructor(
             endpoints = runSuspendCatching { endpoints(payer, price, note, lifetime, state.selectedMethods) }
                 .getOrElse { throw EndpointUnavailableError(it) },
             watch = watch,
+            isCurrent = { isCurrent(signIn) },
         )
     }
 
@@ -294,12 +317,14 @@ class CreatePaymentRequestViewModel @Inject constructor(
             else -> error.toastDescription(context)?.takeIf { it.isNotBlank() }
                 ?: context.getString(R.string.common__error_body)
         }
-        ToastEventBus.send(
-            type = Toast.ToastType.ERROR,
-            title = context.getString(R.string.common__error),
-            description = description,
-        )
+        toastError(description)
     }
+
+    private suspend fun toastError(description: String) = ToastEventBus.send(
+        type = Toast.ToastType.ERROR,
+        title = context.getString(R.string.common__error),
+        description = description,
+    )
 
     private suspend fun refreshSent() {
         val id = _uiState.value.sent?.id ?: return

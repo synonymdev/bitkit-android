@@ -386,6 +386,27 @@ class CreateSubscriptionViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `another sign-in is never shown a proposal sent before it, whether it is queued or sent by then`() = test {
+        for (isQueuedFirst in listOf(false, true)) {
+            signIn.value = PubkySignIn("alice", generation = 1L)
+            val paykit = CompletableDeferred<PaykitSentRequest>()
+            keepsThenAwaits(paykit)
+            val sut = createSut()
+            sut.create(draft, PAYER)
+            advanceTimeBy(1.seconds)
+
+            signIn.value = PubkySignIn("bob", generation = 2L)
+            if (isQueuedFirst) advanceTimeBy(6.seconds)
+            assertNull(sut.uiState.value.created)
+            paykit.complete(sent)
+            advanceUntilIdle()
+
+            assertNull(sut.uiState.value.created)
+            assertFalse(sut.uiState.value.isCreating)
+        }
+    }
+
+    @Test
     fun `a proposal being sent keeps the icon it is sent with`() = test {
         whenever(context.contentResolver).thenReturn(mock())
         whenever(requests.sendSubscription(any(), any(), any(), any())).doSuspendableAnswer { awaitCancellation() }

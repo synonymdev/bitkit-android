@@ -219,6 +219,22 @@ class PaykitWalletBackupTest {
     }
 
     @Test
+    fun `receipts of 3_2 are added to those there, and the first look for them is what counts until none is left`() {
+        val saved = PaykitWalletBackup().withLegacyReceipts(identity, mapOf("a" to "payer|r1|", "b" to "payer|r2|"))
+        val looked = saved.withLegacyReceiptsLookedFor(identity, setOf("a"), 5)
+        val again = looked.withLegacyReceipts(identity, mapOf("c" to "payer|r3|"))
+            .withLegacyReceiptsLookedFor(identity, emptySet(), 7)
+
+        assertNull(saved.legacyReceiptsSince(identity))
+        assertEquals(mapOf("b" to "payer|r2|", "c" to "payer|r3|"), again.legacyReceipts(identity))
+        assertEquals(5, again.legacyReceiptsSince(identity))
+        assertEquals(emptyMap(), again.legacyReceipts(other))
+        assertEquals(again.legacyReceipts(identity), again.withLegacyImportDone(identity).legacyReceipts(identity))
+        assertTrue(again.withLegacyReceiptsLookedFor(identity, setOf("b", "c"), 9).isEmpty)
+        assertTrue(PaykitWalletBackup().withLegacyReceipts(identity, emptyMap()).isEmpty)
+    }
+
+    @Test
     fun `a payment of 3_2 read again replaces its row, and two phones' rows are joined`() {
         fun row(kind: String) = Json.parseToJsonElement("""{"kind":"$kind"}""")
         val older = PaykitWalletBackup().withLegacyRows(identity, mapOf("a" to row("pending"), "b" to row("later")))

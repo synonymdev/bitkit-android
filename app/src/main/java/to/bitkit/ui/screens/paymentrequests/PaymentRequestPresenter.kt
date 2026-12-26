@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.paymentrequests
 
+import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
@@ -27,11 +28,11 @@ import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitPaymentCheck
-import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.destinationsOf
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.utils.Logger
@@ -68,7 +69,7 @@ class PaymentRequestPresenter internal constructor(
         allowances: PaykitWalletAllowances,
         shownRequests: PaykitShownRequests,
         walletBackup: PaykitWalletBackupStore,
-        paymentChecks: PaykitPaymentChecks,
+        walletService: Lazy<PaykitWalletService>,
         pubkyRepo: PubkyRepo,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
@@ -77,7 +78,7 @@ class PaymentRequestPresenter internal constructor(
         shownRequests,
         walletBackup,
         ioDispatcher,
-        checks = { withContext(ioDispatcher) { paymentChecks.all() } },
+        checks = { walletService.get().warnedPayments() },
         identity = { pubkyRepo.publicKey.value },
     )
 

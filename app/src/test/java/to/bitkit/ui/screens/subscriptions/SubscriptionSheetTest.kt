@@ -1,14 +1,23 @@
 package to.bitkit.ui.screens.subscriptions
 
 import android.content.Context
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,10 +25,17 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.stub
+import org.mockito.kotlin.verifyBlocking
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import to.bitkit.R
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitActionsUnderWay
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
@@ -31,8 +47,6 @@ import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.theme.AppThemeSurface
 import java.io.IOException
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
@@ -69,11 +83,12 @@ class SubscriptionSheetTest {
             PaykitSubscriptionAcceptance.Sent(PaykitFirstPayment(running))
         }
     }
+    private val actions = PaykitActionsUnderWay()
     private val pubkyRepo = mock<PubkyRepo> { on { namedContacts } doReturn MutableStateFlow(emptyList()) }
 
+    private var isClosing by mutableStateOf(false)
     private val opened = mutableListOf<PaykitFirstPayment>()
     private var closed = 0
-    private var isLocked = false
 
     @Test
     fun `subscribing opens the payment due now, and the review doesn't close before its sheet is there`() {
@@ -83,7 +98,28 @@ class SubscriptionSheetTest {
 
         assertEquals(listOf(PaykitFirstPayment(running)), opened)
         assertEquals(0, closed)
-        assertFalse(isLocked)
+    }
+
+    @Test
+    fun `a payment due opens nothing in the place of a review that the user closes already`() {
+        val answer = CompletableDeferred<Unit>()
+        requests.stub {
+            onBlocking { subscribe(any()) } doSuspendableAnswer {
+                answer.await()
+                received = running
+                PaykitSubscriptionAcceptance.Sent(PaykitFirstPayment(running))
+            }
+        }
+        show(SubscriptionRoute.Review(proposal.key))
+        swipe()
+
+        // Nothing is drawn again between the two.
+        isClosing = true
+        answer.complete(Unit)
+        composeRule.waitForIdle()
+
+        assertEquals(emptyList(), opened)
+        assertEquals(1, closed)
     }
 
     @Test
@@ -94,7 +130,6 @@ class SubscriptionSheetTest {
         swipe()
 
         assertEquals(1, closed)
-        assertFalse(isLocked)
     }
 
     @Test
@@ -105,7 +140,6 @@ class SubscriptionSheetTest {
         swipe()
 
         assertEquals(1, closed)
-        assertFalse(isLocked)
     }
 
     @Test
@@ -116,7 +150,6 @@ class SubscriptionSheetTest {
         swipe()
 
         assertEquals(1, closed)
-        assertFalse(isLocked)
         composeRule.onNodeWithTag("SubscriptionSubscribeSwipe").assertExists()
         assertEquals(emptyList(), opened)
     }
@@ -129,7 +162,29 @@ class SubscriptionSheetTest {
         swipe()
 
         assertEquals(0, closed)
-        assertFalse(isLocked)
+    }
+
+    @Test
+    fun `a swipe that failed goes back, so a touch of it answers nothing`() {
+        requests.stub {
+            onBlocking { subscribe(any()) } doSuspendableAnswer { throw IOException() }
+            onBlocking { endSubscription(any()) } doSuspendableAnswer { throw IOException() }
+        }
+        var shown by mutableStateOf<SubscriptionRoute>(SubscriptionRoute.Review(proposal.key))
+        val viewModel = createViewModel()
+        composeRule.setContent { AppThemeSurface { Sheet(shown, viewModel) } }
+        composeRule.waitForIdle()
+
+        swipe()
+        swipe(moves = 3, step = 0.1f)
+        verifyBlocking(requests) { subscribe(any()) }
+
+        shown = SubscriptionRoute.Cancel(proposal.key)
+        composeRule.waitForIdle()
+        swipe()
+        swipe(moves = 3, step = 0.1f)
+        verifyBlocking(requests) { endSubscription(any()) }
+        assertEquals(0, closed)
     }
 
     @Test
@@ -145,28 +200,25 @@ class SubscriptionSheetTest {
         error = PaykitRequestsError.Unavailable()
         swipe()
         assertEquals(1, closed)
-        assertFalse(isLocked)
     }
 
     @Test
-    fun `its sheet stays while a subscription is being canceled`() {
+    fun `its sheet closes once the cancel went through`() {
         received = running
         val answer = CompletableDeferred<Unit>()
         requests.stub { onBlocking { endSubscription(any()) } doSuspendableAnswer { answer.await() } }
         show(SubscriptionRoute.Cancel(running.key))
 
         swipe()
-        assertTrue(isLocked)
         assertEquals(0, closed)
 
         answer.complete(Unit)
         composeRule.waitForIdle()
-        assertFalse(isLocked)
         assertEquals(1, closed)
     }
 
     @Test
-    fun `its sheet can be closed once the subscription being canceled is gone, and closes when the cancel ends`() {
+    fun `its sheet says nothing of the subscription being canceled being gone, and closes when the cancel ends`() {
         received = running
         val answer = CompletableDeferred<Unit>()
         requests.stub {
@@ -177,19 +229,61 @@ class SubscriptionSheetTest {
         }
         show(SubscriptionRoute.Cancel(running.key))
         swipe()
-        assertTrue(isLocked)
 
         received = null
         requestChanges.tryEmit(Unit)
         composeRule.waitForIdle()
 
-        assertFalse(isLocked)
+        composeRule.onNodeWithText(string(R.string.subscriptions__unavailable)).assertDoesNotExist()
         assertEquals(0, closed)
 
         answer.complete(Unit)
         composeRule.waitForIdle()
-        assertFalse(isLocked)
         assertEquals(1, closed)
+    }
+
+    @Test
+    fun `a sheet opened again makes no second answer, and closes once the first went through`() {
+        val routes = listOf(
+            SubscriptionRoute.Review(proposal.key) to Action.ACCEPT,
+            SubscriptionRoute.Cancel(proposal.key) to Action.END,
+        )
+        var shown by mutableStateOf<SubscriptionRoute>(routes.first().first)
+        val viewModel = createViewModel()
+        composeRule.setContent { AppThemeSurface { Sheet(shown, viewModel) } }
+        for ((route, action) in routes) {
+            shown = route
+            closed = 0
+            val answer = CompletableDeferred<Unit>()
+            CoroutineScope(Dispatchers.Unconfined).launch {
+                actions.run(action, Subject.Subscription(route.id)) { answer.await() }
+            }
+            composeRule.waitForIdle()
+
+            swipe()
+            verifyBlocking(requests, never()) { subscribe(any()) }
+            verifyBlocking(requests, never()) { endSubscription(any()) }
+
+            runBlocking { actions.run(action, Subject.Subscription("another")) {} }
+            composeRule.waitForIdle()
+            assertEquals(0, closed, "It is about something else")
+
+            answer.complete(Unit)
+            composeRule.waitForIdle()
+            assertEquals(1, closed, "$route")
+        }
+    }
+
+    @Test
+    fun `an acceptance that ends late leaves the sheet to cancel the subscription open`() {
+        received = running
+        show(SubscriptionRoute.Cancel(running.key))
+
+        for ((action, expected) in listOf(Action.ACCEPT to 0, Action.END to 1)) {
+            runBlocking { actions.run(action, Subject.Subscription(running.key)) {} }
+            composeRule.waitForIdle()
+            assertEquals(expected, closed, "$action")
+        }
     }
 
     /** Paykit answers that the proposal has ended, and [reload] sets what the lists give then. */
@@ -203,30 +297,33 @@ class SubscriptionSheetTest {
         }
     }
 
-    private fun swipe() {
+    private fun swipe(moves: Int = 20, step: Float = 0.25f) {
         composeRule.onNodeWithTag("GRAB").performTouchInput {
             down(center)
-            repeat(20) { moveBy(Offset(x = width * 0.25f, y = 0f)) }
+            repeat(moves) { moveBy(Offset(x = width * step, y = 0f)) }
             up()
         }
         composeRule.waitForIdle()
     }
 
     private fun show(route: SubscriptionRoute) {
-        val context = mock<Context> { on { getString(any()) } doReturn "" }
-        val viewModel = SubscriptionsViewModel(context, requests, pubkyRepo)
-        composeRule.setContent {
-            AppThemeSurface {
-                SubscriptionSheet(
-                    viewModel = viewModel,
-                    initialRoute = route,
-                    onClose = { closed++ },
-                    onPay = { opened += it },
-                    onLockChange = { isLocked = it },
-                    requestNotifications = {},
-                )
-            }
-        }
+        val viewModel = createViewModel()
+        composeRule.setContent { AppThemeSurface { Sheet(route, viewModel) } }
         composeRule.waitForIdle()
     }
+
+    private fun createViewModel() =
+        SubscriptionsViewModel(mock<Context> { on { getString(any()) } doReturn "" }, requests, actions, pubkyRepo)
+
+    @Composable
+    private fun Sheet(route: SubscriptionRoute, viewModel: SubscriptionsViewModel) = SubscriptionSheet(
+        viewModel = viewModel,
+        initialRoute = route,
+        onClose = { closed++ },
+        onPay = { opened += it },
+        isClosing = { isClosing },
+        requestNotifications = {},
+    )
+
+    private fun string(id: Int) = RuntimeEnvironment.getApplication().getString(id)
 }

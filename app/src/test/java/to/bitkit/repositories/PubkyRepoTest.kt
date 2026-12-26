@@ -3381,6 +3381,7 @@ class PubkyRepoTest : BaseUnitTest() {
         restoreRingIdentity()
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
         clearInvocations(pubkyStore, keychain)
+        whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenReturn(true)
 
         assertTrue(sut.disconnectRemovedIdentity("another").isSuccess)
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
@@ -3397,6 +3398,51 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService, never()) { clearSessionAccess() }
         verify(pubkyStore, never()).reset()
         verifyBlocking(keychain, never()) { delete(any()) }
+    }
+
+    // Closing the wallet can take so long that the user went back to Ring meanwhile.
+    @Test
+    fun `an identity ring approved again before it was disconnected stays signed in`() = test {
+        restoreRingIdentity()
+        whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenReturn(false)
+
+        assertTrue(sut.disconnectRemovedIdentity(VALID_SELF_KEY.removePrefix("pubky")).isSuccess)
+
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertFalse(sut.sessionRestorationFailed.value)
+        verifyBlocking(pubkyService, never()) { revokeSession() }
+    }
+
+    // Its session is still the one the user ended, so the homeserver refuses the next call.
+    @Test
+    fun `an identity ring approved again before it was disconnected signs in again with its next save`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        stubRingCredential()
+        val ringPubky = stubManagedByRing()
+        var isRefused = true
+        whenever(pubkyService.importSession("test_secret")).thenAnswer { throw unauthorized() }
+        whenever(pubkyService.isGrantOver("test_secret")).thenReturn(true)
+        whenever(pubkyService.signIn("ring_secret")).thenAnswer {
+            isRefused = false
+            Unit
+        }
+        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any())).thenAnswer {
+            if (isRefused) throw unauthorized()
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "New"))
+        }
+        assertTrue(saveNewProfile().isFailure)
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
+
+        whenever(paykitWalletService.ringGrant(ringPubky)).thenReturn(PaykitRingGrant("app_session", "0102"))
+        whenever(pubkyService.isAppGrantStanding("app_session", "0102")).thenReturn(true)
+        sut.askAgainForRevocation()
+        assertTrue(sut.disconnectRemovedIdentity(ringPubky).isSuccess)
+        assertTrue(saveNewProfile().isSuccess)
+
+        assertEquals("New", sut.profile.value?.name)
+        verifyBlocking(pubkyService, times(1)) { signIn("ring_secret") }
+        verifyBlocking(paykitWalletService, times(1)) { onSignInRevoked(ringPubky) }
     }
 
     @Test
@@ -5332,6 +5378,33 @@ class PubkyRepoTest : BaseUnitTest() {
         assertFailsWith<PubkyContactError.SignInChanged> { contacts.block(listOf(VALID_CONTACT_KEY_B)) { emptySet() } }
         assertFailsWith<PubkyContactError.SignInChanged> { contacts.add(listOf(VALID_CONTACT_KEY_A)) }
         assertFalse(sut.importLegacyContacts())
+    }
+
+    @Test
+    fun `the import from 3_2 goes without the key only when Ring answers that it doesn't share it`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        val ringPubky = VALID_SELF_KEY.removePrefix("pubky")
+        lateinit var contacts: PaykitLegacyImport.ContactList
+        whenever { paykitLegacyImport.run(any()) }.doSuspendableAnswer {
+            contacts = it.getArgument(0)
+            true
+        }
+        sut.importLegacyContacts()
+        whenever(sharedPubkyClient.ringCredential(ringPubky)).thenReturn(Result.failure(TestAppError("Unavailable")))
+
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.failure(TestAppError("Unavailable")))
+        assertFailsWith<TestAppError> { contacts.secretKey() }
+
+        // Ring lists the identity also when it can't read its key.
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(ringPubky)))
+        assertFails { contacts.secretKey() }
+
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf("another")))
+        assertNull(contacts.secretKey())
+
+        whenever(sharedPubkyClient.ringCredential(ringPubky)).thenReturn(Result.success("ring_secret"))
+        assertEquals("ring_secret", contacts.secretKey())
     }
 
     @Test
@@ -7601,6 +7674,32 @@ class PubkyRepoTest : BaseUnitTest() {
 
         verify(paykitWalletService).importContacts(listOf(VALID_CONTACT_KEY_A))
         assertEquals(listOf(RingContact(VALID_CONTACT_KEY_B, "Bob")), store().ringContacts[VALID_SELF_KEY])
+    }
+
+    @Test
+    fun `a ring contact deleted while the wallet takes the kept ones stays deleted`() = test {
+        val store = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"), RingContact(VALID_CONTACT_KEY_B, "Bob"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)).thenReturn(null)
+        val lookupStarted = CompletableDeferred<Unit>()
+        val finishLookup = CompletableDeferred<Unit>()
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)).doSuspendableAnswer {
+            lookupStarted.complete(Unit)
+            finishLookup.await()
+            null
+        }
+
+        openWallet()
+        lookupStarted.await()
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_B).isSuccess)
+        finishLookup.complete(Unit)
+        advanceUntilIdle()
+
+        // An imported one would get a private payment list again.
+        verify(paykitWalletService).importContacts(listOf(VALID_CONTACT_KEY_A))
+        assertTrue(store().ringContacts.isEmpty())
+        assertEquals(mapOf(VALID_CONTACT_KEY_A to "Alice"), store().editedNames(VALID_SELF_KEY))
+        assertEquals(setOf(VALID_CONTACT_KEY_B), store().deletedContacts[VALID_SELF_KEY])
     }
 
     @Test

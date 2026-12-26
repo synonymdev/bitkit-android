@@ -57,7 +57,7 @@ class SubscriptionsScreenTest {
                     contact = PubkyProfile.forDisplay(subscription.value.counterparty, "Anna", null),
                     now = now,
                     onDetails = {},
-                    onSubscribe = { true },
+                    onSubscribe = {},
                 )
             }
         }

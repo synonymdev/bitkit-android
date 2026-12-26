@@ -15,7 +15,6 @@ import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -30,9 +29,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import to.bitkit.R
-import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
@@ -41,11 +38,11 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitPaymentCheck
-import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.isRecordsNotListed
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendPaused
@@ -59,10 +56,9 @@ import kotlin.time.Clock
 @HiltViewModel
 class PaymentRequestsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
-    @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val requests: PaykitWalletRequests,
     private val allowances: PaykitWalletAllowances,
-    private val checks: PaykitPaymentChecks,
+    private val walletService: PaykitWalletService,
     private val pubkyRepo: PubkyRepo,
     private val clock: Clock,
 ) : ViewModel() {
@@ -176,8 +172,14 @@ class PaymentRequestsViewModel @Inject constructor(
         }
     }
 
-    // The warnings that hold a request back, so they come with the requests.
-    private suspend fun openChecks() = withContext(bgDispatcher) { checks.all() }.toImmutableList()
+    // The warnings that hold a request back, so they come with the requests. Null while one can be missing. A wallet
+    // that closed meanwhile ends the load as it does for the requests.
+    private suspend fun openChecks() = runSuspendCatching { walletService.warnedPayments().toImmutableList() }
+        .onFailure {
+            if (it is PaykitWalletClosedError) throw it
+            Logger.warn("Failed to read which payments may have gone out", it, context = TAG)
+        }
+        .getOrNull()
 
     private fun hasLists(store: Long) = parts.all { it.isFrom(store) }
 
@@ -245,8 +247,8 @@ data class PaymentRequestsUiState(
     val hasLoaded: Boolean = false,
     /** Incoming requests with a decline in flight, by key. */
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
-    /** The payments that may already have been made and need checking. */
-    val checks: ImmutableList<PaykitPaymentCheck> = persistentListOf(),
+    /** The payments that may already have been made and need checking, null while they can't all be read. */
+    val checks: ImmutableList<PaykitPaymentCheck>? = persistentListOf(),
     /** When the requests were read, which says the ones expired by then and on which day each was sent. */
     val loadedAtMs: Long = 0,
 ) {
@@ -258,7 +260,8 @@ data class PaymentRequestsUiState(
             incoming.map { request ->
                 PaymentRequestItem.from(
                     request = request,
-                    needsCheck = checks.any { it.isFor(request) },
+                    // One that can't be ruled out holds each request back that could be paid.
+                    needsCheck = checks?.any { it.isFor(request) } ?: request.isOpen,
                     isBusy = request.key in busyKeys,
                 )
             } + sent.map { PaymentRequestItem.from(it, loadedAtMs) } +

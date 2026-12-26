@@ -177,8 +177,18 @@ class PaykitAppOutcomeEffects internal constructor(
         periodStartsAt: ULong?,
         isToldPaid: Boolean,
     ) {
+        checks.save(check(attempt, requestHash, periodStartsAt, isToldPaid))
+    }
+
+    /** The check of a payment whose end nobody told, see [keepUnanswered]. */
+    fun check(
+        attempt: PaykitMethodAttempt,
+        requestHash: ByteArray?,
+        periodStartsAt: ULong?,
+        isToldPaid: Boolean,
+    ): PaykitPaymentCheck {
         val activity = if (isToldPaid) null else activityOf(attempt)
-        checks.save(PaykitPaymentCheck.of(attempt.attemptId, requestHash, periodStartsAt, activity))
+        return PaykitPaymentCheck.of(attempt.attemptId, requestHash, periodStartsAt, activity)
     }
 
     private fun notifyPaidAutomatically(payment: PaymentEntry?, attempt: PaykitMethodAttempt) {

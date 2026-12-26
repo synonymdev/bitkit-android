@@ -11,13 +11,15 @@ import com.synonym.paykit.WalletException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -41,9 +43,15 @@ import to.bitkit.models.USD_SYMBOL
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.PaykitRequestTargetsRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitActionsUnderWay
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
+import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceError
 import to.bitkit.services.paykit.PaykitAllowancePause
+import to.bitkit.services.paykit.PaykitPausedAllowance
+import to.bitkit.services.paykit.PaykitPausedAllowances
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
@@ -71,6 +79,7 @@ class AllowancesViewModel @Inject constructor(
     private val targetsRepo: PaykitRequestTargetsRepo,
     private val currencyRepo: CurrencyRepo,
     private val settingsStore: SettingsStore,
+    private val actions: PaykitActionsUnderWay,
     private val clock: Clock,
 ) : ViewModel() {
     companion object {
@@ -81,10 +90,13 @@ class AllowancesViewModel @Inject constructor(
         private const val STOP_TIMEOUT_MS = 5_000L
     }
 
-    private val isWorking = MutableStateFlow(false)
+    private val isResuming = MutableStateFlow(false)
     private val failures = MutableStateFlow(0)
     private val authorization = MutableStateFlow<AllowanceAuthorization?>(null)
     private var authorizedAction: (() -> Unit)? = null
+
+    /** Tells of an action that went through: the sheet for the same closes then. */
+    val wentThrough: SharedFlow<Done> = actions.wentThrough
 
     private val now: Flow<Instant> = flow {
         while (true) {
@@ -116,20 +128,22 @@ class AllowancesViewModel @Inject constructor(
     val uiState: StateFlow<AllowancesUiState> = combine(
         allowances,
         contactChoices,
-        combine(isWorking, failures, ::Pair),
+        combine(actions.actions, isResuming, failures, ::Triple),
         authorization,
         combine(walletAllowances.automaticPaymentPause, walletAllowances.hasLedgerAlarm) { pause, hasAlarm ->
             // Paykit pays nothing while the alarm stands, so there is nothing to resume.
-            if (hasAlarm) PaykitAllowancePause.UNAVAILABLE else pause
+            if (hasAlarm) PaykitPausedAllowances(PaykitAllowancePause.UNAVAILABLE, persistentListOf()) else pause
         },
-    ) { allowances, contacts, (isWorking, failures), authorization, pause ->
+    ) { allowances, contacts, (underWay, isResuming, failures), authorization, pause ->
+        val listed = allowances ?: persistentListOf()
         AllowancesUiState(
             isLoaded = allowances != null,
-            allowances = allowances ?: persistentListOf(),
+            allowances = listed,
             contacts = contacts,
-            isWorking = isWorking,
+            underWay = underWay,
+            isResuming = isResuming,
             authorization = authorization,
-            automaticPaymentPause = pause,
+            automaticPaymentPause = pause?.among(listed),
             failures = failures,
         )
     }.stateIn(
@@ -147,35 +161,55 @@ class AllowancesViewModel @Inject constructor(
         viewModelScope.launch { targetsRepo.loadContactsIfNeeded() }
     }
 
-    fun propose(contact: PubkyProfile, perPaymentUsd: Int, monthlyUsd: Int, onSuccess: () -> Unit) {
+    /** Sets a new Allowance beside those the user has [seen], by ID. */
+    fun propose(
+        contact: PubkyProfile,
+        perPaymentUsd: Int,
+        monthlyUsd: Int,
+        seen: List<String> = emptyList(),
+    ) {
         val terms = terms(perPaymentUsd, monthlyUsd)
         if (terms == null) {
             viewModelScope.launch { toastError(context.getString(R.string.subscriptions__allowance_error_unavailable)) }
             return
         }
         val limits = PaykitAllowanceLimits(perPaymentUsd, monthlyUsd)
-        authorizeThen(isGated = true) {
-            runAction(onSuccess) { walletAllowances.propose(contact.publicKey, terms, limits) }
+        val subject = Subject.Contact(contact.publicKey)
+        authorizeThen(isGated = true, isBusy = { isUnderWay(subject) }) {
+            // One sent again before it is listed would let the contact take up to twice the limits.
+            val isListed: (String?) -> Boolean = { id -> walletAllowances.entries.value?.any { it.id == id } == true }
+            runAction(Action.PROPOSE, subject, isListed) {
+                walletAllowances.propose(contact.publicKey, terms, limits, seen)
+            }
         }
     }
 
-    fun accept(entryId: String, onSuccess: () -> Unit) = authorizeThen(isGated = isAllower(entryId)) {
-        runAction(onSuccess) { walletAllowances.accept(entryId) }
-    }
-
-    fun decline(entryId: String, onSuccess: () -> Unit) = runAction(onSuccess) { walletAllowances.reject(entryId) }
-
-    fun end(entryId: String, onSuccess: () -> Unit) = authorizeThen(isGated = isAllower(entryId)) {
-        runAction(onSuccess) { walletAllowances.end(entryId) }
-    }
-
-    fun resumeAutomaticPayments() {
-        // What the user sees now is what they confirm, whatever is read while they do.
-        val paused = walletAllowances.paused
-        authorizeThen(isGated = true) {
-            runAction(onSuccess = {}) { walletAllowances.resumeAutomaticPayments(paused) }
+    fun accept(entryId: String) {
+        val subject = Subject.Allowance(entryId)
+        authorizeThen(isGated = isAllower(entryId), isBusy = { isUnderWay(subject) }) {
+            runAction(Action.ACCEPT, subject, isListed = { isGone(entryId) { it.isAnswerable } }) {
+                walletAllowances.accept(entryId)
+            }
         }
     }
+
+    fun decline(entryId: String) =
+        runAction(Action.DECLINE, Subject.Allowance(entryId), isListed = { isGone(entryId) { it.isAnswerable } }) {
+            walletAllowances.reject(entryId)
+        }
+
+    fun end(entryId: String) {
+        val subject = Subject.Allowance(entryId)
+        authorizeThen(isGated = isAllower(entryId), isBusy = { isUnderWay(subject) }) {
+            runAction(Action.END, subject, isListed = { isGone(entryId) { it.canEnd } }) {
+                walletAllowances.end(entryId)
+            }
+        }
+    }
+
+    /** The user's yes for the Allowances of [pause] as the screen shows it, whatever is read before they confirm it. */
+    fun resumeAutomaticPayments(pause: PaykitPausedAllowances) =
+        authorizeThen(isGated = true, isBusy = { isResuming.value }) { resume(pause.allowances) }
 
     fun onAuthorized() {
         val action = authorizedAction ?: return
@@ -189,6 +223,12 @@ class AllowancesViewModel @Inject constructor(
         authorization.update { null }
     }
 
+    private fun isUnderWay(subject: Subject): Boolean = subject in actions.actions.value
+
+    /** Whether the Allowances were read and hold none with [entryId] for which [stands]. */
+    private fun isGone(entryId: String, stands: (PaykitAllowance) -> Boolean): Boolean =
+        walletAllowances.entries.value?.none { it.id == entryId && stands(it) } == true
+
     private fun isAllower(entryId: String): Boolean =
         walletAllowances.entries.value?.firstOrNull { it.id == entryId }?.isAllower == true
 
@@ -196,11 +236,11 @@ class AllowancesViewModel @Inject constructor(
      * Runs [action] after the same PIN or biometric check as Send when the user requires a PIN for payments. Gated
      * actions are the payer's: they create or change the spending power that later pays without asking. The yes is for
      * the identity it was asked of, so nothing runs once that one signed out. Its session can still come meanwhile, as
-     * at launch.
+     * at launch. Nothing is asked while it [isBusy] with the same already.
      */
-    private fun authorizeThen(isGated: Boolean, action: () -> Unit) {
+    private fun authorizeThen(isGated: Boolean, isBusy: () -> Boolean, action: () -> Unit) {
         if (!isGated) return action()
-        if (isWorking.value || authorization.value != null) return
+        if (isBusy() || authorization.value != null) return
         val signIn = paykitWalletService.signInId.value
         val boundAction = { if (paykitWalletService.signInId.value == signIn) action() }
         viewModelScope.launch {
@@ -211,19 +251,34 @@ class AllowancesViewModel @Inject constructor(
         }
     }
 
-    private fun runAction(onSuccess: () -> Unit, action: suspend () -> Result<Unit>) {
-        if (isWorking.value) return
-        isWorking.update { true }
+    private fun <T> runAction(
+        action: Action,
+        subject: Subject,
+        isListed: (T) -> Boolean,
+        call: suspend () -> Result<T>,
+    ) {
         viewModelScope.launch {
             // What the user asked for is finished also once its sheet, and this ViewModel with it, is gone.
-            val result = withContext(NonCancellable) {
-                action().onFailure { if (!ToastEventBus.sendPaused(it, context)) toastError(errorDescription(it)) }
-                    .also { isWorking.update { false } }
+            val result = actions.run(action, subject, { isListed(it) }, onFailed = { toastFailure(it) }) {
+                call().getOrThrow()
             }
-            // With its sheet gone, closing would close the one open now.
-            ensureActive()
-            if (result.isSuccess) onSuccess() else failures.update { it + 1 }
+            if (result?.isSuccess != true) failures.update { it + 1 }
         }
+    }
+
+    private fun resume(paused: List<PaykitPausedAllowance>) {
+        if (isResuming.value) return
+        isResuming.update { true }
+        viewModelScope.launch {
+            withContext(NonCancellable) {
+                walletAllowances.resumeAutomaticPayments(paused).onFailure { toastFailure(it) }
+            }
+            isResuming.update { false }
+        }
+    }
+
+    private suspend fun toastFailure(error: Throwable) {
+        if (!ToastEventBus.sendPaused(error, context)) toastError(errorDescription(error))
     }
 
     private fun errorDescription(error: Throwable): String = when (error) {
@@ -245,6 +300,12 @@ class AllowancesViewModel @Inject constructor(
         val perPaymentSats = currencyRepo.convertFiatToSats(BigDecimal(perPaymentUsd), USD).getOrNull() ?: return null
         val monthlySats = currencyRepo.convertFiatToSats(BigDecimal(monthlyUsd), USD).getOrNull() ?: return null
         return PaykitWalletAllowances.terms(perPaymentSats, monthlySats)
+    }
+
+    // What is paused can reach the screen before its list does, and Resume says yes only to those the user sees.
+    private fun PaykitPausedAllowances.among(listed: List<AllowanceUi>): PaykitPausedAllowances {
+        val ids = listed.map { it.id }.toSet()
+        return copy(allowances = allowances.filter { it.id in ids }.toImmutableList())
     }
 
     private fun PaykitAllowance.toUi(contacts: List<PubkyProfile>, now: Instant): AllowanceUi {
@@ -366,9 +427,11 @@ data class AllowancesUiState(
     val isLoaded: Boolean = false,
     val allowances: ImmutableList<AllowanceUi> = persistentListOf(),
     val contacts: ImmutableList<PubkyProfile> = persistentListOf(),
-    val isWorking: Boolean = false,
+    /** The answers and changes that aren't over yet, by what each is about. */
+    val underWay: ImmutableMap<Subject, Action> = persistentMapOf(),
+    val isResuming: Boolean = false,
     val authorization: AllowanceAuthorization? = null,
-    val automaticPaymentPause: PaykitAllowancePause? = null,
+    val automaticPaymentPause: PaykitPausedAllowances? = null,
     /** Failed actions so far: a swipe starts over on each. */
     val failures: Int = 0,
 )
