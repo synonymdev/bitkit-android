@@ -61,4 +61,29 @@ class SubscriptionsOverviewTest {
         composeRule.onNodeWithText(empty).assertExists()
         composeRule.onNodeWithTag("SubscriptionsLoading").assertDoesNotExist()
     }
+
+    @Test
+    fun `the details show a spinner until the list is there, and only then that the subscription isn't`() {
+        var hasLoaded by mutableStateOf(false)
+        composeRule.setContent {
+            AppThemeSurface {
+                SubscriptionDetailContent(
+                    subscription = null,
+                    contacts = persistentListOf(),
+                    now = Instant.parse("2027-01-15T08:00:00Z"),
+                    onBack = {},
+                    onMoreInfo = {},
+                    onCancel = {},
+                    hasLoaded = hasLoaded,
+                )
+            }
+        }
+        val unavailable = composeRule.activity.getString(R.string.subscriptions__unavailable)
+        composeRule.onNodeWithTag("SubscriptionDetailLoading").assertExists()
+        composeRule.onNodeWithText(unavailable).assertDoesNotExist()
+
+        hasLoaded = true
+        composeRule.onNodeWithTag("SubscriptionDetailLoading").assertDoesNotExist()
+        composeRule.onNodeWithText(unavailable).assertExists()
+    }
 }

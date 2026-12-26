@@ -868,6 +868,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
         sut.begin(IDENTITY, ORIGIN)
         relay.approve()
         sut.await()
+        sut.install(IDENTITY)
         val retryAtMs = currentTime + 90_000
         relay.incomplete += DispatchApprovalReceipt(byteArrayOf(9), retryAtMs.toULong())
 
@@ -887,12 +888,32 @@ class PaykitRingSignInTest : BaseUnitTest() {
         sut.begin(IDENTITY, ORIGIN)
         relay.approve()
         sut.await()
+        sut.install(IDENTITY)
         relay.isAcknowledgeFailing = true
 
         sut.finish()
 
         assertEquals(3, relay.receipts.size)
         assertNull(signInStore.state)
+    }
+
+    @Test
+    fun `an approval newer than the installed app is kept until its own app is installed`() = test {
+        enrollmentStore.state = PaykitEnrollmentState("00", "00", "00", appId = "0f", identity = IDENTITY)
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+
+        sut.finish()
+
+        assertTrue(sut.isApprovedFor(IDENTITY))
+        assertTrue(relay.receipts.isEmpty())
+
+        sut.install(IDENTITY)
+        sut.finish()
+
+        assertNull(signInStore.state)
+        assertEquals(1, relay.receipts.size)
     }
 
     @Test

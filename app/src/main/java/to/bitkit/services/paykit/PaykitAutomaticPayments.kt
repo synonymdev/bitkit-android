@@ -164,7 +164,6 @@ class PaykitAutomaticPayments internal constructor(
         settingsStore: SettingsStore,
         pubkyStore: PubkyStore,
         contactLists: Lazy<PaykitContactLists>,
-        leftRecords: Lazy<PaykitLeftRecords>,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().payingWallet },
@@ -181,11 +180,7 @@ class PaykitAutomaticPayments internal constructor(
         deletedContacts = { pubkyStore.deletedContacts(it) },
         contacts = { contactLists.get().contacts(it) },
         hasPendingRemoval = { contactLists.get().hasPendingRemoval() },
-        checks = {
-            withContext(ioDispatcher) {
-                leftRecords.get().paymentChecks(walletService.get().payingWallet?.identity())
-            }
-        },
+        checks = { walletService.get().warnedPayments() },
         contactsNow = { contactLists.get().allowList(it).contacts() },
     )
 

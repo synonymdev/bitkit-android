@@ -86,6 +86,7 @@ class SubscriptionSheetTest {
     private val actions = PaykitActionsUnderWay()
     private val pubkyRepo = mock<PubkyRepo> { on { namedContacts } doReturn MutableStateFlow(emptyList()) }
 
+    private var isClosing by mutableStateOf(false)
     private val opened = mutableListOf<PaykitFirstPayment>()
     private var closed = 0
 
@@ -97,6 +98,28 @@ class SubscriptionSheetTest {
 
         assertEquals(listOf(PaykitFirstPayment(running)), opened)
         assertEquals(0, closed)
+    }
+
+    @Test
+    fun `a payment due opens nothing in the place of a review that the user closes already`() {
+        val answer = CompletableDeferred<Unit>()
+        requests.stub {
+            onBlocking { subscribe(any()) } doSuspendableAnswer {
+                answer.await()
+                received = running
+                PaykitSubscriptionAcceptance.Sent(PaykitFirstPayment(running))
+            }
+        }
+        show(SubscriptionRoute.Review(proposal.key))
+        swipe()
+
+        // Nothing is drawn again between the two.
+        isClosing = true
+        answer.complete(Unit)
+        composeRule.waitForIdle()
+
+        assertEquals(emptyList(), opened)
+        assertEquals(1, closed)
     }
 
     @Test
@@ -138,6 +161,29 @@ class SubscriptionSheetTest {
 
         swipe()
 
+        assertEquals(0, closed)
+    }
+
+    @Test
+    fun `a swipe that failed goes back, so a touch of it answers nothing`() {
+        requests.stub {
+            onBlocking { subscribe(any()) } doSuspendableAnswer { throw IOException() }
+            onBlocking { endSubscription(any()) } doSuspendableAnswer { throw IOException() }
+        }
+        var shown by mutableStateOf<SubscriptionRoute>(SubscriptionRoute.Review(proposal.key))
+        val viewModel = createViewModel()
+        composeRule.setContent { AppThemeSurface { Sheet(shown, viewModel) } }
+        composeRule.waitForIdle()
+
+        swipe()
+        swipe(moves = 3, step = 0.1f)
+        verifyBlocking(requests) { subscribe(any()) }
+
+        shown = SubscriptionRoute.Cancel(proposal.key)
+        composeRule.waitForIdle()
+        swipe()
+        swipe(moves = 3, step = 0.1f)
+        verifyBlocking(requests) { endSubscription(any()) }
         assertEquals(0, closed)
     }
 
@@ -251,10 +297,10 @@ class SubscriptionSheetTest {
         }
     }
 
-    private fun swipe() {
+    private fun swipe(moves: Int = 20, step: Float = 0.25f) {
         composeRule.onNodeWithTag("GRAB").performTouchInput {
             down(center)
-            repeat(20) { moveBy(Offset(x = width * 0.25f, y = 0f)) }
+            repeat(moves) { moveBy(Offset(x = width * step, y = 0f)) }
             up()
         }
         composeRule.waitForIdle()
@@ -275,6 +321,7 @@ class SubscriptionSheetTest {
         initialRoute = route,
         onClose = { closed++ },
         onPay = { opened += it },
+        isClosing = { isClosing },
         requestNotifications = {},
     )
 

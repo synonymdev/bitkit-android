@@ -253,8 +253,8 @@ class AllowancesViewModel @Inject constructor(
     ) {
         viewModelScope.launch {
             // What the user asked for is finished also once its sheet, and this ViewModel with it, is gone.
-            val result = actions.run(action, subject, { isListed(it) }) {
-                call().onFailure { toastFailure(it) }.getOrThrow()
+            val result = actions.run(action, subject, { isListed(it) }, onFailed = { toastFailure(it) }) {
+                call().getOrThrow()
             }
             if (result?.isSuccess != true) failures.update { it + 1 }
         }

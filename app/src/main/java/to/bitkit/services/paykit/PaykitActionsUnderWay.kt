@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import dagger.Lazy
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableMap
@@ -23,11 +24,19 @@ import javax.inject.Singleton
  * its server doesn't answer.
  */
 @Singleton
-class PaykitActionsUnderWay @Inject constructor() {
+class PaykitActionsUnderWay(
+    /** An action waits for the next read of the feed, see [run]. */
+    private val onAwaitsRead: () -> Unit = {},
+) {
     companion object {
         /** How many actions wait for a sheet that is busy to hear of them. */
         private const val MAX_UNHEARD = 16
     }
+
+    @Inject
+    constructor(walletService: Lazy<PaykitWalletService>) : this(
+        onAwaitsRead = { walletService.get().onMessageLeft(readsNow = true) },
+    )
 
     enum class Action { PROPOSE, ACCEPT, DECLINE, END }
 
@@ -88,12 +97,15 @@ class PaykitActionsUnderWay @Inject constructor() {
      * Makes the [call] of [action], to its end also when the caller is gone. While another action on the same is under
      * way it makes none and returns null. After a call that went through the action stays under way until the list
      * shows it, as [isListed] tells, or else until the feed was read to its end: Paykit can have kept the call to send
-     * it later, and then lists nothing of it yet.
+     * it later, and then lists nothing of it yet. A read that began before the call returned doesn't count, so another
+     * one follows at once. [onFailed] tells why the call failed, unless the sign-in ended meanwhile: the next identity
+     * has nothing to do with it.
      */
     suspend fun <T> run(
         action: Action,
         on: Subject,
         isListed: suspend (T) -> Boolean = { true },
+        onFailed: suspend (Throwable) -> Unit = {},
         call: suspend () -> T,
     ): Result<T>? {
         val entry = Entry(action)
@@ -102,10 +114,13 @@ class PaykitActionsUnderWay @Inject constructor() {
             try {
                 runSuspendCatching { call() }.onSuccess {
                     onWentThrough(on, entry)
-                    entry.isListed = isListed(it)
+                    val isShown = isListed(it)
+                    synchronized(lock) { entry.isListed = isShown }
+                }.onFailure {
+                    if (isUnderWay(on, entry)) onFailed(it)
                 }
             } finally {
-                if (entry.endedAt == null || entry.isListed) leave(on, entry)
+                if (entry.endedAt == null || entry.isListed) leave(on, entry) else onAwaitsRead()
             }
         }
     }
@@ -140,6 +155,8 @@ class PaykitActionsUnderWay @Inject constructor() {
         publish()
         true
     }
+
+    private fun isUnderWay(subject: Subject, entry: Entry): Boolean = synchronized(lock) { entries[subject] === entry }
 
     // One from before a [reset] tells nobody any more, and leaves alone what is under way on the same since.
     private fun onWentThrough(subject: Subject, entry: Entry) {

@@ -227,6 +227,7 @@ class PaykitWalletRequestsTest {
         isOpen: (NativeWallet?) -> Boolean = { it === openWallet() },
         listedWallet: () -> NativeWallet? = openWallet,
         isReconciledSinceLoss: (NativeWallet) -> Boolean = { true },
+        underWay: PaykitActionsUnderWay = PaykitActionsUnderWay(),
     ) = PaykitWalletRequests(
         wallet = openWallet,
         orders = orders,
@@ -256,6 +257,7 @@ class PaykitWalletRequestsTest {
         listedWallet = listedWallet,
         isOpen = isOpen,
         isReconciledSinceLoss = isReconciledSinceLoss,
+        underWay = underWay,
     )
 
     private suspend fun PaykitWalletRequests.pay(id: RequestId, plan: PaykitPaymentPlan): PaykitPayResult =
@@ -528,6 +530,25 @@ class PaykitWalletRequestsTest {
                 assertEquals(isAtEnd, sut.readToEnd(wallet), "$index")
             }
         }
+
+    @Test
+    fun `an action is over once a read sent all that was kept, also while the wallet waits for a key`() = runTest {
+        val actions = PaykitActionsUnderWay()
+        val sut = createSut(underWay = actions)
+        val allowance = PaykitActionsUnderWay.Subject.Allowance("id")
+        actions.run(PaykitActionsUnderWay.Action.END, allowance, isListed = { false }) {}
+        val reads = listOf(
+            receiveReport(more = true) to false,
+            receiveReport(keptBatches(), scopeKeysAwaited = true) to false,
+            receiveReport(scopeKeysAwaited = true) to true,
+        )
+
+        for ((report, isOver) in reads) {
+            whenever(wallet.receive()).thenReturn(report)
+            sut.receive(wallet)
+            assertEquals(isOver, actions.actions.value.isEmpty())
+        }
+    }
 
     @Test
     fun `a payment call tells that it runs, and whether Paykit knows how it ended`() = runTest {
@@ -4491,7 +4512,7 @@ class PaykitWalletRequestsTest {
         for ((endsUnknown, ended) in listOf(false to setOf("own"), true to setOf("own", "restored"))) {
             orders.save(listOf(own, restored) + kept)
 
-            sut.onAppRemoved("0102", wallet, endsUnknown)
+            sut.onAppRemoved("0102", wallet, endsUnknown = endsUnknown)
 
             val canceled = orders.load().filter { it.status == PaykitSentRequest.Status.CANCELLED }
             assertEquals(ended, canceled.map { it.id }.toSet(), "The whole profile: $endsUnknown")
@@ -4521,6 +4542,20 @@ class PaykitWalletRequestsTest {
                 "The app left: $endsSent",
             )
         }
+    }
+
+    @Test
+    fun `an app that may not have left ends nothing that can be the next one's`() = runTest {
+        val sending = PaykitSentRequest("sending", PAYER, 1uL, "", 0L, requestHash = HASH.toHex(), appId = "0102")
+            .copy(status = PaykitSentRequest.Status.SENDING)
+        val sent = sending.copy(id = "sent", status = PaykitSentRequest.Status.REQUESTED)
+        val proposal = sending.copy(id = "proposal", appId = null, frequency = SubscriptionFrequency.MONTHLY)
+        orders.save(listOf(sending, sent, proposal))
+
+        sut.onAppRemoved("0102", wallet, endsSent = false, endsUnknown = false)
+
+        val ended = sending.copy(status = PaykitSentRequest.Status.CANCELLED)
+        assertEquals(listOf(ended, sent, proposal), orders.load())
     }
 
     // Any app of the identity can go on with one that the payer has.

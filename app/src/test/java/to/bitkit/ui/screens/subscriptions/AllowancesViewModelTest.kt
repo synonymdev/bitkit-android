@@ -360,6 +360,21 @@ class AllowancesViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an answer that fails once its identity signed out tells the next one nothing`() = test {
+        val answered = CompletableDeferred<Result<Unit>>()
+        whenever(walletAllowances.reject(any())).doSuspendableAnswer { answered.await() }
+        sut.decline("entry-1")
+
+        ToastEventBus.events.test {
+            actions.reset()
+            answered.complete(Result.failure(PaykitAllowanceError.Unavailable))
+            runCurrent()
+
+            expectNoEvents()
+        }
+    }
+
+    @Test
     fun `a contact gets no second allowance before the first is listed`() = test {
         settings.value = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
         val leo = profile(LEO_KEY, "Leo")

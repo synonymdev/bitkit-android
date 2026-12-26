@@ -3443,6 +3443,9 @@ class PaykitAutomaticPaymentsTest {
                 mock {
                     on { payingWallet } doReturn nativeWallet
                     on { isReconciled(any()) } doReturn true
+                    onBlocking { warnedPayments() } doSuspendableAnswer {
+                        leftRecords.paymentChecks(nativeWallet.identity())
+                    }
                 }
             },
             requests = Lazy { requests },
@@ -3455,7 +3458,6 @@ class PaykitAutomaticPaymentsTest {
             },
             pubkyStore = mock { on { data } doAnswer { flowOf(stored()) } },
             contactLists = Lazy { contactLists },
-            leftRecords = Lazy { leftRecords },
             ioDispatcher = ioDispatcher,
         )
     }

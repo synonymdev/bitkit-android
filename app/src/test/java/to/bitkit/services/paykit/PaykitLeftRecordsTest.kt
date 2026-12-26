@@ -116,7 +116,7 @@ class PaykitLeftRecordsTest {
         KeychainPaykitEnrollmentStateStore(keychain, Json).save(marker)
 
     private fun app(identity: String, appId: String) =
-        PaykitEnrollmentState("ref", "key", "auth", appId, PaykitEnrollmentState.SCOPES, identity)
+        PaykitEnrollmentState("ref of $appId", "key", "auth", appId, PaykitEnrollmentState.SCOPES, identity)
 
     private fun request(id: String, status: PaykitSentRequest.Status = REQUESTED, appId: String? = "0102") =
         PaykitSentRequest(
@@ -239,6 +239,8 @@ class PaykitLeftRecordsTest {
             // It may still be listed, so what it sent can be paid. What it hadn't sent went with its store.
             installed to mapOf("sent" to REQUESTED, "waiting" to CANCELLED, "subscription" to CANCELLED),
             installed.removed() to mapOf("sent" to CANCELLED, "waiting" to CANCELLED, "subscription" to CANCELLED),
+            // Ring ended its sign-in, and the identity may still list it.
+            installed.revoked() to mapOf("sent" to REQUESTED, "waiting" to CANCELLED, "subscription" to CANCELLED),
             // Given up with a store that couldn't be opened, and not removed from the identity.
             installed.removed().replaced() to
                 mapOf("sent" to REQUESTED, "waiting" to CANCELLED, "subscription" to CANCELLED),

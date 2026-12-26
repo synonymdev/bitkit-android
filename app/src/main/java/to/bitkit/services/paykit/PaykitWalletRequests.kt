@@ -2137,15 +2137,16 @@ class PaykitWalletRequests internal constructor(
      * Ends the open requests of the app [appId], which was removed from its identity or leaves it, as nobody can pay
      * them any more. Paykit's record of one reads requested to the identity's next app too. One paid before still shows
      * it. The feed still decides one whose send is unclear, which fails when it never went out. [wallet] is the open
-     * one, null while none is. [endsUnknown] also ends those whose app isn't known here, once the whole profile goes.
-     * Without [endsSent] only those end that never went out: the app may still be there, so the payer can pay the rest.
-     * A subscription is one of them then, as what waits to be sent goes with the app's store.
+     * one, null while none is. Without [endsSent] only those end that never went out: the app may still be there, so
+     * the payer can pay the rest. [endsUnknown] also ends those whose app isn't known here, once the whole profile
+     * goes, or a subscription that waits to be sent, which goes with the app's store. They can be the next app's once
+     * there is one.
      */
     fun onAppRemoved(
         appId: String,
         wallet: NativeWallet?,
-        endsUnknown: Boolean = false,
         endsSent: Boolean = true,
+        endsUnknown: Boolean = !endsSent,
     ) {
         val nowMs = clock.nowMs()
         fun isEnding(order: PaykitSentRequest) =
@@ -2154,7 +2155,7 @@ class PaykitWalletRequests internal constructor(
         val isChanged = runCatching {
             mutateOrders(wallet) { orders ->
                 orders.map {
-                    val isOfApp = it.appId == appId || it.appId == null && (endsUnknown || !endsSent)
+                    val isOfApp = it.appId == appId || it.appId == null && endsUnknown
                     if (isOfApp && isEnding(it)) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it
                 }
             }
@@ -2237,7 +2238,7 @@ class PaykitWalletRequests internal constructor(
                 onKeptSent(ends, cancels, end)
                 // Also in a read that leaves more, as what was kept is sent before the feed is read.
                 if (report.hasRefusedKept()) underWay.onRefused()
-                if (end.hasSentAll) underWay.feedWasRead(start)
+                if (PaykitFeedReadEnd.hasAllOwn(report)) underWay.feedWasRead(start)
             }
         } finally {
             reads.updateAndGet { it.copy(underWay = it.underWay - 1) }
