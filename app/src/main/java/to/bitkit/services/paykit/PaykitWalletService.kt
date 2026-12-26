@@ -2793,6 +2793,7 @@ class PaykitWalletService @Inject constructor(
                 isOwed = unread != null
                 if (unread == null) return@besideFeed
                 letListsBeRead(wallet)
+                awaitMayRead()
                 runSuspendCatching { allowList(wallet) }.onFailure(::noteUnreachedRead).getOrThrow()
                 // Anew, as the app can be removed or reconciled meanwhile.
                 stateStore.load()?.takeIf { it.appId == unread.appId }?.let { stateStore.save(it.read()) }
@@ -2804,8 +2805,13 @@ class PaykitWalletService @Inject constructor(
 
     // [error] ended a read, or the look at whom the user blocked after it.
     private fun noteUnreachedRead(error: Throwable) {
-        error.retryAfter()?.let { mayReadAt = timeSource.markNow() + it }
+        error.retryAfter()?.takeIf { it > mayReadAt.remaining() }?.let { mayReadAt = timeSource.markNow() + it }
         if (couldNotReach(error)) noteFirstReadUnreached()
+    }
+
+    // Also for a wait that a server asks for meanwhile.
+    private suspend fun awaitMayRead() {
+        while (mayReadAt.remaining() > Duration.ZERO) delay(mayReadAt.remaining())
     }
 
     // Whom the user blocked is asked only once there is a sign-in, see [noteFirstRead].
@@ -2826,10 +2832,8 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun readAgain() {
         val before = readsEnded.value
-        val isOver = combine(isFeedRead, readsEnded) { isRead, ended -> !isRead || ended > before }
-        if (withTimeoutOrNull(mayReadAt.remaining()) { isOver.first { it } } != null) return
         feedReads.trySend(Unit)
-        isOver.first { it }
+        combine(isFeedRead, readsEnded) { isRead, ended -> !isRead || ended > before }.first { it }
     }
 
     private suspend fun unreconciledEnrollment(wallet: NativeWallet): PaykitEnrollmentState? =
@@ -2963,6 +2967,9 @@ class PaykitWalletService @Inject constructor(
         wasRead: suspend (FeedRead) -> Unit,
     ) {
         while (currentCoroutineContext().isActive) {
+            // Whoever asks for a read meanwhile. This one is for all who asked before it.
+            awaitMayRead()
+            feedReads.tryReceive()
             runSuspendCatching { readFeedOnce(wallet, passes, wasRead) }
                 .onSuccess { shouldWait -> if (shouldWait) awaitRetry() }
                 .onFailure {
