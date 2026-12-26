@@ -445,15 +445,17 @@ class PaykitAutomaticPayments internal constructor(
         wallet()?.let { activeWhileEnabled(it) }.orEmpty()
 
     /**
-     * The Allowances [wallet] can pay under, as last read, without those of a contact who is gone, see [mayPay]. Null
-     * while the user has automatic payments off.
+     * The Allowances [wallet] can pay under, as last read, without those the user ended since and those of a contact
+     * who is gone, see [mayPay]. Null while the user has automatic payments off.
      */
     private suspend fun activeWhileEnabled(wallet: NativeWallet): List<PaykitAllowance>? {
         if (!isEnabled.first()) return null
         val now = clock.now()
-        return allowances.current().filter {
-            it.isAllower && it.canPayHere && !it.isPaused && it.status(now) == PaykitAllowance.Status.ACTIVE &&
-                wallet.mayPay(it.counterparty)
+        val listed = allowances.current()
+        val kept = journal.read()
+        return listed.filter {
+            it.isAllower && it.canPayHere && !it.isPaused &&
+                kept.asLeft(it).status(now) == PaykitAllowance.Status.ACTIVE && wallet.mayPay(it.counterparty)
         }
     }
 

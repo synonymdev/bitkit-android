@@ -189,6 +189,8 @@ data class PaykitAllowanceState(
      * then starts anew, also one Paykit can't read until later.
      */
     val goneAtMs: Map<String, Long> = emptyMap(),
+    /** The Allowances the user ended, or withdrew before they were accepted, until Paykit lists them as over. */
+    val endingAllowances: Set<String> = emptySet(),
 ) {
     /**
      * Since when this wallet pays under [allowance], null for one that starts only now, as after a stop. So does a new
@@ -212,6 +214,14 @@ data class PaykitAllowanceState(
 
     /** Whether [allowance] neither started nor stopped yet, so it starts with its acceptance. */
     fun isNew(allowance: PaykitAllowance): Boolean = allowance.id !in startedAtMs && startOf(allowance) != null
+
+    /** [allowance] as the user left it: one they ended is over, also while Paykit still has it open. */
+    fun asLeft(allowance: PaykitAllowance): PaykitAllowance =
+        if (allowance.id in endingAllowances && allowance.canEnd) {
+            allowance.copy(lifecycle = AllowanceStatus.ENDED)
+        } else {
+            allowance
+        }
 
     /** The Allowances [ids] pay nothing now, and start anew once they pay again. */
     fun withStopped(ids: Set<String>) = copy(startedAtMs = startedAtMs + ids.associateWith { null })

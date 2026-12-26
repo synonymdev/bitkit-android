@@ -180,6 +180,8 @@ class PaykitWalletSubscriptionsTest {
         openWallet: () -> NativeWallet? = { wallet },
         scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
         isReconciledSinceLoss: (NativeWallet) -> Boolean = { true },
+        leaveToUser: (String, () -> Boolean) -> Unit = { _, _ -> },
+        markDeclined: suspend (PaykitIncomingRequest) -> Unit = {},
     ) = PaykitWalletRequests(
         isPaused = isPaused,
         wallet = openWallet,
@@ -210,6 +212,8 @@ class PaykitWalletSubscriptionsTest {
         },
         isReconciledSinceLoss = isReconciledSinceLoss,
         underWay = underWay,
+        leaveToUser = leaveToUser,
+        markDeclined = markDeclined,
     )
 
     @Test
@@ -978,6 +982,26 @@ class PaykitWalletSubscriptionsTest {
 
         verify(wallet, times(2)).rejectRequest(oneTime.id, null)
         verify(wallet, never()).cancelRequest(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a request is marked shown, then left to the user, before Paykit is asked to decline it`() = runTest {
+        val steps = mutableListOf<String>()
+        sut = createSut(
+            leaveToUser = { key, _ -> steps += "left $key" },
+            markDeclined = { steps += "shown ${it.key}" },
+        )
+        whenever(wallet.rejectRequest(any(), anyOrNull())).doSuspendableAnswer {
+            steps += "declined"
+            "message"
+        }
+        val oneTime = proposal(day(0)).copy(recurrence = null, period = null)
+
+        sut.dismiss(oneTime)
+        // No allowance pays a subscription.
+        sut.dismiss(proposal(day(0)))
+
+        assertEquals(listOf("shown ${oneTime.key}", "left ${oneTime.key}", "declined", "declined"), steps)
     }
 
     @Test
