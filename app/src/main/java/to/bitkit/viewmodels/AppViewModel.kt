@@ -12052,9 +12052,15 @@ data class SendUiState(
         }
 
     val fixedLightningAmount: ULong?
-        get() = decodedInvoice?.amountSatoshis?.takeIf {
-            it > 0u && !paykitUsesUsdt && payMethod == SendMethod.LIGHTNING && lnurl == null
+        get() = (if (lnurl == null) decodedInvoice?.amountSatoshis else fixedLnurlAmount)?.takeIf {
+            it > 0u && !paykitUsesUsdt && payMethod == SendMethod.LIGHTNING
         }
+
+    /** The one amount an LNURL asks for. A contact's is paid the amount entered for the contact, so it has none. */
+    private val fixedLnurlAmount: ULong?
+        get() = (lnurl as? LnurlParams.LnurlPay)?.data
+            ?.takeIf { paykitRoute == null && it.isFixedAmount() }
+            ?.minSendableSat()
 
     val isHardwareFeeReady: Boolean
         get() = hardwareWalletId == null || (!onchainFeeUi.isLoading && !onchainFeeUi.requiresRefresh)
