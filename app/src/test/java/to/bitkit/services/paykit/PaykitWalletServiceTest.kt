@@ -4667,6 +4667,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 val events = listOf(WalletEvent(byteArrayOf(1), emptyList(), deferred)).filter { reads == 2 }
                 report(scopeKeysAwaited = true, events = events)
             }
+            whenever(requests.onRead(any(), any())).thenAnswer { PaykitFeedReadEnd.of(it.getArgument(1)) }
             val payment = paymentEntry { PaymentStage.PAYING }
             whenever(wallet.payments()).thenReturn(listOf(payment))
             val resumedAt = mutableListOf<Long>()
