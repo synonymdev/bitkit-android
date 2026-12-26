@@ -24,12 +24,12 @@ import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainUtxo
-import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.onchain.PreparedOnchainSendRefused
 import to.bitkit.services.LightningService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ServiceError
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -86,11 +86,65 @@ data class OnchainSendAttempt(
     val releaseApproved: Boolean = false,
     // The transaction spending the original's coins back to the wallet, saved before it is broadcast.
     val releaseTxid: String? = null,
+    // What the payment really pays, when it was found as a transaction the journal did not build and pays another
+    // amount than asked. [amountSats] stays the asked amount: released versions compare a started proof with it.
+    val paidAmountSats: ULong? = null,
 ) {
-    val winningFeeRateSatsPerVByte: ULong
+    /** What the payment pays the address: shown and stored as paid. A proof compares with [amountSats]. */
+    val paidSats: ULong get() = paidAmountSats ?: amountSats
+
+    /**
+     * A request's payment that pays less than was asked proves nothing to the payee: it is finished as an ordinary
+     * send, and its started proof is left as it is.
+     */
+    val isPaidShort: Boolean get() = requestId != null && hasPositiveEvidence && paidSats < amountSats
+
+    /** Finished without a proof step: no request, or a request that was paid short. */
+    val finishesAsOrdinarySend: Boolean get() = requestId == null || isPaidShort
+
+    /** The transactions the journal built: the first, and every later one, which is stored with its rate. */
+    val ownCandidateTxids: List<String>
+        get() = candidateTxids.filterIndexed { index, txid -> index == 0 || txid in candidateFeeRates }
+
+    /** The payment was found as a transaction the journal did not build. */
+    val hasForeignWinner: Boolean
+        get() = hasPositiveEvidence && !originalInputs.isNullOrEmpty() && txid != null &&
+            txid.lowercase() !in ownCandidateTxids
+
+    /**
+     * What goes into the wallet backup. A payment found as a transaction the journal did not build is written as
+     * the attempt was before that: its own transactions, outcome unknown. Every version can read that, and the app
+     * that restores it settles it again from its wallet.
+     */
+    fun forBackup(): OnchainSendAttempt {
+        if (!hasForeignWinner) return this
+        val own = ownCandidateTxids
+        return copy(
+            evidence = OnchainSendEvidence.Unknown,
+            txid = own.last(),
+            refusalReason = null,
+            localFollowupComplete = false,
+            candidateTxids = own,
+            candidateMiningFees = candidateMiningFees.filterKeys { it in own },
+            // The follow-up carries the first transaction's fee, or 0 for one that is not known; never the fee of
+            // the transaction that was found.
+            backupFollowup = backupFollowup?.copy(feeSats = (candidateMiningFees[own.first()] ?: 0uL).toString()),
+            verifiedWinningFeeSats = null,
+            paidAmountSats = null,
+        )
+    }
+
+    /** Whether one of [proofs] is this request's and names the transaction the journal did not build. */
+    fun isProvenByForeignWinner(proofs: List<PaykitPaymentStateBackup.Proof>): Boolean =
+        hasForeignWinner && requestId != null && proofs.any {
+            it.requestId == requestId && it.identity == payerIdentity && it.paymentIdentifier.equals(txid, true)
+        }
+
+    /** The rate the journal stored for the winning transaction, or null for a winner it did not build. */
+    val knownWinningFeeRate: ULong?
         get() = candidateFeeRates[txid?.lowercase()] ?: feeRateSatsPerVByte.takeIf {
             candidateTxids.isEmpty() || txid.equals(candidateTxids.first(), ignoreCase = true)
-        } ?: error("Winning candidate fee rate is unavailable")
+        }
 
     val isUnresolved: Boolean
         get() = evidence == OnchainSendEvidence.Pending ||
@@ -169,14 +223,24 @@ fun releaseInputSets(spendable: List<OnchainUtxo>, original: Set<OnchainOutpoint
     return (0..byValue.size).map { originals + byValue.take(it) }
 }
 
-/** The wallet side of cancelling: proving no candidate reached the network, and spending its coins back. */
-interface OnchainReleasing {
-    suspend fun onchainCandidatesNeverReachedNetwork(attempt: OnchainSendAttempt): Boolean
-    suspend fun walletKnowsTransaction(txid: String): Boolean
+/**
+ * The sends, retries and cancels this process is running on the wallet's open attempt. While one runs, nothing the
+ * wallet tells of the attempt's transactions is written: the operation records its own outcome. One attempt is open
+ * at a time, so one count serves the process.
+ */
+object OnchainSendWork {
+    private val running = AtomicInteger(0)
 
-    /** Whether a transaction that is not a candidate already spent one of the original's coins. */
-    suspend fun originalCoinSpentElsewhere(attempt: OnchainSendAttempt): Boolean
-    suspend fun prepareRelease(attempt: OnchainSendAttempt): PreparedOnchainSend
+    val isRunning: Boolean get() = running.get() > 0
+
+    suspend fun <T> run(block: suspend () -> T): T {
+        running.incrementAndGet()
+        try {
+            return block()
+        } finally {
+            running.decrementAndGet()
+        }
+    }
 }
 
 class OnchainSendAttemptUnreadableError(cause: Throwable) : AppError("Failed to read on-chain send attempt", cause)
@@ -220,6 +284,8 @@ class OnchainSendAttemptStore @Inject constructor(
     // One known positive result per existing wallet guard; entries disappear after a successful durable write.
     private val retainedPositive = mutableMapOf<Int, OnchainSendAttempt>()
     private val inFlightPreparations = mutableSetOf<String>()
+
+    private val hasLiveOperation: Boolean get() = OnchainSendWork.isRunning
 
     suspend fun current(): OnchainSendAttempt? = withContext(ioDispatcher) {
         mutex.withLock {
@@ -397,7 +463,8 @@ class OnchainSendAttemptStore @Inject constructor(
             if (isRecovery) {
                 requireNotNull(current.originalInputs)
                 require(current.candidateTxids.isNotEmpty())
-                require(receipt.inputs.toSet() == current.originalInputs.toSet())
+                // The same coins again, or a fee bump, which may add a coin: every original coin is spent either way.
+                require(receipt.inputs.containsAll(current.originalInputs))
                 require(receipt.amountSats == current.amountSats)
             } else {
                 require(current.originalInputs == null && current.candidateTxids.isEmpty() && current.txid == null)
@@ -449,30 +516,35 @@ class OnchainSendAttemptStore @Inject constructor(
         withContext(ioDispatcher + NonCancellable) {
             mutex.withLock {
                 val candidate = txid.lowercase()
-                if (candidate in original.candidateTxids) return@withLock
                 val current = loadWithRetainedAccepted(original.walletIndex)
                 if (current?.attemptId != original.attemptId || current.walletId != original.walletId) {
                     throw OnchainSendBlockedError(current)
                 }
-                if (candidate !in current.candidateTxids ||
-                    current.hasPositiveEvidence && current.txid.equals(candidate, ignoreCase = true)
-                ) {
-                    return@withLock
-                }
+                val isWinner = current.hasPositiveEvidence && current.txid.equals(candidate, ignoreCase = true)
+                if (candidate !in current.candidateTxids || isWinner) return@withLock
+                if (current.hasPositiveEvidence && candidate in original.candidateTxids) return@withLock
                 check(current.candidateTxids.containsAll(original.candidateTxids))
-                persist(
+                // The attempt goes back to the state the retry found, unless a payment was found meanwhile. A
+                // candidate stored before the retry stays, also when the retry built the same transaction again.
+                val restored = if (current.hasPositiveEvidence) {
+                    current
+                } else {
                     current.copy(
-                        txid = if (current.hasPositiveEvidence) current.txid else original.txid,
-                        evidence = if (current.hasPositiveEvidence) current.evidence else original.evidence,
-                        refusalReason = if (current.hasPositiveEvidence) {
-                            current.refusalReason
-                        } else {
-                            original.refusalReason
-                        },
-                        candidateTxids = current.candidateTxids - candidate,
-                        candidateFeeRates = current.candidateFeeRates - candidate,
-                        candidateMiningFees = current.candidateMiningFees - candidate,
+                        txid = original.txid,
+                        evidence = original.evidence,
+                        refusalReason = original.refusalReason,
                     )
+                }
+                persist(
+                    if (candidate in original.candidateTxids) {
+                        restored
+                    } else {
+                        restored.copy(
+                            candidateTxids = current.candidateTxids - candidate,
+                            candidateFeeRates = current.candidateFeeRates - candidate,
+                            candidateMiningFees = current.candidateMiningFees - candidate,
+                        )
+                    }
                 )
             }
         }
@@ -619,22 +691,91 @@ class OnchainSendAttemptStore @Inject constructor(
         }
     }
 
-    suspend fun observeExactTransaction(txid: String, isConfirmed: Boolean = true): OnchainSendAttempt? =
-        withContext(ioDispatcher + NonCancellable) {
-            mutex.withLock {
-                val current = loadWithRetainedAccepted(lightningService.currentWalletIndex) ?: return@withLock null
-                val matchesCandidate = current.txid.equals(txid, ignoreCase = true) ||
-                    txid.lowercase() in current.candidateTxids
-                if (!matchesCandidate || !current.isUnresolved) return@withLock null
-                // A queued Received event cannot choose between same-input recovery candidates.
-                if (!isConfirmed && current.candidateTxids.size > 1) return@withLock null
-                val observed = current.copy(evidence = OnchainSendEvidence.Observed, txid = txid.lowercase())
+    /**
+     * The wallet named [txid] as the payment of [expected]: the attempt is accepted with it. A transaction the
+     * journal did not know joins its candidates, with [feeSats] when the wallet can tell it. [paidSats] is what a
+     * transaction the journal did not build really pays the address; the asked amount stays as it is. Writes
+     * nothing, and returns null, when the attempt changed since it was read or an operation of this process works
+     * on it.
+     */
+    suspend fun settleAccepted(
+        expected: OnchainSendAttempt,
+        txid: String,
+        feeSats: ULong?,
+        paidSats: ULong? = null,
+    ): OnchainSendAttempt? = withContext(ioDispatcher + NonCancellable) {
+        mutex.withLock {
+            if (hasLiveOperation) return@withLock null
+            val current = loadWithRetainedAccepted(expected.walletIndex)
+            if (current != expected || !current.isUnresolved) return@withLock null
+            val winner = txid.lowercase()
+            if (!winner.matches(Regex("[0-9a-f]{64}"))) return@withLock null
+            // An attempt of a released version may hold no coins: only its own transactions can be its payment.
+            val isOwn = winner in current.candidateTxids || current.txid.equals(winner, ignoreCase = true)
+            if (!isOwn && current.originalInputs.isNullOrEmpty()) return@withLock null
+            // An attempt without coins holds no list of transactions, and keeps none: the winner is its txid.
+            if (current.originalInputs.isNullOrEmpty()) {
+                val observed = current.copy(evidence = OnchainSendEvidence.Observed, txid = winner)
                 retainedPositive[current.walletIndex] = observed
                 persist(observed)
                 retainedPositive.remove(current.walletIndex)
-                observed
+                return@withLock observed
+            }
+            val storedFee = current.candidateMiningFees[winner]
+            val accepted = current.copy(
+                evidence = OnchainSendEvidence.Observed,
+                txid = winner,
+                paidAmountSats = paidSats?.takeIf { it != current.amountSats },
+                candidateTxids = (current.candidateTxids + winner).distinct(),
+                candidateMiningFees = if (storedFee == null && feeSats != null) {
+                    current.candidateMiningFees + (winner to feeSats)
+                } else {
+                    current.candidateMiningFees
+                },
+            )
+            retainedPositive[current.walletIndex] = accepted
+            persist(accepted)
+            retainedPositive.remove(current.walletIndex)
+            accepted
+        }
+    }
+
+    /**
+     * The wallet holds a record of a transaction of [expected] that has no outcome yet, or that left the network's
+     * view: a pending attempt whose broadcast was entered becomes unknown. Nothing else is written. It never removes
+     * an attempt and never says that nothing was sent.
+     */
+    suspend fun settleUnknown(expected: OnchainSendAttempt): OnchainSendAttempt? =
+        withContext(ioDispatcher + NonCancellable) {
+            mutex.withLock {
+                if (hasLiveOperation) return@withLock null
+                val current = loadWithRetainedAccepted(expected.walletIndex)
+                val isPendingDispatch = current == expected && current.evidence == OnchainSendEvidence.Pending &&
+                    current.initialDispatchAttempted && current.txid != null && current.candidateTxids.isNotEmpty()
+                if (!isPendingDispatch) return@withLock null
+                expected.copy(evidence = OnchainSendEvidence.Unknown).also { persist(it) }
             }
         }
+
+    /**
+     * Ends [expected] without a payment, for every kind of send: a confirmed transaction that is none of its own
+     * spent one of its coins and does not pay its address, so none of its transactions can confirm. The original
+     * proof is removed first, so a crash in between leaves an attempt that a later call can still end.
+     */
+    suspend fun closeSpentElsewhere(
+        expected: OnchainSendAttempt,
+        removeOriginalProof: suspend (OnchainSendAttempt) -> Boolean,
+    ): Boolean = withContext(ioDispatcher + NonCancellable) {
+        mutex.withLock {
+            val current = loadWithRetainedAccepted(expected.walletIndex) ?: return@withLock false
+            val isOpen = current == expected && current.isUnresolved && !current.originalInputs.isNullOrEmpty()
+            if (!isOpen || hasLiveOperation || current.attemptId in inFlightPreparations) return@withLock false
+            if (!removeOriginalProof(current)) return@withLock false
+            keychain.delete(KEY, current.walletIndex)
+            _backupStateVersion.update { it + 1 }
+            true
+        }
+    }
 
     suspend fun backupSnapshot(walletIndex: Int): OnchainSendAttempt? = withContext(ioDispatcher) {
         mutex.withLock { loadWithRetainedAccepted(walletIndex)?.takeIf { it.blocksNextSend } }
@@ -670,6 +811,8 @@ class OnchainSendAttemptStore @Inject constructor(
                     restoredFromBackup = attempt.restoredFromBackup,
                     preparationPending = attempt.preparationPending,
                     verifiedWinningFeeSats = attempt.verifiedWinningFeeSats,
+                    // What the winner was found to pay is progress, not the operation's context.
+                    paidAmountSats = attempt.paidAmountSats,
                     initialDispatchAttempted = attempt.initialDispatchAttempted,
                     // A local release approval and its transaction are not part of the shared backup record.
                     releaseApproved = attempt.releaseApproved,

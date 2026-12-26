@@ -8,9 +8,10 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
-import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.onchain.FakeOnchainSendWallet
+import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
@@ -19,6 +20,7 @@ import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
@@ -35,6 +37,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         var walletIndex = 0
         val keychain = mock<Keychain>()
         val service = mock<LightningService>()
+        val wallet = FakeOnchainSendWallet()
         val store: OnchainSendAttemptStore
 
         init {
@@ -98,7 +101,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 }
             }
         }
-        val coordinator = OnchainSendCoordinator(f.store, sender, testDispatcher)
+        val coordinator = OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher)
         var approved = false
         coordinator.retryOriginal(
             original.attemptId,
@@ -131,7 +134,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 OnchainSendOutcome.Accepted(nextTxid)
             }
         }
-        val result = OnchainSendCoordinator(f.store, sender, testDispatcher)
+        val result = OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher)
             .retryOriginal(original.attemptId, original.walletId, 2uL) {}
         assertTrue(result.exceptionOrNull() is OnchainSendPendingError)
         val restarted = OnchainSendAttemptStore(testDispatcher, f.keychain, f.service, kotlin.time.Clock.System)
@@ -163,7 +166,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                     OnchainSendOutcome.Unknown(nextTxid)
                 }
             }
-            val result = OnchainSendCoordinator(f.store, sender, testDispatcher).retryOriginal(
+            val result = OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher).retryOriginal(
                 original.attemptId,
                 original.walletId,
                 2uL,
@@ -209,7 +212,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
             ): PreparedOnchainSend =
                 error("not requested")
         }
-        assertTrue(OnchainSendCoordinator(f.store, sender, testDispatcher).sendInitial(attempt).isSuccess)
+        assertTrue(OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher).sendInitial(attempt).isSuccess)
         val reopened = OnchainSendAttemptStore(testDispatcher, f.keychain, f.service, kotlin.time.Clock.System)
         assertEquals(listOf(firstTxid), reopened.current()?.candidateTxids)
         assertEquals(listOf(input), reopened.current()?.originalInputs)
@@ -237,7 +240,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
             ): PreparedOnchainSend =
                 error("not requested")
         }
-        assertTrue(OnchainSendCoordinator(f.store, sender, testDispatcher).sendInitial(attempt).isFailure)
+        assertTrue(OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher).sendInitial(attempt).isFailure)
         assertEquals(0, sends)
         assertTrue(f.store.current()?.blocksNextSend == true)
         assertTrue(f.store.current()?.candidateMiningFees.isNullOrEmpty())
@@ -273,7 +276,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 }
             }
         }
-        val coordinator = OnchainSendCoordinator(f.store, sender, testDispatcher)
+        val coordinator = OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher)
         coordinator.sendInitial(attempt).getOrThrow()
         coordinator.retryOriginal(attempt.attemptId, attempt.walletId, 2uL) { authorizations++ }.getOrThrow()
         assertEquals(listOf(firstTxid, nextTxid), f.store.current()?.candidateTxids)
@@ -311,6 +314,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
             val result = OnchainSendCoordinator(
                 f.store,
                 sender,
+                f.wallet,
                 testDispatcher
             ).retryOriginal(attempt.attemptId, attempt.walletId, 2uL) {}
             assertTrue(result.isFailure)
@@ -319,7 +323,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
     }
 
     @Test
-    fun `older candidate observation during successor broadcast wins over Unknown`() = test {
+    fun `older candidate found accepted during successor broadcast wins over Unknown`() = test {
         val f = Fixture()
         val attempt = f.unresolved()
         val entered = CompletableDeferred<Unit>()
@@ -340,20 +344,26 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                     OnchainSendOutcome.Unknown(nextTxid)
                 }
         }
-        val coordinator = OnchainSendCoordinator(f.store, sender, testDispatcher)
+        val coordinator = OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher)
         val retry = async { coordinator.retryOriginal(attempt.attemptId, attempt.walletId, 2uL) {} }
         entered.await()
-        val observed = async { f.store.observeExactTransaction(firstTxid) }
+        // The wallet learns of the older payment while the retry broadcasts. Nothing is written meanwhile.
+        f.wallet.status = { OnchainBroadcastStatus.Accepted(firstTxid, 50uL) }
+        // Read from what is stored: the retry holds the store's lock over the broadcast.
+        val duringBroadcast = requireNotNull(f.saved)
+        assertNull(coordinator.settle())
+        assertEquals(duringBroadcast, f.saved)
+        assertTrue(!Json.decodeFromString<OnchainSendAttempt>(duringBroadcast).hasPositiveEvidence)
         finish.complete(Unit)
-        retry.await().getOrThrow()
-        observed.await()
+        // It is read once the retry ended with an outcome that is not known.
+        assertEquals(OnchainSendOutcome.Accepted(firstTxid), retry.await().getOrThrow())
         assertEquals(firstTxid, f.store.current()?.txid)
         assertEquals(OnchainSendEvidence.Observed, f.store.current()?.evidence)
         assertFailsWith<OnchainSendBlockedError> { f.admit() }
     }
 
     @Test
-    fun `positive observation during preparation prevents another broadcast`() = test {
+    fun `payment the wallet already holds is settled before a retry builds anything`() = test {
         val f = Fixture()
         val attempt = f.unresolved()
         var sends = 0
@@ -366,7 +376,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 feeRateSatsPerVByte: ULong,
                 paymentDeadlineAt: Instant?,
             ): PreparedOnchainSend {
-                f.store.observeExactTransaction(firstTxid)
+                sends++
                 return PreparedOnchainSend(f.receipt(nextTxid)) {
                     it()
                     sends++
@@ -374,10 +384,12 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 }
             }
         }
+        f.wallet.status = { OnchainBroadcastStatus.Accepted(firstTxid, 50uL) }
         assertTrue(
             OnchainSendCoordinator(
                 f.store,
                 sender,
+                f.wallet,
                 testDispatcher
             ).retryOriginal(attempt.attemptId, attempt.walletId, 2uL) {}.getOrThrow() ==
                 OnchainSendOutcome.Accepted(firstTxid)
@@ -396,6 +408,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
             OnchainSendCoordinator(
                 f.store,
                 sender,
+                f.wallet,
                 testDispatcher
             ).retryOriginal(attempt.attemptId, attempt.walletId, 2uL) {}.isFailure
         )
@@ -406,24 +419,26 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
     fun `adapter uses native Max only initially and exact fixed inputs for every recovery`() = test {
         val f = Fixture()
         val initial = f.admit(isMax = true)
-        val native = mock<OnchainPreparationProtocol>()
-        whenever(native.prepareMax(initial.address, true, 1uL, 0)).thenReturn(
+        val calls = mutableListOf<String>()
+        f.wallet.sendAll = { address, rate ->
+            calls += "all $address $rate"
             PreparedOnchainSend(f.receipt(amount = 1_050uL)) {
                 it()
                 OnchainSendOutcome.Unknown(firstTxid)
-            },
-        )
-        whenever(native.prepareFixed(initial.address, 1_050uL, 2uL, listOf(input), 0)).thenReturn(
+            }
+        }
+        f.wallet.retry = { attempt, rate, _ ->
+            calls += "retry ${attempt.amountSats} ${attempt.originalInputs} $rate"
             PreparedOnchainSend(f.receipt(nextTxid, 1_050uL)) {
                 it()
                 OnchainSendOutcome.Unknown(nextTxid)
-            },
-        )
-        val coordinator = OnchainSendCoordinator(f.store, OnchainPreparedSenderAdapter(native), testDispatcher)
+            }
+        }
+        val coordinator =
+            OnchainSendCoordinator(f.store, OnchainPreparedSenderAdapter(f.wallet), f.wallet, testDispatcher)
         coordinator.sendInitial(initial).getOrThrow()
         coordinator.retryOriginal(initial.attemptId, initial.walletId, 2uL) {}.getOrThrow()
-        verify(native).prepareMax(initial.address, true, 1uL, 0)
-        verify(native).prepareFixed(initial.address, 1_050uL, 2uL, listOf(input), 0)
+        assertEquals(listOf("all ${initial.address} 1", "retry 1050 ${listOf(input)} 2"), calls)
     }
 
     @Test
@@ -457,6 +472,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         val result = OnchainSendCoordinator(
             f.store,
             sender,
+            f.wallet,
             testDispatcher
         ).retryOriginal(attempt.attemptId, attempt.walletId, 2uL) { retained ->
             assertEquals(f.store.current(), retained)
@@ -497,7 +513,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 }
             }
         }
-        val coordinator = OnchainSendCoordinator(f.store, sender, testDispatcher)
+        val coordinator = OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher)
         val result = async {
             coordinator.retryOriginal(original.attemptId, original.walletId, 2uL) { retained ->
                 authorizations++
@@ -560,7 +576,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 }
             }
         }
-        val coordinator = OnchainSendCoordinator(f.store, sender, testDispatcher)
+        val coordinator = OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher)
         val first = async { coordinator.retryOriginal(attempt.attemptId, attempt.walletId, 2uL) {} }
         entered.await()
         val second = async { coordinator.retryOriginal(attempt.attemptId, attempt.walletId, 3uL) {} }
@@ -578,7 +594,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
         val attempt = f.unresolved()
         f.store.retainPreparedReceipt(attempt.attemptId, 0, f.receipt(nextTxid), true)
         f.failWrite = true
-        assertFailsWith<IllegalStateException> { f.store.observeExactTransaction(firstTxid) }
+        assertFailsWith<IllegalStateException> { f.store.observeForTest(firstTxid) }
         val retained = f.store.recordOutcome(attempt.attemptId, OnchainSendOutcome.Unknown(nextTxid), 0)
         assertEquals(firstTxid, retained.txid)
         assertEquals(OnchainSendEvidence.Observed, retained.evidence)
@@ -590,7 +606,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
     }
 
     @Test
-    fun `old positive write failure during successor preparation returns original winner without sending`() = test {
+    fun `old positive write failure before a retry returns original winner without sending`() = test {
         val f = Fixture()
         val original = f.unresolved()
         var sends = 0
@@ -601,8 +617,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 feeRateSatsPerVByte: ULong,
                 paymentDeadlineAt: Instant?
             ): PreparedOnchainSend {
-                f.failWrite = true
-                runCatching { f.store.observeExactTransaction(firstTxid) }
+                sends++
                 return PreparedOnchainSend(f.receipt(nextTxid)) {
                     it()
                     sends++
@@ -610,7 +625,9 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 }
             }
         }
-        val result = OnchainSendCoordinator(f.store, sender, testDispatcher)
+        f.wallet.status = { OnchainBroadcastStatus.Accepted(firstTxid, 50uL) }
+        f.failWrite = true
+        val result = OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher)
             .retryOriginal(original.attemptId, original.walletId, 2uL) {}
         assertEquals(OnchainSendOutcome.Accepted(firstTxid), result.getOrThrow())
         assertEquals(0, sends)
@@ -661,7 +678,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                             OnchainSendOutcome.Unknown(nextTxid)
                         }
                 }
-                val result = OnchainSendCoordinator(store, sender, testDispatcher)
+                val result = OnchainSendCoordinator(store, sender, FakeOnchainSendWallet(), testDispatcher)
                     .retryOriginal(original.attemptId, original.walletId, 2uL) {}
                 assertTrue(result.isFailure, "A later winner must not satisfy the original retry")
                 assertEquals(other, current)
@@ -690,12 +707,12 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                     OnchainSendOutcome.Unknown(nextTxid)
                 }
         }
-        val coordinator = OnchainSendCoordinator(f.store, sender, testDispatcher)
+        val coordinator = OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher)
         coordinator.retryOriginal(original.attemptId, original.walletId, 3uL) {}.getOrThrow()
         val reopened = OnchainSendAttemptStore(testDispatcher, f.keychain, f.service, kotlin.time.Clock.System)
-        assertEquals(3uL, reopened.current()?.winningFeeRateSatsPerVByte)
-        reopened.observeExactTransaction(firstTxid)
-        assertEquals(1uL, reopened.current()?.winningFeeRateSatsPerVByte)
+        assertEquals(3uL, reopened.current()?.knownWinningFeeRate)
+        reopened.observeForTest(firstTxid)
+        assertEquals(1uL, reopened.current()?.knownWinningFeeRate)
         assertEquals(mapOf(firstTxid to 1uL, nextTxid to 3uL), reopened.current()?.candidateFeeRates)
     }
 
@@ -744,7 +761,7 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
             }
         }
         for (invalidRate in listOf(0uL, 1_000uL, 4_294_967_296uL, ULong.MAX_VALUE)) {
-            val result = OnchainSendCoordinator(f.store, sender, testDispatcher)
+            val result = OnchainSendCoordinator(f.store, sender, f.wallet, testDispatcher)
                 .retryOriginal(original.attemptId, original.walletId, invalidRate) {}
             assertTrue(result.isFailure)
         }

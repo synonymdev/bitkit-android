@@ -1763,6 +1763,8 @@
     <string name="wallet__send_pending__abandon_pending">The cancellation was sent but is not confirmed yet. Open this payment again later to finish it.</string>
     <string name="wallet__send_pending__abandon_refused">This payment may still reach the network, so it cannot be cancelled.</string>
     <string name="wallet__send_pending__abandon_release">Send this payment\'s coins back to your wallet? Network fee: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_spent_done">Payment removed. Another transaction spent its coins.</string>
+    <string name="wallet__send_pending__abandon_spent_note">Another confirmed transaction spent this payment\'s coins, so this payment can never confirm. Removing it sends nothing and costs no fee.</string>
     <string name="wallet__send_pending__abandon_sync">Bitkit could not sync with the network. Check your connection and try again.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Transfers to spending are no longer available. Bitkit first checks the network, then sends this transfer\'s coins back to your wallet so the original transfer can never confirm. This costs a network fee.</string>
     <string name="wallet__send_pending__blocked_new_send">The new payment was not sent. Finish the previous payment before trying again.</string>

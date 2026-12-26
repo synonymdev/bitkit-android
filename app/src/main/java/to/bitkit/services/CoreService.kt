@@ -105,6 +105,8 @@ import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainSpender
+import to.bitkit.onchain.OnchainStoredTransaction
 import to.bitkit.repositories.PrivatePaykitContactResolver
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -1050,6 +1052,40 @@ class ActivityService(
         txids.distinct().mapNotNull { txid -> getActivityByTxId(walletId = walletId, txId = txid)?.let { txid to it } }
             .toMap()
     }
+
+    /**
+     * The inputs and outputs stored for [txid], or null when no row holds them. Only what is stored: the node is not
+     * asked, and a row without inputs and outputs counts as missing. An output of a negative value makes the
+     * transaction unreadable.
+     */
+    suspend fun storedOnchainTransaction(
+        txid: String,
+        walletId: String = defaultWalletId,
+    ): OnchainStoredTransaction? = ServiceQueue.CORE.background {
+        val details = getBitkitCoreTransactionDetails(walletId = walletId, txId = txid)
+        details?.takeIf { it.inputs.isNotEmpty() && it.outputs.isNotEmpty() }
+            ?.takeIf { it.outputs.all { output -> output.value >= 0 } }
+            ?.let { row ->
+                OnchainStoredTransaction(
+                    inputs = row.inputs.map { OnchainOutpoint(it.txid, it.vout) },
+                    outputs = row.outputs.map { OnchainSpender.Output(it.scriptpubkeyAddress, it.value.toULong()) },
+                )
+            }
+    }
+
+    /**
+     * Marks the received payment of each parent as boosted by its child, given as (parent txid, child txid). A
+     * parent that is no received payment, or already names the child, is left as it is.
+     */
+    suspend fun markReceivedBoostedBy(links: List<Pair<String, String>>, walletId: String = defaultWalletId) =
+        ServiceQueue.CORE.background {
+            for ((parentTxid, childTxid) in links) {
+                val parent = getActivityByTxId(walletId = walletId, txId = parentTxid)
+                    ?.takeIf { it.txType == PaymentType.RECEIVED && childTxid !in it.boostTxIds } ?: continue
+                val boosted = parent.copy(isBoosted = true, boostTxIds = parent.boostTxIds + childTxid)
+                updateActivity(activityId = parent.id, activity = Activity.Onchain(boosted))
+            }
+        }
 
     /**
      * Stores that the user was told about [activities], or never will be, and returns the ids it marked. bitkit-core

@@ -36,8 +36,8 @@ class ActiveOnchainAttemptBackupTest : BaseUnitTest() {
         val wire = requireNotNull(state.activeOnchainAttempt)
         wire.validateProofs(state.pendingProofs, "wallet0")
         val attempt = wire.restored("regtest", wire.wallet.binding, "wallet0", 0)
-        assertEquals(4uL, attempt.winningFeeRateSatsPerVByte)
-        assertEquals(2uL, attempt.copy(txid = attempt.candidateTxids.first()).winningFeeRateSatsPerVByte)
+        assertEquals(4uL, attempt.knownWinningFeeRate)
+        assertEquals(2uL, attempt.copy(txid = attempt.candidateTxids.first()).knownWinningFeeRate)
         assertEquals(wire, ActiveOnchainAttemptBackup.from(attempt, "regtest", wire.wallet.binding))
     }
 
@@ -57,7 +57,7 @@ class ActiveOnchainAttemptBackupTest : BaseUnitTest() {
         }
         val enhanced = withRates(mapOf(winner to "3"))
         val restored = enhanced.restored("regtest", binding, "wallet0", 0)
-        assertEquals(3uL, restored.winningFeeRateSatsPerVByte)
+        assertEquals(3uL, restored.knownWinningFeeRate)
         val exported = ActiveOnchainAttemptBackup.from(restored, "regtest", binding)
         assertEquals(enhanced, exported)
         listOf(
@@ -69,9 +69,9 @@ class ActiveOnchainAttemptBackupTest : BaseUnitTest() {
             assertFailsWith<IllegalArgumentException> { withRates(it).restored("regtest", binding, "wallet0", 0) }
         }
         val original = wire.copy(txid = wire.candidateTxids.first()).restored("regtest", binding, "wallet0", 0)
-        assertEquals(wire.feeRateSatsPerVByte.toULong(), original.winningFeeRateSatsPerVByte)
+        assertEquals(wire.feeRateSatsPerVByte.toULong(), original.knownWinningFeeRate)
         val successor = wire.copy(txid = wire.candidateTxids.last()).restored("regtest", binding, "wallet0", 0)
-        assertEquals(4uL, successor.winningFeeRateSatsPerVByte)
+        assertEquals(4uL, successor.knownWinningFeeRate)
     }
 
     @Test
@@ -87,8 +87,8 @@ class ActiveOnchainAttemptBackupTest : BaseUnitTest() {
             }
             for (rates in listOf(mapOf(successor to "4"), mapOf(original to "2", successor to "4"))) {
                 val restored = candidate.copy(candidateFeeRates = rates).restored("regtest", binding, "wallet0", 0)
-                assertEquals(2uL, restored.winningFeeRateSatsPerVByte)
-                assertEquals(4uL, restored.copy(txid = successor).winningFeeRateSatsPerVByte)
+                assertEquals(2uL, restored.knownWinningFeeRate)
+                assertEquals(4uL, restored.copy(txid = successor).knownWinningFeeRate)
             }
         }
     }
@@ -205,9 +205,9 @@ class ActiveOnchainAttemptBackupTest : BaseUnitTest() {
             }
             val restored = candidate.copy(candidateFeeRates = mapOf(successor to "4", later to "5"))
                 .restored("regtest", binding, "wallet0", 0)
-            assertEquals(wire.feeRateSatsPerVByte.toULong(), restored.winningFeeRateSatsPerVByte)
-            assertEquals(4uL, restored.copy(txid = successor).winningFeeRateSatsPerVByte)
-            assertEquals(5uL, restored.copy(txid = later).winningFeeRateSatsPerVByte)
+            assertEquals(wire.feeRateSatsPerVByte.toULong(), restored.knownWinningFeeRate)
+            assertEquals(4uL, restored.copy(txid = successor).knownWinningFeeRate)
+            assertEquals(5uL, restored.copy(txid = later).knownWinningFeeRate)
         }
     }
 
@@ -232,10 +232,10 @@ class ActiveOnchainAttemptBackupTest : BaseUnitTest() {
         }
         val restored = accepted.copy(candidateFeeRates = mapOf(successor to "4"))
             .restored("regtest", binding, "wallet0", 0)
-        assertEquals(4uL, restored.winningFeeRateSatsPerVByte)
+        assertEquals(4uL, restored.knownWinningFeeRate)
         val firstWinner = accepted.copy(txid = original, candidateFeeRates = mapOf(successor to "4"))
             .restored("regtest", binding, "wallet0", 0)
-        assertEquals(wire.feeRateSatsPerVByte.toULong(), firstWinner.winningFeeRateSatsPerVByte)
+        assertEquals(wire.feeRateSatsPerVByte.toULong(), firstWinner.knownWinningFeeRate)
     }
 
     @Test

@@ -75,9 +75,12 @@ import to.bitkit.models.PaykitPaymentStateBackup
 import to.bitkit.models.PaykitRequestPricing
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.FakeOnchainSendWallet
+import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainSpender
 import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.services.CoreService
 import to.bitkit.services.PaykitSdkOperationLock
@@ -3641,8 +3644,107 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             assertEquals(requestOpen, (error as OnchainSendAbandonRefusedError).requestOpen)
             assertEquals(listOf(proof), storedProofs)
         }
+        // A request whose record is gone can no longer be paid: its payment can be cancelled.
         whenever(paykitSdkService.paymentRequests()).thenReturn(emptyList())
-        assertFalse(paymentProofRepo().onchainRequestHasEnded(attempt))
+        assertTrue(paymentProofRepo().onchainRequestHasEnded(attempt))
+        storedProofs = listOf(proof)
+        val wallet = FakeReleaseWallet()
+        assertTrue(paymentProofRepo().abandonUnbroadcastOnchainPayment(attempt, wallet) {}.isSuccess)
+        assertEquals(1, wallet.broadcasts)
+        assertTrue(storedProofs.isEmpty())
+    }
+
+    @Test
+    fun `cancel that cannot outbid every candidate sends nothing and frees its coins`() = test {
+        val attempt = unknownShopAttempt("ab".repeat(32)).copy(candidateMiningFees = mapOf("ab".repeat(32) to 300uL))
+        val proof = startedOnchainProof(attempt)
+        storedProofs = listOf(proof)
+        whenever(paykitSdkService.paymentRequests())
+            .thenReturn(listOf(paymentRequestRecord(state = PaymentRequestLifecycleState.CANCELED)))
+        stubAbandon(attempt)
+        val wallet = FakeReleaseWallet(feeAbove = 0)
+
+        assertTrue(paymentProofRepo().abandonUnbroadcastOnchainPayment(attempt, wallet) {}.isFailure)
+
+        assertEquals(0, wallet.broadcasts)
+        assertEquals(1, wallet.released)
+        assertEquals(listOf(proof), storedProofs)
+        verify(lightningRepo, never()).recordOnchainRelease(any(), any())
+        assertFalse(OnchainSendWork.isRunning)
+    }
+
+    @Test
+    fun `declined cancel sends nothing and frees its coins`() = test {
+        val attempt = unknownShopAttempt("ab".repeat(32))
+        storedProofs = listOf(startedOnchainProof(attempt))
+        whenever(paykitSdkService.paymentRequests())
+            .thenReturn(listOf(paymentRequestRecord(state = PaymentRequestLifecycleState.CANCELED)))
+        stubAbandon(attempt)
+        val wallet = FakeReleaseWallet()
+
+        val result = paymentProofRepo().abandonUnbroadcastOnchainPayment(attempt, wallet) { error("declined") }
+
+        assertTrue(result.isFailure)
+        assertEquals(0, wallet.broadcasts)
+        assertEquals(1, wallet.released)
+        assertEquals(1, storedProofs.size)
+    }
+
+    @Test
+    fun `confirmed spender that pays the address is the payment and is never cancelled`() = test {
+        val attempt = unknownShopAttempt("ab".repeat(32))
+        val proof = startedOnchainProof(attempt)
+        storedProofs = listOf(proof)
+        whenever(paykitSdkService.paymentRequests())
+            .thenReturn(listOf(paymentRequestRecord(state = PaymentRequestLifecycleState.CANCELED)))
+        stubAbandon(attempt)
+        stubClose(attempt)
+        whenever(lightningRepo.confirmedOnchainSpender(any())).thenReturn(spender(attempt, paysSats = 1uL))
+        val wallet = FakeReleaseWallet()
+
+        val error = paymentProofRepo().abandonUnbroadcastOnchainPayment(attempt, wallet) {}.exceptionOrNull()
+
+        assertEquals(false, (error as OnchainSendAbandonRefusedError).requestOpen)
+        verify(lightningRepo).settleOnchainSend()
+        verify(lightningRepo, never()).closeOnchainSendSpentElsewhere(any(), any())
+        assertEquals(0, wallet.prepared)
+        assertEquals(listOf(proof), storedProofs)
+        assertFalse(paymentProofRepo().isSpentWithoutPayment(attempt))
+    }
+
+    @Test
+    fun `confirmed spender that does not pay ends every kind of send without a transaction`() = test {
+        val shop = unknownShopAttempt("ab".repeat(32))
+        val ordinary = shop.copy(requestId = null, payerIdentity = null)
+        val transfer = ordinary.copy(isTransfer = true, orderId = "order-1")
+        for (attempt in listOf(shop, ordinary, transfer)) {
+            reset(lightningRepo, allowanceExecutor)
+            val proof = startedOnchainProof(shop)
+            storedProofs = listOf(proof)
+            // The request is still open: a payment that can never confirm ends all the same.
+            whenever(paykitSdkService.paymentRequests())
+                .thenReturn(listOf(paymentRequestRecord(state = PaymentRequestLifecycleState.ACCEPTED)))
+            stubClose(attempt)
+            whenever(lightningRepo.confirmedOnchainSpender(any())).thenReturn(spender(attempt, paysSats = null))
+            val wallet = FakeReleaseWallet()
+
+            assertTrue(paymentProofRepo().isSpentWithoutPayment(attempt))
+            assertTrue(paymentProofRepo().abandonUnbroadcastOnchainPayment(attempt, wallet) {}.isSuccess)
+
+            assertEquals(0, wallet.prepared)
+            verify(lightningRepo).closeOnchainSendSpentElsewhere(eq(attempt), any())
+            verify(lightningRepo, never()).abandonUnbroadcastOnchainSend(any(), any())
+            // Only the request's own attempt has a started proof to remove.
+            assertEquals(if (attempt === shop) emptyList() else listOf(proof), storedProofs)
+        }
+    }
+
+    @Test
+    fun `coin that is only missing proves nothing`() = test {
+        val attempt = unknownShopAttempt("ab".repeat(32))
+        whenever(lightningRepo.confirmedOnchainSpender(any())).thenReturn(null)
+        assertFalse(paymentProofRepo().isSpentWithoutPayment(attempt))
+        assertFalse(paymentProofRepo().isSpentWithoutPayment(attempt.copy(evidence = OnchainSendEvidence.Accepted)))
     }
 
     @Test
@@ -3978,11 +4080,14 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(paykitSdkService.paymentRequests())
             .thenReturn(listOf(paymentRequestRecord(state = PaymentRequestLifecycleState.CANCELED)))
         stubAbandon(attempt)
-        val wallet = FakeReleaseWallet(spentElsewhere = true)
+        stubClose(attempt)
+        whenever(lightningRepo.confirmedOnchainSpender(any())).thenReturn(spender(attempt, paysSats = null))
+        val wallet = FakeReleaseWallet()
 
         assertTrue(paymentProofRepo().abandonUnbroadcastOnchainPayment(attempt, wallet) {}.isSuccess)
         assertEquals(0, wallet.prepared)
         assertTrue(storedProofs.isEmpty())
+        verify(allowanceExecutor).onchainSendReleased(LOCAL_IDENTITY, requireNotNull(attempt.requestId))
     }
 
     @Test
@@ -4027,7 +4132,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             it.getArgument<OnchainSendAttempt>(0).copy(releaseApproved = true).also { approved -> stored = approved }
         }
         var crash = true
-        whenever(lightningRepo.abandonUnbroadcastOnchainSend(any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.closeOnchainSendSpentElsewhere(any(), any())).doSuspendableAnswer {
             val removed = it.getArgument<suspend (OnchainSendAttempt) -> Boolean>(1).invoke(it.getArgument(0))
             if (crash) {
                 crash = false
@@ -4035,9 +4140,9 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             }
             removed
         }
-        val wallet = FakeReleaseWallet(spentElsewhere = true)
+        whenever(lightningRepo.confirmedOnchainSpender(any())).thenReturn(spender(stored, paysSats = null))
+        val wallet = FakeReleaseWallet()
         val repo = paymentProofRepo()
-        assertTrue(repo.onchainRequestHasEnded(stored))
 
         assertTrue(repo.abandonUnbroadcastOnchainPayment(stored, wallet) {}.isFailure)
         assertTrue(storedProofs.isEmpty())
@@ -4060,37 +4165,54 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     private class FakeReleaseWallet(
         var neverReached: Boolean = true,
         var known: Set<String> = emptySet(),
-        var spentElsewhere: Boolean = false,
         val outcome: (String) -> OnchainSendOutcome = { OnchainSendOutcome.Accepted(it) },
-    ) : OnchainReleasing {
+        val feeAbove: Long = 1,
+    ) : FakeOnchainSendWallet() {
         val releaseTxid = "77".repeat(32)
         var prepared = 0
         var broadcasts = 0
+        var released = 0
         var checked: OnchainSendAttempt? = null
 
-        override suspend fun onchainCandidatesNeverReachedNetwork(attempt: OnchainSendAttempt): Boolean {
-            checked = attempt
-            return neverReached
-        }
-
-        override suspend fun walletKnowsTransaction(txid: String): Boolean = txid in known
-
-        override suspend fun originalCoinSpentElsewhere(attempt: OnchainSendAttempt): Boolean = spentElsewhere
-
-        override suspend fun prepareRelease(attempt: OnchainSendAttempt): PreparedOnchainSend {
-            prepared++
-            val receipt = OnchainPreparedReceipt(
-                txid = releaseTxid,
-                inputs = attempt.originalInputs.orEmpty(),
-                address = "bcrt1qrelease",
-                amountSats = 500uL,
-                miningFeeSats = attempt.highestCandidateFee + 1uL,
-            )
-            return PreparedOnchainSend(receipt) { beforeDispatch ->
-                beforeDispatch()
-                broadcasts++
-                outcome(releaseTxid)
+        init {
+            neverReachedNetwork = {
+                checked = it
+                neverReached
             }
+            status = { txids ->
+                txids.firstOrNull { it in known }?.let { OnchainBroadcastStatus.Accepted(it, null) }
+                    ?: OnchainBroadcastStatus.Unlisted
+            }
+            cancel = { attempt ->
+                prepared++
+                val receipt = OnchainPreparedReceipt(
+                    txid = releaseTxid,
+                    inputs = attempt.originalInputs.orEmpty(),
+                    address = "bcrt1qrelease",
+                    amountSats = 500uL,
+                    miningFeeSats = (attempt.highestCandidateFee.toLong() + feeAbove).toULong(),
+                )
+                PreparedOnchainSend(receipt, discard = { released++ }) { beforeDispatch ->
+                    beforeDispatch()
+                    broadcasts++
+                    outcome(releaseTxid)
+                }
+            }
+        }
+    }
+
+    private fun spender(attempt: OnchainSendAttempt, paysSats: ULong?) = OnchainSpender(
+        txid = "99".repeat(32),
+        feeSats = 200uL,
+        outputs = listOfNotNull(
+            OnchainSpender.Output("bcrt1qelsewhere", 700uL),
+            paysSats?.let { OnchainSpender.Output(attempt.address, it) },
+        ),
+    )
+
+    private suspend fun stubClose(attempt: OnchainSendAttempt) {
+        whenever(lightningRepo.closeOnchainSendSpentElsewhere(any(), any())).doSuspendableAnswer {
+            it.getArgument<suspend (OnchainSendAttempt) -> Boolean>(1).invoke(attempt)
         }
     }
 

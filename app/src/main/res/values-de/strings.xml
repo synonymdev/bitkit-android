@@ -1017,6 +1017,8 @@
     <string name="wallet__send_pending__abandon_pending">Die Stornierung wurde gesendet, aber noch nicht bestätigt. Öffne diese Zahlung später erneut, um die Stornierung abzuschließen.</string>
     <string name="wallet__send_pending__abandon_refused">Diese Zahlung könnte das Netzwerk noch erreichen und kann deshalb nicht storniert werden.</string>
     <string name="wallet__send_pending__abandon_release">Die Coins dieser Zahlung zurück in deine Wallet senden? Netzwerkgebühr: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_spent_done">Zahlung entfernt. Eine andere Transaktion hat ihre Coins ausgegeben.</string>
+    <string name="wallet__send_pending__abandon_spent_note">Eine andere bestätigte Transaktion hat die Coins dieser Zahlung ausgegeben, daher kann diese Zahlung nie bestätigt werden. Das Entfernen sendet nichts und kostet keine Gebühr.</string>
     <string name="wallet__send_pending__abandon_sync">Bitkit konnte sich nicht mit dem Netzwerk synchronisieren. Überprüfe deine Verbindung und versuche es erneut.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Überweisungen auf dein Ausgabenguthaben sind nicht mehr verfügbar. Bitkit prüft zuerst das Netzwerk und schickt die Coins dieser Überweisung dann zurück in deine Wallet, damit die ursprüngliche Überweisung nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.</string>
     <string name="wallet__send_to">An</string>

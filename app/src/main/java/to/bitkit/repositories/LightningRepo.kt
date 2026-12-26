@@ -105,10 +105,13 @@ import to.bitkit.onchain.OnchainAccount
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainBalance
+import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainCoinSelection
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainSendWallet
+import to.bitkit.onchain.OnchainSpender
 import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.services.CoreService
@@ -160,7 +163,7 @@ class LightningRepo @Inject constructor(
     private val sparkRepo: SparkRepo,
     private val watchOnlyAccountsWork: WatchOnlyAccountsWork,
     private val nodeStopWork: NodeStopWork,
-) : OnchainReleasing {
+) {
     private val _lightningState = MutableStateFlow(LightningState())
     val lightningState = _lightningState.asStateFlow()
 
@@ -848,13 +851,11 @@ class LightningRepo @Inject constructor(
         }
         if (observedTxid != null) {
             runSuspendCatching {
-                val observed = onchainSendAttemptStore.observeExactTransaction(
-                    observedTxid,
-                    isConfirmed = event is Event.OnchainTransactionConfirmed,
-                )
-                val attempt = observed ?: onchainSendAttemptStore.current()
-                if (attempt != null && attempt.txid.equals(observedTxid, ignoreCase = true) &&
-                    attempt.hasPositiveEvidence && !attempt.localFollowupComplete && attempt.requestId == null
+                // The journal asks the wallet what became of its transactions; the event only says when to ask.
+                val attempt = recoveryCoordinator.settle()
+                // The payment may be another of the attempt's transactions than the one this event names.
+                if (attempt != null && attempt.hasPositiveEvidence && !attempt.localFollowupComplete &&
+                    attempt.finishesAsOrdinarySend
                 ) {
                     finishOnchainSendLocally(attempt)
                     onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
@@ -2566,20 +2567,57 @@ class LightningRepo @Inject constructor(
         reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)? = null,
         recheckBeforeSubmission: suspend () -> Unit = {},
     ): Result<OnchainSendOutcome> = executeWhenNodeRunning("sendOnChain") {
+        val result = OnchainSendWork.run {
+            sendOnChainLive(
+                address, sats, speed, utxosToSpend, feeRates, isTransfer, channelId, isMaxAmount, tags, onBroadcast,
+                beforeSendAttempt, requestId, orderId, transferContext, payerIdentity, paymentDeadlineAt,
+                contactPublicKey, approvedMiningFeeSats, reviewHigherFee, recheckBeforeSubmission,
+            )
+        }
+        // What the wallet told while the send ran was not written. After an outcome that is not known it is read.
+        val isUnknown = result.getOrNull() is OnchainSendOutcome.Unknown ||
+            result.exceptionOrNull() is OnchainSendPendingError
+        if (isUnknown) runSuspendCatching { settleOnchainSend() }
+        result
+    }
+
+    @Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
+    private suspend fun sendOnChainLive(
+        address: Address,
+        sats: ULong,
+        speed: TransactionSpeed?,
+        utxosToSpend: List<OnchainUtxo>?,
+        feeRates: FeeRates?,
+        isTransfer: Boolean,
+        channelId: String?,
+        isMaxAmount: Boolean,
+        tags: List<String>,
+        onBroadcast: suspend (Txid) -> Unit,
+        beforeSendAttempt: suspend () -> Unit,
+        requestId: PaykitPaymentRequestId?,
+        orderId: String?,
+        transferContext: OnchainTransferContext?,
+        payerIdentity: String?,
+        paymentDeadlineAt: Instant?,
+        contactPublicKey: String?,
+        approvedMiningFeeSats: ULong?,
+        reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)?,
+        recheckBeforeSubmission: suspend () -> Unit,
+    ): Result<OnchainSendOutcome> {
         requireWalletRestoreComplete()
         require(address.isNotEmpty()) { "Send address cannot be empty" }
 
         // Recovery must remain reachable when observing the original transaction makes sync fail.
         val retainedAttempt = runSuspendCatching { onchainSendAttemptStore.current() }.getOrElse {
-            return@executeWhenNodeRunning Result.failure(it)
+            return Result.failure(it)
         }
         if (retainedAttempt?.blocksNextSend == true) {
-            return@executeWhenNodeRunning Result.failure(OnchainSendBlockedError(retainedAttempt))
+            return Result.failure(OnchainSendBlockedError(retainedAttempt))
         }
 
         // Ensure wallet is synced before sending to have up-to-date state
         ensureSyncedBeforeSend().onFailure {
-            return@executeWhenNodeRunning Result.failure(it)
+            return Result.failure(it)
         }
 
         val transactionSpeed = speed ?: settingsStore.data.first().defaultTransactionSpeed
@@ -2630,40 +2668,34 @@ class LightningRepo @Inject constructor(
             } else {
                 OnchainSendNotDispatchedError(it)
             }
-            return@executeWhenNodeRunning Result.failure(error)
+            return Result.failure(error)
         }
         val preparedResult = try {
             runSuspendCatching {
                 requireWalletRestoreComplete()
-                lightningService.prepareOnchainSend(
-                    address,
-                    sats,
-                    satsPerVByte,
-                    utxosForSend?.map { it.outpoint },
-                    isDrain,
-                    attempt.walletIndex,
-                    paymentDeadlineAt,
-                )
+                prepareInitialSend(address, sats, satsPerVByte, utxosForSend, isDrain, attempt, paymentDeadlineAt)
                     .also { prepared ->
-                        checkPreparedSpend(prepared.receipt, sats, isDrain, isTransfer, utxosForSend)
-                        if (approvedMiningFeeSats != null) {
-                            checkApprovedSpend(prepared, sats, satsPerVByte, approvedMiningFeeSats, reviewHigherFee)
-                        }
-                        // Preparing suspends, so a payment request is authorized again before its receipt is kept.
-                        var isAuthorized = false
+                        var isKept = false
                         try {
+                            checkPreparedSpend(prepared.receipt, sats, isDrain, isTransfer, utxosForSend)
+                            if (approvedMiningFeeSats != null) {
+                                checkApprovedSpend(prepared, sats, satsPerVByte, approvedMiningFeeSats, reviewHigherFee)
+                            }
+                            // Preparing suspends, so a payment request is authorized again before its receipt is
+                            // kept.
                             recheckBeforeSubmission()
-                            isAuthorized = true
+                            onchainSendAttemptStore.retainPreparedReceipt(
+                                attempt.attemptId,
+                                attempt.walletIndex,
+                                prepared.receipt.copy(feeRateSatsPerVByte = satsPerVByte),
+                                isRecovery = false,
+                            )
+                            isKept = true
                         } finally {
-                            // A refused send frees its inputs and change now, not when its handle is collected.
-                            if (!isAuthorized) prepared.release()
+                            // A send that is not kept frees its inputs and change now, not when its handle is
+                            // collected.
+                            if (!isKept) prepared.release()
                         }
-                        onchainSendAttemptStore.retainPreparedReceipt(
-                            attempt.attemptId,
-                            attempt.walletIndex,
-                            prepared.receipt.copy(feeRateSatsPerVByte = satsPerVByte),
-                            isRecovery = false,
-                        )
                     }
             }
         } catch (cancelled: CancellationException) {
@@ -2678,7 +2710,7 @@ class LightningRepo @Inject constructor(
         val prepared = preparedResult.getOrElse {
             // Preparation and receipt persistence never dispatch. A failed save leaves the preguard if cleanup fails.
             runSuspendCatching { onchainSendAttemptStore.releaseBeforeDispatch(attempt.attemptId, attempt.walletIndex) }
-            return@executeWhenNodeRunning Result.failure(OnchainSendNotDispatchedError(it))
+            return Result.failure(OnchainSendNotDispatchedError(it))
         }
         var outcomePersisted = true
         var dispatchStarted = false
@@ -2697,11 +2729,13 @@ class LightningRepo @Inject constructor(
                 },
             )
         }.getOrElse { error ->
+            // Frees the coins of a transaction whose broadcast was never entered, or was refused; no other.
+            prepared.release()
             if (error is OnchainSendNotDispatchedError) {
                 runSuspendCatching {
                     onchainSendAttemptStore.releaseBeforeDispatch(attempt.attemptId, attempt.walletIndex)
                 }.onFailure { Logger.warn("Failed to clear unsubmitted preparation", it, context = TAG) }
-                return@executeWhenNodeRunning Result.failure(error)
+                return Result.failure(error)
             }
             val winnerResult = runSuspendCatching { onchainSendAttemptStore.current() }
             val winner = winnerResult.getOrNull()
@@ -2715,9 +2749,9 @@ class LightningRepo @Inject constructor(
                 lightningService.currentWalletIndex == attempt.walletIndex
             ) {
                 // current() released the exact local preparation whose dispatch marker was never written.
-                return@executeWhenNodeRunning Result.failure(OnchainSendNotDispatchedError(error))
+                return Result.failure(OnchainSendNotDispatchedError(error))
             } else {
-                return@executeWhenNodeRunning Result.failure(OnchainSendPendingError(error, prepared.receipt.txid))
+                return Result.failure(OnchainSendPendingError(error, prepared.receipt.txid))
             }
         }
         val recorded = runSuspendCatching {
@@ -2732,7 +2766,7 @@ class LightningRepo @Inject constructor(
             } else {
                 // Native acceptance is not durable local completion. Preserve the signed receipt
                 // and Pending until the exact winner can be persisted or independently observed.
-                return@executeWhenNodeRunning Result.failure(OnchainSendPendingError(error, prepared.receipt.txid))
+                return Result.failure(OnchainSendPendingError(error, prepared.receipt.txid))
             }
         }
         val winningOutcome = if (recorded.hasPositiveEvidence) {
@@ -2740,7 +2774,7 @@ class LightningRepo @Inject constructor(
         } else {
             outcome
         }
-        if (winningOutcome !is OnchainSendOutcome.Accepted) return@executeWhenNodeRunning Result.success(winningOutcome)
+        if (winningOutcome !is OnchainSendOutcome.Accepted) return Result.success(winningOutcome)
         val txId = winningOutcome.txid
         runSuspendCatching { onBroadcast(txId) }
             .onFailure { Logger.warn("Failed to continue accepted on-chain send", it, context = TAG) }
@@ -2757,19 +2791,40 @@ class LightningRepo @Inject constructor(
                     "Accepted on-chain outcome repair is not durable"
                 }
             }.getOrElse {
-                return@executeWhenNodeRunning Result.failure(OnchainSendPendingError(it, txId))
+                return Result.failure(OnchainSendPendingError(it, txId))
             }
         }
         runSuspendCatching { syncState() }
             .onFailure { Logger.warn("Failed to sync after accepted on-chain send", it, context = TAG) }
-        Result.success(winningOutcome.copy(amountSats = recorded.amountSats.takeIf { recorded.isMaxAmount }))
+        return Result.success(winningOutcome.copy(amountSats = recorded.amountSats.takeIf { recorded.isMaxAmount }))
+    }
+
+    private suspend fun prepareInitialSend(
+        address: Address,
+        sats: ULong,
+        satsPerVByte: ULong,
+        utxosForSend: List<OnchainUtxo>?,
+        isDrain: Boolean,
+        attempt: OnchainSendAttempt,
+        paymentDeadlineAt: Instant?,
+    ): PreparedOnchainSend = if (isDrain) {
+        onchainBackend.prepareSendAll(address, satsPerVByte, null, attempt.walletIndex, paymentDeadlineAt)
+    } else {
+        onchainBackend.prepareSend(
+            address,
+            sats,
+            satsPerVByte,
+            utxosForSend?.map { it.outpoint },
+            attempt.walletIndex,
+            paymentDeadlineAt,
+        )
     }
 
     private suspend fun maxSendOnchainAt(address: Address, satsPerVByte: ULong): ULong? = runSuspendCatching {
         val spendableSats = getOnchainBalance().getOrThrow().spendableSats
         if (spendableSats == 0uL) return@runSuspendCatching 0uL
 
-        val fee = onchainBackend.sendAllFee(address, satsPerVByte)
+        val fee = onchainBackend.quoteSendAll(address, satsPerVByte, null).feeSats
         spendableSats.safe() - fee.safe()
     }.getOrNull()
 
@@ -2831,37 +2886,59 @@ class LightningRepo @Inject constructor(
         }
     }
 
+    /**
+     * The wallet behind the send journal. A cancel is built and sent only once a restore of the wallet is complete,
+     * as every other send is.
+     */
+    val onchainSendWallet: OnchainSendWallet = object : OnchainSendWallet by onchainBackend {
+        override suspend fun prepareRetry(
+            attempt: OnchainSendAttempt,
+            satsPerVByte: ULong,
+            deadline: Instant?,
+        ): PreparedOnchainSend {
+            requireWalletRestoreComplete()
+            return guardPreparedBroadcast(onchainBackend.prepareRetry(attempt, satsPerVByte, deadline))
+        }
+
+        override suspend fun prepareCancel(attempt: OnchainSendAttempt): PreparedOnchainSend {
+            requireWalletRestoreComplete()
+            return guardPreparedBroadcast(onchainBackend.prepareCancel(attempt))
+        }
+    }
+
     private val recoveryCoordinator by lazy {
         OnchainSendCoordinator(
             onchainSendAttemptStore,
-            object : OnchainPreparedSender {
-                override suspend fun prepareInitial(attempt: OnchainSendAttempt): PreparedOnchainSend =
-                    error("Initial sends use sendOnChain admission")
-
-                override suspend fun prepareRecovery(
-                    attempt: OnchainSendAttempt,
-                    feeRateSatsPerVByte: ULong,
-                    paymentDeadlineAt: Instant?,
-                ): PreparedOnchainSend {
-                    val inputs = requireNotNull(attempt.originalInputs)
-                    // The saved signed receipt is the input identity. Native preparation resolves
-                    // the actual values and spendability; never replace missing inputs from a fresh list.
-                    requireWalletRestoreComplete()
-                    return guardPreparedBroadcast(
-                        lightningService.prepareOnchainSend(
-                            attempt.address,
-                            attempt.amountSats,
-                            feeRateSatsPerVByte,
-                            inputs,
-                            false,
-                            attempt.walletIndex,
-                            paymentDeadlineAt,
-                        )
-                    )
-                }
-            },
-            bgDispatcher
+            OnchainPreparedSenderAdapter(onchainSendWallet),
+            onchainSendWallet,
+            bgDispatcher,
         )
+    }
+
+    /**
+     * Asks the wallet what became of the open attempt's transactions, writes what it tells, and finishes an ordinary
+     * payment it found accepted. Returns the attempt as it stands afterwards. See [OnchainSendCoordinator.settle].
+     */
+    suspend fun settleOnchainSend(): OnchainSendAttempt? {
+        val attempt = recoveryCoordinator.settle() ?: return null
+        if (attempt.hasPositiveEvidence && !attempt.localFollowupComplete && attempt.finishesAsOrdinarySend) {
+            completeAcceptedOrdinaryFollowup(requireNotNull(attempt.txid))
+        }
+        return attempt
+    }
+
+    /** The confirmed transaction, none of [attempt]'s own, that spent one of its coins, or null. */
+    suspend fun confirmedOnchainSpender(attempt: OnchainSendAttempt): OnchainSpender? =
+        recoveryCoordinator.confirmedSpender(attempt)
+
+    suspend fun closeOnchainSendSpentElsewhere(
+        expected: OnchainSendAttempt,
+        removeOriginalProof: suspend (OnchainSendAttempt) -> Boolean,
+    ): Boolean {
+        if (!onchainSendAttemptStore.closeSpentElsewhere(expected, removeOriginalProof)) return false
+        // None of its transactions can confirm now: what was staged for their activities is not kept.
+        expected.candidateTxids.forEach { preActivityMetadataRepo.deletePreActivityMetadata(it) }
+        return true
     }
 
     suspend fun retryOriginalOnchainSend(
@@ -2915,6 +2992,9 @@ class LightningRepo @Inject constructor(
             it.content
         }
         val txId = requireNotNull(attempt.txid) { "On-chain send has no transaction id" }
+        // A winner the journal did not build, found by the wallet: its rate is not known, and its fee only when the
+        // wallet could tell it. Nothing of the original's is written in their place.
+        val feeRate = attempt.knownWinningFeeRate ?: return finishForeignWinnerLocally(attempt, txId, originalContact)
         val isSuccessor = attempt.candidateTxids.isNotEmpty() && !txId.equals(attempt.candidateTxids.first(), true)
         val needsExactFee = attempt.verifiedWinningFeeSats == null && (
             isSuccessor ||
@@ -2936,7 +3016,7 @@ class LightningRepo @Inject constructor(
             txId = txId,
             address = attempt.address,
             isReceive = false,
-            feeRate = attempt.winningFeeRateSatsPerVByte,
+            feeRate = feeRate,
             isTransfer = attempt.isTransfer,
             channelId = attempt.channelId ?: "",
         )
@@ -2946,7 +3026,7 @@ class LightningRepo @Inject constructor(
             address = attempt.address,
             amount = attempt.amountSats,
             fee = fee,
-            feeRate = attempt.winningFeeRateSatsPerVByte,
+            feeRate = feeRate,
             isTransfer = attempt.isTransfer,
             channelId = attempt.channelId,
             walletId = attempt.walletId,
@@ -2959,7 +3039,7 @@ class LightningRepo @Inject constructor(
                 txId,
                 attempt.walletId,
                 fee,
-                attempt.winningFeeRateSatsPerVByte
+                feeRate
             )
         }
         check(coreService.activity.getOnchainActivityByTxId(txId, attempt.walletId) != null) {
@@ -2967,9 +3047,48 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    private suspend fun winningCandidateFee(attempt: OnchainSendAttempt): ULong? =
-        attempt.candidateMiningFees[requireNotNull(attempt.txid).lowercase()]
-            ?: lightningService.observedOriginalSendFee(attempt)
+    /**
+     * The follow-up of a payment that is a transaction the journal did not build. The activity the wallet's event
+     * wrote keeps its fee and rate; one that does not exist yet is created with the fee the wallet told, or none.
+     */
+    private suspend fun finishForeignWinnerLocally(attempt: OnchainSendAttempt, txId: String, contact: String?) {
+        val fee = attempt.verifiedWinningFeeSats ?: attempt.candidateMiningFees[txId.lowercase()]
+        preActivityMetadataRepo.addPreActivityMetadata(
+            PreActivityMetadata(
+                walletId = attempt.walletId,
+                paymentId = txId,
+                createdAt = attempt.backupFollowup?.createdAtMillis?.toULong() ?: nowMillis().toULong(),
+                tags = attempt.tags,
+                paymentHash = null,
+                txId = txId,
+                address = attempt.address,
+                isReceive = false,
+                feeRate = 0uL,
+                isTransfer = attempt.isTransfer,
+                channelId = attempt.channelId ?: "",
+            )
+        ).getOrThrow()
+        coreService.activity.createSentOnchainActivityFromSendResult(
+            txid = txId,
+            address = attempt.address,
+            amount = attempt.paidSats,
+            fee = fee ?: 0uL,
+            feeRate = 0uL,
+            isTransfer = attempt.isTransfer,
+            channelId = attempt.channelId,
+            walletId = attempt.walletId,
+        )
+        if (contact != null) coreService.activity.restoreSentOnchainContact(txId, attempt.walletId, contact)
+        check(coreService.activity.getOnchainActivityByTxId(txId, attempt.walletId) != null) {
+            "Accepted on-chain transaction has no durable local activity"
+        }
+    }
+
+    private suspend fun winningCandidateFee(attempt: OnchainSendAttempt): ULong? {
+        val txid = requireNotNull(attempt.txid).lowercase()
+        return attempt.candidateMiningFees[txid]
+            ?: (onchainBackend.broadcastStatus(listOf(txid)) as? OnchainBroadcastStatus.Accepted)?.feeSats
+    }
 
     private fun scheduleOrdinaryFollowupRetry() {
         val previous = ordinaryFollowupRetryJob.get()
@@ -2979,9 +3098,9 @@ class LightningRepo @Inject constructor(
                 delay(1.seconds)
                 if (!_lightningState.value.nodeLifecycleState.isRunning()) return@launch
                 val attempt = runSuspendCatching { onchainSendAttemptStore.current() }.getOrNull() ?: return@launch
-                if (!attempt.hasPositiveEvidence || attempt.localFollowupComplete || attempt.requestId != null) {
-                    return@launch
-                }
+                val isOwed = attempt.hasPositiveEvidence && !attempt.localFollowupComplete &&
+                    attempt.finishesAsOrdinarySend
+                if (!isOwed) return@launch
                 completeAcceptedOrdinaryFollowup(requireNotNull(attempt.txid))
             }
         }
@@ -2990,9 +3109,15 @@ class LightningRepo @Inject constructor(
 
     suspend fun completeAcceptedOrdinaryFollowup(txid: String) {
         val attempt = onchainSendAttemptStore.current()
-        if (attempt != null && attempt.requestId == null &&
+        if (attempt != null && attempt.finishesAsOrdinarySend &&
             attempt.txid.equals(txid, ignoreCase = true) && attempt.hasPositiveEvidence
         ) {
+            // The allowance ledger needs no call here: its recovery records the request's attempt as succeeded
+            // from this accepted attempt (`PaykitAllowanceExecutor.onchainPaymentOutcome`), whatever value was
+            // paid, so no capacity stays reserved and the request is not paid again automatically.
+            if (attempt.isPaidShort) {
+                Logger.warn("A request's payment pays less than was asked; finished as an ordinary send", context = TAG)
+            }
             runSuspendCatching {
                 finishOnchainSendLocally(attempt)
                 onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
@@ -3038,43 +3163,17 @@ class LightningRepo @Inject constructor(
     /** The wallet whose send journal [currentOnchainSendAttempt] reads. */
     val currentWalletIndex: Int get() = lightningService.currentWalletIndex
 
-    /** Syncs the on-chain wallet, then checks that none of the attempt's candidates reached the mempool or chain. */
-    override suspend fun onchainCandidatesNeverReachedNetwork(attempt: OnchainSendAttempt): Boolean =
-        onchainCandidatesNeverReachedNetwork(attempt, ABANDON_SYNC_TIMEOUT)
-
-    suspend fun onchainCandidatesNeverReachedNetwork(
-        attempt: OnchainSendAttempt,
-        timeout: Duration,
-    ): Boolean {
-        // The requested sync runs after any sync already in flight, one at a time, so its success proves a
-        // fresh view. Failing that, an on-chain sync that finishes later than the one read here also counts.
-        val previousSync = lightningService.status?.latestOnchainWalletSyncTimestamp ?: 0uL
-        // The sync blocks and ignores cancellation, so it runs apart and the wait keeps its limit.
-        val requestedSyncSucceeded = AtomicBoolean(false)
-        scope.launch { if (runSuspendCatching { lightningService.sync() }.isSuccess) requestedSyncSucceeded.set(true) }
-        withTimeoutOrNull(timeout) {
-            while (true) {
-                val latestSync = lightningService.status?.latestOnchainWalletSyncTimestamp
-                if (isOnchainSyncAfter(latestSync, previousSync, requestedSyncSucceeded.get())) break
-                delay(500.milliseconds)
-            }
-        } ?: throw OnchainSendAbandonSyncError()
-        return lightningService.walletKnowsNoCandidate(attempt)
-    }
-
-    override suspend fun walletKnowsTransaction(txid: String): Boolean = lightningService.walletKnowsTransaction(txid)
-
-    override suspend fun originalCoinSpentElsewhere(attempt: OnchainSendAttempt): Boolean =
-        lightningService.originalCoinSpentElsewhere(attempt)
-
-    override suspend fun prepareRelease(attempt: OnchainSendAttempt): PreparedOnchainSend {
-        requireWalletRestoreComplete()
-        return guardPreparedBroadcast(lightningService.prepareRelease(attempt))
-    }
-
+    /** The wallet-restore check before and around a broadcast. A send it stops frees its coins at once. */
     private fun guardPreparedBroadcast(prepared: PreparedOnchainSend): PreparedOnchainSend =
-        PreparedOnchainSend(prepared.receipt) { beforeDispatch ->
-            requireWalletRestoreComplete()
+        PreparedOnchainSend(
+            receipt = prepared.receipt,
+            isCurrent = { prepared.isUsable },
+            discard = prepared::release,
+        ) { beforeDispatch ->
+            runCatching { requireWalletRestoreComplete() }.onFailure {
+                prepared.release()
+                throw it
+            }
             prepared.broadcast {
                 requireWalletRestoreComplete()
                 beforeDispatch()
@@ -3232,7 +3331,7 @@ class LightningRepo @Inject constructor(
             val transactionSpeed = speed ?: settingsStore.data.first().defaultTransactionSpeed
             val satsPerVByte = getFeeRateForSpeed(transactionSpeed, feeRates).getOrThrow()
             val addressOrDefault = address ?: cacheStore.data.first().onchainAddress
-            onchainBackend.sendAllFee(address = addressOrDefault, satsPerVByte = satsPerVByte)
+            onchainBackend.quoteSendAll(addressOrDefault, satsPerVByte, null).feeSats
         }
     }
 
@@ -3273,7 +3372,7 @@ class LightningRepo @Inject constructor(
     suspend fun calculateCpfpFeeRate(
         parentTxId: Txid,
     ): Result<ULong> = executeWhenNodeRunning("calculateCpfpFeeRate") {
-        Result.success(onchainBackend.cpfpFeeRate(parentTxId, urgent = true))
+        Result.success(onchainBackend.cpfpFeeRate(parentTxId))
     }
 
     suspend fun closeChannel(
@@ -3533,27 +3632,41 @@ class LightningRepo @Inject constructor(
         return _lightningState.value.nodeLifecycleState.isRunning() && lightningService.canReceive()
     }
 
+    /** Whether the wallet's own events link a fee bump to what it replaced, so the app records nothing itself. */
+    val onchainEventsLinkReplacements: Boolean get() = onchainBackend.linksReplacements
+
+    /**
+     * A transaction of the send that is still unresolved is not boosted: Payment Pending has the retry, which
+     * keeps the send's record.
+     */
+    private suspend fun requireNoOpenSendCandidate(txid: String) {
+        val attempt = onchainSendAttemptStore.current() ?: return
+        val isCandidate = attempt.isUnresolved && attempt.candidateTxids.any { it.equals(txid, ignoreCase = true) }
+        if (isCandidate) throw OnchainSendBlockedError(attempt)
+    }
+
     suspend fun bumpFeeByRbf(
         originalTxId: Txid,
         satsPerVByte: ULong,
-    ): Result<Txid> = executeWhenNodeRunning("bumpFeeByRbf") {
+    ): Result<OnchainSendOutcome> = executeWhenNodeRunning("bumpFeeByRbf") {
         requireWalletRestoreComplete()
         runCatching {
             require(!originalTxId.isBlank()) { "originalTxId is null or empty: $originalTxId" }
             require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
+            requireNoOpenSendCandidate(originalTxId)
 
-            val replacementTxId = onchainBackend.bumpFeeByRbf(
+            val outcome = onchainBackend.bumpFeeByRbf(
                 txid = originalTxId,
                 satsPerVByte = satsPerVByte,
             )
             Logger.debug(
-                "bumpFeeByRbf success, " +
-                    "replacementTxId: $replacementTxId " +
+                "bumpFeeByRbf ${outcome::class.simpleName}, " +
+                    "replacementTxId: ${outcome.txid} " +
                     "originalTxId: $originalTxId, " +
                     "satsPerVByte: $satsPerVByte",
                 context = TAG,
             )
-            return@runCatching replacementTxId
+            return@runCatching outcome
         }.onFailure {
             Logger.error(
                 "bumpFeeByRbf error originalTxId: $originalTxId, satsPerVByte: $satsPerVByte",
@@ -3567,26 +3680,27 @@ class LightningRepo @Inject constructor(
         originalTxId: Txid,
         satsPerVByte: ULong,
         destinationAddress: Address,
-    ): Result<Txid> = executeWhenNodeRunning("accelerateByCpfp") {
+    ): Result<OnchainSendOutcome> = executeWhenNodeRunning("accelerateByCpfp") {
         requireWalletRestoreComplete()
         runCatching {
             require(!originalTxId.isBlank()) { "originalTxId is null or empty: $originalTxId" }
             require(!destinationAddress.isBlank()) { "destinationAddress is null or empty: $destinationAddress" }
             require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
+            requireNoOpenSendCandidate(originalTxId)
 
-            val newDestinationTxId = onchainBackend.accelerateByCpfp(
+            val outcome = onchainBackend.accelerateByCpfp(
                 txid = originalTxId,
                 satsPerVByte = satsPerVByte,
                 destination = destinationAddress,
             )
             Logger.debug(
-                "accelerateByCpfp success, " +
-                    "newDestinationTxId: $newDestinationTxId " +
+                "accelerateByCpfp ${outcome::class.simpleName}, " +
+                    "newDestinationTxId: ${outcome.txid} " +
                     "originalTxId: $originalTxId, " +
                     "satsPerVByte: $satsPerVByte " +
                     "destinationAddress: $destinationAddress"
             )
-            return@runCatching newDestinationTxId
+            return@runCatching outcome
         }.onFailure {
             Logger.error(
                 "accelerateByCpfp error: " +
@@ -4004,7 +4118,6 @@ class LightningRepo @Inject constructor(
         private const val NO_WIPE_COUNT = -1L
         private val CHANNELS_USABLE_TIMEOUT = 15.seconds
         private val CHANNELS_USABLE_POLL_DELAY = 1.seconds
-        private val ABANDON_SYNC_TIMEOUT = 30.seconds
         private val NO_USABLE_CHANNELS_FEEDBACK_DELAY = 2_500.milliseconds
 
         /** Max time an operation waits for a starting node to run. */

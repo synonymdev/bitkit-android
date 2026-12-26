@@ -1180,6 +1180,8 @@
     <string name="wallet__send_pending__abandon_pending">Zrušení bylo odesláno, ale ještě nebylo potvrzeno. Otevřete tuto platbu později znovu a dokončete zrušení.</string>
     <string name="wallet__send_pending__abandon_refused">Tato platba se ještě může dostat do sítě, proto ji nelze zrušit.</string>
     <string name="wallet__send_pending__abandon_release">Vrátit mince z této platby do vaší peněženky? Síťový poplatek: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_spent_done">Platba odebrána. Její mince utratila jiná transakce.</string>
+    <string name="wallet__send_pending__abandon_spent_note">Mince této platby utratila jiná potvrzená transakce, takže tato platba už nemůže být potvrzena. Jejím odebráním se nic neodešle a neplatí se žádný poplatek.</string>
     <string name="wallet__send_pending__abandon_sync">Bitkit se nepodařilo synchronizovat se sítí. Zkontrolujte připojení a zkuste to znovu.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Převody na útratový zůstatek už nejsou dostupné. Bitkit nejprve zkontroluje síť a pak vrátí mince tohoto převodu do vaší peněženky, aby se původní převod nikdy nepotvrdil. Stojí to síťový poplatek.</string>
     <string name="wallet__send_pending__description">Tato platba trvá o něco déle, než se očekávalo. Bitkit můžete používat i nadále.</string>

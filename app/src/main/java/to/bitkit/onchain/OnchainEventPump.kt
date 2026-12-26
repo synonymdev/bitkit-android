@@ -223,6 +223,12 @@ interface OnchainEventActivities {
     /** The on-chain activities of [txids], by txid. An activity's id can be another value than its txid. */
     suspend fun byTxid(txids: Collection<String>): Map<String, OnchainActivity>
 
+    /** The inputs and outputs stored for a transaction, or null when no row holds them. */
+    suspend fun storedTransaction(txid: String): OnchainStoredTransaction? = null
+
+    /** Marks received payments as boosted by a child transaction, as (parent txid, child txid). */
+    suspend fun markBoostedBy(links: List<Pair<String, String>>) = Unit
+
     /**
      * Stores that the payments were announced, or never will be, and returns the ids of the activities it marked. A
      * notice is given only for one of these. One write per activity: bitkit-core has no call that marks several in
@@ -264,6 +270,11 @@ class CoreOnchainEventActivities @Inject constructor(
     override suspend fun writeDetails(event: OnchainWalletEvent) = activity.rewriteOnchainEventDetails(event, walletId)
 
     override suspend fun byTxid(txids: Collection<String>) = activity.onchainActivitiesByTxId(txids, walletId)
+
+    override suspend fun storedTransaction(txid: String) = activity.storedOnchainTransaction(txid, walletId)
+
+    override suspend fun markBoostedBy(links: List<Pair<String, String>>) =
+        activity.markReceivedBoostedBy(links, walletId)
 
     override suspend fun markSeen(activities: List<OnchainActivity>) = activity.markOnchainActivitiesSeen(activities)
 
@@ -352,6 +363,12 @@ class OnchainEventPump internal constructor(
     fun setEffects(effects: OnchainEventEffects) {
         this.effects = effects
     }
+
+    /** The inputs and outputs stored for a transaction of the app's own wallet, or null when no row holds them. */
+    suspend fun storedTransaction(txid: String): OnchainStoredTransaction? = activities.storedTransaction(txid)
+
+    /** Marks received payments as boosted by a child transaction, as (parent txid, child txid). */
+    suspend fun markBoostedBy(links: List<Pair<String, String>>) = activities.markBoostedBy(links)
 
     /**
      * For a wallet whose store was deleted: a new store counts its events from the start again. Waits for a read of

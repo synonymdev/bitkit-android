@@ -78,11 +78,15 @@ class SendPendingViewModel @Inject constructor(
         isInitialized = true
         _uiState.update { it.copy(amount = amount) }
         viewModelScope.launch {
-            runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.onSuccess { attempt ->
+            // The wallet is asked first what became of the payment, so the screen opens on what is known now.
+            runSuspendCatching {
+                runSuspendCatching { lightningRepo.settleOnchainSend() }.getOrNull()
+                    ?: lightningRepo.currentOnchainSendAttempt()
+            }.onSuccess { attempt ->
                 if (attempt?.walletId == walletId &&
                     (attempt.txid.equals(txid, true) || attempt.candidateTxids.any { it.equals(txid, true) })
                 ) {
-                    _uiState.update { it.copy(amount = attempt.amountSats.toLong()) }
+                    _uiState.update { it.copy(amount = attempt.paidSats.toLong()) }
                 }
                 val matchesOriginalWallet = walletId == WalletScope.default && attempt?.walletId == walletId
                 val hasOriginalReceipt = !attempt?.originalInputs.isNullOrEmpty() &&
@@ -187,6 +191,7 @@ class SendPendingViewModel @Inject constructor(
 
     // The request can end, or a failed check recover, while Payment Pending stays open.
     private fun offerAbandonIfRequestEnded(attempt: OnchainSendAttempt) {
+        offerEndIfSpentElsewhere(attempt)
         if (!attempt.canBeAbandoned) return
         // Only a Spark exit's funding is released among ordinary sends.
         if (attempt.mayFundSparkExit && !_uiState.value.isSparkExitFunding) return
@@ -216,6 +221,21 @@ class SendPendingViewModel @Inject constructor(
         }
     }
 
+    // Looked for once when the screen loads the attempt: a confirmed transaction that spent one of the payment's
+    // coins without paying its address ends it, for every kind of send.
+    private fun offerEndIfSpentElsewhere(attempt: OnchainSendAttempt) {
+        if (!attempt.isUnresolved) return
+        viewModelScope.launch {
+            val isSpent = runSuspendCatching { paykitPaymentProofRepo.isSpentWithoutPayment(attempt) }
+                .getOrDefault(false)
+            if (!isSpent) return@launch
+            _uiState.update {
+                if (it.recoveryAttempt?.attemptId != attempt.attemptId) return@update it
+                it.copy(abandonableAttempt = attempt, isSpentElsewhere = true)
+            }
+        }
+    }
+
     fun abandonExpired(requiresPin: Boolean, useBiometrics: Boolean) {
         val attempt = _uiState.value.abandonableAttempt ?: return
         if (_uiState.value.isAbandoning) return
@@ -234,7 +254,7 @@ class SendPendingViewModel @Inject constructor(
         // An earlier try may have saved its approval and release since the screen loaded the attempt.
         val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
             ?.takeIf { it.attemptId == shown.attemptId } ?: shown
-        paykitPaymentProofRepo.abandonUnbroadcastOnchainPayment(attempt, lightningRepo) { receipt ->
+        paykitPaymentProofRepo.abandonUnbroadcastOnchainPayment(attempt, lightningRepo.onchainSendWallet) { receipt ->
             withContext(Dispatchers.Main.immediate) {
                 requestRecoveryApproval(RecoveryApproval.Release(receipt))
                 if (requiresPin) {
@@ -379,6 +399,8 @@ data class SendPendingUiState(
     val abandonError: AbandonError? = null,
     /** The attempt pays a Spark exit's funding: paid again while the exit asks, released once it no longer does. */
     val isSparkExitFunding: Boolean = false,
+    /** Another confirmed transaction spent the payment's coins: ending it sends nothing and costs no fee. */
+    val isSpentElsewhere: Boolean = false,
 ) {
     val canRetry: Boolean
         get() {

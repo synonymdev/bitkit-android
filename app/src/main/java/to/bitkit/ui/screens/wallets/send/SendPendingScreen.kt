@@ -127,7 +127,16 @@ fun SendPendingScreen(
     AbandonExpiredPayment(
         abandonError = uiState.abandonErrorMessage(),
         isAbandoned = uiState.abandoned,
-        note = uiState.abandonableAttempt.abandonNote(),
+        note = if (uiState.isSpentElsewhere) {
+            R.string.wallet__send_pending__abandon_spent_note
+        } else {
+            uiState.abandonableAttempt.abandonNote()
+        },
+        doneText = if (uiState.isSpentElsewhere) {
+            R.string.wallet__send_pending__abandon_spent_done
+        } else {
+            R.string.wallet__send_pending__abandon_done
+        },
         showConfirmation = showAbandonConfirmation,
         onConfirm = { requiresPin, useBiometrics ->
             showAbandonConfirmation = false
@@ -176,6 +185,7 @@ private fun AbandonExpiredPayment(
     abandonError: String?,
     isAbandoned: Boolean,
     @StringRes note: Int,
+    @StringRes doneText: Int,
     showConfirmation: Boolean,
     onConfirm: (requiresPin: Boolean, useBiometrics: Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -187,7 +197,7 @@ private fun AbandonExpiredPayment(
     val isBiometricEnabled by settings.isBiometricEnabled.collectAsStateWithLifecycle()
     val canUseBiometrics = appViewModel?.canUseBiometrics?.collectAsStateWithLifecycle()?.value == true
     val isBiometrySupported = rememberBiometricAuthSupported()
-    val abandonedToast = stringResource(R.string.wallet__send_pending__abandon_done)
+    val abandonedToast = stringResource(doneText)
     // The cancel can take up to 30 s; a failure is announced, not only shown above the hourglass.
     LaunchedEffect(abandonError) {
         abandonError?.let { ToastEventBus.send(type = Toast.ToastType.WARNING, title = it) }

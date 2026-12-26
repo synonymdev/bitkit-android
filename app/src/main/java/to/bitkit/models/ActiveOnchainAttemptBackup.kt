@@ -162,7 +162,12 @@ data class ActiveOnchainAttemptBackup(
             return value.toULong()
         }
 
-        fun from(attempt: OnchainSendAttempt, network: String, binding: String): ActiveOnchainAttemptBackup {
+        /**
+         * The record of [source] as every version reads it: a payment found as a transaction the journal did not
+         * build is written in its state before that ([OnchainSendAttempt.forBackup]).
+         */
+        fun from(source: OnchainSendAttempt, network: String, binding: String): ActiveOnchainAttemptBackup {
+            val attempt = source.forBackup()
             require(attempt.walletId == WalletScope.default)
             val wire = ActiveOnchainAttemptBackup(
                 wallet = Wallet(network = network, binding = binding, sourceIndex = attempt.walletIndex.toString()),

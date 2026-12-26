@@ -15,8 +15,11 @@ import kotlinx.coroutines.launch
 import to.bitkit.async.appScope
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.di.BgDispatcher
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainBroadcastStatus
+import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.utils.Logger
 import to.bitkit.utils.RbfOriginalConfirmed
 import javax.inject.Inject
@@ -51,6 +54,15 @@ class RbfBoostRepo @Inject constructor(
         val attempt = find(activity, walletGeneration())
         attempt != null && attempt.state.value != Status.Published &&
             (!activity.confirmed || activity.txId == attempt.replacementTxId)
+    }
+
+    /**
+     * Whether [txid] is a transaction of the on-chain send that is still unresolved. Such a transaction is not
+     * boosted from its activity: Payment Pending has the retry, which keeps the send's record.
+     */
+    suspend fun isOpenSendCandidate(txid: String): Boolean {
+        val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull() ?: return false
+        return attempt.isUnresolved && attempt.candidateTxids.any { it.equals(txid, ignoreCase = true) }
     }
 
     fun confirm(activity: OnchainActivity, expectedGeneration: Long?, quote: Quote): Attempt? {
@@ -98,17 +110,27 @@ class RbfBoostRepo @Inject constructor(
             requireCurrent(expectedGeneration)
             connectionRecovery.withOperation(owner) { session ->
                 requireCurrent(expectedGeneration)
-                val replacement = attempt.replacementTxId ?: broadcast(attempt, expectedGeneration).also {
+                val sent = attempt.replacementTxId
+                if (sent == null) {
+                    val outcome = broadcast(attempt, expectedGeneration)
                     synchronized(lock) {
-                        attempt.replacementTxId = it
+                        attempt.replacementTxId = outcome.txid
+                        attempt.isOutcomeUnknown = outcome is OnchainSendOutcome.Unknown
                         notifyChanged()
                     }
+                } else if (attempt.isOutcomeUnknown) {
+                    // Confirming again asks the wallet; nothing is published without knowing more.
+                    val status = lightningRepo.onchainSendWallet.broadcastStatus(listOf(sent))
+                    synchronized(lock) { attempt.isOutcomeUnknown = status !is OnchainBroadcastStatus.Accepted }
                 }
+                val isUnknown = attempt.isOutcomeUnknown
+                val replacement = checkNotNull(attempt.replacementTxId)
                 requireCurrent(expectedGeneration)
-                publish(attempt, replacement, expectedGeneration)
+                // A replacement whose outcome is not known is shown as pending.
+                if (!isUnknown) publish(attempt, replacement, expectedGeneration)
                 session.commitCurrentState {
                     lightningRepo.syncAsync()
-                    attempt.update(Status.Published)
+                    attempt.update(if (isUnknown) Status.Pending(cancelled = false) else Status.Published)
                 }
                 synchronized(lock) { notifyChanged() }
             }
@@ -125,16 +147,19 @@ class RbfBoostRepo @Inject constructor(
         }
     }
 
-    private suspend fun broadcast(attempt: Attempt, expectedGeneration: Long): String {
+    private suspend fun broadcast(attempt: Attempt, expectedGeneration: Long): OnchainSendOutcome {
         val original = attempt.original
         val current = checkNotNull(activityRepo.getOnchainActivityByTxId(original.txId, original.walletId))
         requireCurrent(expectedGeneration)
         check(current.id == original.id && current.txType == PaymentType.SENT && !current.confirmed)
         check(canStartBoost(current, attempt.quote)) { "Activity is no longer eligible for Boost" }
-        return lightningRepo.bumpFeeByRbf(
+        val outcome = lightningRepo.bumpFeeByRbf(
             originalTxId = original.txId,
             satsPerVByte = attempt.quote.feeRate,
         ).getOrThrow()
+        // Refused while the original stays as it was: the boost failed.
+        check(outcome !is OnchainSendOutcome.Rejected) { "The replacement was refused" }
+        return outcome
     }
 
     private suspend fun publish(attempt: Attempt, replacement: String, expectedGeneration: Long) = coroutineScope {
@@ -147,7 +172,10 @@ class RbfBoostRepo @Inject constructor(
             Logger.debug("RBF replacement publication still pending after ${started.elapsedNow()}", context = TAG)
         }
         try {
-            activityRepo.recordRbfBoost(attempt.original, replacement, attempt.quote.feeRate).getOrThrow()
+            // A wallet whose events link a replacement to what it replaced writes this itself.
+            if (!lightningRepo.onchainEventsLinkReplacements) {
+                activityRepo.recordRbfBoost(attempt.original, replacement, attempt.quote.feeRate).getOrThrow()
+            }
             requireCurrent(expectedGeneration)
             activityRepo.publishRbfBoost(attempt.original.txId, replacement).getOrThrow()
             requireCurrent(expectedGeneration)
@@ -196,6 +224,9 @@ class RbfBoostRepo @Inject constructor(
         private val _state = MutableStateFlow<Status>(Status.Broadcasting)
         val state = _state.asStateFlow()
         internal var replacementTxId: String? = null
+
+        @Volatile
+        internal var isOutcomeUnknown: Boolean = false
 
         internal fun update(status: Status) {
             _state.value = status

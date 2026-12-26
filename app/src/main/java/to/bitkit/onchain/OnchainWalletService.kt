@@ -53,6 +53,8 @@ import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.safe
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toCoreNetwork
+import to.bitkit.repositories.OnchainSendAbandonSyncError
+import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
@@ -64,6 +66,7 @@ import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
 /** The calls of bitkit-core that take no wallet object, behind a class so that a test can stand in for them. */
 @Singleton
@@ -127,7 +130,8 @@ class OnchainWalletNotOpen : AppError("On-chain wallet is not open")
 class OnchainWalletScanOwed : AppError("On-chain wallet owes a full scan before it hands out an address")
 
 /** Sending arrives with the send journal's move to the core wallet. Until then this wallet sends nothing. */
-class OnchainWalletSendUnavailable : AppError("On-chain wallet cannot send yet")
+/** A full scan or the index import is owed, so the wallet's coins may be incomplete: nothing is built until then. */
+class OnchainWalletNotReady : AppError("On-chain wallet owes a scan or the index import before it can send")
 
 class OnchainRevealLimitError : AppError("Reveal index is out of reach")
 
@@ -147,13 +151,6 @@ data class OnchainWalletOpenResult(
     val importPending: Boolean = false,
     val failedAccounts: List<OnchainAccountLoadFailure> = emptyList(),
     val accountStoreError: Throwable? = null,
-)
-
-data class OnchainSendAllQuote(
-    val feeSats: ULong,
-    val recipientAmountSats: ULong,
-    val leftOutInputs: UInt,
-    val leftOutSats: ULong,
 )
 
 /**
@@ -252,6 +249,8 @@ class OnchainWalletService @Inject constructor(
     // The owed scan runs here and not in the caller that finds it owed, so that it outlives that caller and the
     // callers that wait for it do not start another. A stop ends it.
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    private val send = OnchainCoreSend(scope, clock) { pump.storedTransaction(it) }
 
     // Guarded by storeTurn
     private val unstopped = mutableListOf<OnchainWalletInterface>()
@@ -438,6 +437,9 @@ class OnchainWalletService @Inject constructor(
         }
     }
 
+    // bitkit-core's events carry what a transaction replaced, and it writes the link to the activities.
+    override val linksReplacements = true
+
     override suspend fun balance(): OnchainBalance = wallet().balance().let {
         OnchainBalance(totalSats = it.totalSats, spendableSats = it.spendableSats)
     }
@@ -615,11 +617,11 @@ class OnchainWalletService @Inject constructor(
         utxosToSpend = utxos?.map { it.toCoreOutPoint() },
     )
 
-    override suspend fun sendAllFee(address: String, satsPerVByte: ULong): ULong =
-        wallet().calculateSendAllFee(address, satsPerVByte.toFeeRate(), null)
-
-    /** What a send of everything, or of [utxos], would pay and deliver now, and what it would leave in the wallet. */
-    suspend fun quoteSendAll(address: String, satsPerVByte: ULong, utxos: List<OnchainOutpoint>?): OnchainSendAllQuote =
+    override suspend fun quoteSendAll(
+        address: String,
+        satsPerVByte: ULong,
+        utxos: List<OnchainOutpoint>?,
+    ): OnchainSendAllQuote =
         wallet().quoteSendAll(address, satsPerVByte.toFeeRate(), utxos?.map { it.toCoreOutPoint() }).let {
             OnchainSendAllQuote(
                 feeSats = it.feeSats,
@@ -629,13 +631,89 @@ class OnchainWalletService @Inject constructor(
             )
         }
 
-    override suspend fun cpfpFeeRate(parentTxid: String, urgent: Boolean): ULong =
-        wallet().calculateCpfpFeeRate(parentTxid, urgent, null).toSatsPerVByteCeil()
+    override suspend fun cpfpFeeRate(parentTxid: String): ULong =
+        wallet().calculateCpfpFeeRate(parentTxid, true, null).toSatsPerVByteCeil()
 
-    override suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): String = throw OnchainWalletSendUnavailable()
+    override suspend fun prepareSend(
+        address: String,
+        amountSats: ULong,
+        satsPerVByte: ULong,
+        utxos: List<OnchainOutpoint>?,
+        walletIndex: Int,
+        deadline: Instant?,
+    ): PreparedOnchainSend =
+        send.prepareSend(readyToSend(walletIndex), address, amountSats, satsPerVByte, utxos, deadline)
 
-    override suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong?, destination: String?): String =
-        throw OnchainWalletSendUnavailable()
+    override suspend fun prepareSendAll(
+        address: String,
+        satsPerVByte: ULong,
+        utxos: List<OnchainOutpoint>?,
+        walletIndex: Int,
+        deadline: Instant?,
+    ): PreparedOnchainSend = send.prepareSendAll(readyToSend(walletIndex), address, satsPerVByte, utxos, deadline)
+
+    override suspend fun prepareRetry(
+        attempt: OnchainSendAttempt,
+        satsPerVByte: ULong,
+        deadline: Instant?,
+    ): PreparedOnchainSend =
+        send.prepareRetry(readyToSend(attempt.walletIndex), attempt, satsPerVByte, deadline) { sync() }
+
+    override suspend fun prepareCancel(attempt: OnchainSendAttempt): PreparedOnchainSend =
+        send.prepareCancel(readyToSend(attempt.walletIndex), attempt) { newAddress(null).address }
+
+    override suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): OnchainSendOutcome {
+        val open = readyToSend(walletIndex = null)
+        val bump = open.wallet.prepareBumpFeeByRbf(txid, satsPerVByte.toFeeRate())
+        return send.broadcastNow(send.wrap(open, bump, address = "", deadline = null))
+    }
+
+    override suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String): OnchainSendOutcome {
+        val open = readyToSend(walletIndex = null)
+        val child = open.wallet.prepareAccelerateByCpfp(txid, satsPerVByte.toFeeRate(), destination)
+        return send.broadcastNow(send.wrap(open, child, destination, deadline = null))
+    }
+
+    override suspend fun broadcastStatus(txids: List<String>): OnchainBroadcastStatus =
+        send.broadcastStatus(wallet(), txids)
+
+    /** Syncs first, so the answer is read from a fresh view. A sync that fails is a failed check, not an answer. */
+    override suspend fun candidatesNeverReachedNetwork(attempt: OnchainSendAttempt): Boolean {
+        val open = readyToSend(attempt.walletIndex)
+        runSuspendCatching { sync() }.onFailure { throw OnchainSendAbandonSyncError() }
+        if (!open.isOpen()) throw OnchainWalletNotOpen()
+        return send.candidatesNeverReachedNetwork(open.wallet, attempt)
+    }
+
+    override suspend fun confirmedSpender(coins: List<OnchainOutpoint>, notIn: List<String>): OnchainSpender? =
+        send.confirmedSpender(wallet(), coins, notIn)
+
+    /**
+     * The open wallet, once it owes neither a full scan nor the index import: until then its coins may be
+     * incomplete, and the rules for transactions it does not track rest on a complete view. Every prepare, bump and
+     * child passes here.
+     */
+    private suspend fun readyToSend(walletIndex: Int?): OnchainOpenWallet {
+        val open = requireOpen()
+        if (walletIndex != null && open.walletIndex != walletIndex) throw OnchainWalletNotOpen()
+        val floors = record(open)
+        val isOwed = open.wallet.loadedAccounts().any { floors.isScanOwed(it) || floors.isImportOwed(it) }
+        if (isOwed) throw OnchainWalletNotReady()
+        return OnchainOpenWallet(open.wallet) { opened === open }
+    }
+
+    /**
+     * After a drain: a child transaction whose answer was lost, or whose link the app died before writing, still
+     * marks the received payment it pays for. In its own task: an event effect must not wait for the database.
+     */
+    private fun repairCpfpLinks(open: OpenedWallet) {
+        scope.launch {
+            runSuspendCatching {
+                val links = send.cpfpLinks(open.wallet)
+                if (links.isNotEmpty() && opened === open) pump.markBoostedBy(links)
+            }.onFailure { Logger.warn("Failed to repair child transaction links: ${redacted(it)}", context = TAG) }
+        }
+    }
 
     private fun requireOpen(): OpenedWallet = opened ?: throw OnchainWalletNotOpen()
 
@@ -1120,6 +1198,7 @@ class OnchainWalletService @Inject constructor(
         }
         return runSuspendCatching { pump.drain(open.wallet, open.walletIndex, inTurn) }
             .onSuccess {
+                repairCpfpLinks(open)
                 if (it.skippedTxids.isEmpty()) return@onSuccess
                 Logger.error("Gave up '${it.skippedTxids.size}' on-chain events", context = TAG)
             }

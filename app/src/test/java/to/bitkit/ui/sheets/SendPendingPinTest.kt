@@ -28,6 +28,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.FakeOnchainSendWallet
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
@@ -76,7 +77,7 @@ class SendPendingPinTest {
     private val keychain = mock<Keychain>()
     private val node = mock<LightningService> { on { currentWalletIndex } doReturn 0 }
     private val store = OnchainSendAttemptStore(Dispatchers.Unconfined, keychain, node, Clock.System)
-    private val coordinator = OnchainSendCoordinator(store, Sender(), Dispatchers.Unconfined)
+    private val coordinator = OnchainSendCoordinator(store, Sender(), FakeOnchainSendWallet(), Dispatchers.Unconfined)
     private val lightningRepo = mock<LightningRepo> { on { onchainSendAttemptUpdates } doReturn MutableStateFlow(0L) }
     private val activityRepo = mock<ActivityRepo>()
     private val proofRepo = mock<PaykitPaymentProofRepo>()
@@ -97,6 +98,7 @@ class SendPendingPinTest {
             .doSuspendableAnswer { savedAttempt = it.getArgument(1) }
         whenever { lightningRepo.currentOnchainSendAttempt() }.doSuspendableAnswer { store.current() }
         whenever { proofRepo.isSparkExitFunding(any()) }.thenReturn(false)
+        whenever { proofRepo.isSpentWithoutPayment(any()) }.thenReturn(false)
         whenever { proofRepo.onchainRequestHasEnded(any()) }.thenReturn(false)
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any(), any()) }
             .thenReturn(Result.failure(IllegalStateException("not found")))

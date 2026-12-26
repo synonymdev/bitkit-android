@@ -7,8 +7,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendReviewInterruptedError
 import to.bitkit.utils.AppError
+import kotlin.time.Instant
 
 enum class OnchainKeychain { RECEIVE, CHANGE }
 
@@ -28,10 +30,58 @@ enum class OnchainCoinSelection { BRANCH_AND_BOUND, LARGEST_FIRST, OLDEST_FIRST,
 sealed interface OnchainSendOutcome {
     val txid: String
 
-    data class Accepted(override val txid: String, val amountSats: ULong? = null) : OnchainSendOutcome
+    data class Accepted(
+        override val txid: String,
+        val amountSats: ULong? = null,
+        val feeSats: ULong? = null,
+    ) : OnchainSendOutcome
+
+    /** Refused by ldk-node while an earlier delivery stays possible. The core wallet never returns it. */
     data class Rejected(override val txid: String, val reason: String) : OnchainSendOutcome
-    data class Unknown(override val txid: String) : OnchainSendOutcome
+    data class Unknown(override val txid: String, val feeSats: ULong? = null) : OnchainSendOutcome
 }
+
+/** What the wallet tells of an attempt's transactions. No value says that nothing was sent. */
+sealed interface OnchainBroadcastStatus {
+    /** [txid] is the payment; [feeSats] is null when the wallet cannot tell its fee. */
+    data class Accepted(val txid: String, val feeSats: ULong?) : OnchainBroadcastStatus
+
+    /** A transaction was handed over and has no outcome yet. */
+    data object Unknown : OnchainBroadcastStatus
+
+    /** Every transaction left the network's view; each can still come back. */
+    data object Dropped : OnchainBroadcastStatus
+
+    /** The wallet has no record of at least one transaction and lists none. */
+    data object Unlisted : OnchainBroadcastStatus
+}
+
+/** A confirmed transaction that spends a coin; [feeSats] is null when it cannot be told. */
+data class OnchainSpender(val txid: String, val feeSats: ULong?, val outputs: List<Output>) {
+    data class Output(val address: String?, val sats: ULong)
+
+    /** What the transaction pays to [address] in all, or null when no output pays it. */
+    fun paidSats(address: String): ULong? = outputs
+        .filter { it.address != null && sameOnchainAddress(it.address, address) }
+        .takeIf { it.isNotEmpty() }
+        ?.sumOf { it.sats }
+}
+
+private val BECH32_PREFIXES = listOf("bc1", "tb1", "bcrt1")
+
+/** Bech32 addresses are the same in either case; every other address is compared as written. */
+internal fun sameOnchainAddress(first: String, second: String): Boolean {
+    val isBech32 = BECH32_PREFIXES.any { first.startsWith(it, ignoreCase = true) }
+    return first.equals(second, ignoreCase = isBech32)
+}
+
+/** A send of everything as it would be built now. It holds no coins. */
+data class OnchainSendAllQuote(
+    val feeSats: ULong,
+    val recipientAmountSats: ULong,
+    val leftOutInputs: UInt,
+    val leftOutSats: ULong,
+)
 
 data class OnchainPreparedReceipt(
     val txid: String,
@@ -42,8 +92,15 @@ data class OnchainPreparedReceipt(
     val miningFeeSats: ULong? = null,
 )
 
-/** The prepared native handle refused this invocation before calling native broadcast. */
+/**
+ * Nothing was sent. The one signal for it, thrown inside the dispatch block: the handle refused before the wallet's
+ * broadcast was entered, or the core wallet answered that it refused the only copy, or its broadcast threw and a
+ * read right after it on the same open wallet finds neither a broadcast record nor the transaction.
+ */
 internal class PreparedOnchainSendRefused(cause: Throwable) : AppError(cause)
+
+/** The server refused the only copy of a transaction, and the wallet no longer holds it. */
+class OnchainSendRefusedByServer(val reason: String) : AppError("The network refused the transaction: $reason")
 
 /** One native prepared transaction; its direct submission is cached even if it fails. */
 class PreparedOnchainSend(
@@ -53,7 +110,12 @@ class PreparedOnchainSend(
     private val submit: suspend (beforeDispatch: suspend () -> Unit) -> OnchainSendOutcome,
 ) {
     private val mutex = Mutex()
+
+    @Volatile
     private var result: Result<OnchainSendOutcome>? = null
+
+    @Volatile
+    private var isEntered = false
 
     @Volatile
     private var isReleased = false
@@ -61,8 +123,14 @@ class PreparedOnchainSend(
     /** Whether the node and wallet that signed this transaction can still submit it. */
     val isUsable: Boolean get() = !isReleased && isCurrent()
 
-    /** Drops the native transaction of a send that was never submitted, while its node can still cancel it. */
+    /**
+     * Frees the coins of a send that was never submitted, while its wallet can still cancel it. A send whose
+     * broadcast was entered is never released: its outcome may be unknown.
+     */
     fun release() {
+        val outcome = result
+        val neverSent = if (outcome == null) !isEntered else outcome.exceptionOrNull() is PreparedOnchainSendRefused
+        if (isReleased || !neverSent) return
         isReleased = true
         discard()
     }
@@ -70,15 +138,57 @@ class PreparedOnchainSend(
     suspend fun broadcast(beforeDispatch: suspend () -> Unit = {}): OnchainSendOutcome = withContext(NonCancellable) {
         mutex.withLock {
             if (isReleased) throw PreparedOnchainSendRefused(OnchainSendReviewInterruptedError())
+            isEntered = true
             val cached = result ?: runSuspendCatching { submit(beforeDispatch) }.also { result = it }
             cached.getOrThrow()
         }
     }
 }
 
+/** What the send journal needs of a wallet. Amounts are in sats and fee rates in whole sat/vB. */
+interface OnchainSendWallet {
+    /** Spends [utxos] exactly when given. [walletIndex] is the wallet the journal admitted the send on. */
+    suspend fun prepareSend(
+        address: String,
+        amountSats: ULong,
+        satsPerVByte: ULong,
+        utxos: List<OnchainOutpoint>?,
+        walletIndex: Int,
+        deadline: Instant?,
+    ): PreparedOnchainSend
+
+    suspend fun prepareSendAll(
+        address: String,
+        satsPerVByte: ULong,
+        utxos: List<OnchainOutpoint>?,
+        walletIndex: Int,
+        deadline: Instant?,
+    ): PreparedOnchainSend
+
+    /** The same payment again at [satsPerVByte]: it conflicts with every transaction the attempt holds. */
+    suspend fun prepareRetry(attempt: OnchainSendAttempt, satsPerVByte: ULong, deadline: Instant?): PreparedOnchainSend
+
+    /** Spends the attempt's original coins back to the wallet, so none of its transactions can confirm. */
+    suspend fun prepareCancel(attempt: OnchainSendAttempt): PreparedOnchainSend
+
+    suspend fun broadcastStatus(txids: List<String>): OnchainBroadcastStatus
+
+    /** After a sync: the wallet lists none of the attempt's transactions and still knows its coins' parents. */
+    suspend fun candidatesNeverReachedNetwork(attempt: OnchainSendAttempt): Boolean
+
+    /**
+     * A confirmed transaction outside [notIn] that spends one of [coins], or null when none can be named or its
+     * outputs cannot be read. A coin that is only missing from the spendable coins names none.
+     */
+    suspend fun confirmedSpender(coins: List<OnchainOutpoint>, notIn: List<String>): OnchainSpender?
+}
+
 /** The app's on-chain wallet. Amounts are in sats and fee rates in sat/vB. Failures reach the caller as thrown. */
 @Suppress("TooManyFunctions")
-interface OnchainBackend {
+interface OnchainBackend : OnchainSendWallet {
+    /** Whether the wallet's own events link a fee bump to the transaction it replaced on their activities. */
+    val linksReplacements: Boolean
+
     suspend fun balance(): OnchainBalance
     suspend fun balance(account: OnchainAccount): OnchainBalance
 
@@ -114,14 +224,16 @@ interface OnchainBackend {
     ): List<OnchainUtxo>
 
     suspend fun totalFee(address: String, amountSats: ULong, satsPerVByte: ULong, utxos: List<OnchainOutpoint>?): ULong
-    suspend fun sendAllFee(address: String, satsPerVByte: ULong): ULong
 
-    /** The fee rate in sat/vB, rounded up, that a child of [parentTxid] must pay for both to confirm. */
-    suspend fun cpfpFeeRate(parentTxid: String, urgent: Boolean): ULong
+    /** What a send of everything, of [utxos] when given, would pay and cost now. */
+    suspend fun quoteSendAll(address: String, satsPerVByte: ULong, utxos: List<OnchainOutpoint>?): OnchainSendAllQuote
 
-    /** Returns the txid of the replacement. */
-    suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): String
+    /** The fee rate in sat/vB, rounded up, that a child of [parentTxid] must pay for both to confirm soon. */
+    suspend fun cpfpFeeRate(parentTxid: String): ULong
 
-    /** Returns the txid of the child. */
-    suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong?, destination: String?): String
+    /** Replaces [txid] at a higher fee. Throws when nothing was sent. */
+    suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): OnchainSendOutcome
+
+    /** Spends an output of [txid] to [destination] at a fee that pays for both. Throws when nothing was sent. */
+    suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String): OnchainSendOutcome
 }

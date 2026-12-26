@@ -1178,6 +1178,8 @@
     <string name="wallet__send_pending__abandon_pending">L\'annullamento è stato inviato, ma non è ancora stato confermato. Riapri questo pagamento più tardi per completare l\'annullamento.</string>
     <string name="wallet__send_pending__abandon_refused">Questo pagamento potrebbe ancora raggiungere la rete, quindi non può essere annullato.</string>
     <string name="wallet__send_pending__abandon_release">Vuoi rimandare le monete di questo pagamento al tuo wallet? Commissione di rete: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_spent_done">Pagamento rimosso. Un\'altra transazione ne ha speso le monete.</string>
+    <string name="wallet__send_pending__abandon_spent_note">Un\'altra transazione confermata ha speso le monete di questo pagamento, che quindi non potrà mai essere confermato. Rimuoverlo non invia nulla e non costa commissioni.</string>
     <string name="wallet__send_pending__abandon_sync">Bitkit non è riuscito a sincronizzarsi con la rete. Controlla la connessione e riprova.</string>
     <string name="wallet__send_pending__abandon_transfer_note">I trasferimenti al saldo di spesa non sono più disponibili. Bitkit controlla prima la rete, poi rimanda le monete di questo trasferimento al tuo wallet, così il trasferimento originale non potrà mai essere confermato. Questo costa una commissione di rete.</string>
     <string name="wallet__send_pending__description">Questo pagamento sta richiedendo un po\' più tempo del previsto. Puoi continuare a utilizzare Bitkit.</string>

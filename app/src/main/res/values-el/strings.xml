@@ -1156,6 +1156,8 @@
     <string name="wallet__send_pending__abandon_pending">Η ακύρωση στάλθηκε, αλλά δεν έχει επιβεβαιωθεί ακόμα. Ανοίξτε ξανά αυτή την πληρωμή αργότερα για να ολοκληρώσετε την ακύρωση.</string>
     <string name="wallet__send_pending__abandon_refused">Αυτή η πληρωμή μπορεί ακόμα να φτάσει στο δίκτυο, γι’ αυτό δεν μπορεί να ακυρωθεί.</string>
     <string name="wallet__send_pending__abandon_release">Να επιστραφούν τα νομίσματα αυτής της πληρωμής στο πορτοφόλι σας; Χρέωση δικτύου: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_spent_done">Η πληρωμή αφαιρέθηκε. Μια άλλη συναλλαγή ξόδεψε τα νομίσματά της.</string>
+    <string name="wallet__send_pending__abandon_spent_note">Μια άλλη επιβεβαιωμένη συναλλαγή ξόδεψε τα νομίσματα αυτής της πληρωμής, επομένως αυτή η πληρωμή δεν μπορεί ποτέ να επιβεβαιωθεί. Η αφαίρεσή της δεν στέλνει τίποτα και δεν έχει τέλος.</string>
     <string name="wallet__send_pending__abandon_sync">Το Bitkit δεν μπόρεσε να συγχρονιστεί με το δίκτυο. Ελέγξτε τη σύνδεσή σας και προσπαθήστε ξανά.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Οι μεταφορές στο υπόλοιπο δαπανών δεν είναι πλέον διαθέσιμες. Το Bitkit ελέγχει πρώτα το δίκτυο και μετά επιστρέφει τα νομίσματα αυτής της μεταφοράς στο πορτοφόλι σας, ώστε η αρχική μεταφορά να μην επιβεβαιωθεί ποτέ. Αυτό έχει χρέωση δικτύου.</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
