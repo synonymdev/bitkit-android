@@ -425,6 +425,7 @@ private fun SendAmountNodeRunning(
                     NumberPadActionButton(
                         text = stringResource(R.string.common__max),
                         onClick = { onClickMax(max) },
+                        enabled = uiState.isAmountEditable,
                         modifier = Modifier
                             .height(28.dp)
                             .testTag("SendAmountMax")

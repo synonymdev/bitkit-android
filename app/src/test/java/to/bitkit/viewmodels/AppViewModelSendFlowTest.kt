@@ -26549,6 +26549,160 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a fixed LNURL is paid at the amount its review shows`() = test {
+        val lnurl = "lnurl1fixedamount"
+        val data =
+            LnurlPayData(lnurl, "https://example.com/callback", 1_000_000uL, 1_000_000uL, "[]", null, false, null)
+        val decided = CompletableDeferred<Unit>()
+        enableQuickPay()
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(coreService.decode(lnurl)).thenReturn(Scanner.LnurlPay(data))
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }
+            .thenReturn(Result.success(lightningInvoice("lnbcrt1fixedamount", 1_000u)))
+        whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.thenReturn(Result.success("paid"))
+        whenever { quickPayRepo.canApply(any<ULong>()) }.doSuspendableAnswer {
+            decided.await()
+            Result.success(false)
+        }
+        sut.showSheet(Sheet.Send(SendRoute.Amount))
+        advanceUntilIdle()
+        sut.onScanResult(lnurl)
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountChange(10u))
+        advanceUntilIdle()
+        decided.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.canSwipeToPay())
+        val reviewedMsats = sut.sendUiState.value.amount * 1_000uL
+        confirmCurrentPayment()
+        verify(lightningRepo).fetchLnurlInvoice(any(), eq(reviewedMsats), anyOrNull())
+        verify(lightningRepo).payInvoice(eq("lnbcrt1fixedamount"), anyOrNull(), anyOrNull(), any())
+        assertEquals(1_000_000uL, reviewedMsats)
+    }
+
+    @Test
+    fun `a fixed LNURL reviewed at another amount fetches no invoice`() = test {
+        val data = LnurlPayData(
+            uri = "lnurl1fixedreview",
+            callback = "https://example.com/callback",
+            minSendable = 1_000_000uL,
+            maxSendable = 1_000_000uL,
+            metadataStr = "[]",
+            commentAllowed = null,
+            allowsNostr = false,
+            nostrPubkey = null,
+        )
+        whenever(context.getString(any())).thenReturn("text")
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }
+            .thenReturn(Result.failure(AppError("No invoice")))
+        for (amount in listOf(10uL, 1_000uL)) {
+            setSendState(
+                SendUiState(
+                    amount = amount,
+                    isAmountInputValid = true,
+                    payMethod = SendMethod.LIGHTNING,
+                    lnurl = LnurlParams.LnurlPay(data),
+                ),
+            )
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            verify(lightningRepo, times(if (amount == 1_000uL) 1 else 0)).fetchLnurlInvoice(any(), any(), anyOrNull())
+        }
+    }
+
+    @Test
+    fun `a contact's LNURL is paid only at an amount it accepts`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        var invoices = 0
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }
+            .doSuspendableAnswer { Result.success(lightningInvoice("lnbcrt1contact${invoices++}", 1_000u)) }
+        whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.thenReturn(Result.success("paid"))
+        val fixed = contactLnurl(minSendable = 1_000_000u, maxSendable = 1_000_000u)
+        val fractional = contactLnurl(minSendable = 1_000_500u, maxSendable = 1_000_500u)
+        val range = contactLnurl(minSendable = 1_000_000u, maxSendable = 3_000_000u)
+
+        for ((lnurl, amount) in listOf(fixed to 100uL, fractional to 1_000uL, range to 999uL, range to 3_001uL)) {
+            setActiveContactPaymentContext("pubkycontact", privatePaymentContext(7uL))
+            setSendState(contactLnurlReview(lnurl, amount))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+        }
+        verify(lightningRepo, never()).fetchLnurlInvoice(any(), any(), anyOrNull())
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+
+        val accepted = listOf(
+            Triple(fixed, 1_000uL, 1_000_000uL),
+            Triple(fractional, 1_001uL, 1_000_500uL),
+            Triple(range, 3_000uL, 3_000_000uL),
+        )
+        for ((lnurl, amount, amountMsats) in accepted) {
+            setActiveContactPaymentContext("pubkycontact", privatePaymentContext(7uL))
+            setSendState(contactLnurlReview(lnurl, amount))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            verify(lightningRepo).fetchLnurlInvoice(eq(lnurl), eq(amountMsats), anyOrNull())
+        }
+        verify(lightningRepo, times(accepted.size)).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a contact's fixed LNURL leaves the amount of the other ways to pay as entered`() = test {
+        val lnurl = contactLnurl(minSendable = 500_000u, maxSendable = 500_000u)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS)
+        whenever(paykitRouteRepo.payServiceLeg(eq(leg), eq("pubkycontact"), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.success("txid"))
+        setActiveContactPaymentContext("pubkycontact", privatePaymentContext(7uL))
+        val review = contactLnurlReview(lnurl, leg.deliveredSat)
+        assertTrue(review.isAmountEditable)
+        setSendState(review.copy(paykitRoute = review.paykitRoute?.copy(serviceLeg = leg)))
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+        verify(paykitRouteRepo).payServiceLeg(eq(leg), eq("pubkycontact"), any(), anyOrNull(), any(), any())
+
+        val quote = mock<UsdtQuote>()
+        whenever(paykitUsdtPayments.prepare(any(), any(), anyOrNull(), anyOrNull())).thenReturn(Result.success(Unit))
+        whenever(paykitUsdtPayments.send(any(), anyOrNull(), any())).thenReturn(Result.success(Unit))
+        setActiveContactPaymentContext("pubkycontact")
+        setSendState(review.copy(paykitUsesUsdt = true, paykitAmount = "5"))
+        sut.sendPaykitUsdt(quote)
+        verify(paykitUsdtPayments).send(eq(quote), anyOrNull(), any())
+    }
+
+    private fun contactLnurl(minSendable: ULong, maxSendable: ULong) = LnurlPayData(
+        uri = "lnurl1contact$minSendable$maxSendable",
+        callback = "https://example.com/callback",
+        minSendable = minSendable,
+        maxSendable = maxSendable,
+        metadataStr = "[]",
+        commentAllowed = null,
+        allowsNostr = false,
+        nostrPubkey = null,
+    )
+
+    /** The review of [amount] for a contact who can be paid by [lnurl] or at an address. */
+    private fun contactLnurlReview(lnurl: LnurlPayData, amount: ULong): SendUiState {
+        val payLnurl = LnurlParams.LnurlPay(lnurl)
+        val endpoints = persistentListOf(
+            PaykitEndpoint(MethodId.Lnurl.rawValue, lnurl.uri),
+            PaykitEndpoint(MethodId.P2wpkh.rawValue, REGTEST_ADDRESS),
+        )
+        return SendUiState(
+            address = REGTEST_ADDRESS,
+            amount = amount,
+            isAmountInputValid = true,
+            payMethod = SendMethod.LIGHTNING,
+            lnurl = payLnurl,
+            paykitRoute = PaykitRouteUi(endpoints, offersSparkLeg = true, lnurl = payLnurl),
+        )
+    }
+
+    @Test
     fun `a fixed-amount scan with QuickPay off does not wait for channels whose peer is offline`() = test {
         val bolt11 = "lnbcrt1quickpayoffpeeroffline"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.0002&lightning=$bolt11"

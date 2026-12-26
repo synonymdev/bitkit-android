@@ -1030,11 +1030,6 @@ private fun ContactRecipient(
     }
 }
 
-/** An on-chain pick, a Spark leg or a swap route keeps the contact's LNURL in state without paying it. */
-private val SendUiState.paysLnurl: Boolean
-    get() = lnurl is LnurlParams.LnurlPay && payMethod == SendMethod.LIGHTNING &&
-        routedPaykitRoute?.serviceLeg == null && activePaykitSwapRoute == null
-
 private val SendUiState.confirmationRequestNote: String?
     get() = paymentRequestNote?.trim()?.takeIf { isPaymentRequest && it.isNotEmpty() }
 
