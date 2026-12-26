@@ -5482,6 +5482,7 @@ class LightningRepoTest : BaseUnitTest() {
         val attempt = pendingSendAttempt()
         val repo = prepareGuardedSend(attempt)
         var discards = 0
+        var isRefused = false
         val prepared = PreparedOnchainSend(
             OnchainPreparedReceipt("ab".repeat(32), listOf(OnchainOutpoint("11".repeat(32), 0u)), "address", 1_000uL),
             discard = { discards++ },
@@ -5499,10 +5500,12 @@ class LightningRepoTest : BaseUnitTest() {
         ).thenReturn(prepared)
         whenever(onchainSendAttemptStore.broadcastPreparedCandidate(any(), any(), any(), any()))
             .doSuspendableAnswer {
-                // The attempt is still there, so this is not the exit that released it without a dispatch.
-                whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
+                isRefused = true
                 throw OnchainSendBlockedError(attempt)
             }
+        // No attempt is open before the send. After the refusal it is still there, so this is not the exit that
+        // released it without a dispatch.
+        whenever(onchainSendAttemptStore.current()).thenAnswer { attempt.takeIf { isRefused } }
 
         assertTrue(repo.sendOnChain("address", 1_000uL).isFailure)
 
