@@ -421,7 +421,8 @@ class PaykitWalletAllowances internal constructor(
         val open = journal.read().openTries[contact]
         val current = PaykitAllowanceTry.of(open?.seen ?: seen, terms, limits)
         findEarlierProposal(publicKey, wallet, current.seen)?.let {
-            val attempt = open ?: current
+            // One that didn't come of a try before was set elsewhere, so what is picked now isn't for it.
+            val attempt = open ?: current.copy(limits = null)
             keepTry(contact, attempt, wallet)
             keepLimits(attempt, it, wallet)
             // Its details show what is listed.
@@ -475,9 +476,10 @@ class PaykitWalletAllowances internal constructor(
 
     /** Keeps the dollars picked at [attempt] for [found], unless that has its own or didn't come of that. */
     private suspend fun keepLimits(attempt: PaykitAllowanceTry, found: PaykitAllowance, wallet: NativeWallet) {
+        val limits = attempt.limits ?: return
         if (!found.isProposedByMe || found.limits != null) return
         val isOfTry = found.perPaymentMaxSats == attempt.perPaymentSats && found.monthlyLimitSats == attempt.monthlySats
-        if (isOfTry) keepLimits(found.id, attempt.limits, wallet)
+        if (isOfTry) keepLimits(found.id, limits, wallet)
     }
 
     // The proposal went out, so a failure to keep its limits never fails it.

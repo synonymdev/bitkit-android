@@ -273,6 +273,10 @@ class PaykitWalletAllowancesTest {
     fun `a found allowance takes no dollars of the try when its contact proposed it or it has its own`() = runTest {
         val theirs = allowance(AllowanceStatus.ACCEPTED).copy(terms = TERMS)
         val mine = theirs.copy(proposedHere = true)
+        val noAnswer = noAnswer()
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw noAnswer }
+        assertEquals(noAnswer, sut.propose(CONTACT, TERMS, OTHER_LIMITS).exceptionOrNull())
         whenever(wallet.allowances()).thenReturn(allowanceList(theirs))
         assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, OTHER_LIMITS).exceptionOrNull())
         assertNull(sut.entries.value?.single()?.limits)
@@ -281,6 +285,18 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.allowances()).thenReturn(allowanceList(mine))
         assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, OTHER_LIMITS).exceptionOrNull())
         assertEquals(LIMITS, sut.entries.value?.single()?.limits)
+    }
+
+    @Test
+    fun `an allowance found without a try before takes no dollars, however often the user tries`() = runTest {
+        val elsewhere = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true, terms = TERMS)
+        val listed = listOf(RECORD.toHex())
+        whenever(wallet.allowances()).thenReturn(allowanceList(elsewhere))
+
+        assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+        assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS, listed).exceptionOrNull())
+
+        assertNull(sut.entries.value?.single()?.limits)
     }
 
     @Test

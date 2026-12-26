@@ -241,14 +241,14 @@ data class PaykitAllowanceState(
 
 /**
  * What the user picked at a try to set an Allowance, and the IDs of those they had [seen] listed then, as they may not
- * have looked at what the list shows since.
+ * have looked at what the list shows since. Without [limits] nothing went out, as there was an Allowance already.
  */
 @Serializable
 data class PaykitAllowanceTry(
     val seen: List<String>,
     val perPaymentSats: ULong?,
     val monthlySats: ULong?,
-    val limits: PaykitAllowanceLimits,
+    val limits: PaykitAllowanceLimits?,
 ) {
     companion object {
         fun of(seen: List<String>, terms: AllowanceTerms, limits: PaykitAllowanceLimits) = PaykitAllowanceTry(
