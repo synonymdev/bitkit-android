@@ -124,6 +124,8 @@ class UsdtRepo @Inject constructor(
                         seedAnnouncedReceipts = false
                     }
                     _state.update { it.copy(receiveUri = wallet.receiveUri(), transfers = saved) }
+                    // A sync that was cut short can have stored some, and the next one may have to wait.
+                    announceNewReceipts(previous, saved)
                     val settlement = runSuspendCatching {
                         val balance = wallet.balance()
                         _state.update { it.copy(balance = balance, balanceIsStale = false) }
@@ -136,7 +138,7 @@ class UsdtRepo @Inject constructor(
                         _state.update { it.copy(transfers = transfers) }
                     }
                     if (settlement.exceptionOrNull() is UsdtException.RateLimited) settlement.getOrThrow()
-                    // Also not in the refresh that finds the payment confirmed, so that its proof comes first.
+                    // With those from before the refresh, as the block that just confirmed one can be dated after now.
                     if (history && !isSendPresented && !(saved + _state.value.transfers).hasJustSent()) {
                         val complete = wallet.syncHistory()
                         val current = wallet.history().toImmutableList()
@@ -169,12 +171,11 @@ class UsdtRepo @Inject constructor(
     }
 
     /**
-     * Whether a payment made in the last minute is still pending. The history sync can take longer than 20 seconds,
-     * and until it ends the payment can't be looked up and gets no proof.
+     * Whether a payment was made in the last minute. The history sync can take longer than 20 seconds, and until it
+     * ends the payment can't be looked up and gets no proof, also once it is confirmed.
      */
     private fun List<UsdtTransfer>.hasJustSent() = any {
-        !it.isIncoming && it.status == UsdtTransferStatus.PENDING &&
-            clock.now().epochSeconds - it.timestamp.toLong() in 0L until 60L
+        !it.isIncoming && clock.now().epochSeconds - it.timestamp.toLong() in 0L until 60L
     }
 
     private fun List<UsdtTransfer>.receiptIds() =

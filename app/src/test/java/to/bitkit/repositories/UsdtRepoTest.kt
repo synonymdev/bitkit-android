@@ -399,10 +399,12 @@ class UsdtRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `history syncs in the refresh after the one that found a payment just made confirmed`() = test {
-        val clock = object : Clock { override fun now() = Instant.fromEpochSeconds(1_800_000_010) }
+    fun `history waits for a minute after a payment also once it is confirmed`() = test {
+        var now = Instant.fromEpochSeconds(1_800_000_010)
+        val clock = object : Clock { override fun now() = now }
         val sent = outgoing(timestamp = 1_800_000_000uL)
-        val confirmed = sent.copy(status = UsdtTransferStatus.CONFIRMED)
+        // The block that confirms it is dated a second after the phone's time.
+        val confirmed = sent.copy(status = UsdtTransferStatus.CONFIRMED, timestamp = 1_800_000_011uL)
         stubHistorySync()
         whenever(wallet.history()).thenReturn(listOf(sent))
         whenever(wallet.refreshTransfers()).thenReturn(listOf(confirmed))
@@ -413,9 +415,37 @@ class UsdtRepoTest : BaseUnitTest() {
         assertEquals(listOf(confirmed), repo.state.value.transfers)
 
         whenever(wallet.history()).thenReturn(listOf(confirmed))
+        now += 60.seconds
+        repo.refresh(true, force = true).getOrThrow()
+        verify(wallet, never()).syncHistory()
+
+        now += 1.seconds
         repo.refresh(true, force = true).getOrThrow()
         verify(wallet).syncHistory()
         assertTrue(repo.state.value.historyComplete)
+    }
+
+    @Test
+    fun `receipt stored before the history has to wait celebrates once`() = test {
+        var now = Instant.fromEpochSeconds(1_800_000_000)
+        val clock = object : Clock { override fun now() = now }
+        stubHistorySync()
+        whenever(wallet.history()).thenReturn(emptyList())
+        whenever(wallet.refreshTransfers()).thenReturn(emptyList())
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clock)
+        repo.refresh(true, force = true).getOrThrow()
+        assertTrue(repo.state.value.historyComplete)
+
+        val received = incoming("received")
+        val history = listOf(received, outgoing(timestamp = 1_800_000_000uL))
+        whenever(wallet.history()).thenReturn(history)
+        whenever(wallet.refreshTransfers()).thenReturn(history)
+        for (syncs in 1..2) {
+            repo.refresh(true, force = true).getOrThrow()
+            verify(wallet, times(syncs)).syncHistory()
+            assertEquals(listOf(received), repo.state.value.pendingReceipts)
+            now += 60.seconds
+        }
     }
 
     @Test
