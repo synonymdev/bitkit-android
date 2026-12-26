@@ -74,7 +74,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNot
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -8861,23 +8860,31 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    // Stays until closed, and later toasts wait behind it: it is shown once.
     private suspend fun tellEndedPlansOnceUnlocked() {
         combine(pubkyRepo.legacyEndedPlans, pubkyRepo.publicKey, isAuthenticated) { plans, publicKey, isUnlocked ->
             plans?.takeIf { isUnlocked && PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
-        }.filterNotNull().collect { plans ->
-            pubkyRepo.tellLegacyEndedPlans(plans) {
-                toast(
-                    Toast(
-                        type = Toast.ToastType.INFO,
-                        title = context.getString(R.string.subscriptions__title),
-                        description = context.getString(R.string.subscriptions__ended_by_update),
-                        autoHide = false,
-                        testTag = "SubscriptionsEndedToast",
-                        interruptible = false,
-                    )
-                )
-            }
+        }.collectLatest { plans ->
+            if (plans != null) pubkyRepo.tellLegacyEndedPlans(plans) { showEndedPlans() }
+        }
+    }
+
+    // Stays until closed, and later toasts wait behind it: it is shown once. Returns when it is on screen. While others
+    // are in front of it the user can sign out or lock the app, so then it leaves the queue again.
+    private suspend fun showEndedPlans() {
+        val toast = Toast(
+            type = Toast.ToastType.INFO,
+            title = context.getString(R.string.subscriptions__title),
+            description = context.getString(R.string.subscriptions__ended_by_update),
+            autoHide = false,
+            testTag = "SubscriptionsEndedToast",
+            interruptible = false,
+        )
+        toast(toast)
+        try {
+            toastManager.currentToast.first { it == toast }
+        } catch (e: CancellationException) {
+            toastManager.dismiss(toast)
+            throw e
         }
     }
 
