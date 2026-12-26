@@ -202,6 +202,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.QuickPayCompletionKind
 import to.bitkit.repositories.QuickPayCompletionOutcome
+import to.bitkit.repositories.QuickPayPaymentFailedError
 import to.bitkit.repositories.QuickPayRepo
 import to.bitkit.repositories.SamRockRepo
 import to.bitkit.repositories.SettledReceiveAddress
@@ -13778,8 +13779,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 quickPayIds[it.getArgument<String>(1)]?.let(::quickPaySuccess) ?: QuickPayCompletionOutcome.None
             }
         suspend fun succeed(hash: String) {
-            emitNodeEvent(Event.PaymentSuccessful(hash, hash, paymentPreimage = null, feePaidMsat = null))
             paid[hash]?.complete(Unit)
+            runCurrent()
+            emitNodeEvent(Event.PaymentSuccessful(hash, hash, paymentPreimage = null, feePaidMsat = null))
             advanceUntilIdle()
         }
 
@@ -20307,6 +20309,7 @@ private const val OTHER_PUBLIC_KEY = "pubky8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956
 private const val OTHER_REGTEST_ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
 private const val PREPARED_FEE_ADDRESS = "bcrt1qpreparedfee"
 private const val OWN_NODE_ID = "02abababababababababababababababababababababababababababababababab"
+private const val TEST_SEND_BOLT11 = "lnbcrt1testsend"
 private const val USDT_ADDRESS = "0x1111111111111111111111111111111111111111"
 private const val OTHER_USDT_ADDRESS = "0x2222222222222222222222222222222222222222"
 private val PAID = PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message"))
