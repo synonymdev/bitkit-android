@@ -408,7 +408,7 @@ class PaykitWalletAllowances internal constructor(
      * The user confirmed the counterparty, the limits and that this wallet pays under them, having [seen] the
      * Allowances with these IDs. None goes out while the wallet has another one for the contact, so the user can try
      * again after an error that leaves open whether this one did: it fails with [PaykitAllowanceError.AlreadySet] then.
-     * Returns the ID of the new Allowance.
+     * Returns the ID of the new Allowance. Either one is found again by the next try until [onShown].
      */
     suspend fun propose(
         publicKey: String,
@@ -417,20 +417,25 @@ class PaykitWalletAllowances internal constructor(
         seen: List<String> = emptyList(),
     ): Result<String> = act { wallet ->
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitAllowanceError.Unavailable
-        val contact = peer.toHex()
-        val open = journal.read().openTries[contact]
+        val key = tryKey(wallet, peer)
+        val open = journal.read().openTries[key]
         val current = PaykitAllowanceTry.of(open?.seen ?: seen, terms, limits)
-        findEarlierProposal(publicKey, wallet, current.seen)?.let {
-            // One that didn't come of a try before was set elsewhere, so what is picked now isn't for it.
-            val attempt = open ?: current.copy(limits = null)
-            keepTry(contact, attempt, wallet)
+        findEarlierProposal(publicKey, wallet, open ?: current)?.let {
+            val attempt = when {
+                // One that didn't come of a try before was set elsewhere, so what is picked now isn't for it.
+                open == null -> current.copy(limits = null, allowanceId = it.id)
+                open.isOf(it) -> open.copy(allowanceId = it.id)
+                else -> open
+            }
+            changeTry(key, wallet) { attempt }
             keepLimits(attempt, it, wallet)
             // Its details show what is listed.
             refresh()
             throw PaykitAllowanceError.AlreadySet(it.id)
         }
-        // First, as the app can end before the answer.
-        keepTry(contact, current, wallet)
+        // First, as the app can end before the answer. What fails here fails the proposal, so none goes out that the
+        // next try wouldn't look for.
+        changeTry(key, wallet) { current }
         val sent = runSuspendCatching {
             proposing {
                 sending(isRepeated = { PaykitWalletService.hadNoAnswer(it) }) {
@@ -439,47 +444,58 @@ class PaykitWalletAllowances internal constructor(
             }
         }.getOrElse {
             if (!mayGoOut(it)) {
-                endTry(contact, wallet, before = open)
+                noteTry(key, wallet) { open }
                 throw it
             }
             // After no answer a read would wait as long for the server again, so the next try makes it.
             if (PaykitWalletService.hadNoAnswer(it)) throw it
             val description = PaykitWalletService.describe(it)
             Logger.warn("Failed to tell whether an allowance went out: '$description'", context = TAG)
-            val listed = runSuspendCatching { findEarlierProposal(publicKey, wallet, current.seen) }.getOrNull()
-                ?: throw it
-            endTry(contact, wallet)
+            // Any other one leaves open whether this one went out.
+            val listed = runSuspendCatching { findEarlierProposal(publicKey, wallet, current) }.getOrNull()
+                ?.takeIf(current::isOf) ?: throw it
+            noteTry(key, wallet) { current.copy(allowanceId = listed.id) }
             keepLimits(current, listed, wallet)
             return@act listed.id
         }
-        endTry(contact, wallet)
+        val id = sent.record.toHex()
+        noteTry(key, wallet) { current.copy(allowanceId = id) }
         // One Paykit keeps is sent by the next read of the feed, and by no pass before that.
         if (sent.delivery is MessageDelivery.Kept) onMessageLeft(true)
-        sent.record.toHex().also { keepLimits(it, limits, wallet) }
+        keepLimits(id, limits, wallet)
+        id
     }
 
-    // What fails here fails the proposal, so none goes out that the next try wouldn't look for. The wallet closes with
-    // the sign-in, so an answer that comes later leaves nothing to the next one.
-    private fun keepTry(contact: String, attempt: PaykitAllowanceTry?, wallet: NativeWallet) {
+    private suspend fun tryKey(wallet: NativeWallet, peer: ByteArray): String =
+        "${wallet.identity().toHex()}/${peer.toHex()}"
+
+    // Only while [wallet] is open.
+    private fun changeTry(
+        key: String,
+        wallet: NativeWallet,
+        change: (PaykitAllowanceTry?) -> PaykitAllowanceTry?,
+    ) {
         journal.update({ this.wallet() === wallet }) {
-            it.copy(openTries = if (attempt == null) it.openTries - contact else it.openTries + (contact to attempt))
+            val attempt = change(it.openTries[key])
+            it.copy(openTries = if (attempt == null) it.openTries - key else it.openTries + (key to attempt))
         }
     }
 
-    // The user knows how the try ended, or it never went out, which leaves the one [before]. One that stays all the
-    // same only has the next one show what it finds first.
-    private fun endTry(contact: String, wallet: NativeWallet, before: PaykitAllowanceTry? = null) {
-        runCatching { keepTry(contact, before, wallet) }.onFailure {
-            Logger.warn("Failed to keep that a try to set an allowance ended", it, context = TAG)
+    // As [changeTry], where a failure only has the next try look for more than it needs to.
+    private fun noteTry(
+        key: String,
+        wallet: NativeWallet,
+        change: (PaykitAllowanceTry?) -> PaykitAllowanceTry?,
+    ) {
+        runCatching { changeTry(key, wallet, change) }.onFailure {
+            Logger.warn("Failed to keep how a try to set an allowance ended", it, context = TAG)
         }
     }
 
     /** Keeps the dollars picked at [attempt] for [found], unless that has its own or didn't come of that. */
     private suspend fun keepLimits(attempt: PaykitAllowanceTry, found: PaykitAllowance, wallet: NativeWallet) {
         val limits = attempt.limits ?: return
-        if (!found.isProposedByMe || found.limits != null) return
-        val isOfTry = found.perPaymentMaxSats == attempt.perPaymentSats && found.monthlyLimitSats == attempt.monthlySats
-        if (isOfTry) keepLimits(found.id, limits, wallet)
+        if (found.limits == null && attempt.isOf(found)) keepLimits(found.id, limits, wallet)
     }
 
     // The proposal went out, so a failure to keep its limits never fails it.
@@ -497,13 +513,16 @@ class PaykitWalletAllowances internal constructor(
     }
 
     /**
-     * The user gets to see the earlier Allowance for the contact with [publicKey], so from now on they can set another
-     * one beside it.
+     * The user got to see the Allowance with [id] for the contact with [publicKey], a new one or one there was already,
+     * so from now on they can set another one beside it.
      */
-    fun onEarlierShown(publicKey: String) {
-        val contact = PubkyPublicKeyFormat.toBytes(publicKey)?.toHex() ?: return
+    fun onShown(publicKey: String, id: String) {
+        val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: return
         val wallet = wallet() ?: return
-        scope.launch { endTry(contact, wallet) }
+        scope.launch {
+            val key = runSuspendCatching { tryKey(wallet, peer) }.getOrNull() ?: return@launch
+            noteTry(key, wallet) { it?.afterShown(id) }
+        }
     }
 
     /**
@@ -514,22 +533,25 @@ class PaykitWalletAllowances internal constructor(
 
     /**
      * An Allowance for the contact with [publicKey] that this wallet proposed before and that isn't among those the
-     * user has [seen]: Paykit can have kept it when the app ended or its call failed, and lists it once a read of the
-     * feed sent it. A second one would let the contact take up to twice the limits. Fails without one while the feed
-     * wasn't read whole since then, or the list lacks some, as there can still be one.
+     * user had seen at the [attempt], the one of that try first: Paykit can have kept it when the app ended or its call
+     * failed, and lists it once a read of the feed sent it. A second one would let the contact take up to twice the
+     * limits. Fails without one while the feed wasn't read whole since then, or the list lacks some, as there can still
+     * be one.
      */
     private suspend fun findEarlierProposal(
         publicKey: String,
         wallet: NativeWallet,
-        seen: List<String>,
+        attempt: PaykitAllowanceTry,
     ): PaykitAllowance? {
         val failure = if (wasReadWhole(wallet)) null else runSuspendCatching { receive(wallet) }.exceptionOrNull()
         val isWhole = wasReadWhole(wallet)
         // Also after a read that failed, which can have brought it.
         val (listed, isComplete) = listed(wallet)
-        val earlier = listed.firstOrNull {
-            it.isAllower && it.canEnd && it.id !in seen && PubkyPublicKeyFormat.matches(it.counterparty, publicKey)
+        val unseen = listed.filter {
+            it.isAllower && it.canEnd && it.id !in attempt.seen &&
+                PubkyPublicKeyFormat.matches(it.counterparty, publicKey)
         }
+        val earlier = unseen.firstOrNull(attempt::isOf) ?: unseen.firstOrNull()
         if (earlier == null && !(isWhole && isComplete)) throw failure ?: PaykitAllowanceError.Unavailable
         return earlier
     }

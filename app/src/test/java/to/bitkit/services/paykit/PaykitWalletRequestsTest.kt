@@ -882,7 +882,8 @@ class PaykitWalletRequestsTest {
     private suspend fun PaykitWalletAllowances.propose() =
         propose(PAYER, PaykitWalletAllowances.terms(5uL, 50uL), PaykitAllowanceLimits(1, 10))
 
-    private fun createAllowances(): PaykitWalletAllowances {
+    private suspend fun createAllowances(): PaykitWalletAllowances {
+        whenever(wallet.identity()).thenReturn(ByteArray(32) { 1 })
         val service = mock<PaykitWalletService> { on { listedWallet } doReturn wallet }
         return PaykitWalletAllowances(
             walletService = Lazy { service },

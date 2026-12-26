@@ -54,13 +54,16 @@ class PaykitActionsUnderWay(
         data object PausedAllowances : Subject
     }
 
-    /** An [action] that went through, and what it was about. */
-    data class Done(val action: Action, val subject: Subject)
+    /** An [action] that went through, what it was about, and the ID of the Allowance it set, if any. */
+    data class Done(val action: Action, val subject: Subject, val newId: String? = null)
 
     /** The Allowance with [id] that the [contact] had already when the user set a new one. */
     data class Earlier(val contact: Subject.Contact, val id: String)
 
     private class Entry(val action: Action) {
+        /** See [Done.newId]. */
+        var newId: String? = null
+
         /** Its place in [order] once its call went through. */
         var endedAt: Long? = null
 
@@ -116,14 +119,15 @@ class PaykitActionsUnderWay(
      * way it makes none and returns null. After a call that went through the action stays under way until the list
      * shows it, as [isListed] tells, or else until the feed was read to its end: Paykit can have kept the call to send
      * it later, and then lists nothing of it yet. A read that began before the call returned doesn't count, so another
-     * one follows at once. [onFailed] tells why the call failed, unless the sign-in ended meanwhile: the next identity
-     * has nothing to do with it.
+     * one follows at once. [newId] is for [Done.newId]. [onFailed] tells why the call failed, unless the sign-in ended
+     * meanwhile: the next identity has nothing to do with it.
      */
     suspend fun <T> run(
         action: Action,
         on: Subject,
         isListed: suspend (T) -> Boolean = { true },
         onFailed: suspend (Throwable) -> Unit = {},
+        newId: (T) -> String? = { null },
         call: suspend () -> T,
     ): Result<T>? {
         val entry = Entry(action)
@@ -131,7 +135,7 @@ class PaykitActionsUnderWay(
         return withContext(NonCancellable) {
             try {
                 runSuspendCatching { call() }.onSuccess {
-                    onWentThrough(on, entry)
+                    onWentThrough(on, entry, newId(it))
                     val isShown = isListed(it)
                     synchronized(lock) { entry.isListed = isShown }
                 }.onFailure {
@@ -178,12 +182,13 @@ class PaykitActionsUnderWay(
     private fun isUnderWay(subject: Subject, entry: Entry): Boolean = synchronized(lock) { entries[subject] === entry }
 
     // One from before a [reset] tells nobody any more, and leaves alone what is under way on the same since.
-    private fun onWentThrough(subject: Subject, entry: Entry) {
+    private fun onWentThrough(subject: Subject, entry: Entry, newId: String?) {
         synchronized(lock) {
             if (entries[subject] !== entry) return
             entry.endedAt = ++order
+            entry.newId = newId
         }
-        _wentThrough.tryEmit(Done(entry.action, subject))
+        _wentThrough.tryEmit(Done(entry.action, subject, newId))
     }
 
     private fun leave(subject: Subject, entry: Entry) {
@@ -193,7 +198,7 @@ class PaykitActionsUnderWay(
             publish()
             entry.closesSheet
         }
-        if (closesSheet) _wentThrough.tryEmit(Done(entry.action, subject))
+        if (closesSheet) _wentThrough.tryEmit(Done(entry.action, subject, entry.newId))
     }
 
     private fun publish() = _actions.update { entries.mapValues { it.value.action }.toImmutableMap() }
