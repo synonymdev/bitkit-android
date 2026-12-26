@@ -1022,11 +1022,13 @@ class LightningRepo @Inject constructor(
      * Android blocks a backgrounded app's network about as long after it leaves the screen as this
      * delay, and a stop that cannot reach VSS runs into ldk_node's 30s deadlines. [NodeStopWork] keeps
      * the network open until the stop ends, so a user returning mid-stop waits for a stop of a few
-     * seconds, not for one stuck on the network.
+     * seconds, not for one stuck on the network. While that work runs the process isn't frozen either,
+     * so the stop leaves a USDT payment just made time to send its proof, but only then.
      */
     fun stopDebounced() = synchronized(pendingStopLock) {
         val job = scope.launch {
             delay(BACKGROUND_STOP_DELAY)
+            nodeStopWork.finishRecentPayments()
             stop()
         }
         pendingStopJob.getAndSet(job)?.cancel()

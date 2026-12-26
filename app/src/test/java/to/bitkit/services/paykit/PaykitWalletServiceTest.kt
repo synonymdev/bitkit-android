@@ -5071,6 +5071,112 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `leaving sends what waits, then waits for the usdt payment just made and sends its proof`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = openWallet(service)
+        val settled = CompletableDeferred<Unit>()
+        stubRecentUsdt { settled.await() }
+        val sent = CompletableDeferred<Unit>()
+
+        val finishing = launch { service.finishRecentPayments() }
+        runCurrent()
+        verifyBlocking(wallet, times(1)) { flush() }
+        assertTrue(finishing.isActive)
+
+        whenever(wallet.flush()).doSuspendableAnswer { sent.await() }
+        settled.complete(Unit)
+        runCurrent()
+        verifyBlocking(wallet, times(2)) { flush() }
+        assertTrue(finishing.isActive)
+        sent.complete(Unit)
+        runCurrent()
+
+        assertTrue(finishing.isCompleted)
+        // It pays and settles nothing itself.
+        verifyBlocking(wallet, never()) { resumePayments() }
+        verifyBlocking(requests, never()) { handleOutcomes(any(), any()) }
+    }
+
+    @Test
+    fun `leaving waits for nothing without a usdt payment just made, or an open wallet that may pay`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        stubRecentUsdt { awaitCancellation() }
+        service.finishRecentPayments()
+
+        val wallet = openWallet(service)
+        whenever(requests.hasRecentUsdt()).thenReturn(false)
+        service.finishRecentPayments()
+
+        whenever(requests.hasRecentUsdt()).thenReturn(true)
+        service.onPaused(wallet)
+        service.finishRecentPayments()
+
+        runCurrent()
+        assertEquals(0L, testScheduler.currentTime)
+        verifyBlocking(requests, never()) { awaitRecentUsdt(any()) }
+        verifyBlocking(wallet, never()) { flush() }
+    }
+
+    @Test
+    fun `what ends the wallet or its sign-in ends the wait for a payment just made at once`() = feedTest {
+        val ends = mapOf<String, suspend (PaykitWalletService, NativeWallet) -> Unit>(
+            "shutdown" to { service, _ -> service.shutdown() },
+            "sign-out" to { service, _ -> service.signOut() },
+            "wipe" to { service, _ -> service.wipe() },
+            "another phone" to { service, wallet -> service.onPaused(wallet) },
+        )
+        stubRecentUsdt { awaitCancellation() }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        for ((name, end) in ends) {
+            val service = createSut(dispatcher)
+            val wallet = openWallet(service)
+            val finishing = launch(dispatcher) { service.finishRecentPayments() }
+            runCurrent()
+            verifyBlocking(requests) { awaitRecentUsdt(wallet) }
+            assertTrue(finishing.isActive, name)
+
+            val ending = launch(dispatcher) { end(service, wallet) }
+            runCurrent()
+
+            assertTrue(finishing.isCompleted, name)
+            ending.join()
+            service.shutdown()
+        }
+    }
+
+    @Test
+    fun `a wait for a payment just made that fails ends, and the next one goes on`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = openWallet(service)
+        var settle: suspend () -> Unit = { throw AppError("offline") }
+        stubRecentUsdt { settle() }
+
+        service.finishRecentPayments()
+
+        settle = {}
+        clearInvocations(wallet)
+        service.finishRecentPayments()
+        verifyBlocking(wallet, atLeastOnce()) { flush() }
+    }
+
+    /** A wallet that [service] opened, past its first read and the pass that follows it. */
+    private suspend fun TestScope.openWallet(service: PaykitWalletService): NativeWallet {
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        clearInvocations(wallet, requests)
+        return wallet
+    }
+
+    /** A USDT payment was just made, and Paykit knows how it ended once [settled] returns. */
+    private suspend fun stubRecentUsdt(settled: suspend () -> Unit) {
+        whenever(requests.hasRecentUsdt()).thenReturn(true)
+        whenever(requests.awaitRecentUsdt(any())).doSuspendableAnswer { settled() }
+    }
+
+    @Test
     fun `one sending pass follows the first read, however long it takes to show it`() = feedTest {
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
         val service = createSut(StandardTestDispatcher(testScheduler))

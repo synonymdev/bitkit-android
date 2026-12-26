@@ -11,12 +11,24 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import dagger.Lazy
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Queues [NodeStopWorker] when the app leaves the screen. Android blocks a backgrounded app's network a few seconds
@@ -27,11 +39,18 @@ import javax.inject.Singleton
 @Singleton
 class NodeStopWork @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val paykitWalletService: Lazy<PaykitWalletService>,
 ) {
     companion object {
         const val WORK_NAME = "node-stop"
         private const val TAG = "NodeStopWork"
+
+        /** An expedited job has about a minute, and the stop needs some of it. */
+        private val LONGEST_FINISH = 30.seconds
     }
+
+    // One that replaces another can start before that one ended.
+    private val jobsRunning = MutableStateFlow(0)
 
     fun schedule() {
         // The stop does not depend on this work, so a failure to queue it is only logged.
@@ -45,6 +64,32 @@ class NodeStopWork @Inject constructor(
     fun cancel() {
         runCatching { WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME) }
             .onFailure { Logger.warn("Failed to cancel node stop work", it, context = TAG) }
+    }
+
+    /** Runs [awaitStop] as the job, which keeps the network open until it returns. */
+    internal suspend fun holdUntil(awaitStop: suspend () -> Unit) {
+        jobsRunning.update { it + 1 }
+        try {
+            awaitStop()
+        } finally {
+            jobsRunning.update { it - 1 }
+        }
+    }
+
+    /**
+     * Gives the proof of a USDT payment just made time to go out before the node stops. Only while the job runs, as the
+     * app has no network without it, and so not longer than Android lets it.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    suspend fun finishRecentPayments() {
+        runSuspendCatching {
+            withTimeoutOrNull(LONGEST_FINISH) {
+                jobsRunning.map { it > 0 }
+                    .distinctUntilChanged()
+                    .mapLatest { isRunning -> if (isRunning) paykitWalletService.get().finishRecentPayments() }
+                    .first()
+            }
+        }.onFailure { Logger.warn("Failed to finish the recent payments", it, context = TAG) }
     }
 
     internal fun request() = OneTimeWorkRequestBuilder<NodeStopWorker>()
@@ -64,9 +109,10 @@ class NodeStopWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted workerParams: WorkerParameters,
     private val lightningRepo: LightningRepo,
+    private val nodeStopWork: NodeStopWork,
 ) : CoroutineWorker(appContext, workerParams) {
     override suspend fun doWork(): Result {
-        lightningRepo.awaitPendingStop()
+        nodeStopWork.holdUntil { lightningRepo.awaitPendingStop() }
         return Result.success()
     }
 }

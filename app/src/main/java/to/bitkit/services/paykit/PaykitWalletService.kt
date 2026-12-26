@@ -28,6 +28,7 @@ import com.synonym.paykit.WalletStore
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -49,6 +50,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
@@ -2679,6 +2681,30 @@ class PaykitWalletService @Inject constructor(
             if (isRemoved(it)) feedReads.trySend(Unit)
         }
     }
+
+    /**
+     * Returns once the proof of a USDT payment just made went out, for an app that left the screen before the network
+     * confirmed it. At once without such a payment, and when the wallet closes, stands still or its sign-in ends. It
+     * only waits: the lookups and resumes beside the feed settle the payment.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    suspend fun finishRecentPayments() = withContext(ioDispatcher) {
+        val open = openToken.value to signInId.value
+        val wallet = payingWallet ?: return@withContext
+        combine(openToken, signInId, isPaused) { token, signIn, isPaused -> token to signIn == open && !isPaused }
+            .distinctUntilChanged()
+            .mapLatest { isOpen -> if (isOpen) sendRecentProofs(wallet) }
+            .first()
+    }
+
+    private suspend fun sendRecentProofs(wallet: NativeWallet) =
+        besideFeed(wallet, "send the proof of a payment just made") {
+            if (!requests.get().hasRecentUsdt()) return@besideFeed
+            sendQueued()
+            requests.get().awaitRecentUsdt(wallet)
+            // It also waits for what a pass is sending.
+            flush(wallet)
+        }
 
     // While the node is off the payment method can tell nothing, so the resumes start anew each time it runs. Only a
     // payment Paykit still has open doesn't wait for that: it can finish some without the method, and until then it
