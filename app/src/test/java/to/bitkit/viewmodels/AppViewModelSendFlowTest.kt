@@ -345,6 +345,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val activityService = mock<ActivityService>()
     private val keychain = mock<Keychain>()
     private val pubkyRepo = mock<PubkyRepo>()
+    private val savingsSync = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
     private val usdtRepo = mock<UsdtRepo>()
     private val usdtState = MutableStateFlow(UsdtWalletState(balance = 1_000_000u))
     private val samRockRepo = mock<SamRockRepo>()
@@ -12779,6 +12780,199 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertFalse(sut.onSendSwipeRelease(shown), "The review still showed the other way")
         assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
     }
+
+    @Test
+    fun `a swipe on another amount, balance or fee than the one to be paid is refused`() = test {
+        showReviewPayableBothWays()
+        val shown = sut.sendUiState.value
+
+        assertFalse(sut.onSendSwipeRelease(shown.copy(amount = 999u)))
+        assertFalse(sut.onSendSwipeRelease(shown.copy(payMethod = SendMethod.LIGHTNING)))
+        assertFalse(sut.onSendSwipeRelease(shown.copy(hardwareWalletId = HARDWARE_WALLET_ID)))
+        assertTrue(sut.onSendSwipeRelease(shown))
+
+        sut.onSendApprovalChange(false)
+        setSendState(shown.copy(payMethod = SendMethod.LIGHTNING, lightningFeeSats = 43))
+        val estimated = sut.sendUiState.value
+        assertFalse(sut.onSendSwipeRelease(estimated.copy(lightningFeeSats = 0)), "The review still showed no fee")
+        assertTrue(sut.onSendSwipeRelease(estimated))
+    }
+
+    @Test
+    fun `a swipe is refused while a switch of the balance waits, and goes through after it`() = test {
+        showReviewPayableBothWays()
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+            assertFalse(sut.onSendSwipeRelease(sut.sendUiState.value))
+            advanceUntilIdle()
+            assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+            assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+            sut.onSendApprovalChange(false)
+
+            // This balance is the one shown already, so nothing is switched
+            sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+            assertFalse(sut.onSendSwipeRelease(sut.sendUiState.value))
+            advanceUntilIdle()
+            assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+        } finally {
+            Dispatchers.setMain(testDispatcher)
+        }
+    }
+
+    @Test
+    fun `a max amount that is another one after the swipe is reviewed again before it is paid`() = test {
+        val max = swipeMaxAndSync()
+        assertEquals(SanityWarning.OVER_HALF_BALANCE, sut.sendUiState.value.showSanityWarningDialog)
+        // The screen is built anew while it asks, and the amount is estimated again meanwhile
+        sut.onSendApprovalChange(false)
+        max.complete(Result.success(55_000uL))
+        advanceUntilIdle()
+        assertEquals(55_000uL, sut.sendUiState.value.amount)
+        sut.onSendApprovalChange(true)
+
+        sut.sendEffect.test {
+            acceptWarnings()
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+        verifyOnchainSendCount(0)
+
+        sut.onSendApprovalChange(false)
+        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+        confirmCurrentPayment()
+        verifyOnchainSendCount(1)
+        verifyOnchainSendAmount(REGTEST_ADDRESS, 55_000u)
+    }
+
+    @Test
+    fun `a max amount estimated again as the payment starts is reviewed again and follows the next sync`() = test {
+        val max = swipeMaxAndSync()
+        acceptWarnings()
+        // The screen is built anew while it asks for the PIN, and the estimate ends after the PIN was entered
+        sut.onSendApprovalChange(false)
+        runCurrent()
+        sut.onSendApprovalChange(true)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            runCurrent()
+            max.complete(Result.success(55_000uL))
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+        verifyOnchainSendCount(0)
+        assertEquals(55_000uL, sut.sendUiState.value.amount)
+
+        whenever(lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull())).thenReturn(Result.success(53_000uL))
+        sut.onSendApprovalChange(false)
+        // The node starts again and syncs once more
+        savingsSync.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        runCurrent()
+        savingsSync.value = savingsSync.value.copy(lastSuccessfulSyncAt = 2L)
+        advanceUntilIdle()
+        assertEquals(53_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `a balance that is another one after the swipe is reviewed again before it is paid`() = test {
+        showReviewPayableBothWays()
+        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+        swipeToPay()
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.shouldConfirmPay)
+        // The screen is built anew while it asks for the PIN
+        sut.onSendApprovalChange(false)
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Spending))
+        advanceUntilIdle()
+        assertEquals(1_000uL to SendMethod.LIGHTNING, sut.sendUiState.value.run { amount to payMethod })
+        sut.onSendApprovalChange(true)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+        verifyOnchainSendCount(0)
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull())
+    }
+
+    /** Shows the review of 1,000 sats from Savings that an invoice of the same amount can pay from Spending. */
+    private suspend fun TestScope.showReviewPayableBothWays() {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        stubSuccessfulOnchainSend(REGTEST_ADDRESS, 1_000u)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        advanceUntilIdle()
+        setSendState(
+            SendUiState(
+                address = REGTEST_ADDRESS,
+                amount = 1_000u,
+                fixedOnchainAmount = 1_000u,
+                decodedInvoice = lightningInvoice("lnbcrt1bothways", amountSats = 1_000u),
+                isUnified = true,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                onchainFeeUi = OnchainFeeUi(sats = 141L),
+            ),
+        )
+    }
+
+    /** Swipes a Max amount of 50,000 sats, then ends a sync whose new maximum the result gives. */
+    private suspend fun TestScope.swipeMaxAndSync(): CompletableDeferred<Result<ULong>> {
+        whenever(lightningRepo.lightningState).thenReturn(savingsSync)
+        sut = createViewModel()
+        sut.setIsAuthenticated(true)
+        stubSuccessfulOnchainSend(REGTEST_ADDRESS, 55_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 60_000u)
+        val max = CompletableDeferred<Result<ULong>>()
+        whenever(lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull())).doSuspendableAnswer { max.await() }
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        advanceUntilIdle()
+        setSendState(
+            SendUiState(
+                address = REGTEST_ADDRESS,
+                amount = 50_000u,
+                isAmountInputValid = true,
+                isMaxAmount = true,
+                payMethod = SendMethod.ONCHAIN,
+                onchainFeeUi = OnchainFeeUi(sats = 141L),
+            ),
+        )
+        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+        swipeToPay()
+        advanceUntilIdle()
+        savingsSync.value = savingsSync.value.copy(lastSuccessfulSyncAt = 1L)
+        advanceUntilIdle()
+        assertEquals(50_000uL, sut.sendUiState.value.amount)
+        return max
+    }
+
+    private suspend fun verifyOnchainSendAmount(address: String, sats: ULong) = verify(lightningRepo).sendOnChain(
+        address = eq(address),
+        sats = eq(sats),
+        speed = anyOrNull(),
+        utxosToSpend = anyOrNull(),
+        feeRates = anyOrNull(),
+        isTransfer = any(),
+        channelId = anyOrNull(),
+        isMaxAmount = any(),
+        tags = any(),
+        beforeSendAttempt = any(),
+        onBroadcast = any(),
+        requestId = anyOrNull(),
+        orderId = anyOrNull(),
+        transferContext = anyOrNull(),
+        payerIdentity = anyOrNull(),
+        paymentDeadlineAt = anyOrNull(),
+        contactPublicKey = anyOrNull(),
+        approvedMiningFeeSats = anyOrNull(),
+        reviewHigherFee = anyOrNull(),
+        recheckBeforeSubmission = any(),
+        onPrepared = any(),
+        paykitAttemptId = anyOrNull(),
+    )
 
     @Test
     fun `a swipe released while the fee is estimated again is refused`() = test {
