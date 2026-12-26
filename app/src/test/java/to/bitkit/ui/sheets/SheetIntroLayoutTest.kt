@@ -3,6 +3,7 @@ package to.bitkit.ui.sheets
 import android.content.res.Configuration
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -129,24 +130,62 @@ class SheetIntroLayoutTest {
         assertTrue(viewport().let { warning.top >= it.top && warning.bottom <= it.bottom }, "warning cut: $warning")
         assertTrue(!description.textLayout().hasVisualOverflow, "warning is cut")
 
-        scrollToEnd()
-        listOf("CancelButton", "ForceTransferButton").forEach {
-            composeRule.onNodeWithTag(it).assertIsDisplayed()
-            val button = bounds(it)
-            assertTrue(button.bottom <= viewport().bottom && button.height >= 55.5.dp, "$it cut: $button")
-        }
+        assertEachButtonCanBeSeen()
         assertButtonsInOrderAndWhole("CancelButton", "ForceTransferButton")
+    }
+
+    @Config(sdk = [34], qualifiers = "w360dp-h840dp-xhdpi")
+    @Test
+    fun `force transfer keeps a line of text in sight above tall buttons, however high the window is`() {
+        val isLoading = MutableStateFlow(false)
+        val appViewModel = mock<AppViewModel> {
+            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
+        }
+        val transferViewModel = mock<TransferViewModel> { on { isForceTransferLoading } doReturn isLoading }
+        var height by mutableStateOf(0.dp)
+        composeRule.setContent {
+            key(height) {
+                Localized("ru", 2f) {
+                    AppThemeSurface {
+                        Box(modifier = Modifier.size(width = 220.dp, height = height)) {
+                            ForceTransferSheet(appViewModel = appViewModel, transferViewModel = transferViewModel)
+                        }
+                    }
+                }
+            }
+        }
+
+        val failures = mutableListOf<String>()
+        val places = mutableSetOf<Boolean>()
+        // From where the taller button fits under the top bar.
+        for (dp in 400..800 step 10) {
+            isLoading.value = false
+            height = dp.dp
+            composeRule.waitForIdle()
+            val isPinned = areButtonsPinned()
+            places += isPinned
+            runCatching {
+                assertAWholeLineIsVisible("ForceTransfer")
+                assertEachButtonCanBeSeen()
+                isLoading.value = true
+                composeRule.waitForIdle()
+                assertEquals(isPinned, areButtonsPinned(), "the buttons move while the sheet works")
+            }.onFailure { failures += "$dp: ${it.message}" }
+        }
+        assertTrue(failures.isEmpty(), failures.joinToString("\n", prefix = "\n"))
+        assertEquals(setOf(true, false), places)
     }
 
     @Config(sdk = [34], qualifiers = "w360dp-h640dp-xhdpi")
     @Test
-    fun `a new description starts at its top`() {
+    fun `a new text starts at its top`() {
+        var title by mutableStateOf("Short title")
         var text by mutableStateOf("A long description that has to scroll. ".repeat(20))
         composeRule.setContent {
             AppThemeSurface {
                 SheetIntro(
                     navTitle = "Title",
-                    title = AnnotatedString("Short title"),
+                    title = AnnotatedString(title),
                     description = AnnotatedString(text),
                     image = R.drawable.exclamation_mark,
                     continueText = "Continue",
@@ -160,7 +199,11 @@ class SheetIntroLayoutTest {
 
         text = "Another long description that has to scroll. ".repeat(20)
         composeRule.waitForIdle()
+        assertEquals(0f, scrollPosition())
 
+        scrollToEnd()
+        title = "Another title"
+        composeRule.waitForIdle()
         assertEquals(0f, scrollPosition())
     }
 
@@ -223,6 +266,25 @@ class SheetIntroLayoutTest {
         assertTrue(end <= visibleBottom + 0.5.dp, "description ends at $end, visible to $visibleBottom")
         assertTrue(visibleBottom <= buttons.minOf { it.top }, "text runs under the buttons")
         assertTrue(!description.textLayout().hasVisualOverflow, "description is cut")
+    }
+
+    private fun areButtonsPinned(): Boolean = composeRule
+        .onAllNodes(hasTestTag("CancelButton") and hasAnyAncestor(hasScrollAction())).fetchSemanticsNodes().isEmpty()
+
+    /** Each by itself, after scrolling to it where the buttons scroll with the text. */
+    private fun assertEachButtonCanBeSeen() {
+        val isPinned = areButtonsPinned()
+        for (tag in listOf("CancelButton", "ForceTransferButton")) {
+            if (!isPinned) composeRule.onNodeWithTag(tag).performScrollTo()
+            composeRule.onNodeWithTag(tag).assertIsDisplayed()
+            val button = bounds(tag)
+            val area = if (isPinned) bounds("ForceTransfer") else viewport()
+            assertTrue(
+                button.top >= area.top && button.bottom <= area.bottom && button.height >= 55.5.dp,
+                "$tag cut: $button in $area",
+            )
+            if (isPinned) assertTrue(button.top >= viewport().bottom, "$tag over the text: $button")
+        }
     }
 
     private fun viewport(): DpRect = composeRule.onNode(hasScrollAction()).getUnclippedBoundsInRoot()

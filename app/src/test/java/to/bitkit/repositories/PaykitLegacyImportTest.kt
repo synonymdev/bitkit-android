@@ -1072,6 +1072,18 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `payments that would never show don't have the list wait for who is blocked`() = test {
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
+        val rows = listOf("failed", "later").associateWith {
+            Json.parseToJsonElement("""{"contact":"$SAVED","value":"1","asset":"usd","at":1,"kind":"$it"}""")
+        }
+        walletBackup.update { it.withLegacyRows(identity, rows) }
+        whenever { wallet.blockedPeers() }.thenReturn(null)
+
+        assertEquals(emptyMap(), sut.payments(ACCOUNT))
+    }
+
+    @Test
     fun `a payment of a kind this version doesn't know is kept and not shown`() = test {
         val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
         val later = Json.parseToJsonElement("""{"contact":"$SAVED","value":"1","asset":"usd","at":1,"kind":"later"}""")

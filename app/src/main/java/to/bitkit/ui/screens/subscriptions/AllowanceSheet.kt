@@ -37,11 +37,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import to.bitkit.R
 import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PaykitPaymentRequestTargetsStatus
@@ -49,6 +53,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitAllowance
+import to.bitkit.ui.LocalAppViewModel
 import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
@@ -75,6 +80,7 @@ import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.rememberSubscriptionNotificationsRequest
 import to.bitkit.ui.utils.withAccent
+import to.bitkit.viewmodels.AppViewModel
 
 private const val DEFAULT_PER_PAYMENT_INDEX = 1
 private const val DEFAULT_MONTHLY_INDEX = 2
@@ -90,7 +96,7 @@ fun AllowanceSheet(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.refresh() }
 
-    val currentIsClosing by rememberUpdatedState(isClosing)
+    val visibility = rememberSheetVisibility(isClosing)
     // The Allowance the contact had already takes the place of the new one.
     var earlierId by rememberSaveable(route) { mutableStateOf<String?>(null) }
     val shown = earlierId?.let { AllowanceRoute.Details(it) } ?: route
@@ -112,12 +118,16 @@ fun AllowanceSheet(
         val contact = subject as? Subject.Contact ?: return@LaunchedEffect
         earlierId = viewModel.foundEarlier.first { it.contact == contact }.id
     }
-    // In a sheet that slides out, or without its details, the user doesn't get to see one, so the next try shows it.
+    // One the user doesn't get to see, also as its details are missing, is shown by the next try.
     val onShown = { contact: String?, id: String? ->
-        if (contact != null && id != null && !currentIsClosing()) viewModel.onShown(contact, id)
+        if (contact != null && id != null && visibility.isSeen) viewModel.onShown(contact, id)
     }
     val listedEarlierId = earlierId?.takeIf { id -> uiState.isLoaded && uiState.allowances.any { it.id == id } }
-    LaunchedEffect(viewModel, listedEarlierId) { onShown(contactKey, listedEarlierId) }
+    LaunchedEffect(viewModel, listedEarlierId) {
+        // It stays open, so one that came under the PIN screen or in the background is seen after that.
+        visibility.awaitSeen()
+        onShown(contactKey, listedEarlierId)
+    }
     LaunchedEffect(viewModel, shown, subject) {
         // Only what this sheet is for: an acceptance can still end late, over the details of the same Allowance.
         val actions = when (shown) {
@@ -215,6 +225,30 @@ fun AllowanceSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun rememberSheetVisibility(isClosing: () -> Boolean): SheetVisibility {
+    val app = LocalAppViewModel.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val currentIsClosing by rememberUpdatedState(isClosing)
+    return remember(app, lifecycle) { SheetVisibility(app, lifecycle) { currentIsClosing() } }
+}
+
+/** Whether the user sees the sheet: not while it slides out, under the PIN screen or in the background. */
+private class SheetVisibility(
+    private val app: AppViewModel?,
+    private val lifecycle: Lifecycle,
+    private val isClosing: () -> Boolean,
+) {
+    // For the moment it is asked at, as nothing is drawn anew in the background.
+    val isSeen: Boolean
+        get() = !isClosing() && app?.isAuthenticated?.value != false &&
+            lifecycle.currentState == Lifecycle.State.RESUMED
+
+    suspend fun awaitSeen() {
+        combine(app?.isAuthenticated ?: flowOf(true), lifecycle.currentStateFlow) { _, _ -> isSeen }.first { it }
     }
 }
 

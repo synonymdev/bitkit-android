@@ -201,6 +201,15 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         advanceUntilIdle()
         assertTrue(sut.uiState.value.isLoadingScreen)
 
+        val paidByAllowance =
+            OPEN.copy(status = PaykitIncomingRequest.Status.BEING_PAID, awaitsAutomaticPayment = true)
+        whenever(requests.incomingRequests()).thenReturn(listOf(paidByAllowance))
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(1, sut.uiState.value.items.size)
+        assertTrue(sut.uiState.value.listed.isEmpty())
+        assertTrue(sut.uiState.value.isLoadingScreen, "The list shows none of what there is")
+
         whenever(requests.sentRequests()).thenAnswer { throw PaykitWalletClosedError() }
         whenever(requests.incomingRequests()).thenAnswer { throw PaykitWalletClosedError() }
         changes.emit(Unit)

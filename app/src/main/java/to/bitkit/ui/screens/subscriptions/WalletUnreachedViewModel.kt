@@ -8,8 +8,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -58,13 +62,21 @@ class WalletUnreachedViewModel @Inject constructor(
     fun onClickTryAgain() {
         if (!_isWorking.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
-            when {
-                // The sign-in goes on with the wallet, which can't open before it.
-                pubkyRepo.awaitsSession.value -> pubkyRepo.awaitIdentityReady()
-                walletService.openToken.value != 0L -> walletService.readAgain()
-                else -> openWallet()
+            try {
+                // It ends with what it is for, as at a sign-out, and never goes on for the next identity.
+                merge(flow { emit(tryAgain()) }, isUnreached.filterNot { it }.map {}).first()
+            } finally {
+                _isWorking.update { false }
             }
-            _isWorking.update { false }
+        }
+    }
+
+    private suspend fun tryAgain() {
+        when {
+            // The sign-in goes on with the wallet, which can't open before it.
+            pubkyRepo.awaitsSession.value -> pubkyRepo.awaitIdentityReady()
+            walletService.openToken.value != 0L -> walletService.readAgain()
+            else -> openWallet()
         }
     }
 
