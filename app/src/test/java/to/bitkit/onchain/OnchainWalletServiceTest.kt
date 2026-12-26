@@ -29,6 +29,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -49,6 +50,7 @@ import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
+import to.bitkit.test.idleOnchainEventPump
 import to.bitkit.utils.ServiceError
 import java.io.IOException
 import java.security.MessageDigest
@@ -89,6 +91,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     private val reader = mock<OnchainLdkIndexReader>()
     private val floorData = InMemoryDataStore(OnchainRevealFloorData())
     private val floorStore = spy(OnchainRevealFloorStore(floorData))
+    private val pump = idleOnchainEventPump()
 
     /** The store files on disk: a store is there after an open that succeeded and gone after a delete. */
     private val stores = mutableSetOf<String>()
@@ -119,6 +122,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         floorStore = floors,
         core = core,
         ldkIndexReader = reader,
+        pump = pump,
         clock = Clock.System,
     )
 
@@ -173,9 +177,13 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         return configs.allValues
     }
 
-    /** The record without its wallet tag and without what was imported, which have tests of their own. */
+    /**
+     * The record without its wallet tag, without what was imported and without the mark of the look for unlisted
+     * activities, which have tests of their own.
+     */
     private suspend fun floors(walletIndex: Int = 0): OnchainWalletFloors? =
-        floorStore.load(walletIndex)?.copy(walletTag = null, importOwed = false, imported = emptySet())
+        floorStore.load(walletIndex)
+            ?.copy(walletTag = null, importOwed = false, imported = emptySet(), unlistedHidden = false)
 
     /** The stop gap the segwit account still owes a scan with. */
     private suspend fun owedGap(account: OnchainAccount = SEGWIT): UInt? =
@@ -2311,6 +2319,344 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertFalse(MNEMONIC in printed)
         assertFalse(XPUB_A in printed)
         assertFalse(XPUB_B in printed)
+    }
+
+    // endregion
+
+    // region events
+
+    @Test
+    fun `an open applies the events its store holds and does not fail with them`() = test {
+        val wallet = wallet()
+        stubOpen(wallet, wallet)
+
+        sut.open(0, null)
+
+        verify(pump).drain(wallet, 0)
+
+        whenever { pump.drain(any(), any()) }.thenAnswer { throw IOException("database") }
+        sut = service()
+
+        assertEquals(OnchainWalletOpenResult(), sut.open(0, null))
+        assertEquals("bcrt1q0", sut.newAddress().address)
+    }
+
+    @Test
+    fun `a sync applies the events before the scan it owes and after it`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        openImported(200u)
+        clearInvocations(pump)
+
+        sut.sync()
+
+        inOrder(wallet, pump) {
+            verify(wallet).sync()
+            verify(pump).drain(wallet, 0)
+            verify(wallet).fullScan(200u)
+            verify(pump).drain(wallet, 0)
+        }
+    }
+
+    @Test
+    fun `a sync that failed applies the events it stored`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        sut.open(0, null)
+        clearInvocations(pump)
+        whenever(wallet.sync()).thenAnswer { throw OnchainWalletException.Timeout() }
+
+        assertFailsWith<OnchainWalletException.Timeout> { sut.sync() }
+
+        verify(pump).drain(wallet, 0)
+    }
+
+    @Test
+    fun `a full scan that failed applies the events it stored`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        openImported(200u)
+        clearInvocations(pump)
+        whenever(wallet.fullScan(anyOrNull())).thenAnswer { throw OnchainWalletException.Timeout() }
+
+        assertFailsWith<OnchainWalletException.Timeout> { sut.fullScan() }
+
+        verify(pump).drain(wallet, 0)
+        verify(pump, never()).hideUnlisted(any())
+        assertEquals(200u, owedGap())
+    }
+
+    @Test
+    fun `a server change applies the events of its sync`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        sut.open(0, null)
+        clearInvocations(pump)
+
+        sut.setElectrumServer(OTHER_URL)
+
+        inOrder(wallet, pump) {
+            verify(wallet).sync()
+            verify(pump).drain(wallet, 0)
+        }
+    }
+
+    @Test
+    fun `events that cannot be applied fail no sync and no scan, and the caller that asks is told`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        openImported(200u)
+        val error = IllegalStateException("event")
+        whenever { pump.drain(any(), any()) }.thenAnswer { throw error }
+
+        sut.sync()
+        sut.fullScan()
+        sut.setElectrumServer(OTHER_URL)
+
+        assertNull(owedGap())
+        assertEquals("bcrt1q0", sut.newAddress().address)
+        assertSame(error, assertFailsWith<IllegalStateException> { sut.drainEvents() })
+    }
+
+    @Test
+    fun `a caller that asks for the events gets what was applied, from an open wallet only`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        sut.open(0, null)
+        val applied = OnchainEventDrainResult(applied = 2, skippedTxids = listOf("skipped"))
+        whenever { pump.drain(any(), any()) }.thenReturn(applied)
+
+        assertEquals(applied, sut.drainEvents())
+
+        sut.stop()
+        clearInvocations(pump)
+
+        assertFailsWith<OnchainWalletNotOpen> { sut.drainEvents() }
+        assertFailsWith<OnchainWalletNotOpen> { sut.sync() }
+        verify(pump, never()).drain(any(), any())
+    }
+
+    @Test
+    fun `a wipe forgets the event failures after the store is gone and before its record is`() = test {
+        val wallet = wallet()
+        stubOpen(wallet, wallet)
+        openImported(200u)
+        var isStoreThere: Boolean? = null
+        var floorsAtForget: OnchainWalletFloors? = null
+        whenever(pump.forgetFailures(0)).doSuspendableAnswer {
+            isStoreThere = STORE_PATH in stores
+            floorsAtForget = floors()
+        }
+
+        sut.wipe(0)
+
+        assertEquals(false, isStoreThere)
+        assertEquals(200u, floorsAtForget?.requiredGap)
+        assertNull(floors())
+
+        // The wallet that is made after the wipe starts with its own events
+        clearInvocations(pump)
+        sut.open(0, null)
+
+        verify(pump).drain(wallet, 0)
+    }
+
+    @Test
+    fun `a corrupt store that is replaced forgets the event failures of the old one`() = test {
+        givenUsedWallet()
+        val wallet = wallet()
+        stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), wallet)
+
+        sut.open(0, null)
+
+        inOrder(core, pump) {
+            verify(core).deleteStore(STORE_PATH)
+            verify(pump).forgetFailures(0)
+            verify(pump).drain(wallet, 0)
+        }
+    }
+
+    @Test
+    fun `the first scan of a seed used before is followed by one look for unlisted activities`() = test {
+        val wallet = wallet()
+        stubOpen(wallet, wallet)
+        openImported(200u)
+        verify(pump, never()).hideUnlisted(any())
+
+        sut.sync()
+
+        inOrder(wallet, pump) {
+            verify(wallet).fullScan(200u)
+            verify(pump).hideUnlisted(wallet)
+        }
+        assertEquals(true, floorStore.load(0)?.unlistedHidden)
+
+        sut.sync()
+        sut.fullScan()
+        sut = service()
+        sut.open(0, null)
+        sut.sync()
+
+        verify(pump, times(1)).hideUnlisted(any())
+    }
+
+    @Test
+    fun `a wallet that is really new takes no look for unlisted activities`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        sut.open(0, null)
+
+        sut.sync()
+        sut.fullScan()
+
+        verify(pump, never()).hideUnlisted(any())
+        assertEquals(false, floorStore.load(0)?.unlistedHidden)
+    }
+
+    @Test
+    fun `a look that always fails holds back no scan and no address and causes no other scan`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        var isFailing = true
+        whenever { pump.hideUnlisted(any()) }.thenAnswer {
+            if (isFailing) throw IOException("database")
+            emptyList<String>()
+        }
+        openImported(200u)
+
+        sut.sync()
+
+        assertNull(owedGap())
+        assertEquals("bcrt1q0", sut.newAddress().address)
+        assertEquals(false, floorStore.load(0)?.unlistedHidden)
+
+        sut.sync()
+        sut.sync()
+
+        assertEquals("bcrt1q0", sut.newAddress().address)
+        verify(wallet, times(1)).fullScan(anyOrNull())
+        // After the scan and at the end of its sync, then once per sync
+        verify(pump, times(4)).hideUnlisted(wallet)
+
+        isFailing = false
+        sut.sync()
+
+        assertEquals(true, floorStore.load(0)?.unlistedHidden)
+        verify(wallet, times(1)).fullScan(anyOrNull())
+    }
+
+    @Test
+    fun `the look waits while an account owes a scan`() = test {
+        val both = listOf(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
+        val wallet = wallet(both)
+        whenever(wallet.fullScan(200u))
+            .thenReturn(fullScanResult())
+            .thenReturn(fullScanResult(both.map { OnchainWalletAccount(it, 0u) }))
+        stubOpen(wallet)
+        openImported(200u)
+
+        sut.sync()
+
+        assertEquals(200u, owedGap(TAPROOT))
+        verify(pump, never()).hideUnlisted(any())
+
+        sut.sync()
+
+        assertNull(owedGap(TAPROOT))
+        verify(pump).hideUnlisted(wallet)
+    }
+
+    @Test
+    fun `the look waits while the import is owed`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        var isServerDown = true
+        whenever { reader.read(any(), any(), any(), anyOrNull()) }.thenAnswer {
+            if (isServerDown) throw IOException("server")
+            it.getArgument<List<String>>(1).map { suffix -> OnchainLdkRevealIndex(suffix, null) }
+        }
+        sut.open(0, 200u)
+
+        sut.sync()
+
+        verify(wallet).fullScan(200u)
+        verify(pump, never()).hideUnlisted(any())
+
+        isServerDown = false
+        sut.importLdkIndexes()
+        sut.sync()
+
+        verify(pump).hideUnlisted(wallet)
+        verify(wallet, times(1)).fullScan(anyOrNull())
+    }
+
+    @Test
+    fun `the look waits while a watch-only account on record is not loaded`() = test {
+        stores += STORE_PATH
+        givenFloors(
+            floors = OnchainWalletFloors(isStoreCreated = true, requiredGap = 200u, scanned = setOf(SEGWIT.floorKey())),
+        )
+        whenever(watchOnlyAccountStore.load())
+            .thenReturn(listOf(account("a", 1, XPUB_A, WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE)))
+        // The wallet lists no account 1: it did not load
+        val wallet = wallet()
+        stubOpen(wallet)
+        sut.open(0, null)
+
+        sut.sync()
+
+        assertNull(owedGap())
+        verify(pump, never()).hideUnlisted(any())
+
+        whenever(watchOnlyAccountStore.load()).thenReturn(emptyList())
+        sut.sync()
+
+        verify(pump).hideUnlisted(wallet)
+    }
+
+    @Test
+    fun `the look waits while the watch-only accounts cannot be read`() = test {
+        stores += STORE_PATH
+        givenFloors(
+            floors = OnchainWalletFloors(isStoreCreated = true, requiredGap = 200u, scanned = setOf(SEGWIT.floorKey())),
+        )
+        val wallet = wallet()
+        stubOpen(wallet)
+        sut.open(0, null)
+        var isUnreadable = true
+        whenever(watchOnlyAccountStore.load()).thenAnswer {
+            if (isUnreadable) throw IOException("disk")
+            emptyList<WatchOnlyAccountRecord>()
+        }
+
+        sut.sync()
+
+        verify(pump, never()).hideUnlisted(any())
+        assertEquals("bcrt1q0", sut.newAddress().address)
+
+        isUnreadable = false
+        sut.sync()
+
+        verify(pump).hideUnlisted(wallet)
+    }
+
+    @Test
+    fun `a store that is lost owes the look again after its scan`() = test {
+        val wallet = wallet()
+        stubOpen(wallet, wallet)
+        openImported(200u)
+        sut.sync()
+        stores -= STORE_PATH
+        sut = service()
+        sut.open(0, null)
+
+        assertEquals(false, floorStore.load(0)?.unlistedHidden)
+        verify(pump, times(1)).hideUnlisted(any())
+
+        sut.sync()
+
+        verify(pump, times(2)).hideUnlisted(wallet)
+        assertEquals(true, floorStore.load(0)?.unlistedHidden)
     }
 
     // endregion

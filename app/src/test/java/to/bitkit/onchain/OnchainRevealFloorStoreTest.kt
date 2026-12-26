@@ -190,6 +190,20 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the look for unlisted activities is owed once by a store of a seed that was used before`() {
+        val used = OnchainWalletFloors().requireGap(20u)
+        val hidden = used.copy(unlistedHidden = true)
+
+        assertFalse(OnchainWalletFloors().isUnlistedOwed())
+        assertFalse(OnchainWalletFloors(unlistedHidden = true).isUnlistedOwed())
+        assertTrue(used.isUnlistedOwed())
+        assertFalse(hidden.isUnlistedOwed())
+        assertFalse(hidden.requireGap(1_000u).isUnlistedOwed())
+        assertTrue(hidden.withLostStore().isUnlistedOwed())
+        assertTrue(lostOnchainWalletFloors().isUnlistedOwed())
+    }
+
+    @Test
     fun `a required or requested gap outside what the wallet takes is brought into range when read`() = test {
         val content = """{"wallets":{"0":{"requiredGap":5000,"requestedGap":0},"1":{"requiredGap":200}}}"""
         val read = OnchainRevealFloorSerializer.readFrom(ByteArrayInputStream(content.encodeToByteArray()))
