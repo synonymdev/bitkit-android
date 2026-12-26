@@ -182,6 +182,8 @@ class PaykitWalletSubscriptionsTest {
         openWallet: () -> NativeWallet? = { wallet },
         scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
         isReconciledSinceLoss: (NativeWallet) -> Boolean = { true },
+        leaveToUser: (String, () -> Boolean) -> Unit = { _, _ -> },
+        markDeclined: suspend (PaykitIncomingRequest) -> Unit = {},
     ) = PaykitWalletRequests(
         isPaused = isPaused,
         wallet = openWallet,
@@ -212,6 +214,8 @@ class PaykitWalletSubscriptionsTest {
         },
         isReconciledSinceLoss = isReconciledSinceLoss,
         underWay = underWay,
+        leaveToUser = leaveToUser,
+        markDeclined = markDeclined,
     )
 
     @Test
@@ -1034,6 +1038,63 @@ class PaykitWalletSubscriptionsTest {
 
         verify(wallet, times(2)).rejectRequest(oneTime.id, null)
         verify(wallet, never()).cancelRequest(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a request is marked shown, then left to the user, before Paykit is asked to decline it`() = runTest {
+        val steps = mutableListOf<String>()
+        sut = createSut(
+            leaveToUser = { key, _ -> steps += "left $key" },
+            markDeclined = { steps += "shown ${it.key}" },
+        )
+        whenever(wallet.rejectRequest(any(), anyOrNull())).doSuspendableAnswer {
+            steps += "declined"
+            "message"
+        }
+        val oneTime = proposal(day(0)).copy(recurrence = null, period = null)
+
+        sut.dismiss(oneTime)
+        // No allowance pays a subscription.
+        sut.dismiss(proposal(day(0)))
+
+        assertEquals(listOf("shown ${oneTime.key}", "left ${oneTime.key}", "declined", "declined"), steps)
+    }
+
+    @Test
+    fun `a decline goes on when its screen is left while the request is being marked shown`() = runTest {
+        val marking = CompletableDeferred<Unit>()
+        val marked = CompletableDeferred<Unit>()
+        val left = mutableListOf<String>()
+        sut = createSut(
+            leaveToUser = { key, _ -> left += key },
+            markDeclined = {
+                marking.complete(Unit)
+                marked.await()
+            },
+        )
+        val oneTime = proposal(day(0)).copy(recurrence = null, period = null)
+
+        val declining = launch(start = CoroutineStart.UNDISPATCHED) { sut.dismiss(oneTime) }
+        marking.await()
+        declining.cancel()
+        marked.complete(Unit)
+        declining.join()
+
+        assertEquals(listOf(oneTime.key), left)
+        verify(wallet).rejectRequest(oneTime.id, null)
+    }
+
+    @Test
+    fun `a decline stays with the wallet it began with`() = runTest {
+        val next = mock<NativeWallet>()
+        var opened = wallet
+        sut = createSut(openWallet = { opened }, markDeclined = { opened = next })
+        val oneTime = proposal(day(0)).copy(recurrence = null, period = null)
+
+        sut.dismiss(oneTime)
+
+        verify(wallet).rejectRequest(oneTime.id, null)
+        verify(next, never()).rejectRequest(any(), anyOrNull())
     }
 
     @Test

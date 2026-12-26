@@ -261,11 +261,16 @@ class PaykitReviewedRequest(
     private val clock: Clock = Clock.System,
     /** What it is for, as [PaykitIncomingRequest.note] says it: the note its payment's activity gets. */
     val note: String = "",
+    /** The ID of the Allowance it is paid under, null when the user pays it. */
+    val allowance: String? = null,
 ) {
     @Volatile
     private var isClosed = false
 
-    /** Called once the wallet learns that it was cancelled, declined or paid elsewhere, or its payee blocked. */
+    /**
+     * Called once the wallet learns that it was cancelled, declined or paid elsewhere, or its payee blocked, and when
+     * the user ends its [allowance].
+     */
     fun close() {
         isClosed = true
     }

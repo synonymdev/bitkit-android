@@ -146,6 +146,7 @@ class PaykitAutomaticPaymentsTest {
     private var checks: () -> List<PaykitPaymentCheck> = { emptyList() }
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
     private var onReceive: suspend () -> WalletReceiveReport = { report() }
+    private var onEnd: suspend () -> String = { "message" }
     private var onRequests: () -> Unit = {}
     private val passing by lazy {
         listOf(
@@ -196,6 +197,7 @@ class PaykitAutomaticPaymentsTest {
         whenever(nativeWallet.admits(PAYEE_BYTES)).doSuspendableAnswer { isAdmitted }
         whenever(nativeWallet.admits(OTHER_PAYEE_BYTES)).thenReturn(true)
         whenever(nativeWallet.receive()).doSuspendableAnswer { onReceive() }
+        whenever(nativeWallet.endAllowance(any())).doSuspendableAnswer { onEnd() }
         whenever(nativeWallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
             val id = it.getArgument<RequestId>(0)
             paid += Triple(PaykitIncomingRequest.key(id), it.getArgument(2), plans.current)
@@ -1816,6 +1818,133 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request the user declined stays theirs after a restart`() = runTest {
+        startPaying()
+        payingWallet.isReady = false
+        val request = receive(1)
+        sut.afterReceive()
+        assertAwaited(request)
+
+        whenever(nativeWallet.rejectRequest(any(), anyOrNull())).doSuspendableAnswer { awaitCancellation() }
+        val declined = shown(request)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.dismiss(declined) }
+        verify(nativeWallet).rejectRequest(any(), anyOrNull())
+        restart()
+        payingWallet.isReady = true
+        repeat(2) { sut.afterReceive() }
+
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+    }
+
+    @Test
+    fun `a request whose decline failed stays the user's`() = runTest {
+        startPaying()
+        payingWallet.isReady = false
+        val request = receive(1)
+        sut.afterReceive()
+        val error = WalletException.RetryLater(failure("dispatch_unavailable"))
+        whenever(nativeWallet.rejectRequest(any(), anyOrNull())).doSuspendableAnswer { throw error }
+
+        assertFailsWith<WalletException.RetryLater> { requests.dismiss(shown(request)) }
+        payingWallet.isReady = true
+
+        assertPaysOnlyLater(request, later = 2)
+    }
+
+    @Test
+    fun `an allowance the user ended stays ended after a restart, and ends again until Paykit lists it so`() =
+        runTest {
+            startPayingUnder(view())
+            endWithoutAnswer()
+            restartWithAllowances()
+
+            assertNothingIsPaid(seed = 1)
+            assertEquals(listOf(AllowanceStatus.ENDED), allowances.current().map { it.lifecycle })
+
+            val error = WalletException.RetryLater(failure("dispatch_unavailable"))
+            onEnd = { throw error }
+            allowances.afterReceive(nativeWallet)
+            verify(nativeWallet, times(2)).endAllowance(any())
+            assertNothingIsPaid(seed = 2)
+
+            list(view().copy(status = AllowanceStatus.ENDED))
+            repeat(2) { allowances.afterReceive(nativeWallet) }
+            verify(nativeWallet, times(2)).endAllowance(any())
+        }
+
+    @Test
+    fun `a proposal the user withdrew stays withdrawn, also once its contact accepted it`() = runTest {
+        startPayingUnder(view().copy(status = AllowanceStatus.PROPOSED, acceptanceCreatedAtMs = null))
+        endWithoutAnswer()
+        restartWithAllowances()
+
+        nowMs += MINUTE
+        list(view().copy(acceptanceCreatedAtMs = nowMs.toULong()))
+        assertNothingIsPaid(seed = 1)
+        onEnd = { "message" }
+        allowances.afterReceive(nativeWallet)
+
+        verify(nativeWallet, times(2)).endAllowance(ALLOWANCE.fromHex())
+        assertNothingIsPaid(seed = 2)
+    }
+
+    @Test
+    fun `a payment that waits for the feed doesn't go out once the user ends its allowance`() = runTest {
+        startPayingUnder(view())
+        nowMs += MINUTE
+        val request = receive(1)
+        onReceive = {
+            onReceive = { report() }
+            endWithoutAnswer()
+            report()
+        }
+
+        sut.afterReceive()
+
+        verify(nativeWallet).endAllowance(any())
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+    }
+
+    @Test
+    fun `a payment Paykit prepares sends nothing once the user ends its allowance`() = runTest {
+        startPayingUnder(view())
+        receive(1)
+        val refusals = mutableListOf<PaykitPaymentFailure?>()
+        pay = {
+            val request = checkNotNull(plans.current?.request)
+            refusals += request.refusal
+            endWithoutAnswer()
+            refusals += request.refusal
+            failedResult(it)
+        }
+
+        sut.afterReceive()
+
+        assertEquals(listOf(null, PaykitPaymentFailure.REQUEST_UNAVAILABLE), refusals)
+    }
+
+    @Test
+    fun `an allowance whose end failed goes on with what comes after that`() = runTest {
+        startPayingUnder(view())
+        payingWallet.isReady = false
+        val earlier = receive(1)
+        sut.afterReceive()
+        assertAwaited(earlier)
+        val error = WalletException.RetryLater(failure("dispatch_unavailable"))
+        onEnd = { throw error }
+
+        assertEquals<Throwable?>(error, allowances.end(ALLOWANCE).exceptionOrNull())
+        payingWallet.isReady = true
+
+        assertPaysOnlyLater(earlier, later = 2)
+        assertEquals(listOf(AllowanceStatus.ACCEPTED), allowances.current().map { it.lifecycle })
+        allowances.afterReceive(nativeWallet)
+        verify(nativeWallet).endAllowance(any())
+    }
+
+    @Test
     fun `a setting that can't be read for a moment ends no automatic payment after it`() = runTest {
         startPaying()
         var isFailing = true
@@ -3180,6 +3309,44 @@ class PaykitAutomaticPaymentsTest {
         requests.decline(received.last().id)
     }
 
+    /** The allowance, read as the app reads it, paid before if it was accepted. */
+    private suspend fun startPayingUnder(allowance: AllowanceView) {
+        allowances = createAllowances { nativeWallet }
+        list(allowance)
+        startPaying()
+    }
+
+    private suspend fun list(allowance: AllowanceView) {
+        doReturn(allowanceList(allowance)).whenever(nativeWallet).allowances()
+        allowances.refresh()
+    }
+
+    /** The user ends the allowance, and Paykit gives no answer. */
+    private suspend fun TestScope.endWithoutAnswer() {
+        val asked = CompletableDeferred<Unit>()
+        onEnd = {
+            asked.complete(Unit)
+            awaitCancellation()
+        }
+        backgroundScope.launch { allowances.end(ALLOWANCE).onFailure { asked.completeExceptionally(it) } }
+        asked.await()
+    }
+
+    private suspend fun restartWithAllowances() {
+        allowances = createAllowances { nativeWallet }
+        restart()
+        allowances.refresh()
+    }
+
+    /** The contact asks for more within the limits, which is left to the user. */
+    private suspend fun assertNothingIsPaid(seed: Int) {
+        nowMs += MINUTE
+        val request = receive(seed)
+        repeat(2) { sut.afterReceive() }
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+    }
+
     private suspend fun restart() {
         running = Running()
         requests.onSynced()
@@ -3405,6 +3572,7 @@ class PaykitAutomaticPaymentsTest {
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         ioDispatcher = Dispatchers.Unconfined,
         isEnabled = isEnabled,
+        onEnding = { requests.closeAllowance(it) },
     )
 
     private fun createSut(
@@ -3489,6 +3657,7 @@ class PaykitAutomaticPaymentsTest {
         clock = clock,
         covered = { incoming, tried -> sut.covered(incoming, tried) },
         onReading = { wallet, isAlone -> sut.onReading(wallet, isAlone) },
+        leaveToUser = { key, canWrite -> sut.leaveToUser(key, canWrite) },
     )
 
     private fun file(name: String) = File(folder.root, "$name.json")

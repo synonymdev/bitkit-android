@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import com.synonym.paykit.AllowanceStatus
+import com.synonym.paykit.WalletException
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -133,6 +134,8 @@ class AllowancesViewModelTest : BaseUnitTest() {
             R.string.subscriptions__allowance_paid_automatically to "{amount} paid automatically",
             R.string.subscriptions__allowance_up_to to "Up to {amount}",
             R.string.subscriptions__allowance_error_not_linked to "This contact is not connected yet.",
+            R.string.subscriptions__allowance_error_unavailable to "Not available right now.",
+            R.string.other__try_again to "Please try again.",
             R.string.common__error to "Error",
         ).forEach { (id, text) -> whenever(context.getString(id)).thenReturn(text) }
         sut = createSut()
@@ -340,6 +343,24 @@ class AllowancesViewModelTest : BaseUnitTest() {
             sut.decline("id")
 
             assertEquals("Paused" to "Another phone", awaitItem().let { it.title to it.description })
+        }
+    }
+
+    @Test
+    fun `an answer that can be given again says so`() =
+        assertFailureSays(WalletException.RetryLater(mock()), "Please try again.")
+
+    @Test
+    fun `any other answer Paykit refuses says that the allowance isn't available`() =
+        assertFailureSays(WalletException.NotSent(mock()), "Not available right now.")
+
+    private fun assertFailureSays(error: WalletException, text: String) = test {
+        whenever(walletAllowances.reject(any())).thenReturn(Result.failure(error))
+
+        ToastEventBus.events.test {
+            sut.decline("id")
+
+            assertEquals(text, awaitItem().description)
         }
     }
 

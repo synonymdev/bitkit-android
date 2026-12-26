@@ -313,6 +313,13 @@ class PaymentRequestPresenter internal constructor(
         if (open.isNotEmpty()) updateShown(identity, started) { it + open }
     }
 
+    /** Marks [request] shown, which the user declines. It never waits for a check, as [markRequestsShown]. */
+    suspend fun markDeclined(request: PaykitIncomingRequest) {
+        val started = synchronized(lock) { generation }
+        val identity = identity() ?: return
+        updateShown(identity, started) { it + request.key }
+    }
+
     /** Marks the Allowance [id] names shown once its sheet is visible. */
     suspend fun markAllowanceShown(id: String) = markProposalShown { withAllowancePresented(it, id) }
 

@@ -171,6 +171,32 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a request the user declines never opens by itself, and a check under way doesn't hold that up`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        val slow = payable()
+        val declined = payable(2)
+        whenever(requests.incomingRequests()).thenReturn(listOf(slow, declined))
+        val answer = CompletableDeferred<List<PaykitDestination>>()
+        whenever(requests.destinations(any(), anyOrNull())).doSuspendableAnswer {
+            if (PaykitIncomingRequest.key(it.getArgument(0)) == slow.key) answer.await() else emptyList()
+        }
+        val sut = presenter()
+        val shown = mutableListOf<String>()
+        val check = launch { sut.presentNext({ true }) { request, _ -> shown += request.key } }
+        testScheduler.runCurrent()
+
+        val decline = launch { sut.markDeclined(declined.copy(awaitsAutomaticPayment = true)) }
+        testScheduler.runCurrent()
+        assertTrue(decline.isCompleted)
+        assertTrue(check.isActive)
+
+        answer.completeExceptionally(AppError("no answer"))
+        check.join()
+        presenter().presentNext({ true }) { request, _ -> shown += request.key }
+        assertEquals(emptyList(), shown)
+    }
+
+    @Test
     fun `a deletion goes on when the requests or the shown ones can't be read`() = test {
         val sut = presenter()
         var read: () -> List<PaykitIncomingRequest> = { throw PaykitWalletClosedError() }

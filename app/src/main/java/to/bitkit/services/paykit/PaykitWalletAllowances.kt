@@ -111,6 +111,8 @@ class PaykitWalletAllowances internal constructor(
     private val onMessageLeft: (readsNow: Boolean) -> Unit = {},
     /** Whether a wallet that is closed now still opens for the signed-in identity. */
     private val isWalletExpected: suspend () -> Boolean = { false },
+    /** The user ends the Allowance with this ID, so a payment under it that is being prepared stops. */
+    private val onEnding: (String) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "PaykitWalletAllowances"
@@ -128,6 +130,9 @@ class PaykitWalletAllowances internal constructor(
             ResumeUnavailable.GRANT_CHANGED,
             ResumeUnavailable.LEDGER_NOT_ACCEPTED,
         )
+
+        /** Nothing is left to end of an Allowance Paykit lists as one of these. */
+        private val OVER = setOf(AllowanceStatus.ENDED, AllowanceStatus.REJECTED, AllowanceStatus.CONFLICTED)
 
         /** Refusals of a proposal that say the contact takes no message from this identity; nothing went out. */
         private val RECIPIENT_REFUSALS =
@@ -183,6 +188,7 @@ class PaykitWalletAllowances internal constructor(
         onStoreChanged = { walletService.get().onStoreChanged() },
         onMessageLeft = { walletService.get().onMessageLeft(it) },
         isWalletExpected = { walletService.get().isWalletExpected() },
+        onEnding = { requests.get().closeAllowance(it) },
     )
 
     private val lock = Any()
@@ -259,7 +265,8 @@ class PaykitWalletAllowances internal constructor(
      */
     suspend fun listed(wallet: NativeWallet): Pair<List<PaykitAllowance>, Boolean> {
         val list = wallet.allowances()
-        return list.entries.mapNotNull { PaykitAllowance.from(it) } to (list.leftOut == 0uL)
+        val kept = journal.load()
+        return list.entries.mapNotNull { PaykitAllowance.from(it)?.let(kept::asLeft) } to (list.leftOut == 0uL)
     }
 
     /** Reads the Allowances again for the screens. */
@@ -320,7 +327,7 @@ class PaykitWalletAllowances internal constructor(
         val ids = list.entries.map { it.record.toHex() }.toSet()
         val unread = _entries.value.orEmpty().takeIf { list.leftOut > 0uL && readFrom === from }.orEmpty()
             .filter { it.id !in ids }.map { it.copy(isReadyToPay = false) }
-        val allowances = listed + unread
+        val allowances = (listed + unread).map(kept::asLeft)
         _entries.update { allowances }
         readFrom = from
         val unannounced = kept.unannouncedOffers - announcedOffers
@@ -332,8 +339,10 @@ class PaykitWalletAllowances internal constructor(
         _automaticPaymentPause.update { last ->
             val all = paused + last?.allowances.orEmpty()
                 .filter { it.wallet === from && it.view.record.toHex() in unreadIds }
+            // There is nothing to resume of one the user ended.
+            val open = all.filter { it.id !in kept.endingAllowances }
             // The user resumes all of them at once, so one that can be resumed decides what shows.
-            all.minOfOrNull(::reason)?.let { PaykitPausedAllowances(it, all.toImmutableList()) }
+            open.minOfOrNull(::reason)?.let { PaykitPausedAllowances(it, open.toImmutableList()) }
         }
         allowances
     }
@@ -433,8 +442,8 @@ class PaykitWalletAllowances internal constructor(
     }
 
     /**
-     * Whether a proposal that failed can go out all the same. Paykit can't tell of a store that failed whether it kept
-     * the proposal there. A closed wallet never began the call: it finishes the one under way before it closes.
+     * Whether a call that failed can go out all the same. Paykit can't tell of a store that failed whether it kept the
+     * call there. A closed wallet never began it: it finishes the one under way before it closes.
      */
     private fun mayGoOut(error: Throwable): Boolean = error.leavesMessage() || error is WalletException.Storage
 
@@ -496,9 +505,46 @@ class PaykitWalletAllowances internal constructor(
         sending { wallet.rejectAllowance(id.fromHex()) }
     }
 
+    /**
+     * Ends the Allowance, or withdraws it before the contact answered. It pays nothing from now on, whenever that goes
+     * out: it is kept first, and [afterReceive] ends it again for as long as Paykit lists it as open. After a call that
+     * failed for good the Allowance stands, but starts anew.
+     */
     suspend fun end(id: String): Result<Unit> = act { wallet ->
         entry(id) { it.canEnd }
-        sending { wallet.endAllowance(id.fromHex()) }
+        keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances + id) }
+        onEnding(id)
+        runSuspendCatching { sending { wallet.endAllowance(id.fromHex()) } }.onFailure { error ->
+            // One that a closing wallet didn't begin is made again too.
+            if (mayGoOut(error) || error is WalletException.Closed) return@onFailure
+            keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances - id).withStopped(setOf(id)) }
+        }.getOrThrow()
+        // Paykit can have kept it, and sends it with the next read of the feed.
+        onMessageLeft(true)
+    }
+
+    private fun keepEnding(wallet: NativeWallet, change: (PaykitAllowanceState) -> PaykitAllowanceState) {
+        runCatching { journal.update({ this.wallet() === wallet }, change) }.onFailure {
+            Logger.warn("Failed to keep which allowances the user ended", it, context = TAG)
+        }
+    }
+
+    /**
+     * Ends the Allowances again that the user ended and [views] still list as open, as after a call that never went
+     * out. One that isn't listed can still come. Returns all the user ended, none of which is resumed.
+     */
+    private suspend fun endAgain(views: List<AllowanceView>, wallet: NativeWallet): Set<String> {
+        val ending = journal.load().endingAllowances
+        if (ending.isEmpty()) return emptySet()
+        val listed = views.filter { it.record.toHex() in ending }
+        val over = listed.filter { it.status in OVER }.map { it.record.toHex() }.toSet()
+        if (over.isNotEmpty()) keepEnding(wallet) { it.copy(endingAllowances = it.endingAllowances - over) }
+        listed.filter { PaykitAllowance.from(it)?.canEnd == true }.forEach { view ->
+            runSuspendCatching { sending(isRepeated = true) { wallet.endAllowance(view.record) } }.onFailure {
+                Logger.warn("Failed to end an allowance again: '${PaykitWalletService.describe(it)}'", context = TAG)
+            }
+        }
+        return ending
     }
 
     /**
@@ -559,12 +605,13 @@ class PaykitWalletAllowances internal constructor(
     }
 
     /**
-     * After each `receive`: accepts the offers of contacts that want to pay this wallet, and resumes the executor of
-     * each accepted Allowance this wallet can pay under, until it answers. One that doesn't resume, see
-     * [isNotResumed] and [canGoOn], stops; any other failure goes again after the next `receive`. [generation] is the
-     * account's, and null until the wallet accounted for the payments from before it. [isAtEnd] tells whether that
-     * `receive` left nothing to read. [gone] are the contacts noted as gone before it, see [onReading], and none unless
-     * it brought all there is. The list can lack an Allowance until then, as one whose proposal got no answer.
+     * After each `receive`: ends again what the user ended, see [end], accepts the offers of contacts that want to pay
+     * this wallet, and resumes the executor of each accepted Allowance this wallet can pay under, until it answers. One
+     * that doesn't resume, see [isNotResumed] and [canGoOn], stops; any other failure goes again after the next
+     * `receive`. [generation] is the account's, and null until the wallet accounted for the payments from before it.
+     * [isAtEnd] tells whether that `receive` left nothing to read. [gone] are the contacts noted as gone before it, see
+     * [onReading], and none unless it brought all there is. The list can lack an Allowance until then, as one whose
+     * proposal got no answer.
      */
     suspend fun afterReceive(
         wallet: NativeWallet,
@@ -577,7 +624,7 @@ class PaykitWalletAllowances internal constructor(
             Logger.warn("Failed to read allowances: '${PaykitWalletService.describe(it)}'", context = TAG)
             return
         }
-        val payable = allowances.filter { it.canPayHere }.map { it.id }.toSet()
+        val payable = allowances.filter { it.canPayHere }.map { it.id }.toSet() - endAgain(views, wallet)
         val waiting = views.filter {
             it.record.toHex() in payable && !it.resumeNeeded && (needsResume(it) || mayHaveStopped(it, generation))
         }
