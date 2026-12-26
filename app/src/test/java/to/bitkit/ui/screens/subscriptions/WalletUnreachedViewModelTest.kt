@@ -139,6 +139,7 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
 
     @Test
     fun `try again opens the wallet at once, and once while that runs`() = test {
+        mayOpenLater.value = true
         val starts = List(2) { Job() }
         whenever(walletService.launchStart()).thenReturn(starts.first(), starts.last())
         val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
@@ -156,7 +157,32 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `try again ends with a sign-out, and is there anew for the next identity`() = test {
+        mayOpenLater.value = true
+        val waits = mutableListOf<CompletableDeferred<Unit>>()
+        whenever(walletService.awaitMayStart()).doSuspendableAnswer {
+            CompletableDeferred<Unit>().also { waits += it }.await()
+        }
+        whenever(walletService.launchStart()).thenReturn(Job())
+        val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
+        sut.onClickTryAgain()
+        assertTrue(sut.isWorking.value)
+
+        mayOpenLater.value = false
+        assertFalse(sut.isWorking.value)
+        waits.single().complete(Unit)
+        verify(walletService, never()).launchStart()
+
+        mayOpenLater.value = true
+        assertFalse(sut.isWorking.value, "Nobody asked for it")
+        sut.onClickTryAgain()
+        waits.last().complete(Unit)
+        verify(walletService).launchStart()
+    }
+
+    @Test
     fun `try again while the wallet tries by itself makes no other start and ends with that one`() = test {
+        mayOpenLater.value = true
         startsInProgress.value = 1
         val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
         assertFalse(sut.isWorking.value, "Nobody asked for it")
