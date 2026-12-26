@@ -13293,7 +13293,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.onScanResult(input)
         advanceUntilIdle()
         assertEquals(QuickPayData.LnurlPay(sats = 1_000u, data = data), sut.quickPayData.value?.data)
-        assertTrue(opensSuccess("0c"), "QuickPay of an LNURL")
+        assertFalse(opensSuccess("0c"), "Another payment than the QuickPay of an LNURL")
+        whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+            .thenReturn(QuickPayCompletionOutcome(sessionNotified = true))
+        assertTrue(opensSuccess("0e"), "The QuickPay of an LNURL")
     }
 
     /** Whether the success event of [paymentHash] opens its screen, and not a message that tells it. */
