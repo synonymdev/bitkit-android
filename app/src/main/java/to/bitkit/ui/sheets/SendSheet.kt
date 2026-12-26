@@ -338,12 +338,13 @@ internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
     }
 }
 
-/** Shows [route] in place of the review, PIN or signing of the send before it. */
-internal fun NavController.navigateOverSendApproval(route: SendRoute) {
+/** Shows [route] in place of the review, PIN or signing of the send before it, and of its amount if [leavesAmount]. */
+internal fun NavController.navigateOverSendApproval(route: SendRoute, leavesAmount: Boolean = false) {
     // QuickPay that is shown takes the next payment itself.
     val isReused = route == SendRoute.QuickPay && currentDestination?.hasRoute<SendRoute.QuickPay>() == true
     if (isReused) return navigateTo(route)
     leaveSendApproval()
+    if (leavesAmount) popBackStack(SendRoute.Amount, inclusive = true)
     if (route == SendRoute.QuickPay) leavePayableScreens()
     replaceSendConfirmation(route)
 }
@@ -522,11 +523,10 @@ fun SendSheet(
     LaunchedEffect(startDestination) {
         // always reset state on new user-initiated send
         if (startDestination == SendRoute.Recipient) {
-            if (!appViewModel.resetSendState(hardwareWalletId = hardwareWalletId)) {
+            if (!appViewModel.beginSend(hardwareWalletId)) {
                 appViewModel.hideSheet()
                 return@LaunchedEffect
             }
-            appViewModel.resetQuickPay()
             routingCacheResetAttempted = false
         }
     }
@@ -614,7 +614,9 @@ fun SendSheet(
 
                         is SendEffect.NavigateToQuickPay -> navController.navigateOverSendApproval(SendRoute.QuickPay)
                         is SendEffect.NavigateToWithdrawConfirm -> navController.navigateOverSendApproval(
-                            SendRoute.WithdrawConfirm
+                            SendRoute.WithdrawConfirm,
+                            // A fixed amount isn't entered, so an amount below it is that of another send.
+                            leavesAmount = !appViewModel.sendUiState.value.isAmountEditable,
                         )
                         is SendEffect.NavigateToWithdrawError -> navController.navigateTo(SendRoute.WithdrawError)
                         is SendEffect.NavigateToFee -> navController.navigateTo(SendRoute.FeeRate)
@@ -969,6 +971,7 @@ fun SendSheet(
                     val request = displayedRequest ?: return@composableWithDefaultTransitions
                     key(request.id) {
                         SendQuickPayScreen(
+                            requestId = request.id,
                             quickPayData = request.data,
                             replaysOpenPayment = request.replaysOpenPayment,
                             isRequestActive = quickPayRequest?.id == request.id,
@@ -1135,6 +1138,7 @@ fun SendSheet(
                                             return@onSuccess
                                         }
                                         appViewModel.setSendEvent(SendEvent.ClearPayConfirmation)
+                                        if (route.retryRoute == SendRetryRoute.QuickPay) appViewModel.retryQuickPay()
                                         navController.navigateTo(route.retryRoute.sendRoute) {
                                             popUpTo(navController.graph.id) { inclusive = true }
                                         }

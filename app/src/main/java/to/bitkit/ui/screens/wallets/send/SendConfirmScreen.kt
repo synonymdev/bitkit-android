@@ -1040,9 +1040,6 @@ private fun ContactRecipient(
     }
 }
 
-private val SendUiState.paysLnurl: Boolean
-    get() = lnurl is LnurlParams.LnurlPay && payMethod == SendMethod.LIGHTNING
-
 private val SendUiState.confirmationRequestNote: String?
     get() = paymentRequestNote?.trim()?.takeIf { isPaymentRequest && it.isNotEmpty() }
 
