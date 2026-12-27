@@ -310,7 +310,7 @@ class CreatePaymentRequestScreenTest {
         }
 
         composeTestRule.onNodeWithTag("PaymentRequestSent").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("PaymentRequestSentCheck").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestSentHourglass").assertIsDisplayed()
         composeTestRule.onNodeWithText("Anna").assertIsDisplayed()
         composeTestRule.onNodeWithText("Sending request").assertIsDisplayed()
         composeTestRule.onNodeWithText("Your payment request is queued and will send automatically").assertIsDisplayed()
@@ -320,6 +320,7 @@ class CreatePaymentRequestScreenTest {
 
         composeTestRule.runOnIdle { sent = sent.copy(status = PaykitSentRequest.Status.REQUESTED) }
 
+        composeTestRule.onNodeWithTag("PaymentRequestSentCheck").assertIsDisplayed()
         composeTestRule.onNodeWithText("Sent").assertIsDisplayed()
         composeTestRule.onNodeWithText("You have sent a payment request").assertIsDisplayed()
         composeTestRule.onNodeWithText("Your payment request is queued and will send automatically")

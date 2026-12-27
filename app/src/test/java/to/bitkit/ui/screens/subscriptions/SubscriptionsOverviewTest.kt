@@ -86,9 +86,13 @@ class SubscriptionsOverviewTest {
         isSheet = true
         composeRule.onNodeWithText("Queued").assertExists()
         composeRule.onNodeWithText(willSend).assertExists()
+        composeRule.onNodeWithTag("SubscriptionProposalSentHourglass").assertExists()
+        composeRule.onNodeWithTag("SubscriptionProposalSentCheck").assertDoesNotExist()
 
         order = order.copy(status = PaykitSentRequest.Status.REQUESTED)
         composeRule.onNodeWithText("Sent").assertExists()
+        composeRule.onNodeWithTag("SubscriptionProposalSentCheck").assertExists()
+        composeRule.onNodeWithTag("SubscriptionProposalSentHourglass").assertDoesNotExist()
         composeRule.onNodeWithText("Queued").assertDoesNotExist()
     }
 
