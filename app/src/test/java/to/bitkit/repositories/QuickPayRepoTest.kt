@@ -1740,6 +1740,30 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a screen that opens again shows how its payment failed before it may pay itself`() = test {
+        for (requestId in listOf("failed before", "fails after")) {
+            stubLnurlSends()
+            val (first, rebuilt) = List(2) { QuickPaySession(requestId = requestId) }
+            sut.attach(first)
+            backgroundScope.launch { sut.payNow(first, testLnurlRequest()) }
+            advanceTimeBy(1)
+            sut.detach(first)
+            advanceTimeBy(1)
+
+            if (requestId == "failed before") {
+                sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = false)
+            }
+            sut.attach(rebuilt).test {
+                if (requestId == "fails after") {
+                    sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = false)
+                }
+                val shown = assertIs<QuickPaySessionEvent.Error>(awaitItem(), requestId)
+                assertIs<QuickPayPaymentFailedError>(shown.error)
+            }
+        }
+    }
+
+    @Test
     fun `a request refused as already paid shows that again when its screen opens again`() = test {
         val (bolt11, hash) = testInvoice()
         whenever {

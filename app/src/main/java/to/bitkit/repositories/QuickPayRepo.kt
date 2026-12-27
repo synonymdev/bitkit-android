@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -121,10 +122,16 @@ class QuickPayRepo @Inject constructor(
         scope.launch { for (command in settingsCommands) handleSettingsCommand(command) }
     }
 
+    /**
+     * Opens [session] and returns what its screen shows. One built anew follows the payment of its request at once, so
+     * it also tells how that ended while the node is stopped, before [pay] is called.
+     */
     fun attach(session: QuickPaySession): Flow<QuickPaySessionEvent> {
         val flow = MutableSharedFlow<QuickPaySessionEvent>(extraBufferCapacity = 8)
         sessionFlows[session.id] = flow
-        return flow
+        return flow.onSubscription {
+            mutex.withLock { if (sessionFlows[session.id] != null) rejoinRequestLocked(session) }
+        }
     }
 
     fun detach(session: QuickPaySession) {
@@ -387,8 +394,14 @@ class QuickPayRepo @Inject constructor(
     /** Follows the payment that the request of [session] already has, as its screen can open again. */
     private fun rejoinRequestLocked(session: QuickPaySession): Boolean {
         val op = latestOp?.takeIf { it.requestId == session.requestId } ?: return false
+        if (op.sessionId == session.id) return true
         val outcome = op.outcome
-        if (outcome != null) emitToSession(session.id, outcome) else followLocked(op, session)
+        if (outcome == null) {
+            followLocked(op, session)
+        } else {
+            op.sessionId = session.id
+            emitToSession(session.id, outcome)
+        }
         return true
     }
 
