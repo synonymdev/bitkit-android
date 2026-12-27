@@ -96,7 +96,7 @@ class PaykitRingShopAnswer(val link: String, val ending: PaykitRingShopEnding) {
 class PaykitRingShopApproval(
     private val keychain: Keychain,
     private val json: Json,
-    private val ringPubky: () -> String?,
+    private val signedInPubky: suspend () -> String?,
     private val isBitkitApproved: (pubky: String) -> Boolean,
     private val isSigningIn: (pubky: String) -> Boolean,
     private val clock: Clock = Clock.System,
@@ -132,7 +132,7 @@ class PaykitRingShopApproval(
         accountId: String?,
         usdtAddress: String?,
     ) = mutex.withLock {
-        if (!PubkyPublicKeyFormat.matches(pubky, ringPubky())) throw PaykitRingShopTimedOutError()
+        if (!PubkyPublicKeyFormat.matches(pubky, signedInPubky())) throw PaykitRingShopTimedOutError()
         val open = load()?.takeIf { it.link == link && it.isFor(pubky) }?.let { requireInTime(it) }
         if (open?.isApproved == true) return@withLock
         val nonce = open?.nonce ?: UUID.randomUUID().toString()
@@ -259,7 +259,7 @@ class PaykitRingShopApproval(
      * it, or Bitkit itself since an earlier run, and then Ring gets the link next. Null before and once it is finished.
      */
     suspend fun ready(link: String): PaykitRingShopState? = mutex.withLock {
-        load()?.takeIf { it.link == link && it.isFor(ringPubky()) && it.isReady() }?.let { requireInTime(it) }
+        load()?.takeIf { it.link == link && it.isFor(signedInPubky()) && it.isReady() }?.let { requireInTime(it) }
     }
 
     /** How long the shop still waits for what [state] shares with it. */
@@ -301,7 +301,7 @@ class PaykitRingShopApproval(
         isApproved || step == PaykitRingShopState.Step.SIGNING_IN && isBitkitApproved(pubky)
 
     // Nobody waits for it any more, or the pubky it was for signed out.
-    private fun PaykitRingShopState.isOver() = isExpired() || !isFor(ringPubky())
+    private suspend fun PaykitRingShopState.isOver() = isExpired() || !isFor(signedInPubky())
 }
 
 /** The shop no longer waits, or its request was for another pubky, so the user has to start again there. */

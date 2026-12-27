@@ -16,12 +16,12 @@ object SharedPubkyContract {
     /** Final segment of `v1/identities/<pubky>/credential`, which returns that pubky's secret key. */
     const val PATH_CREDENTIAL = "credential"
 
-    /** Provider path of Bitkit's signer for the pubky it adopted from Pubky Ring, as one [COLUMN_SIGNER_ID] row. */
+    /** Provider path of Bitkit's signer for its signed-in pubky, as one [COLUMN_SIGNER_ID] row. */
     const val PATH_SIGNERS = "signers"
 
     /**
-     * Provider path of Bitkit's app for the pubky it adopted from Pubky Ring, whoever manages the pubky, as one
-     * [COLUMN_APP_ID] and [COLUMN_CLIENT_ID] row.
+     * Provider path of Bitkit's app for its signed-in pubky, whoever manages the pubky, as one [COLUMN_APP_ID] and
+     * [COLUMN_CLIENT_ID] row.
      */
     const val PATH_APPS = "paykit-apps"
 

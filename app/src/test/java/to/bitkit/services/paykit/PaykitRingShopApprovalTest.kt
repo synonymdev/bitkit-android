@@ -368,7 +368,7 @@ class PaykitRingShopApprovalTest : BaseUnitTest() {
     private fun createSut() = PaykitRingShopApproval(
         keychain = memoryKeychain(saved),
         json = Json,
-        ringPubky = { signedIn },
+        signedInPubky = { signedIn },
         isBitkitApproved = { isBitkitApproved },
         isSigningIn = { isSigningIn },
         clock = object : Clock {

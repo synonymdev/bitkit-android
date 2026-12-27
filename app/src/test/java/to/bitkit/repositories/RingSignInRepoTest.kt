@@ -80,6 +80,17 @@ class RingSignInRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.checkApproval(PUBKY)).thenAnswer {
             RingApproval.STANDING.takeIf { ringSignIn.isApprovedFor(PUBKY) }
         }
+        // One of Ring's, unless a test signs in with one made in Bitkit.
+        whenever(paykitWalletService.signedInPubky()).thenAnswer { paykitWalletService.ringPubky() }
+        whenever(paykitWalletService.needsRingApproval()).thenAnswer {
+            paykitWalletService.ringPubky()?.let(paykitWalletService::needsApproval) == true
+        }
+    }
+
+    private suspend fun signInWithOwnPubky(isManagedByRing: Boolean = true) {
+        doReturn(PUBKY).whenever(paykitWalletService).signedInPubky()
+        doReturn(isManagedByRing).whenever(paykitWalletService).needsRingApproval()
+        whenever(paykitWalletService.start()).thenReturn(isManagedByRing)
     }
 
     @Test
@@ -448,6 +459,55 @@ class RingSignInRepoTest : BaseUnitTest() {
         verify(paykitWalletService, never()).start()
         verify(paykitWalletService, never()).startIfInUse()
         verify(pubkyRepo, never()).abandonRingIdentity(any())
+    }
+
+    @Test
+    fun `a pubky made in bitkit that ring manages asks ring until it approved, and stays signed in`() = test {
+        signInWithOwnPubky()
+        assertTrue(sut.needsApproval())
+
+        ending = PaykitRingSignInResult.Cancelled
+        assertEquals(true, sut.retryPaykitWallet().getOrThrow())
+        ending = PaykitRingSignInResult.Refused
+        assertIs<RingSignInError>(sut.retryPaykitWallet().exceptionOrNull())
+        verify(paykitWalletService, never()).startIfInUse()
+        assertTrue(sut.needsApproval())
+
+        ending = PaykitRingSignInResult.Approved("session")
+        assertEquals(true, sut.retryPaykitWallet().getOrThrow())
+
+        verify(sharedPubkyClient, times(3)).openRing(LINK)
+        verify(paykitWalletService).startIfInUse()
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
+        verify(pubkyRepo, never()).abandonRingIdentity(any())
+        verify(pubkyRepo, never()).completeRingAdoption()
+    }
+
+    @Test
+    fun `a pubky made in bitkit that nobody else is known to sign for opens no ring`() = test {
+        signInWithOwnPubky(isManagedByRing = false)
+
+        assertFalse(sut.needsApproval())
+        assertEquals(false, sut.retryPaykitWallet().getOrThrow())
+
+        verify(sharedPubkyClient, never()).openRing(any())
+    }
+
+    @Test
+    fun `a retry of a pubky made in bitkit goes on after a restart`() = test {
+        identityExists.value = true
+        whenever(ringSignIn.identity()).thenReturn(PUBKY)
+        signInWithOwnPubky()
+
+        sut.resume()
+        runCurrent()
+        verify(ringSignIn, never()).cancel()
+
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+        runCurrent()
+
+        verify(paykitWalletService).startIfInUse()
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
     }
 
     @Test

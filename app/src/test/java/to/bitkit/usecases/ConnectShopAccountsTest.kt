@@ -94,7 +94,7 @@ class ConnectShopAccountsTest : BaseUnitTest() {
     private val ringShop = PaykitRingShopApproval(
         memoryKeychain(),
         Json,
-        ringPubky = { null },
+        signedInPubky = { null },
         isBitkitApproved = { false },
         isSigningIn = { false },
     )
