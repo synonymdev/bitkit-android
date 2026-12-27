@@ -237,6 +237,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             report
         }
         onBlocking { followDeliveries(any()) } doReturn false
+        onBlocking { missingPayments(any()) } doReturn 0
         onBlocking { payments(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).payments() }
         onBlocking { betweenOutcomes<Any?>(any()) } doSuspendableAnswer { it.getArgument<() -> Any?>(0)() }
         onBlocking { activeSubscriptions() } doReturn emptySet()
@@ -7024,8 +7025,79 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             repeat(2) { read(report()) }
             assertEquals(5, asked, "One that failed follows the next read")
+            verifyBlocking(requests, never()) { showLoaded(any(), any()) }
             verify(storeBackups).onHistoryMoved()
         }
+
+    @Test
+    fun `a look at old payments that gets no answer is over until the next read`() = feedTest {
+        val wallet = mock<NativeWallet>()
+        val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+        stubReads(wallet) { reports.receive() }
+        // Paykit ends a look that the homeserver doesn't answer, and says so in the next call.
+        var calls = 0
+        whenever(wallet.updateHistory()).thenAnswer { ++calls % 2 == 1 }
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+
+        for (looks in 1..2) {
+            reports.send(report())
+            advanceTimeBy(24.hours)
+            assertEquals(2 * looks, calls)
+        }
+    }
+
+    @Test
+    fun `older payments show as they are loaded from the homeserver`() = feedTest {
+        val wallet = mock<NativeWallet>()
+        val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+        stubReads(wallet) { reports.receive() }
+        // How many are missing after each step of an update, the last of which can't be read.
+        var steps = ArrayDeque<Int>()
+        var missing = 3
+        val shown = mutableListOf<Int>()
+        val stalled = mutableListOf<Boolean>()
+        whenever(requests.missingPayments(wallet)).thenAnswer { missing }
+        whenever(requests.showLoaded(eq(wallet), any())).thenAnswer { missing.also { shown += it } }
+        whenever(requests.onHistoryUpdated(eq(wallet), any())).thenAnswer { stalled += it.getArgument<Boolean>(1) }
+        whenever(wallet.updateHistory()).thenAnswer { steps.removeFirstOrNull()?.let { missing = it } != null }
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        suspend fun update(vararg left: Int) {
+            steps = ArrayDeque(left.toList())
+            reports.send(report())
+            advanceTimeBy(1.minutes)
+        }
+
+        update(2, 1)
+        assertEquals(listOf(2, 1), shown)
+        assertEquals(listOf(false), stalled, "It loaded two, so the next may load the last")
+        update(1)
+        update()
+        assertEquals(listOf(false, true, true), stalled)
+        update(0)
+        update()
+        assertEquals(listOf(false, true, true, false, false), stalled)
+        assertEquals(listOf(2, 1, 1, 0), shown)
+
+        // How many there are is known only once the first step read which ones the homeserver has.
+        stalled.clear()
+        missing = 1
+        update(6, 3)
+        update(6)
+        assertEquals(listOf(false, true), stalled)
+    }
+
+    @Test
+    fun `older payments aren't loading after an update that failed`() = feedTest {
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(requests.missingPayments(wallet)).thenReturn(1)
+        whenever(wallet.updateHistory()).thenAnswer { throw refusal("alarm") }
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(1.minutes)
+
+        verify(requests).onHistoryUpdated(wallet, isStalled = true)
+    }
 
     /** Keeps [state] as the keychain does, and what is saved in its place. */
     private suspend fun keepEnrollment(state: PaykitEnrollmentState?) {
@@ -10421,6 +10493,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(wallet, never()) { resumePayments() }
         verifyBlocking(wallet, never()) { acknowledgeEvents(any()) }
         assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a wake names no request while the list isn't complete`() = test {
+        stubWakeEnrollment()
+        val wallet = mock<NativeWallet>()
+        val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+        whenever(wallet.receive()).thenReturn(report)
+        val open = request(BOB_BYTES, OneTimeRequestStatus.OPEN)
+        whenever(wallet.requests()).thenReturn(requestList(open, complete = false))
+
+        assertNull(sut.openForWake { wallet })
     }
 
     @Test

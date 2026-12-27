@@ -23,6 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -108,6 +109,8 @@ data class PaykitIncomingRequest(
      * until that changes.
      */
     val isUnread: Boolean = false,
+    /** The last list wasn't complete: a record still to come may say that it was paid or ended. */
+    val mayBeBehind: Boolean = false,
     /** The endpoints all periods of a subscription are paid to; null when the payee names none for all. */
     val sharedEndpoints: List<String>? = null,
     /** Paykit pays nothing of it, as its record contradicts itself. A subscription's counts once the user accepted. */
@@ -215,7 +218,8 @@ data class PaykitIncomingRequest(
          * A recurring request. A proposal is payable for the Billing Period containing [nowMs], or its first before
          * that starts. Subscribing schedules nothing: each period since the acceptance that the user neither paid nor
          * dismissed is due while it can be paid, and the user pays it. This wallet is paying those of [attempted] too,
-         * though Paykit may not know it yet.
+         * though Paykit may not know it yet. Unless the list [isWhole], a record still to come may say that a period
+         * was paid, so only one that money may have gone out for is told.
          */
         fun from(
             request: RecurringRequest,
@@ -224,6 +228,7 @@ data class PaykitIncomingRequest(
             dismissedPeriods: Set<ULong> = emptySet(),
             attempted: Set<BillingPeriod> = emptySet(),
             paidWith: Map<BillingPeriod, PaykitMethodAttempt.Rail> = emptyMap(),
+            isWhole: Boolean = true,
         ): PaykitIncomingRequest {
             val paidPeriods = request.periods.filter { it.paid }.map { it.billingPeriod }
             val isSubscribed = isSubscribed(request)
@@ -235,8 +240,8 @@ data class PaykitIncomingRequest(
             val isCanceled = request.status == RecurringRequestStatus.CANCELLED
             val isOver = isCanceled || request.status == RecurringRequestStatus.ENDED && isContradictory(request)
             val started = when {
-                // It asks for nothing any more, but money may have gone out for these.
-                isOver -> unclear.sortedBy { it.startsAt }
+                // It asks for nothing, or for what isn't known yet, but money may have gone out for these.
+                isOver || !isWhole -> unclear.sortedBy { it.startsAt }
                 isSubscribed -> PaykitBillingPeriods.through(request.recurrence, acceptedAtMs ?: nowMs, nowMs)
                 else -> emptyList()
             }
@@ -380,11 +385,15 @@ data class PaykitIncomingRequest(
     fun beforeLoss(nowMs: Long, isBeingPaid: Boolean): PaykitIncomingRequest =
         copy(status = Status.HELD).shown(nowMs, isBeingPaid)
 
-    /** As it is at [nowMs]: one that can be paid is over once it expired, unless it [isBeingPaid]. */
+    /**
+     * As it is at [nowMs]: one that can be paid is over once it expired, unless it [isBeingPaid] or [mayBeBehind].
+     */
     fun shown(nowMs: Long, isBeingPaid: Boolean): PaykitIncomingRequest = when {
         !isPayable -> this
         isBeingPaid -> copy(status = Status.BEING_PAID, statusBeforePayment = status)
-        expiresAtMs?.let { it <= nowMs } == true -> copy(status = Status.EXPIRED, awaitsAutomaticPayment = false)
+        !mayBeBehind && expiresAtMs?.let { it <= nowMs } == true ->
+            copy(status = Status.EXPIRED, awaitsAutomaticPayment = false)
+
         else -> this
     }
 
@@ -466,8 +475,9 @@ data class PaykitIncomingRequest(
 }
 
 /**
- * What Paykit last listed, by [key]. A record it can't open right now is left out of its list: one listed before then
- * stays as last read, as it would look lost otherwise. That holds until all can be opened again, or the wallet closes.
+ * What Paykit last listed, by [key]. A record it can't open right now is left out of its list, and one that isn't
+ * complete can lack some: one listed before then stays as last read, as it would look lost otherwise. That holds until
+ * the list has all of them again, or the wallet closes.
  */
 internal class PaykitLastListed<T>(private val key: (T) -> String) {
     data class Read<T>(val entries: List<T>, val unread: Set<String>)
@@ -476,9 +486,9 @@ internal class PaykitLastListed<T>(private val key: (T) -> String) {
     private var kept = emptyMap<String, T>()
 
     @Synchronized
-    fun complete(listed: List<T>, leftOut: ULong, wallet: NativeWallet): Read<T> {
+    fun complete(listed: List<T>, hasAll: Boolean, wallet: NativeWallet): Read<T> {
         val read = listed.associateBy(key)
-        val unread = if (leftOut > 0uL && from === wallet) kept - read.keys else emptyMap()
+        val unread = if (!hasAll && from === wallet) kept - read.keys else emptyMap()
         from = wallet
         kept = read + unread
         return Read(listed + unread.values, unread.keys)
@@ -692,6 +702,9 @@ data class PaykitSentRequest(
     val submittedPeriods: List<PaykitBillingPeriod> = emptyList(),
     /** Those of [submittedPeriods] this wallet confirmed. */
     val paidPeriods: List<PaykitBillingPeriod> = emptyList(),
+    /** Whether its record may still have to be loaded from the user's homeserver, so [status] may be out of date. */
+    @Transient
+    val isRecordUnloaded: Boolean = false,
 ) {
     companion object {
         /** What Paykit's record of a request doesn't tell: the payer never got it, or its app was removed. */
@@ -762,6 +775,8 @@ data class PaykitSentRequest(
 
     /** Whether the payer neither accepted, declined nor paid it, so it can still expire. */
     val isUnanswered: Boolean get() = status == Status.SENDING || status == Status.REQUESTED
+
+    fun isPastExpiry(nowMs: Long): Boolean = expiresAtMs != null && expiresAtMs <= nowMs
 
     /** A subscription's periods, the first starting as it was made; null for a one-time request. */
     val recurrence: Recurrence? get() = frequency?.recurrence(createdAtMs)

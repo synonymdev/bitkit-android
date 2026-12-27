@@ -65,6 +65,7 @@ fun Throwable.toastDescription(context: Context): String? {
 private fun Throwable.isPaykitError(): Boolean = when (this) {
     is WalletException, is DispatchApprovalException, is MethodException, is StorageException, is HomeserverException,
     is InternalException, is PubkyException, is PaykitWalletClosedError, is RingApprovalUnanswered,
+    is PaykitRequestsError.RecordsNotListed,
     -> true
 
     else -> false

@@ -20,6 +20,7 @@ import com.synonym.paykit.SentAllowance
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletPause
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -56,6 +57,7 @@ import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -65,6 +67,7 @@ class PaykitWalletAllowancesTest {
     companion object {
         private val RECORD = ByteArray(8) { 3 }
         private val CONTACT = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 1 }))
+        private val OTHER = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 2 }))
         private val IDENTITY = ByteArray(32) { 5 }
         private val TERMS = PaykitWalletAllowances.terms(perPaymentSats = 5_000uL, monthlySats = 50_000uL)
         private val LIMITS = PaykitAllowanceLimits(perPaymentUsd = 5, monthlyUsd = 50)
@@ -896,17 +899,41 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `a list has all that counts when it lacks only what can never be read`() = runTest {
+        val cases = mapOf((0uL to 0uL) to true, (1uL to 1uL) to true, (2uL to 1uL) to false)
+        for ((numbers, expected) in cases) {
+            val (leftOut, neverOpen) = numbers
+            whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = leftOut, neverOpen = neverOpen))
+            assertEquals(expected, sut.listed(wallet).hasAll, "$numbers")
+        }
+    }
+
+    @Test
     fun `no allowance goes out while the list fails or lacks some, also after the feed was read whole`() = runTest {
         whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
             .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
         val failure = WalletException.RetryLater(mock())
         whenever(wallet.allowances()).thenThrow(failure)
         assertEquals(failure, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
-        doReturn(allowanceList(leftOut = 1uL)).whenever(wallet).allowances()
-        assertEquals(PaykitAllowanceError.Unavailable, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+        for ((leftOut, neverOpen) in listOf(1uL to 0uL, 2uL to 1uL)) {
+            doReturn(allowanceList(leftOut = leftOut, neverOpen = neverOpen)).whenever(wallet).allowances()
+            assertEquals(PaykitAllowanceError.Unavailable, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+        }
         verify(wallet, never()).proposeExecutableAllowance(any(), any(), any())
 
         doReturn(allowanceList()).whenever(wallet).allowances()
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
+
+        verify(wallet).proposeExecutableAllowance(any(), any(), any())
+    }
+
+    // Such a one can't become an Allowance any more.
+    @Test
+    fun `an allowance goes out beside one paykit can never read`() = runTest {
+        whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL, neverOpen = 1uL))
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
+
         assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
 
         verify(wallet).proposeExecutableAllowance(any(), any(), any())
@@ -1562,6 +1589,72 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `a restored wallet shows its allowances before its first read, and nothing is decided by them`() = runTest {
+        isWalletExpected = true
+        val restored = allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true)
+        val offer = offer().copy(record = ByteArray(8) { 4 })
+        journal.update { it.copy(goneAtMs = mapOf(OTHER to 1L)) }
+        whenever(wallet.allowances()).thenReturn(allowanceList(restored, offer, complete = false))
+
+        sut.refresh()
+        sut.afterReceive(wallet, gone = sut.onReading())
+
+        assertEquals(listOf(restored, offer).map { it.record.toHex() }, sut.entries.value?.map { it.id })
+        assertNull(sut.automaticPaymentPause.value)
+        assertEquals(mapOf(OTHER to 1L), journal.load().goneAtMs)
+        verify(wallet, never()).acceptAllowance(any())
+        for (read in listOf<suspend () -> Any>({ sut.current() }, { sut.allowances() }, { sut.listed(wallet) })) {
+            assertFailsWith<PaykitRequestsError.RecordsNotListed> { read() }
+        }
+
+        whenever(wallet.allowances()).thenReturn(allowanceList(restored, offer))
+        sut.afterReceive(wallet, gone = sut.onReading())
+
+        assertEquals(listOf(restored.record.toHex()), shownPause().map { it.id })
+        assertEquals(emptyMap(), journal.load().goneAtMs)
+        verify(wallet).acceptAllowance(any())
+        assertEquals(2, sut.current().size)
+    }
+
+    @Test
+    fun `allowances stay loading while none are listed yet, unless another phone goes on with the wallet`() = runTest {
+        isWalletExpected = true
+        whenever(wallet.allowances()).thenReturn(allowanceList(complete = false))
+        sut.refresh()
+        assertNull(sut.entries.value)
+
+        whenever(wallet.paused()).thenReturn(mock<WalletPause>())
+        sut.refresh()
+        assertEquals(emptyList(), sut.entries.value)
+    }
+
+    @Test
+    fun `allowances listed before stay while the list isn't complete, also once the same wallet opens again`() =
+        runTest {
+            isWalletExpected = true
+            val paused = allowance(AllowanceStatus.ACCEPTED).copy(resumeNeeded = true)
+            val other = allowance(AllowanceStatus.ACCEPTED, consented = true).copy(record = ByteArray(8) { 4 })
+            whenever(wallet.allowances()).thenReturn(allowanceList(paused, other))
+            sut.refresh()
+            val listed = checkNotNull(sut.entries.value)
+
+            whenever(wallet.allowances()).thenReturn(allowanceList(other, complete = false))
+            sut.refresh()
+            assertEquals(listed.map { it.id }.toSet(), sut.entries.value?.map { it.id }?.toSet())
+            assertEquals(listOf(paused.record.toHex()), shownPause().map { it.id })
+
+            openWallet = null
+            sut.reload(keepsEntries = true)
+            openWallet = wallet
+            sut.refresh()
+            assertEquals(listed.map { it.id }.toSet(), sut.entries.value?.map { it.id }?.toSet())
+
+            whenever(wallet.allowances()).thenReturn(allowanceList(other))
+            sut.refresh()
+            assertEquals(listOf(other.record.toHex()), sut.entries.value?.map { it.id })
+        }
+
+    @Test
     fun `a contact who was gone is forgotten once the feed was read and no allowance with them is left`() = runTest {
         val (other, goneAgain) = listOf(2, 3).map { seed ->
             checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { seed.toByte() }))
@@ -1919,7 +2012,7 @@ class PaykitWalletAllowancesTest {
                 // The other app can pay until the end reached the server.
                 val status = if (isOver) AllowanceStatus.ENDED else AllowanceStatus.ACCEPTED
                 assertEquals(status, sut.entries.value?.single()?.lifecycle)
-                assertEquals(status, sut.listed(wallet).first.single().lifecycle)
+                assertEquals(status, sut.listed(wallet).entries.single().lifecycle)
                 sut.afterReceive(wallet)
                 assertEquals(status, sut.entries.value?.single()?.lifecycle)
                 verify(wallet, times(2)).endAllowance(RECORD)
@@ -1987,7 +2080,7 @@ class PaykitWalletAllowancesTest {
             sut.refresh()
 
             assertEquals(status, sut.entries.value?.single()?.lifecycle)
-            assertEquals(status, sut.listed(wallet).first.single().lifecycle)
+            assertEquals(status, sut.listed(wallet).entries.single().lifecycle)
             assertEquals(status == AllowanceStatus.ACCEPTED, sut.end(RECORD.toHex()).isSuccess)
 
             whenever(wallet.allowances()).thenReturn(allowanceList(view.copy(endNotRecorded = false)))

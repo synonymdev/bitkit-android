@@ -1240,7 +1240,7 @@ class PaykitWalletService @Inject constructor(
             // Its requests are the other phone's to answer.
             if (checkPause(wallet)) return@runSuspendCatching null
             val nowMs = nowMillis()
-            wallet.requests().entries.mapNotNull { request ->
+            wallet.requests().whole(wallet).entries.mapNotNull { request ->
                 PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
             }.filter { it.status == PaykitIncomingRequest.Status.PAYABLE }
         }.onFailure { Logger.warn("Failed to read Paykit for a wake: '${describe(it)}'", context = TAG) }.getOrNull()
@@ -2813,15 +2813,27 @@ class PaykitWalletService @Inject constructor(
     /**
      * Keeps what the wallet knows of the records of old payments at the user's homeserver current, after a [read] that
      * left nothing to read. Paykit does it in small parts, and goes on from there the next time when this is cut short.
+     * After a restore it loads those payments, which the lists show as they come.
      */
     private suspend fun updateHistory(wallet: NativeWallet, read: FeedRead) {
+        awaitIdle(wallet, read)
+        var left = requests.get().missingPayments(wallet)
+        var hasLoaded = false
         var hasMoved = false
         try {
-            do {
+            while (wallet.updateHistory()) {
+                hasMoved = true
+                if (left > 0) {
+                    // More can be missing than before, as a step may first find out which ones there are.
+                    val before = left
+                    left = requests.get().showLoaded(wallet, before)
+                    hasLoaded = hasLoaded || left < before
+                }
                 awaitIdle(wallet, read)
-            } while (wallet.updateHistory().also { hasMoved = hasMoved || it })
+            }
         } finally {
             if (hasMoved) storeBackups.onHistoryMoved()
+            requests.get().onHistoryUpdated(wallet, isStalled = left > 0 && !hasLoaded)
         }
     }
 

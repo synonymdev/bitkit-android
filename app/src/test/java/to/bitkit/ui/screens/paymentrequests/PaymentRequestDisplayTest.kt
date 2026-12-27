@@ -32,6 +32,11 @@ class PaymentRequestDisplayTest {
         assertEquals(R.string.wallet__payment_request_status_expired, PaymentRequestDisplay.statusRes(request, 1_000))
         assertEquals(PaykitSentRequest.Status.REQUESTED, request.status)
 
+        val unloaded = request.copy(isRecordUnloaded = true)
+        assertFalse(PaymentRequestDisplay.isExpired(unloaded, nowMs = 1_000), "It may have been paid")
+        assertTrue(PaymentRequestDisplay.isActive(unloaded, nowMs = 1_000))
+        assertEquals(R.string.wallet__payment_request_waiting, PaymentRequestDisplay.statusRes(unloaded, 1_000))
+
         val accepted = request.copy(status = PaykitSentRequest.Status.ACCEPTED)
         assertFalse(PaymentRequestDisplay.isExpired(accepted, nowMs = 5_000))
         assertEquals(

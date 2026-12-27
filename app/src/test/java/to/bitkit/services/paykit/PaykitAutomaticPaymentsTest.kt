@@ -109,6 +109,7 @@ class PaykitAutomaticPaymentsTest {
     private val nativeWallet = mock<NativeWallet>()
     private val received = mutableListOf<OneTimeRequest>()
     private var leftOut = 0uL
+    private var isListComplete = true
     private var openWallet: () -> NativeWallet? = { nativeWallet }
     private val payments = mutableListOf<PaymentEntry>()
     private val plans = PaykitPaymentPlans()
@@ -117,7 +118,7 @@ class PaykitAutomaticPaymentsTest {
         onBlocking { current() } doAnswer { entries.value.orEmpty() }
         onBlocking { listed(any()) } doAnswer {
             onListed()
-            entries.value.orEmpty() to isListWhole
+            PaykitListedAllowances(entries.value.orEmpty(), hasAll = isListWhole)
         }
         on { changes } doReturn MutableSharedFlow()
         onBlocking { refresh() } doReturn Result.success(Unit)
@@ -188,7 +189,7 @@ class PaykitAutomaticPaymentsTest {
     fun setUp() = runTest {
         whenever(nativeWallet.requests()).doSuspendableAnswer {
             onRequests()
-            requestList(*received.toTypedArray(), leftOut = leftOut)
+            requestList(*received.toTypedArray(), leftOut = leftOut, complete = isListComplete)
         }
         whenever(nativeWallet.payments()).doSuspendableAnswer { payments.toList() }
         whenever(nativeWallet.paymentOutcomes()).thenReturn(emptyList())
@@ -2489,6 +2490,19 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `nothing is paid by a list that isn't complete, and once by the first one that is`() = runTest {
+        startPaying()
+        val request = receive(1)
+        isListComplete = false
+        repeat(2) { sut.afterReceive() }
+        assertEquals(emptyList(), paid)
+
+        isListComplete = true
+        repeat(2) { sut.afterReceive() }
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
     fun `a request from before the allowance that Paykit opens only later stays the user's, also after a restart`() =
         runTest {
             nowMs = 60 * MINUTE
@@ -2715,7 +2729,7 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `a new allowance starts also while paykit leaves another one out for good`() = runTest {
+    fun `a new allowance starts also while paykit leaves out another one that may still open`() = runTest {
         isListWhole = false
         nowMs = 60 * MINUTE
         entries.value = listOf(allowance(acceptedAtMs = nowMs))
@@ -3531,6 +3545,7 @@ class PaykitAutomaticPaymentsTest {
             divergent = false,
             receipt = null,
             allowance = null,
+            proofJson = null,
         )
         // What the feed brings expires what the lists last read.
         requests.notifyChanged()

@@ -40,6 +40,7 @@ class PaykitErrorMessageTest : BaseUnitTest() {
             InternalException("panicked"),
             PubkyException.Transport("lost"),
             PaykitWalletClosedError(),
+            PaykitRequestsError.RecordsNotListed(),
             RingApprovalUnanswered,
         )
 

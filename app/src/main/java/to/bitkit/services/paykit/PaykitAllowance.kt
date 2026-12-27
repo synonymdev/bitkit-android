@@ -288,6 +288,12 @@ data class PaykitAllowanceTry(
     }
 }
 
+/**
+ * The Allowances a wallet has at one moment. With [hasAll] only those can be missing from [entries] that Paykit can
+ * never read: they pay nothing, and none of them comes to pay.
+ */
+data class PaykitListedAllowances(val entries: List<PaykitAllowance>, val hasAll: Boolean)
+
 /** Keeps [PaykitAllowanceState] in a file beside the Paykit store, so it goes when the store does. */
 @Singleton
 class PaykitAllowanceJournal internal constructor(private val file: PaykitJsonFile<PaykitAllowanceState>) {
@@ -354,7 +360,3 @@ internal fun Throwable.isKept(): Boolean = walletFailure()?.keptBatch() != null
 
 /** Whether the call that failed can have left a message for a contact, or a change of the contacts, all the same. */
 internal fun Throwable.leavesMessage(): Boolean = this is WalletException.OutcomeUnknown || isKept()
-
-/** Whether the wallet that opened hasn't read its records yet, so what it holds is still to come. */
-internal fun Throwable.isRecordsNotListed(): Boolean =
-    this is WalletException.RetryLater && failure.code() == "records_not_listed"

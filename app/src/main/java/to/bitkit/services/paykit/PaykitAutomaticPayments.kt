@@ -278,10 +278,10 @@ class PaykitAutomaticPayments internal constructor(
         try {
             logged("Failed to note which allowances have to wait") {
                 val kept = journal.read()
-                val (listed, isWhole) = allowances.listed(wallet)
-                val new = listed.filter { it.isAllower && it.acceptedAtMs != null && kept.isNew(it) }
+                val listed = allowances.listed(wallet)
+                val new = listed.entries.filter { it.isAllower && it.acceptedAtMs != null && kept.isNew(it) }
                 startAnew(new.filter { missed != null || it.awaitsMessage(wallet) })
-                isComplete = isWhole && isAlone()
+                isComplete = listed.hasAll && isAlone()
             }
         } finally {
             // Another one that wasn't complete can have ended since this one began.
