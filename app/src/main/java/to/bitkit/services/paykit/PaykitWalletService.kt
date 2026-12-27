@@ -2736,7 +2736,7 @@ class PaykitWalletService @Inject constructor(
         if (!isOwn(pubky)) return null
         finishRemovedAside()
         return enrolling(setAside = { setRemovedAside(pubky) }) {
-            ringSignIn.begin(pubky, dispatchOrigin)
+            ringSignIn.begin(pubky, dispatchOrigin, isOwn = true)
         }
     }
 

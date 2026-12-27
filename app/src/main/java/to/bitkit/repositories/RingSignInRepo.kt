@@ -203,6 +203,8 @@ class RingSignInRepo @Inject constructor(
         val pubky = ringSignIn.identity() ?: return
         pubkyRepo.awaitInitialization()
         if (!pubkyRepo.identityExists.filterNotNull().first()) {
+            // A sign-out that was cut off left the retry of a pubky made in Bitkit, which signs nobody in.
+            if (ringSignIn.isOwn()) return ringSignIn.cancel()
             if (awaitApproval()) adoptApproved(pubky)
             return
         }

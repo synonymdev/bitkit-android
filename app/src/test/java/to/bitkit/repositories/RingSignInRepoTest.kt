@@ -511,6 +511,20 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a retry of a pubky made in bitkit that is signed out by then signs nobody in after a restart`() = test {
+        whenever(ringSignIn.identity()).thenReturn(PUBKY)
+        whenever(ringSignIn.isOwn()).thenReturn(true)
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+
+        sut.resume()
+        runCurrent()
+
+        verify(ringSignIn).cancel()
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
+        verify(paykitWalletService, never()).startIfInUse()
+    }
+
+    @Test
     fun `a retry opens the wallet with an approval that is here already, without opening ring again`() = test {
         whenever(paykitWalletService.ringPubky()).thenReturn(PUBKY)
         whenever(ringSignIn.isOpenFor(PUBKY)).thenReturn(true)
