@@ -548,6 +548,12 @@ enum class PaykitAutomaticPayResult {
      */
     WAITING,
 
+    /**
+     * Nothing was paid: Paykit held it back. It no longer pays under the Allowance here, or only couldn't read a record
+     * now, which another try after the next read tells apart.
+     */
+    HELD,
+
     /** Nothing was paid: it is above what the Allowance still pays. */
     LIMIT_REACHED,
 

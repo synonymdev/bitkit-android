@@ -2186,6 +2186,54 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a payment Paykit holds back is made again after the next read, before its request is the user's`() = runTest {
+        startPaying()
+        // Paykit answers the same where it couldn't read a record and where it no longer pays under the allowance.
+        val held = WalletException.NeedsUser(failure("allowance_execution_held"))
+        pay = { refused(held) }
+        val unread = receive(1)
+        sut.afterReceive()
+        repeat(2) { sut.pay() }
+        assertPaidByAllowance(unread)
+
+        pay = { paidResult(it) }
+        sut.afterReceive()
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(unread))
+
+        pay = { refused(held) }
+        val stopped = receive(2)
+        repeat(3) { sut.afterReceive() }
+        assertEquals(2, paid.count { it.first == stopped })
+        assertLeftToUser(stopped)
+
+        changeAllowances()
+        repeat(3) { sut.afterReceive() }
+        assertEquals(4, paid.count { it.first == stopped }, "Changed allowances begin anew")
+        assertLeftToUser(stopped)
+    }
+
+    @Test
+    fun `a read that ends while Paykit holds a payment back doesn't make the request the user's`() = runTest {
+        startPaying()
+        val held = WalletException.NeedsUser(failure("allowance_execution_held"))
+        pay = { refused(held) }
+        val request = receive(1)
+        sut.afterReceive()
+
+        // The second call began before this read, so it says nothing of what the read brought.
+        pay = {
+            sut.onReceived(isAtEnd = false, mayStart = false)
+            refused(held)
+        }
+        sut.pay()
+        assertPaidByAllowance(request)
+
+        pay = { paidResult(it) }
+        sut.afterReceive()
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+    }
+
+    @Test
     fun `an attempt that failed for what passes by itself is made again, and any other leaves it to the user`() =
         runTest {
             startPaying()

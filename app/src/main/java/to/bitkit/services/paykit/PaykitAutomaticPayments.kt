@@ -38,6 +38,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.utils.Logger
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -66,9 +67,9 @@ data class PaykitCoveredRequests(
  * Pays the one-time requests an Allowance covers without asking, over Lightning only, and says which ones it does.
  * A subscription's periods are always paid by hand. A payment starts only while the app is on screen. A request also
  * waits for the payee's payment details, the node, the balance and an Allowance that Paykit doesn't pay under yet. One
- * that was refused is the user's until the app restarts or the Allowances change; one that failed, is above the limits
- * or whose payee's details changed is the user's for good, and one that may have gone out is never tried again. Paykit
- * checks the limits and that nothing is paid twice.
+ * that was refused, or held back again after another read, is the user's until the app restarts or the Allowances
+ * change; one that failed, is above the limits or whose payee's details changed is the user's for good, and one that
+ * may have gone out is never tried again. Paykit checks the limits and that nothing is paid twice.
  */
 @Singleton
 class PaykitAutomaticPayments internal constructor(
@@ -105,7 +106,7 @@ class PaykitAutomaticPayments internal constructor(
         /** How many events wait to be told, the latest ones. */
         private const val EVENTS_KEPT = 16
 
-        /** How long a request that waits for its contact's payment details or the end of the feed stays hidden. */
+        /** How long a request that waits, as for its contact's payment details or another read, stays hidden. */
         private val HIDDEN_WAIT = 1.minutes
 
         /** How long until what couldn't be followed, such as a setting that couldn't be read, is followed again. */
@@ -236,8 +237,14 @@ class PaykitAutomaticPayments internal constructor(
     // The Allowances that paid when a request was refused, by its key: it is tried once more when those change.
     private val refusedUnder = ConcurrentHashMap<String, Set<String>>()
 
-    // Since when each request waits for its contact's payment details or the end of the feed, by key.
+    // Since when each request waits for its contact's payment details, another read or the end of the feed, by key.
     private val waitingSince = ConcurrentHashMap<String, Instant>()
+
+    // How many [endedReads] there were once Paykit first held back the payment of each request, by key.
+    private val heldAfter = ConcurrentHashMap<String, Long>()
+
+    // Counts the reads of the feed, also those that left something to read.
+    private val endedReads = AtomicLong()
 
     // The active Allowances that didn't pay yet as the last read was looked at, so the next one began after they were
     // there. Only used under [reviewMutex].
@@ -307,6 +314,7 @@ class PaykitAutomaticPayments internal constructor(
                 }
             }
         }
+        endedReads.incrementAndGet()
         if (isAtEnd) reads.trySend(Unit)
     }
 
@@ -629,6 +637,7 @@ class PaykitAutomaticPayments internal constructor(
         fitting: List<PaykitAllowance>,
         paying: List<PaykitAllowance>,
     ): Boolean {
+        val readsBefore = endedReads.get()
         val result = payUnderFirst(request, sats, fitting)
         Logger.info("Decided '$result' for a request an allowance covers", context = TAG)
         when (result) {
@@ -637,16 +646,25 @@ class PaykitAutomaticPayments internal constructor(
                 if (isStillUnanswered(request, paying)) onLimitReached(request, sats)
 
             PaykitAutomaticPayResult.STARTED, PaykitAutomaticPayResult.LEFT_TO_USER -> settle(request)
-            PaykitAutomaticPayResult.REFUSED -> {
-                refusedUnder[request.key] = paying.ids
-                waitingSince -= request.key
-                requests().notifyChanged()
+            PaykitAutomaticPayResult.REFUSED -> refuse(request, paying)
+            PaykitAutomaticPayResult.HELD -> {
+                // Only a try that began after another read tells more than the first one.
+                val firstHeld = heldAfter.putIfAbsent(request.key, endedReads.get())
+                if (firstHeld != null && firstHeld < readsBefore) refuse(request, paying) else startWait(request)
             }
 
             // What stopped it says when to go on, such as the app that is back on screen.
             PaykitAutomaticPayResult.STOPPED -> Unit
         }
         return result == PaykitAutomaticPayResult.STARTED || result == PaykitAutomaticPayResult.LEFT_TO_USER
+    }
+
+    // The user's until the Allowances change from the [paying] ones.
+    private fun refuse(request: PaykitIncomingRequest, paying: List<PaykitAllowance>) {
+        refusedUnder[request.key] = paying.ids
+        waitingSince -= request.key
+        heldAfter -= request.key
+        requests().notifyChanged()
     }
 
     /**
@@ -752,6 +770,7 @@ class PaykitAutomaticPayments internal constructor(
     fun keepForUser(key: String, canWrite: () -> Boolean) {
         settled += key
         waitingSince -= key
+        heldAfter -= key
         journal.update(canWrite) { it.copy(manualRequests = it.manualRequests + key) }
     }
 

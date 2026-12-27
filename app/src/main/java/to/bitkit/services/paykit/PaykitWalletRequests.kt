@@ -196,6 +196,8 @@ class PaykitWalletRequests internal constructor(
         private val REQUEST_ENDED = setOf(CANCELLED, REJECTED, ALREADY_PAID, DEADLINE_PASSED, NOT_FOUND)
         private const val LIMIT_REACHED = "allowance_limit"
 
+        private const val EXECUTION_HELD = "allowance_execution_held"
+
         /**
          * Refusals that say nothing of the request. A later read can lift most: the payee's payment details, or a
          * record, haven't arrived yet, or a server wasn't reached or gave no answer. A payment that may have gone out
@@ -1241,6 +1243,7 @@ class PaykitWalletRequests internal constructor(
         is PaykitPayResult.MayBePaid -> PaykitAutomaticPayResult.LEFT_TO_USER
         is PaykitPayResult.Refused -> when {
             result.code == LIMIT_REACHED -> PaykitAutomaticPayResult.LIMIT_REACHED
+            result.code == EXECUTION_HELD -> PaykitAutomaticPayResult.HELD
             result.isPassing || result.code in WAITING -> PaykitAutomaticPayResult.WAITING
             result.code in CHANGED_DETAILS -> PaykitAutomaticPayResult.LEFT_TO_USER
             else -> PaykitAutomaticPayResult.REFUSED
