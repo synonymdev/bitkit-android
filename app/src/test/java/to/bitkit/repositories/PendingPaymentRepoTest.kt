@@ -147,8 +147,6 @@ class PendingPaymentRepoTest : BaseUnitTest() {
     fun `an end is told once, by the screen it was left to or when that closes`() = test {
         for (isPaid in listOf(true, false)) {
             val attemptId = "attempt $isPaid"
-            assertFalse(sut.tellsEnd(attemptId, isPaid), "Not followed")
-
             assertTrue(sut.tellsEnd(attemptId, isPaid, isScreenOpen = true))
             sut.follow(attemptId)
             assertEquals(listOf(isPaid), sut.leaveScreen())
@@ -161,6 +159,19 @@ class PendingPaymentRepoTest : BaseUnitTest() {
             assertEquals(emptyList(), sut.leaveScreen())
             assertTrue(sut.tellsEnd(attemptId, isPaid), "Shown")
             assertFalse(sut.tellsEnd(attemptId, !isPaid), "The other end wasn't")
+        }
+    }
+
+    @Test
+    fun `an end that nothing here follows is left once to who asks`() = test {
+        for (isPaid in listOf(true, false)) {
+            val attemptId = "attempt $isPaid"
+
+            assertFalse(sut.tellsEnd(attemptId, isPaid))
+
+            assertTrue(sut.tellsEnd(attemptId, isPaid))
+            assertEquals(isPaid, sut.isToldPaid(attemptId))
+            assertEquals(emptyList(), sut.leaveScreen())
         }
     }
 

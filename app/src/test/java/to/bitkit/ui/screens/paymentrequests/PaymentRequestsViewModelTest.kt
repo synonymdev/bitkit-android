@@ -41,6 +41,7 @@ import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitJsonFile
 import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitPaymentChecks
+import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -87,7 +88,10 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     private val requests = mock<PaykitWalletRequests> {
         on { paying } doReturn MutableStateFlow(emptySet())
         on { storeVersion } doReturn storeVersion
+        onBlocking { receivedSoFar() } doReturn emptyList()
+        onBlocking { recurringSoFar() } doReturn emptyList()
         onBlocking { isWalletExpected() } doReturn false
+        onBlocking { isHistoryLoading() } doReturn false
         onBlocking { recurringRequests() } doReturn emptyList()
     }
     private val allowanceChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -403,6 +407,116 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a request of a list that isn't complete stays open past its deadline until its record is read`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        val late = OPEN.copy(expiresAtMs = 1_000L)
+        nowMs = 2_000L
+        whenever(requests.changes).thenReturn(changes)
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).doSuspendableAnswer { throw PaykitRequestsError.RecordsNotListed() }
+        whenever(requests.receivedSoFar()).thenReturn(listOf(late.copy(mayBeBehind = true)))
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        fun statuses() = sut.uiState.value.incoming.map { it.status }
+        advanceUntilIdle()
+        assertEquals(listOf(PaykitIncomingRequest.Status.PAYABLE), statuses())
+
+        doSuspendableAnswer { listOf(late) }.whenever(requests).incomingRequests()
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(PaykitIncomingRequest.Status.EXPIRED), statuses())
+        sut.viewModelScope.cancel()
+    }
+
+    @Test
+    fun `what a whole list gave as open expires only by a whole list once a later one wasn't`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        val period = BillingPeriod(0uL, 1_000uL)
+        val request = OPEN.copy(expiresAtMs = 2_000L)
+        val subscription = OTHER.copy(isSubscribed = true, duePeriods = listOf(period), periodDeadlineS = 1uL)
+        val sent = SENT.copy(status = PaykitSentRequest.Status.REQUESTED, expiresAtMs = 2_000L)
+        val open = R.string.wallet__payment_request_waiting
+        val expired = R.string.wallet__payment_request_status_expired
+        val paid = R.string.wallet__payment_request_status_paid
+        whenever(requests.changes).thenReturn(changes)
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        for (error in listOf(null, PaykitRequestsError.RecordsNotListed(), PaykitRequestsError.WalletPaused())) {
+            for (isPaid in listOf(false, true)) {
+                nowMs = 1_000L
+                doReturn(listOf(request)).whenever(requests).incomingRequests()
+                doReturn(listOf(subscription)).whenever(requests).recurringRequests()
+                doReturn(listOf(sent)).whenever(requests).sentRequests()
+                val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+                fun statuses() = sut.uiState.value.items.map { it.statusRes }
+                advanceUntilIdle()
+                val before = statuses()
+                assertEquals(open, before.last())
+
+                if (error != null) {
+                    doSuspendableAnswer { throw error }.whenever(requests).incomingRequests()
+                    doSuspendableAnswer { throw error }.whenever(requests).recurringRequests()
+                    changes.emit(Unit)
+                    advanceUntilIdle()
+                }
+                nowMs = 3_000L
+                changes.emit(Unit)
+                advanceUntilIdle()
+                assertEquals(if (error == null) List(3) { expired } else before, statuses(), "$error")
+                // The next whole list decides, each about what it lists.
+                val part = if (isPaid) request.copy(status = PaykitIncomingRequest.Status.PAID) else request
+                doReturn(listOf(part)).whenever(requests).incomingRequests()
+                changes.emit(Unit)
+                advanceUntilIdle()
+                val first = if (isPaid) paid else expired
+                assertEquals(listOf(first) + if (error == null) List(2) { expired } else before.drop(1), statuses())
+
+                doReturn(
+                    listOf(
+                        if (isPaid) {
+                            subscription.copy(duePeriods = emptyList(), paidPeriods = listOf(period))
+                        } else {
+                            subscription
+                        },
+                    ),
+                ).whenever(requests).recurringRequests()
+                doReturn(listOf(if (isPaid) sent.copy(status = PaykitSentRequest.Status.PAID) else sent))
+                    .whenever(requests).sentRequests()
+                changes.emit(Unit)
+                advanceUntilIdle()
+                assertEquals(List(3) { first }, statuses(), "$error, paid: $isPaid")
+                sut.viewModelScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `what a whole list already gave as expired stays so while a later one isn't whole`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        nowMs = 3_000L
+        whenever(requests.changes).thenReturn(changes)
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).thenReturn(listOf(OPEN.copy(expiresAtMs = 2_000L)))
+        whenever(requests.sentRequests())
+            .thenReturn(listOf(SENT.copy(status = PaykitSentRequest.Status.REQUESTED, expiresAtMs = 2_000L)))
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        fun statuses() = sut.uiState.value.items.map { it.statusRes }
+        advanceUntilIdle()
+        val expired = List(2) { R.string.wallet__payment_request_status_expired }
+        assertEquals(expired, statuses())
+
+        doSuspendableAnswer { throw PaykitRequestsError.RecordsNotListed() }.whenever(requests).incomingRequests()
+        doSuspendableAnswer { throw PaykitRequestsError.RecordsNotListed() }.whenever(requests).recurringRequests()
+        changes.emit(Unit)
+        advanceUntilIdle()
+
+        assertEquals(expired, statuses())
+        sut.viewModelScope.cancel()
+    }
+
+    @Test
     fun `a request an allowance waits to pay is listed as expired once it expires`() = test {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
         whenever(requests.changes).thenReturn(changes)
@@ -550,6 +664,114 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         changes.emit(Unit)
         advanceUntilIdle()
         assertFalse(sut.uiState.value.isLoadingScreen, "No wallet opens after a sign-out")
+    }
+
+    @Test
+    fun `a list that isn't complete yet shows what it has, and stays loading while that is nothing`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        var isComplete = false
+        val read = { listed: List<PaykitIncomingRequest> ->
+            if (isComplete) listed else throw PaykitRequestsError.RecordsNotListed()
+        }
+        whenever(requests.incomingRequests()).doSuspendableAnswer { read(listOf(OPEN, OTHER)) }
+        whenever(requests.recurringRequests()).doSuspendableAnswer { read(emptyList()) }
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoadingScreen)
+
+        whenever(requests.receivedSoFar()).thenReturn(listOf(PAID))
+        whenever(requests.sentRequests()).thenReturn(listOf(SENT))
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoadingScreen)
+        assertFalse(sut.uiState.value.hasLoaded)
+        assertEquals(listOf(PAID), sut.uiState.value.incoming)
+        assertEquals(listOf(SENT), sut.uiState.value.sent)
+
+        isComplete = true
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.hasLoaded)
+        assertEquals(listOf(OPEN, OTHER), sut.uiState.value.incoming)
+
+        isComplete = false
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.hasLoaded)
+        val kept = listOf(OPEN, OTHER).map { it.copy(mayBeBehind = true) }
+        assertEquals(kept, sut.uiState.value.incoming, "The wallet gave its whole list before")
+    }
+
+    @Test
+    fun `a wallet another phone goes on with shows what it has, and isn't loading`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(requests.incomingRequests()).doSuspendableAnswer { throw PaykitRequestsError.WalletPaused() }
+        whenever(requests.recurringRequests()).doSuspendableAnswer { throw PaykitRequestsError.WalletPaused() }
+        whenever(requests.receivedSoFar()).thenReturn(listOf(PAID))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.hasLoaded)
+        assertEquals(listOf(PAID), sut.uiState.value.incoming)
+    }
+
+    @Test
+    fun `an empty list stays loading while older payments are loaded, and shows each as it comes`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.isHistoryLoading()).thenReturn(true)
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoadingScreen)
+        assertTrue(sut.uiState.value.hasLoaded, "Nothing else waits for them")
+
+        whenever(requests.incomingRequests()).thenReturn(listOf(PAID))
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoadingScreen)
+        assertEquals(listOf(PAID), sut.uiState.value.incoming)
+
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.isHistoryLoading()).thenReturn(false)
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoadingScreen, "There is nothing")
+    }
+
+    /** The key is still here, so the wallet stays expected, but without a sign-in nothing opens it again. */
+    @Test
+    fun `an empty list stops waiting for older payments once its wallet is closed and no sign-in is to come`() = test {
+        val changes = MutableSharedFlow<Unit>()
+        whenever(requests.changes).thenReturn(changes)
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.isHistoryLoading()).thenReturn(true)
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+
+        whenever(requests.incomingRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        whenever(requests.recurringRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoadingScreen, "The wallet opens again")
+
+        whenever(pubkyRepo.lacksSignIn).thenReturn(true)
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoadingScreen)
     }
 
     @Test
@@ -937,6 +1159,7 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
         on { paying } doReturn MutableStateFlow(emptySet())
         on { storeVersion } doReturn MutableStateFlow(0L)
         onBlocking { isWalletExpected() } doReturn false
+        onBlocking { isHistoryLoading() } doReturn false
         onBlocking { recurringRequests() } doReturn emptyList()
     }
     private val allowances = mock<PaykitWalletAllowances> { on { changes } doReturn MutableSharedFlow() }

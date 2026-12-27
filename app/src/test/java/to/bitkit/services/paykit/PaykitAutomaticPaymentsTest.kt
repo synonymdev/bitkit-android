@@ -109,6 +109,7 @@ class PaykitAutomaticPaymentsTest {
     private val nativeWallet = mock<NativeWallet>()
     private val received = mutableListOf<OneTimeRequest>()
     private var leftOut = 0uL
+    private var isListComplete = true
     private var openWallet: () -> NativeWallet? = { nativeWallet }
     private val payments = mutableListOf<PaymentEntry>()
     private val plans = PaykitPaymentPlans()
@@ -117,7 +118,7 @@ class PaykitAutomaticPaymentsTest {
         onBlocking { current() } doAnswer { entries.value.orEmpty() }
         onBlocking { listed(any()) } doAnswer {
             onListed()
-            entries.value.orEmpty() to isListWhole
+            PaykitListedAllowances(entries.value.orEmpty(), hasAll = isListWhole)
         }
         on { changes } doReturn MutableSharedFlow()
         onBlocking { refresh() } doReturn Result.success(Unit)
@@ -188,7 +189,7 @@ class PaykitAutomaticPaymentsTest {
     fun setUp() = runTest {
         whenever(nativeWallet.requests()).doSuspendableAnswer {
             onRequests()
-            requestList(*received.toTypedArray(), leftOut = leftOut)
+            requestList(*received.toTypedArray(), leftOut = leftOut, complete = isListComplete)
         }
         whenever(nativeWallet.payments()).doSuspendableAnswer { payments.toList() }
         whenever(nativeWallet.paymentOutcomes()).thenReturn(emptyList())
@@ -2186,6 +2187,54 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a payment Paykit holds back is made again after the next read, before its request is the user's`() = runTest {
+        startPaying()
+        // Paykit answers the same where it couldn't read a record and where it no longer pays under the allowance.
+        val held = WalletException.NeedsUser(failure("allowance_execution_held"))
+        pay = { refused(held) }
+        val unread = receive(1)
+        sut.afterReceive()
+        repeat(2) { sut.pay() }
+        assertPaidByAllowance(unread)
+
+        pay = { paidResult(it) }
+        sut.afterReceive()
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(unread))
+
+        pay = { refused(held) }
+        val stopped = receive(2)
+        repeat(3) { sut.afterReceive() }
+        assertEquals(2, paid.count { it.first == stopped })
+        assertLeftToUser(stopped)
+
+        changeAllowances()
+        repeat(3) { sut.afterReceive() }
+        assertEquals(4, paid.count { it.first == stopped }, "Changed allowances begin anew")
+        assertLeftToUser(stopped)
+    }
+
+    @Test
+    fun `a read that ends while Paykit holds a payment back doesn't make the request the user's`() = runTest {
+        startPaying()
+        val held = WalletException.NeedsUser(failure("allowance_execution_held"))
+        pay = { refused(held) }
+        val request = receive(1)
+        sut.afterReceive()
+
+        // The second call began before this read, so it says nothing of what the read brought.
+        pay = {
+            sut.onReceived(isAtEnd = false, mayStart = false)
+            refused(held)
+        }
+        sut.pay()
+        assertPaidByAllowance(request)
+
+        pay = { paidResult(it) }
+        sut.afterReceive()
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+    }
+
+    @Test
     fun `an attempt that failed for what passes by itself is made again, and any other leaves it to the user`() =
         runTest {
             startPaying()
@@ -2441,6 +2490,19 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `nothing is paid by a list that isn't complete, and once by the first one that is`() = runTest {
+        startPaying()
+        val request = receive(1)
+        isListComplete = false
+        repeat(2) { sut.afterReceive() }
+        assertEquals(emptyList(), paid)
+
+        isListComplete = true
+        repeat(2) { sut.afterReceive() }
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
     fun `a request from before the allowance that Paykit opens only later stays the user's, also after a restart`() =
         runTest {
             nowMs = 60 * MINUTE
@@ -2667,7 +2729,7 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `a new allowance starts also while paykit leaves another one out for good`() = runTest {
+    fun `a new allowance starts also while paykit leaves out another one that may still open`() = runTest {
         isListWhole = false
         nowMs = 60 * MINUTE
         entries.value = listOf(allowance(acceptedAtMs = nowMs))
@@ -3483,6 +3545,7 @@ class PaykitAutomaticPaymentsTest {
             divergent = false,
             receipt = null,
             allowance = null,
+            proofJson = null,
         )
         // What the feed brings expires what the lists last read.
         requests.notifyChanged()

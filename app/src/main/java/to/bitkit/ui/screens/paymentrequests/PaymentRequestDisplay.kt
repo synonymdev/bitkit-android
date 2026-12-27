@@ -68,10 +68,10 @@ internal object PaymentRequestDisplay {
 
     /**
      * A sent request the payer never accepted shows as expired once past its expiry. It is shown only, never stored,
-     * and an accepted request never expires.
+     * and an accepted request never expires, nor does one that may have been paid by a record still to load.
      */
     fun isExpired(request: PaykitSentRequest, nowMs: Long = nowMillis()): Boolean =
-        request.isUnanswered && request.expiresAtMs?.let { it <= nowMs } == true
+        request.isUnanswered && request.isPastExpiry(nowMs) && !request.isRecordUnloaded
 
     @StringRes
     fun statusRes(request: PaykitSentRequest, nowMs: Long = nowMillis()): Int = when {

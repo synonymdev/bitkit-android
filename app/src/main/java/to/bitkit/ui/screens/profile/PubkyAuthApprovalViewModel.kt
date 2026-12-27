@@ -35,6 +35,7 @@ import to.bitkit.models.Toast
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.WatchOnlyAccountShop
+import to.bitkit.repositories.PaykitApprovalAskedAgain
 import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PubkyAlreadySignedInError
 import to.bitkit.repositories.PubkyRepo
@@ -488,7 +489,8 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 // The sheet asks what the user hasn't been asked yet.
                 is ShopAnswerGoneError -> true
                 // Whoever was told that Bitkit finishes it by itself has to hear that it doesn't.
-                is ShopSheetClosedError -> inFlightAuthorization.get()?.uiState?.isFinishing != true
+                is ShopSheetClosedError, is PaykitApprovalAskedAgain ->
+                    inFlightAuthorization.get()?.uiState?.isFinishing != true
                 else -> false
             }
             if (isUntold) showAuthorize(authUrl) else handleApprovalFailure(it, authUrl, isShop = true)

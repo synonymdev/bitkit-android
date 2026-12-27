@@ -224,6 +224,9 @@ internal enum class PaykitRefusal(
     EXPIRED(R.string.wallet__payment_request_expired, "PaymentRequestExpiredToast"),
     CONTACT_UNCHECKED(R.string.wallet__payment_request_identity_unconfirmed, "PaymentRequestContactToast"),
     UNDER_WAY(R.string.wallet__payment_request_needs_check, "PaymentRequestPendingToast"),
+
+    /** An earlier payment to the contact has no answer yet, and this one can be made after that. */
+    EARLIER_WAITS(R.string.usdt__error_pending, "ContactPaymentPendingToast"),
     UNAVAILABLE(R.string.wallet__payment_request_unavailable, "PaymentRequestUnavailableToast"),
     ALREADY_PAID(R.string.subscriptions__allowance_request_already_paid, "AllowanceRequestPaidToast"),
 
@@ -248,7 +251,11 @@ internal enum class PaykitRefusal(
 
     /** Whether its words say nothing about a request, so a contact paid without one gets them too. */
     private val namesNoRequest: Boolean
-        get() = this == WAITING || this == CONTACT_UNCHECKED || this == UNDER_WAY || this == PAUSED
+        get() = this in setOf(WAITING, CONTACT_UNCHECKED, UNDER_WAY, EARLIER_WAITS, PAUSED)
+
+    /** Whether the review stays open for another swipe. */
+    val keepsReview: Boolean
+        get() = this in setOf(WAITING, CONTACT_UNCHECKED, EARLIER_WAITS)
 
     /** Whether a USDT review is over with it, as for the other ways to pay, or shows where the payment goes now. */
     fun endsUsdtReview(isRequest: Boolean): Boolean = when (this) {
@@ -274,6 +281,7 @@ internal enum class PaykitRefusal(
             "deadline_passed", "payment_time_outside" -> EXPIRED
             "identity_unconfirmed", "identity_unavailable", "dispatch_unavailable" -> CONTACT_UNCHECKED
             "may_be_paid", "may_be_paid_reconcile", "payment_in_progress", "being_handled_by_other_wallet" -> UNDER_WAY
+            "earlier_payment_unanswered" -> EARLIER_WAITS
             // A contact is asked again where it is paid now, which says why it can't be when it is nowhere.
             "no_destination" if !isRequest -> CHANGED
             "no_private_lists" if !isRequest -> CHANGED

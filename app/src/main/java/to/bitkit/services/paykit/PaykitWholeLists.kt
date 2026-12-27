@@ -1,0 +1,32 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.AllowanceList
+import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.OneTimeRequestList
+import com.synonym.paykit.PayeeActivityList
+import com.synonym.paykit.RecurringRequestList
+import com.synonym.paykit.WalletException
+
+// A restored wallet lists what it has before it read all its records, and one with a new certificate can lack some for
+// a moment. The screens show such a list, and whatever decides something by a list goes by a whole one only.
+
+internal suspend fun OneTimeRequestList.whole(wallet: NativeWallet) = also { requireWhole(complete, wallet) }
+
+internal suspend fun RecurringRequestList.whole(wallet: NativeWallet) = also { requireWhole(complete, wallet) }
+
+internal suspend fun PayeeActivityList.whole(wallet: NativeWallet) = also { requireWhole(complete, wallet) }
+
+internal suspend fun AllowanceList.whole(wallet: NativeWallet) = also { requireWhole(complete, wallet) }
+
+private suspend fun requireWhole(complete: Boolean, wallet: NativeWallet) {
+    if (complete) return
+    // No read of a wallet that another phone goes on with completes it.
+    throw if (wallet.paused() != null) PaykitRequestsError.WalletPaused() else PaykitRequestsError.RecordsNotListed()
+}
+
+/** Whether the wallet hasn't read all its records yet, so what it holds is still to come. */
+internal fun Throwable.isRecordsNotListed(): Boolean = this is PaykitRequestsError.RecordsNotListed ||
+    this is WalletException.RetryLater && failure.code() == "records_not_listed"
+
+/** Whether only a whole list was missing, so that what there is can be shown. */
+internal fun Throwable.isListIncomplete(): Boolean = isRecordsNotListed() || this is PaykitRequestsError.WalletPaused

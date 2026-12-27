@@ -1,12 +1,16 @@
 package to.bitkit.services.paykit
 
+import android.content.Context
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOutcome
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -14,10 +18,15 @@ import kotlinx.serialization.builtins.serializer
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.whenever
 import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.models.Toast
+import to.bitkit.repositories.PendingPaymentRepo
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import java.io.File
 import java.io.IOException
@@ -25,6 +34,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PaykitPaymentOutcomesTest {
     private companion object {
         val IDENTITY = requireNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 4 }))
@@ -227,6 +237,54 @@ class PaykitPaymentOutcomesTest {
     }
 
     @Test
+    fun `payments that end in the same way are each told`() = runTest(UnconfinedTestDispatcher()) {
+        val checks = PaykitPaymentChecks(
+            PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
+                emptyList()
+            },
+        )
+        val context = mock<Context>()
+        whenever(context.getString(any())).thenReturn("text")
+        val effects = PaykitAppOutcomeEffects(
+            context = context,
+            activityRepo = mock(),
+            checks = checks,
+            usdtContacts = mock(),
+            rails = { mock() },
+            requests = { mock() },
+            pendingPaymentRepo = PendingPaymentRepo(),
+            automaticPayments = { mock() },
+        )
+        val outcomes = listOf<(String) -> PaymentOutcome>(
+            { PaymentOutcome.PaidUnreported(it) },
+            { PaymentOutcome.Failed(it, "message") },
+            { PaymentOutcome.Uncertain(it) },
+        )
+        for ((index, outcome) in outcomes.withIndex()) {
+            val told = mutableListOf<Toast>()
+            val collected = backgroundScope.launch { ToastEventBus.events.collect { told += it } }
+
+            for (attemptId in listOf("$index a", "$index b")) {
+                effects.apply(outcome(attemptId), payment = null, attempt = attempt(attemptId))
+            }
+
+            assertEquals(2, told.distinct().size, "$told")
+            assertEquals(1, told.distinctBy { it.description to it.testTag }.size, "$told")
+            collected.cancel()
+        }
+    }
+
+    private fun attempt(attemptId: String) = PaykitMethodAttempt(
+        attemptId = attemptId,
+        endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+        payload = "lnbcrt1",
+        amountValue = "0.00001",
+        rail = PaykitMethodAttempt.Rail.LIGHTNING,
+        createdAtMs = 1,
+        paymentHash = attemptId,
+    )
+
+    @Test
     fun `a payment whose outcome isn't written stays a check until it is`() = runTest {
         val checks = PaykitPaymentChecks(
             PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
@@ -290,6 +348,30 @@ class PaykitPaymentOutcomesTest {
             assertEquals(warnings + PaykitAppOutcomeEffects.Notice.PAID, notices, "$state, told $isTold")
             assertTrue(checks.all().isEmpty(), "$state, told $isTold")
         }
+    }
+
+    @Test
+    fun `a failed payment is told as the contact's when it was for no request`() = runTest {
+        val checks = PaykitPaymentChecks(
+            PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
+                emptyList()
+            },
+        )
+        val notices = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+        val effects = PaykitAppOutcomeEffects(
+            checks,
+            linkContact = { _, _ -> },
+            notify = { notice, _ -> notices += notice },
+        )
+        val contact = mock<PaymentEntry> { on { requestHash } doReturn null }
+        val request = mock<PaymentEntry> { on { requestHash } doReturn ByteArray(32) }
+
+        for (payment in listOf(contact, request, null)) {
+            effects.apply(PaymentOutcome.Failed("a1", "not sent"), payment, attempt = null)
+        }
+
+        val failed = PaykitAppOutcomeEffects.Notice.FAILED
+        assertEquals(listOf(PaykitAppOutcomeEffects.Notice.CONTACT_FAILED, failed, failed), notices)
     }
 
     @Test
