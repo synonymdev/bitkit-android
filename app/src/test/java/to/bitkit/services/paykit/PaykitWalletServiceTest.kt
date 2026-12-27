@@ -2285,13 +2285,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val enrolled = openWallet()
         val service = createSut(StandardTestDispatcher(testScheduler))
 
-        withHost(onLoad = { throw unreadable() }, enrolled = enrolled) { _, _ ->
-            service.start(DISPATCH_ORIGIN)
-            runCurrent()
+        mockConstruction(PaykitSdkRingRelay::class.java).use { relays ->
+            withHost(onLoad = { throw unreadable() }, enrolled = enrolled) { _, _ ->
+                service.start(DISPATCH_ORIGIN)
+                runCurrent()
+            }
+            verifyBlocking(relays.constructed().single()) { revoke("ring_session", PubkyService.clientId) }
         }
 
-        // Revoking the session sets the client up first.
-        verifyBlocking(pubkyService) { initialize() }
         assertSame(enrolled, service.nativeWallet)
         val next = assertNotNull(savedEnrollment())
         assertEquals("0304" to null, next.appId to next.ringSession)
