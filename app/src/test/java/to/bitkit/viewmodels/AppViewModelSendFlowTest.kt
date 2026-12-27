@@ -14106,6 +14106,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `trying a failed QuickPay again makes it a new request for the same payment`() = test {
+        val bolt11 = "lnbcrt1quickpayagain"
+        enableQuickPay()
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+        val failed = assertNotNull(sut.quickPayData.value)
+
+        sut.retryQuickPay()
+
+        val retried = assertNotNull(sut.quickPayData.value)
+        assertNotEquals(failed.id, retried.id)
+        assertEquals(failed, retried.copy(id = failed.id))
+    }
+
+    @Test
     fun `hiding send sheet clears quickPayData`() = test {
         val bolt11 = "lnbcrt1quickpayhide"
         enableQuickPay()

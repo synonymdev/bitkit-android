@@ -320,6 +320,7 @@ import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
 import to.bitkit.utils.timedsheets.sheets.WatchInstallTimedSheet
 import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -413,7 +414,6 @@ class AppViewModel @Inject constructor(
     private val _sendUiState = MutableStateFlow(SendUiState())
     val sendUiState = _sendUiState.asStateFlow()
 
-    private val quickPayRequestIds = AtomicLong(0L)
     private val _quickPayData = MutableStateFlow<QuickPayRequest?>(null)
     val quickPayData = _quickPayData.asStateFlow()
 
@@ -7533,7 +7533,6 @@ class AppViewModel @Inject constructor(
 
         _quickPayData.update {
             QuickPayRequest(
-                id = quickPayRequestIds.incrementAndGet(),
                 data = quickPayData,
                 lockGeneration = scanLockGeneration ?: lockGeneration,
                 replaysOpenPayment = hasOpenQuickPay,
@@ -9606,6 +9605,9 @@ class AppViewModel @Inject constructor(
     }
 
     fun resetQuickPay() = _quickPayData.update { null }
+
+    /** Makes a failed QuickPay a request of its own again, which gets a new payment. */
+    fun retryQuickPay() = _quickPayData.update { it?.copy(id = UUID.randomUUID().toString()) }
 
     /**
      * Leaves QuickPay for the swipe review. QuickPay takes a fixed invoice before the scan marks its amount
@@ -12438,7 +12440,6 @@ sealed interface QuickPayData {
 
 @Stable
 data class QuickPayRequest(
-    val id: Long,
     val data: QuickPayData,
     /** The wallet's lock count when the scan behind this request started. */
     val lockGeneration: Long,
@@ -12447,6 +12448,7 @@ data class QuickPayRequest(
      * never sends a new payment should the tracked one end first.
      */
     val replaysOpenPayment: Boolean = false,
+    val id: String = UUID.randomUUID().toString(),
 )
 // endregion
 
