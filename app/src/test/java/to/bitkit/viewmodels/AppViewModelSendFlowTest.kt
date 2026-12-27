@@ -183,6 +183,7 @@ import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.NodeEventUpdate
+import to.bitkit.repositories.NodeNotRunningError
 import to.bitkit.repositories.OnchainPreparedReceipt
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
@@ -10606,6 +10607,39 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         verify(toastManager).enqueue(any())
         assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `an onchain send with the node not running shows no node message`() = test {
+        assertNoNodeMessage(NodeNotRunningError("sendOnChain", NodeLifecycleState.Stopped))
+    }
+
+    @Test
+    fun `an onchain send that loses the node before dispatch shows no node message`() = test {
+        assertNoNodeMessage(OnchainSendNotDispatchedError(ServiceError.NodeNotSetup()))
+    }
+
+    private suspend fun TestScope.assertNoNodeMessage(failure: Throwable) {
+        val address = "bcrt1qstoppednode"
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever(context.getString(R.string.wallet__payment_failed_description)).thenReturn("Payment failed")
+        stubOnchainSend(address, 1_000uL, Result.failure(failure), invokeBeforeSendAttempt = false)
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = 1_000uL,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+            ),
+        )
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+
+        confirmCurrentPayment()
+
+        val toast = argumentCaptor<Toast>()
+        verify(toastManager).enqueue(toast.capture())
+        assertEquals("Payment failed", toast.firstValue.description)
     }
 
     @Test

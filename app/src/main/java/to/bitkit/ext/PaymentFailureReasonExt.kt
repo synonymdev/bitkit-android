@@ -69,7 +69,7 @@ fun Throwable.toSendFailureMessage(context: Context): String {
     return rawMessage
 }
 
-private fun Throwable.isNodeUnavailable(): Boolean =
+internal fun Throwable.isNodeUnavailable(): Boolean =
     this is NodeNotRunningError || this is NodeRunTimeoutError ||
         this is ServiceError.NodeNotSetup || this is ServiceError.NodeNotStarted
 
