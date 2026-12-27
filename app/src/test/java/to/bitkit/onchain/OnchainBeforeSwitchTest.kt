@@ -1,0 +1,314 @@
+package to.bitkit.onchain
+
+import android.content.Context
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.google.android.gms.tasks.Task
+import com.google.firebase.installations.FirebaseInstallations
+import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.atLeastOnce
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import to.bitkit.data.AppCacheData
+import to.bitkit.data.CacheStore
+import to.bitkit.data.ProfileRemovalStore
+import to.bitkit.data.SettingsData
+import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.VssClientCoordinator
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.repositories.BackupRepo
+import to.bitkit.repositories.ContactPaymentSettingsRepo
+import to.bitkit.repositories.HwWalletRepo
+import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.PrivatePaykitRepo
+import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.SparkExitRepo
+import to.bitkit.repositories.SparkExitState
+import to.bitkit.repositories.UsdtRepo
+import to.bitkit.repositories.WakeRepo
+import to.bitkit.repositories.WalletRepo
+import to.bitkit.services.CoreService
+import to.bitkit.services.MigrationService
+import to.bitkit.services.OnchainService
+import to.bitkit.services.PaykitSdkService
+import to.bitkit.services.RNKeychain
+import to.bitkit.services.RNKeychainKey
+import to.bitkit.services.core.Bip39Service
+import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.InMemoryDataStore
+import to.bitkit.test.connectionRecoveryFixture
+import to.bitkit.test.idleOnchainEventPump
+import to.bitkit.usecases.SaveWalletSeedUseCase
+import to.bitkit.usecases.WipeWalletUseCase
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
+
+/**
+ * While ldk-node still runs the savings, no flow of the app opens the wallet of bitkit-core or notes a wallet as
+ * created: such a note would later pass for the proof that ldk-node never had this seed.
+ */
+@OptIn(ExperimentalTime::class)
+class OnchainBeforeSwitchTest : BaseUnitTest() {
+    @get:Rule(order = 1)
+    val folder = TemporaryFolder()
+
+    private val secrets = mutableMapOf<String, String>()
+    private val keychain = mock<Keychain>()
+    private val settingsStore = mock<SettingsStore>()
+    private val cacheStore = mock<CacheStore>()
+    private val coreService = mock<CoreService>()
+    private val lightningRepo = mock<LightningRepo>()
+    private val backupRepo = mock<BackupRepo>()
+    private val hwWalletRepo = mock<HwWalletRepo>()
+    private val vssClients = VssClientCoordinator()
+    private val connectionRecovery = connectionRecoveryFixture(settingsStore, vssClients = vssClients)
+    private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
+
+    private val core = mock<OnchainWalletCore>()
+    private lateinit var saveWalletSeed: SaveWalletSeedUseCase
+    private lateinit var wipeWallet: WipeWalletUseCase
+    private lateinit var walletRepo: WalletRepo
+
+    @Before
+    fun setUp() {
+        givenKeychain()
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        whenever(core.storagePath(any())).thenReturn("/no_backup/onchain/regtest/wallet0")
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(MutableSharedFlow())
+        whenever { lightningRepo.stop() }.thenReturn(Result.success(Unit))
+        whenever { lightningRepo.wipeStorage(any()) }.thenReturn(Result.success(Unit))
+        whenever { coreService.wipeData() }.thenReturn(Result.success(Unit))
+        whenever(backupRepo.restoreInProgress).thenReturn(MutableStateFlow(false))
+        whenever(hwWalletRepo.wallets).thenReturn(MutableStateFlow(persistentListOf()))
+        whenever { hwWalletRepo.resetState() }.thenReturn(Result.success(Unit))
+        val words = mock<OnchainService>()
+        whenever { words.generateMnemonic(any()) }.thenReturn("new words")
+        whenever(coreService.onchain).thenReturn(words)
+
+        val onchainWallet = OnchainWalletService(
+            ioDispatcher = testDispatcher,
+            keychain = keychain,
+            settingsStore = settingsStore,
+            watchOnlyAccountStore = mock(),
+            floorStore = OnchainRevealFloorStore(InMemoryDataStore(OnchainRevealFloorData())),
+            createdMark = createdMarkIn(folder),
+            core = core,
+            ldkIndexReader = mock(),
+            reservedIndexes = { emptyMap() },
+            pump = idleOnchainEventPump(),
+            clock = Clock.System,
+        )
+        saveWalletSeed = SaveWalletSeedUseCase(keychain, onchainWallet, cacheStore)
+        wipeWallet = wipeUseCase(onchainWallet)
+        walletRepo = walletRepo()
+    }
+
+    @Test
+    fun `create, wipe, restore, wipe and import open no store and note no wallet as created`() = test {
+        assertTrue(walletRepo.createWallet("passphrase").isSuccess)
+        assertStored("new words")
+
+        wipe()
+
+        assertTrue(walletRepo.restoreWallet("old words", null).isSuccess)
+        assertStored("old words")
+
+        wipe()
+
+        importOldWallet()
+        assertStored("words of the old app")
+
+        // All of them went through the service, whose files these are
+        verify(core, atLeastOnce()).deleteStore(any())
+    }
+
+    @Test
+    fun `nothing that starts the app or the node knows the wallet of bitkit-core`() {
+        val main = File("src/main/java/to/bitkit")
+        val names = Regex("OnchainWalletService|OnchainWalletStarter|OnchainCreatedMark|OnchainWalletCore\\b")
+        val users = main.walkTopDown().filter { it.extension == "kt" && !it.startsWith(File(main, "onchain")) }
+            .filter { names.containsMatchIn(it.readText()) }.map { it.nameWithoutExtension }.toSet()
+
+        assertEquals(
+            // Stores and deletes files, and holds a scan back. None of them opens the wallet.
+            setOf("SaveWalletSeedUseCase", "WipeWalletUseCase", "SendPendingViewModel", "OnchainReceiveViewModel"),
+            users,
+        )
+        val opens = Regex("""(onchainWallet|[sS]tarter(\.get\(\))?)\s*\.(open|ensureOpen|start|markCreated)\(""")
+        val opening = main.walkTopDown().filter { it.nameWithoutExtension in users }
+            .filter { opens.containsMatchIn(it.readText()) }
+        assertEquals(emptyList(), opening.toList())
+    }
+
+    private suspend fun wipe() {
+        assertTrue(wipeWallet(resetWalletState = {}, onSuccess = {}).isSuccess)
+        assertTrue(secrets.isEmpty())
+        assertUntouched()
+    }
+
+    private suspend fun assertStored(mnemonic: String) {
+        assertEquals(mnemonic, secrets[Keychain.Key.BIP39_MNEMONIC.name])
+        assertUntouched()
+    }
+
+    private suspend fun assertUntouched() {
+        assertFalse(createdMarkFile(folder, 0).exists())
+        verify(core, never()).open(any(), anyOrNull(), any(), any(), any())
+    }
+
+    private suspend fun importOldWallet() {
+        val rnKeychain = mock<RNKeychain>()
+        whenever { rnKeychain.load(RNKeychainKey.MNEMONIC) }.thenReturn("words of the old app")
+        val bip39Service = mock<Bip39Service>()
+        whenever { bip39Service.validateMnemonic(any()) }.thenReturn(Result.success(Unit))
+        val context = mock<Context>()
+        whenever(context.applicationContext).thenReturn(context)
+        whenever(context.filesDir).thenReturn(folder.root)
+        val job = SupervisorJob()
+        val store = PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) {
+            File(folder.root, "rn_migration.preferences_pb")
+        }
+        try {
+            val service = MigrationService(
+                context, keychain, settingsStore, mock(), cacheStore, mock(), coreService, mock(),
+                bip39Service = bip39Service,
+                saveWalletSeed = saveWalletSeed,
+                rnMigrationStore = store,
+                androidKeyStore = { mock() },
+                rnKeychain = rnKeychain,
+            )
+            connectionRecovery.withIdentityChange { service.migrateFromReactNative() }
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
+    private fun givenKeychain() {
+        whenever(keychain.exists(any())).thenAnswer { it.getArgument<String>(0) in secrets }
+        whenever(keychain.loadString(any())).thenAnswer { secrets[it.getArgument<String>(0)] }
+        whenever { keychain.saveString(any(), any()) }.thenAnswer { secrets[it.getArgument(0)] = it.getArgument(1) }
+        whenever { keychain.delete(any()) }.thenAnswer { secrets.remove(it.getArgument<String>(0)) }
+        whenever { keychain.wipe(any()) }.thenAnswer { secrets.clear() }
+    }
+
+    private fun walletRepo() = WalletRepo(
+        bgDispatcher = testDispatcher,
+        keychain = keychain,
+        coreService = coreService,
+        settingsStore = settingsStore,
+        lightningRepo = lightningRepo,
+        cacheStore = cacheStore,
+        preActivityMetadataRepo = mock(),
+        deriveBalanceStateUseCase = mock(),
+        wipeWalletUseCase = wipeWallet,
+        privatePaykitAddressReservationRepo = mock(),
+        transferRepo = mock(),
+        activityRepo = mock(),
+        hwWalletRepo = hwWalletRepo,
+        connectionRecovery = connectionRecovery,
+        wipeCoordinator = { mock() },
+        profileRemovalStore = profileRemovalStore,
+        sparkRepo = mock(),
+        sparkExitRepo = mock<SparkExitRepo> { on { state } doReturn MutableStateFlow(SparkExitState()) },
+        backupRepo = backupRepo,
+        vssClients = vssClients,
+        invoiceParser = { it },
+        saveWalletSeed = saveWalletSeed,
+        onchainReadiness = OnchainReadiness(),
+    )
+
+    private fun wipeUseCase(onchainWallet: OnchainWalletService): WipeWalletUseCase {
+        val sharing = mock<ContactPaymentSettingsRepo>()
+        whenever { sharing.withWalletWipe<Unit>(any(), any()) }.doSuspendableAnswer {
+            it.getArgument<suspend (suspend () -> Unit) -> Unit>(0)(it.getArgument(1))
+        }
+        val paykit = mock<PrivatePaykitRepo>()
+        whenever { paykit.withProfileDeletionPaused<Unit>(any()) }.doSuspendableAnswer {
+            it.getArgument<suspend (PrivatePaykitRepo.ProfileDeletionPause) -> Unit>(0)
+                .invoke(PrivatePaykitRepo.ProfileDeletionPause())
+        }
+        whenever { paykit.finishProfileRemoval(any()) }.thenReturn(Result.success(Unit))
+        whenever { paykit.removePublishedEndpointsForCleanup(any()) }.thenReturn(Result.success(Unit))
+        val pubky = mock<PubkyRepo>()
+        whenever { pubky.withWalletWipeAdmission<Unit>(any()) }.doSuspendableAnswer {
+            it.getArgument<suspend () -> Unit>(0).invoke()
+        }
+        whenever { pubky.removeBitkitPaymentEndpoints() }.thenReturn(Result.success(Unit))
+        val usdt = mock<UsdtRepo>()
+        whenever { usdt.wipe(any()) }.doSuspendableAnswer {
+            it.getArgument<suspend () -> Unit>(0).invoke()
+            Result.success(Unit)
+        }
+        val wake = mock<WakeRepo>()
+        whenever { wake.unregister() }.thenReturn(Result.success(Unit))
+        val migration = mock<MigrationService>()
+        whenever { migration.removeLegacyAppData() }.thenReturn(Result.success(Unit))
+        val task = mock<Task<Void>> { on { isComplete } doReturn true }
+        val messaging = mock<FirebaseMessaging> { on { unregister() } doReturn task }
+        val installations = mock<FirebaseInstallations> { on { delete() } doReturn task }
+        val sdk = PaykitSdkService(
+            mock(),
+            keychain,
+            mock(),
+            settingsStore = mock(),
+            profileRemovalStore = profileRemovalStore,
+        ) { mock() }
+        return WipeWalletUseCase(
+            bgDispatcher = testDispatcher,
+            backupRepo = backupRepo,
+            keychain = keychain,
+            coreService = coreService,
+            usdtRepo = usdt,
+            paykitUsdtPaymentRepo = mock(),
+            paykitReceiptRepo = mock(),
+            db = mock(),
+            settingsStore = settingsStore,
+            cacheStore = cacheStore,
+            watchOnlyAccountRepo = mock(),
+            widgetsStore = mock(),
+            blocktankRepo = mock(),
+            activityRepo = mock(),
+            hwWalletRepo = hwWalletRepo,
+            lightningRepo = lightningRepo,
+            pubkyRepo = pubky,
+            pubkySwapsRouteRepo = mock(),
+            privatePaykitRepo = { paykit },
+            privatePaykitAddressReservationRepo = mock(),
+            firebaseMessaging = messaging,
+            firebaseInstallations = installations,
+            migrationService = migration,
+            paykitSdkService = sdk,
+            profileRemovalStore = profileRemovalStore,
+            contactPaymentSettingsRepo = { sharing },
+            connectionRecovery = connectionRecovery,
+            wakeRepo = wake,
+            watchLinkRepo = { mock() },
+            onchainWallet = onchainWallet,
+            onchainStarter = mock(),
+        )
+    }
+}
