@@ -149,6 +149,24 @@ class OnchainCoreSendTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed broadcast is not known to have sent nothing when the wallet closes during the reads after it`() =
+        test {
+            val failure = OnchainWalletException.Connection("refused")
+            for (closedDuring in listOf("rows", "listed")) {
+                isOpen = true
+                // Both lists are empty, read before the close
+                wallet.onRead = { if (it == closedDuring) isOpen = false }
+                val core = prepared { throw failure }
+                val send = sut.wrap(open, core, ADDRESS, deadline = null)
+                val error = runCatching { send.broadcast() }.exceptionOrNull()
+
+                assertFalse(isOpen, closedDuring)
+                assertSame(failure, error, closedDuring)
+                verify(core, never()).cancel()
+            }
+        }
+
+    @Test
     fun `another call still handing the transaction over is never read as nothing sent`() = test {
         val failure = OnchainWalletException.PreparedSendAlreadyBroadcast()
         val core = prepared { throw failure }
