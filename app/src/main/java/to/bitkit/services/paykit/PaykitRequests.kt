@@ -401,6 +401,16 @@ data class PaykitIncomingRequest(
         else -> this
     }
 
+    /**
+     * As it is while its record may say more than was read, last in a whole list at [readAtMs]: it expired only if its
+     * deadline had passed by then. What Paykit says of one in a list that isn't whole may be out of date as well.
+     */
+    fun behind(readAtMs: Long, isListWhole: Boolean): PaykitIncomingRequest {
+        val hadExpired = expiresAtMs?.let { it <= readAtMs } == true
+        val isOutOfDate = status == Status.EXPIRED && !hadExpired && !isListWhole
+        return copy(status = if (isOutOfDate) Status.PAYABLE else status, mayBeBehind = !hadExpired)
+    }
+
     /** A one-time request as it is while Paykit keeps its decline, unless it is over or a payment may have gone out. */
     fun declined(): PaykitIncomingRequest =
         if (isOpen) copy(status = Status.DECLINED, isEndKept = true) else this
@@ -483,9 +493,16 @@ data class PaykitIncomingRequest(
  * complete can lack some: one listed before then stays as last read, as it would look lost otherwise. That holds until
  * the list has all of them again, or the wallet closes.
  */
-internal class PaykitLastListed<T>(private val key: (T) -> String) {
-    /** The [entries], with when each one the list lacks was last in a complete one, 0 for one that never was. */
-    data class Read<T>(val entries: List<T>, val unreadSinceMs: Map<String, Long>)
+internal class PaykitLastListed<T>(
+    /** Whether nothing has answered an entry, so that its deadline ends it. */
+    private val isUnanswered: (T) -> Boolean,
+    private val key: (T) -> String,
+) {
+    /**
+     * The [entries], with when each was last in a complete list, and the [unread] ones that the list lacks. The time is
+     * 0 for one that wasn't in any, or that was answered by then and isn't in a later one that is behind.
+     */
+    data class Read<T>(val entries: List<T>, val readAtMs: Map<String, Long>, val unread: Set<String>)
 
     private class Kept<T>(val entry: T, val readAtMs: Long)
 
@@ -505,12 +522,13 @@ internal class PaykitLastListed<T>(private val key: (T) -> String) {
             .mapValues { (_, it) -> if (it.readAtMs > atMs) Kept(it.entry, atMs) else it }
         val read = listed.associate {
             val key = key(it)
-            key to Kept(it, readAtMs = if (isComplete) atMs else before[key]?.readAtMs ?: 0L)
+            val readBeforeMs = before[key]?.takeIf { last -> isUnanswered(last.entry) }?.readAtMs
+            key to Kept(it, readAtMs = if (isComplete) atMs else readBeforeMs ?: 0L)
         }
         val unread = if (isComplete && leftOut == 0uL) emptyMap() else before - read.keys
         from = wallet
         kept = read + unread
-        return Read(listed + unread.values.map { it.entry }, unread.mapValues { it.value.readAtMs })
+        return Read(listed + unread.values.map { it.entry }, kept.mapValues { it.value.readAtMs }, unread.keys)
     }
 }
 

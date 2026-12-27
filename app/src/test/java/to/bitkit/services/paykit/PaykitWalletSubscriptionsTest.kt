@@ -1019,6 +1019,7 @@ class PaykitWalletSubscriptionsTest {
             val open = subscription(acceptedAtMs = null)
                 .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
             for (proposal in listOf(open, open.copy(status = RecurringRequestStatus.EXPIRED))) {
+                sut = createSut()
                 whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal, complete = false))
                 sut.notifyChanged()
                 assertEquals(PaykitSubscription.State.PROPOSED, sut.recurringSoFar().single().toSubscription()?.state)
@@ -1087,6 +1088,56 @@ class PaykitWalletSubscriptionsTest {
             assertTrue(shown().isExpired(now))
             advanceTimeBy(1.seconds)
             assertEquals(1, changes)
+        }
+    }
+
+    @Test
+    fun `an accepted proposal isn't expired by a list that isn't complete and is behind its record`() = runTest {
+        withDays {
+            nowMs = DAY
+            val proposal = subscription(acceptedAtMs = null)
+                .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+            val held = proposal.copy(status = RecurringRequestStatus.HELD, acceptanceCreatedAtMs = 1uL)
+            for (accepted in listOf(subscription(), held)) {
+                sut = createSut()
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(accepted))
+                assertTrue(sut.recurringRequests().single().isSubscribed)
+
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal, complete = false))
+                sut.notifyChanged()
+                val shown = assertNotNull(sut.recurringSoFar().single().toSubscription())
+                assertFalse(shown.isExpired(Instant.fromEpochMilliseconds(nowMs)))
+            }
+        }
+    }
+
+    /** Paykit can still list one as held then, as its last time from the server can be behind the phone's. */
+    @Test
+    fun `a proposal a whole read showed as expired stays so while Paykit can't open its record`() = runTest {
+        withDays {
+            val now = Instant.fromEpochMilliseconds(DAY)
+            for (status in listOf(RecurringRequestStatus.OPEN, RecurringRequestStatus.HELD)) {
+                sut = createSut()
+                val proposal = subscription(acceptedAtMs = null)
+                    .copy(status = status, proposalExpiresAtMs = DAY.toULong())
+                suspend fun isShownExpired(list: RecurringRequestList): Boolean {
+                    whenever(wallet.recurringRequests()).thenReturn(list)
+                    sut.notifyChanged()
+                    val read = sut.recurringForLists()
+                    return assertNotNull(read.requests.single().toSubscription()).asReadAt(read.atMs).isExpired(now)
+                }
+                nowMs = DAY - 1
+                assertFalse(isShownExpired(recurringRequestList(proposal)), "$status")
+                nowMs = DAY
+                assertFalse(isShownExpired(recurringRequestList(leftOut = 1uL)), "$status, read only before that")
+
+                assertTrue(isShownExpired(recurringRequestList(proposal)), "$status")
+                assertTrue(isShownExpired(recurringRequestList(leftOut = 1uL)), "$status, read since")
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal, complete = false))
+                sut.notifyChanged()
+                val soFar = assertNotNull(sut.recurringSoFar().single().toSubscription())
+                assertTrue(soFar.isExpired(now), "$status, read since, and the list isn't complete any more")
+            }
         }
     }
 

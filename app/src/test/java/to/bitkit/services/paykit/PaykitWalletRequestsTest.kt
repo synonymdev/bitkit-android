@@ -3138,6 +3138,32 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request that had expired stays so while a later list isn't complete`() = runTest {
+        val open = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 1_000uL)
+        val paid = request(1, OneTimeRequestStatus.PAID, expiresAtMs = 1_000uL)
+        val behind = listOf(requestList(open, complete = false), requestList(complete = false))
+        whenever(wallet.requests()).thenReturn(behind.first())
+        assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.receivedSoFar().single().status)
+
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        sut.notifyChanged()
+        assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.incomingRequests().single().status)
+        for (list in behind) {
+            whenever(wallet.requests()).thenReturn(list)
+            sut.notifyChanged()
+            assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.receivedSoFar().single().status)
+        }
+
+        // One that was paid in time never expired, whatever a list behind its record says.
+        whenever(wallet.requests()).thenReturn(requestList(paid))
+        sut.notifyChanged()
+        assertEquals(PaykitIncomingRequest.Status.PAID, sut.incomingRequests().single().status)
+        whenever(wallet.requests()).thenReturn(behind.first())
+        sut.notifyChanged()
+        assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.receivedSoFar().single().status)
+    }
+
+    @Test
     fun `a restored wallet shows what it has before its first read, and all of it decides nothing until then`() =
         runTest {
             val waiting = PaykitIncomingRequest.Status.PAYABLE
@@ -6555,6 +6581,42 @@ class PaykitWalletRequestsTest {
                 activityList(payee(PayeeStatus.REQUESTED), leftOut = 1uL, notLoaded = 1uL) to false,
                 activityList(notLoaded = 1uL) to (order.frequency == null),
                 activityList() to false,
+            )
+            reads.forEachIndexed { index, (activity, isWaiting) ->
+                // Each as the first one, as one that had expired stays so.
+                sut = createSut()
+                whenever(wallet.payeeActivity()).thenReturn(activity)
+                val request = sut.sentRequests().single()
+                assertEquals(isWaiting, request.isRecordUnloaded, "${order.id}, read $index")
+            }
+        }
+    }
+
+    @Test
+    fun `a sent request that had expired stays so until its record says that it was answered`() = runTest {
+        val once = PaykitSentRequest(
+            id = "once",
+            payer = PAYER,
+            sats = 1uL,
+            note = "coffee",
+            createdAtMs = 0L,
+            expiresAtMs = 1_000L,
+            requestHash = HASH.toHex(),
+            status = PaykitSentRequest.Status.REQUESTED,
+        )
+        for (order in listOf(once, once.copy(id = "monthly", frequency = SubscriptionFrequency.MONTHLY))) {
+            sut = createSut()
+            orders.save(listOf(order))
+            val requested = payee(PayeeStatus.REQUESTED)
+            val reads = listOf(
+                activityList(leftOut = 1uL) to true,
+                activityList(requested) to false,
+                activityList(leftOut = 1uL) to false,
+                activityList(complete = false) to false,
+                activityList(requested, complete = false) to false,
+                activityList(notLoaded = 1uL) to false,
+                activityList(payee(PayeeStatus.PROOF_RECEIVED), leftOut = 1uL) to true,
+                activityList(leftOut = 1uL) to true,
             )
             reads.forEachIndexed { index, (activity, isWaiting) ->
                 whenever(wallet.payeeActivity()).thenReturn(activity)
