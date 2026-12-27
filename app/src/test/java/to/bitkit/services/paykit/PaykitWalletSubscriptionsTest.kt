@@ -812,6 +812,8 @@ class PaykitWalletSubscriptionsTest {
                     runs.copy(mayBePaid = true),
                 // Until it is recorded, another app of the user can still pay it.
                 canceled to hidden,
+                // Its record may only say of a payment that the user accepted it.
+                canceled.copy(acceptanceCreatedAtMs = null, periods = listOf(periodView(day(0)))) to hidden,
                 canceled.copy(stoppedBy = StoppedBy.PAYER) to null,
                 canceled.copy(stoppedBy = StoppedBy.PAYEE) to null,
                 // Nor did the user subscribe to a proposal whose decline isn't recorded.

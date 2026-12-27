@@ -1026,7 +1026,7 @@ class PaykitWalletRequests internal constructor(
     // Paykit names who canceled a request only once its server has recorded that.
     private fun isCancelUnrecorded(request: RecurringRequest): Boolean =
         request.status == RecurringRequestStatus.CANCELLED && request.stoppedBy == null &&
-            request.acceptanceCreatedAtMs != null
+            (request.acceptanceCreatedAtMs != null || request.periods.isNotEmpty())
 
     /**
      * Ends [subscription] as the user would by hand; one that ended meanwhile is no error. Returns the message that
