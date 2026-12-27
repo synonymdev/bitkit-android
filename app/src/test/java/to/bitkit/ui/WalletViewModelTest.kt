@@ -1977,6 +1977,37 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an import that a wipe ends leaves no migration screen`() = test {
+        whenever(migrationService.isMigrationChecked()).thenReturn(false)
+        whenever(migrationService.hasRNWalletData()).thenReturn(true)
+        whenever(migrationService.migrateFromReactNative()).doSuspendableAnswer { awaitCancellation() }
+        val importing = createViewModel()
+        advanceUntilIdle()
+        assertTrue(importing.isCheckingRNMigration.value)
+        verify(migrationService, never()).setShowingMigrationLoading(false)
+
+        connectionRecovery.takeOverIdentity(30.seconds) { }
+
+        verify(migrationService).setShowingMigrationLoading(false)
+        verify(migrationService, never()).markMigrationChecked()
+    }
+
+    @Test
+    fun `a restore that a wipe ends holds nothing back afterwards`() = test {
+        val settingsData = stubSettingsUpdate()
+        whenever(walletRepo.restoreWallet(any(), anyOrNull())).doSuspendableAnswer {
+            throw CancellationException("Wallet wipe started")
+        }
+
+        launch { sut.restoreWallet("mnemonic", "passphrase") }.join()
+
+        verify(backupRepo).setRestorePending(true)
+        verify(backupRepo).setRestorePending(false)
+        assertEquals(0L, settingsData.value.pendingRestoreActivitySeenSince)
+        assertFalse(sut.isSettingUpWallet.value)
+    }
+
+    @Test
     fun `backup restore should reinitialize pubky state after metadata restore`() = test {
         whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
         whenever(

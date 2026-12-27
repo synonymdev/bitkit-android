@@ -8,10 +8,13 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import org.junit.After
@@ -38,9 +41,11 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @Config(application = Application::class, sdk = [34])
@@ -601,5 +606,61 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
             sut.withIdentityChange(isStillNeeded = { false }) { error("stale migration must not run") }
         }
         sut.withOperation(owner) { assertEquals(null, it.replay()) }
+    }
+
+    @Test
+    fun `a wipe ends the change that runs and takes its turn, without ending the caller of the change`() = test {
+        val steps = mutableListOf<String>()
+        val restore = launch {
+            assertFailsWith<CancellationException> {
+                sut.withIdentityChange {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        steps += "restore ended"
+                    }
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            steps += "caller goes on"
+        }
+        runCurrent()
+
+        sut.takeOverIdentity(30.seconds) { steps += "wiped" }
+        restore.join()
+
+        assertTrue(steps.indexOf("restore ended") < steps.indexOf("wiped"), "$steps")
+        assertTrue("caller goes on" in steps)
+        assertFalse(restore.isCancelled)
+        sut.withIdentityChange { steps += "next" }
+        assertEquals("next", steps.last())
+    }
+
+    @Test
+    fun `a wipe that cannot end a change or an operation in 30 seconds fails and touches nothing`() = test {
+        val owner = sut.captureOwner()
+        val stuck = listOf<suspend (suspend () -> Unit) -> Unit>(
+            { block -> sut.withIdentityChange { block() } },
+            { block -> sut.withOperation(owner) { block() } },
+        )
+        stuck.reversed().forEach { run ->
+            val release = CompletableDeferred<Unit>()
+            val change = launch { runCatching { run { withContext(NonCancellable) { release.await() } } } }
+            runCurrent()
+            var hasWiped = false
+            val wipe = async { runCatching { sut.takeOverIdentity(30.seconds) { hasWiped = true } } }
+            advanceTimeBy(29.seconds)
+            assertFalse(wipe.isCompleted)
+            advanceTimeBy(2.seconds)
+
+            assertIs<WalletChangeStillRunning>(wipe.await().exceptionOrNull())
+            assertFalse(hasWiped)
+
+            // The next try has its turn once the other ended
+            release.complete(Unit)
+            change.join()
+            sut.takeOverIdentity(30.seconds) { hasWiped = true }
+            assertTrue(hasWiped)
+        }
     }
 }

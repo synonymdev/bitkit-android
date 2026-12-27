@@ -61,6 +61,7 @@ import to.bitkit.data.PubkyStore
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletChangeStillRunning
 import to.bitkit.data.WalletResetRecovery
 import to.bitkit.data.WidgetsStore
 import to.bitkit.data.keychain.Keychain
@@ -1507,6 +1508,29 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         verify(lightningRepo, never()).stop()
         verify(keychain, never()).wipe(any())
         verify(coreService, never()).wipeData()
+    }
+
+    @Test
+    fun `a wipe beside a restore that does not stop deletes nothing, and the next one runs`() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val restore = launch {
+            runCatching { connectionRecovery.withIdentityChange { withContext(NonCancellable) { release.await() } } }
+        }
+        runCurrent()
+
+        val result = sut.invoke(resetWalletState = {}, onSuccess = {})
+
+        assertIs<WalletChangeStillRunning>(result.exceptionOrNull())
+        verify(lightningRepo, never()).stop()
+        verify(onchainWallet, never()).wipe(any())
+        verify(lightningRepo, never()).wipeStorage(any())
+        verify(keychain, never()).wipe(any())
+        verify(keychain, never()).deleteWipePending()
+
+        release.complete(Unit)
+        restore.join()
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+        verify(keychain).wipe(retainedKeys)
     }
 
     @Test

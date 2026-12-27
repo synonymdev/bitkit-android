@@ -113,7 +113,8 @@ class WipeWalletUseCase @Inject constructor(
                 wipeAdmitted = true
                 // Drain profile removal first: backup reset must follow it and still precede VSS client suspension.
                 contactPaymentSettingsRepo.get().withWalletWipe(pubkyRepo::withWalletWipeAdmission) {
-                    connectionRecovery.withIdentityChange(
+                    connectionRecovery.takeOverIdentity(
+                        limit = IDENTITY_CHANGE_TIMEOUT,
                         isStillNeeded = {
                             expectedPendingAttemptId?.let { profileRemovalStore.requirePendingWalletReset(it) }
                             true
@@ -261,6 +262,9 @@ class WipeWalletUseCase @Inject constructor(
 
         /** Bounds each network cleanup step, so an unreachable server cannot hold up the wipe. */
         private val REMOTE_STEP_TIMEOUT = 15.seconds
+
+        /** How long the wipe waits for a create, a restore or an import to stop before it gives up for now. */
+        private val IDENTITY_CHANGE_TIMEOUT = 30.seconds
 
         /** Kept through the bulk keychain wipe and deleted only once everything else is gone. */
         private val RETAINED_KEYS = setOf(Keychain.Key.PIN, Keychain.Key.PIN_ATTEMPTS_REMAINING)

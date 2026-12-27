@@ -10,6 +10,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import to.bitkit.data.backup.VssClientCoordinator
@@ -25,6 +26,7 @@ import javax.inject.Singleton
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration
 
 /** Local connection choices made while recovering a wallet, never included in a remote backup. */
 @Singleton
@@ -47,6 +49,9 @@ class WalletConnectionRecovery @Inject constructor(
     private var generation = 0L
     private var wiping = false
     private val jobs = mutableSetOf<Job>()
+
+    /** The create, restore or import that has its turn. A wipe is not in here: nothing ends it. */
+    private var identityChange: Job? = null
     private val json = Json { encodeDefaults = true }
 
     class Owner internal constructor(val walletIndex: Int, internal val binding: String?, internal val generation: Long)
@@ -153,31 +158,76 @@ class WalletConnectionRecovery @Inject constructor(
         return lifecycleMutex.withLock {
             checkGeneration(capturedGeneration)
             if (!isStillNeeded()) throw CancellationException("Wallet identity transition no longer needed")
-            try {
-                currentCoroutineContext().ensureActive()
-                beginWipe()
-                currentCoroutineContext().ensureActive()
-                beforeClientsSuspend()
-                currentCoroutineContext().ensureActive()
-                vssClients.withSuspendedClients { block() }
-            } finally {
-                storeIdProvider.clearCache()
-                endWipe()
+            // In a job of its own, so that a wipe can end this change and not its caller
+            coroutineScope {
+                val change = currentCoroutineContext()[Job]
+                synchronized(stateLock) { identityChange = change }
+                try {
+                    currentCoroutineContext().ensureActive()
+                    val pending = beginWipe()
+                    withContext(NonCancellable) { pending.joinAll() }
+                    changeIdentity(beforeClientsSuspend, block)
+                } finally {
+                    synchronized(stateLock) { identityChange = null }
+                    storeIdProvider.clearCache()
+                    endWipe()
+                }
             }
         }
     }
 
-    private suspend fun beginWipe() {
+    /**
+     * [withIdentityChange] for a wipe. It asks a create, a restore or an import that runs to stop, and waits for them
+     * no longer than [limit]. What does not stop goes on, and the wipe fails with [WalletChangeStillRunning] before
+     * [block], so nothing is deleted beside it.
+     */
+    suspend fun <T> takeOverIdentity(
+        limit: Duration,
+        isStillNeeded: suspend () -> Boolean = { true },
+        beforeClientsSuspend: suspend () -> Unit = {},
+        block: suspend () -> T,
+    ): T {
+        check(currentCoroutineContext()[ReceiptOperation] == null) { "Wallet replacement cannot drain itself" }
+        var hasTurn = false
+        var isClear = false
+        try {
+            withTimeoutOrNull(limit) {
+                synchronized(stateLock) { identityChange }?.cancel(CancellationException("Wallet wipe started"))
+                lifecycleMutex.lock()
+                hasTurn = true
+                if (!isStillNeeded()) throw CancellationException("Wallet identity transition no longer needed")
+                beginWipe().joinAll()
+                isClear = true
+            }
+            currentCoroutineContext().ensureActive()
+            if (!isClear) throw WalletChangeStillRunning()
+            return changeIdentity(beforeClientsSuspend, block)
+        } finally {
+            if (hasTurn) {
+                storeIdProvider.clearCache()
+                endWipe()
+                lifecycleMutex.unlock()
+            }
+        }
+    }
+
+    private suspend fun <T> changeIdentity(beforeClientsSuspend: suspend () -> Unit, block: suspend () -> T): T {
+        currentCoroutineContext().ensureActive()
+        beforeClientsSuspend()
+        currentCoroutineContext().ensureActive()
+        return vssClients.withSuspendedClients { block() }
+    }
+
+    // Admits no operation any more and cancels those that run. The caller waits for their end.
+    private fun beginWipe(): List<Job> {
         val pending = synchronized(stateLock) {
             check(!wiping) { "Connection recovery wipe already active" }
             wiping = true
             generation += 1
             jobs.toList()
         }
-        withContext(NonCancellable) {
-            pending.forEach { it.cancel(CancellationException("Wallet wipe started")) }
-            pending.joinAll()
-        }
+        pending.forEach { it.cancel(CancellationException("Wallet wipe started")) }
+        return pending
     }
 
     private fun endWipe() {
@@ -344,5 +394,7 @@ class WalletConnectionRecovery @Inject constructor(
                 (rgs == null || settings.rgsServerUrl == rgs.value)
     }
 }
+
+class WalletChangeStillRunning : AppError("Another change of the wallet has not stopped. Nothing was deleted.")
 
 class ConnectionRecoveryOwnerChanged : AppError("The wallet changed. Open connection recovery again.")

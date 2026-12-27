@@ -11,6 +11,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.PeerDetails
@@ -469,7 +471,13 @@ class WalletViewModel @Inject constructor(
                 migrationStarted = true
                 migrationService.setShowingMigrationLoading(true)
                 Logger.info("RN wallet data found, starting migration...", context = TAG)
-                migrationService.migrateFromReactNative()
+                try {
+                    migrationService.migrateFromReactNative()
+                } catch (error: CancellationException) {
+                    // A wipe ended the import, so its screen ends too
+                    migrationService.setShowingMigrationLoading(false)
+                    throw error
+                }
             }
             walletRepo.setWalletExistsState()
             walletExists = walletRepo.walletExists()
@@ -1212,16 +1220,22 @@ class WalletViewModel @Inject constructor(
             it.copy(pendingRestoreActivitySeenSince = nowTimestamp().epochSecond, restoreSyncedBlockHeight = 0)
         }
 
-        walletRepo.restoreWallet(
-            mnemonic = mnemonic,
-            bip39Passphrase = bip39Passphrase,
-        ).onFailure {
-            // Nothing reaches restoreFromBackup when the wallet was never created, so release here.
-            backupRepo.setRestorePending(false)
-            // No node starts, so no sync would ever lift the received-sheet hold.
-            settingsStore.update { it.copy(pendingRestoreActivitySeenSince = 0) }
-            ToastEventBus.send(it)
+        var isRestored = false
+        try {
+            val result = walletRepo.restoreWallet(mnemonic = mnemonic, bip39Passphrase = bip39Passphrase)
+            isRestored = result.isSuccess
+            result.onFailure { ToastEventBus.send(it) }
+        } finally {
+            // Also when a wipe ended the restore
+            if (!isRestored) withContext(NonCancellable) { releaseRestoreHolds() }
         }
+    }
+
+    private suspend fun releaseRestoreHolds() {
+        // Nothing reaches restoreFromBackup when the wallet was never created, so release here.
+        backupRepo.setRestorePending(false)
+        // No node starts, so no sync would ever lift the received-sheet hold.
+        settingsStore.update { it.copy(pendingRestoreActivitySeenSince = 0) }
     }
 
     // region debug methods
