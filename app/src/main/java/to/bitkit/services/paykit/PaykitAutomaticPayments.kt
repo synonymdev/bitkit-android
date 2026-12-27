@@ -430,8 +430,8 @@ class PaykitAutomaticPayments internal constructor(
             val manual = open.filter { request -> request.key in answered || resumed.any { it.isFrom(request) } }
             kept.copy(
                 startedAtMs = kept.startedAtMs + starts.map { (allowance, atMs) -> allowance.id to (atMs ?: nowMs) },
-                // One that isn't listed, as while its payee is blocked, can come back.
-                manualRequests = kept.manualRequests - ended.keys + manual.keys,
+                // One that isn't listed, as while its payee is blocked, or that couldn't be read now, can come back.
+                manualRequests = kept.manualRequests - ended.filterNot { it.isUnread }.keys + manual.keys,
             )
         }
         return active.filter { kept.isPaying(it) }
@@ -458,8 +458,9 @@ class PaykitAutomaticPayments internal constructor(
             .values.flatten().keys
     }
 
-    // One whose end Paykit only kept can be open again, also after a restart.
-    private val PaykitIncomingRequest.hasEnded: Boolean get() = status in ENDED && !isEndKept
+    // One whose end Paykit only kept can be open again, also after a restart, and one that expired only by this phone's
+    // clock once that is set right.
+    private val PaykitIncomingRequest.hasEnded: Boolean get() = status in ENDED && !isEndKept && !isExpiredHere
 
     private fun List<PaykitAllowance>.anyMayPay(request: PaykitIncomingRequest): Boolean =
         any { it.isAllower && !it.needsNewOne && it.lifecycle !in UNPAID && it.isFrom(request) }

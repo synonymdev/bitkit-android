@@ -74,6 +74,8 @@ data class PaykitIncomingRequest(
     val awaitsAutomaticPayment: Boolean = false,
     /** The user declined it, which Paykit kept to send it later: it is open again if that is refused for good. */
     val isEndKept: Boolean = false,
+    /** It expired only by this phone's clock, which can be ahead: Paykit still has it open. */
+    val isExpiredHere: Boolean = false,
     /** A recurring request's periods; null for a one-time request. */
     val recurrence: Recurrence? = null,
     /** The Billing Period a payment now pays: a proposal's first, or the due one a [duePayments] entry is for. */
@@ -394,7 +396,7 @@ data class PaykitIncomingRequest(
         !isPayable -> this
         isBeingPaid -> copy(status = Status.BEING_PAID, statusBeforePayment = status)
         !mayBeBehind && expiresAtMs?.let { it <= nowMs } == true ->
-            copy(status = Status.EXPIRED, awaitsAutomaticPayment = false)
+            copy(status = Status.EXPIRED, awaitsAutomaticPayment = false, isExpiredHere = true)
 
         else -> this
     }
