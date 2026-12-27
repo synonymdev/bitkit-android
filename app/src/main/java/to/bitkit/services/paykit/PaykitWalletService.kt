@@ -1801,7 +1801,7 @@ class PaykitWalletService @Inject constructor(
             val isUpToDate = read.getOrNull() == PaykitFeedReadEnd.COMPLETE
             val isAppGone = error != null && isRemoved(error)
             // Neither an app Ring removed nor an account its Dispatch lost can read the feed any more.
-            if (!isUpToDate && !isAppGone && !hasLostData(wallet.accountLoss())) {
+            if (!isUpToDate && !isAppGone && !isAccountLost(wallet)) {
                 throw PaykitRequestsError.NotUpToDate(error)
             }
             requireNoActiveSubscription()
@@ -1810,20 +1810,20 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Whether the last read of the feed found that the Dispatch lost the account. Its allow list went with it, so there
-     * is none to take contacts out of. The wallet of an app Ring removed tells of no loss.
+     * is none to take contacts out of.
      */
     suspend fun isAccountLost(): Boolean = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            deleting {
-                runSuspendCatching { hasLostData(wallet.accountLoss()) }
-                    .getOrElse { if (isRemoved(it)) false else throw it }
-            }
+            deleting { isAccountLost(wallet) }
         }
     }
 
-    // One that only shows other data than before can still have the contacts and subscriptions.
-    private fun hasLostData(loss: AccountLoss?): Boolean = loss?.reason == AccountLossReason.DATA_LOST
+    // One that only shows other data than before can still have the contacts and subscriptions. The wallet of an app
+    // Ring removed, which can be since the last read, tells of no loss.
+    private suspend fun isAccountLost(wallet: NativeWallet): Boolean =
+        runSuspendCatching { wallet.accountLoss()?.reason == AccountLossReason.DATA_LOST }
+            .getOrElse { if (isRemoved(it)) false else throw it }
 
     /**
      * Deletes a contact: its payment list is withdrawn and both reasons it was admitted go, so it can't write first

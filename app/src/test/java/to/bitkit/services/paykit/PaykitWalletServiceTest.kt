@@ -7880,6 +7880,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertTrue(sut.isAccountLost())
         subscribed = setOf(ALICE)
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile() }
+
+        // Ring removes the app only after the read, so another try reads that.
+        loss = { throw removal() }
+        assertFailsWith<PaykitRequestsError.NotUpToDate> { sut.requireDeletableProfile() }
     }
 
     @Test
