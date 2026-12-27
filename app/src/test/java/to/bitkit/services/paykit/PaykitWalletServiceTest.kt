@@ -7975,7 +7975,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val wallet = runningWallet(service) { whenever(it.allowList()).thenReturn(list) }
 
         val deletion = async { runCatching { service.deleteAllContacts() } }
-        advanceTimeBy(11.seconds)
+        advanceTimeBy(9.seconds)
+        verify(requestPresenter).markRequestsShown(setOf(ALICE, BOB))
+        verify(wallet, never()).removeKeptPeer(any())
+        advanceTimeBy(2.seconds)
 
         assertTrue(deletion.isCompleted)
         assertTrue(deletion.await().isSuccess)
