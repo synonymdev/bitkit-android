@@ -167,8 +167,11 @@ class SheetIntroLayoutTest {
             runCatching {
                 assertAWholeLineIsVisible("ForceTransfer")
                 assertEachButtonCanBeSeen()
+                val buttons = listOf("CancelButton", "ForceTransferButton")
+                val before = buttons.map { bounds(it) }
                 isLoading.value = true
                 composeRule.waitForIdle()
+                assertEquals(before, buttons.map { bounds(it) }, "the buttons move while the sheet works")
                 assertEquals(isPinned, areButtonsPinned(), "the buttons move while the sheet works")
             }.onFailure { failures += "$dp: ${it.message}" }
         }

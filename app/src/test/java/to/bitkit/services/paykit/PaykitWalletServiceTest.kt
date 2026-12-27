@@ -173,6 +173,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -6367,7 +6368,54 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `try again reads the feed only once the wait a server asked for is over`() = feedTest {
+    fun `trying again ends with the read of the payments while the sign-in still hangs`() = feedTest {
+        keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+        publicKey.value = null
+        awaitsSession.value = true
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val reports = ArrayDeque(listOf(report(), report()))
+        stubReads(wallet, reports)
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        service.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+        assertTrue(service.isFirstReadUnreached.value)
+
+        isRestoringSession.value = true
+        val again = backgroundScope.launch(StandardTestDispatcher(testScheduler)) { service.readAgain() }
+        advanceTimeBy(5.seconds)
+
+        assertEquals(0, reports.size)
+        assertTrue(again.isCompleted)
+        assertTrue(service.isFirstReadUnreached.value, "Whom the user blocked is asked once there is a sign-in")
+        service.shutdown()
+    }
+
+    @Test
+    fun `a wait a server asked for counts also when the wallet closes as its answer is there`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+        val closing = mock<NativeWallet>()
+        stubReads(closing) { throw refusalFor(60.seconds) }
+        whenever(closing.accountLoss()).doSuspendableAnswer { awaitCancellation() }
+        service.runWallet(closing)
+        advanceTimeBy(5.seconds)
+        service.shutdown()
+
+        val next = mock<NativeWallet>()
+        val reads = mutableListOf<Long>()
+        stubReads(next) {
+            reads += testScheduler.currentTime / 1_000
+            awaitCancellation()
+        }
+        service.runWallet(next)
+        advanceTimeBy(65.seconds)
+
+        assertEquals(listOf(60L), reads)
+        service.shutdown()
+    }
+
+    @Test
+    fun `the feed is read again only once the wait a server asked for is over, also for try again`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
         val wallet = mock<NativeWallet>()
         val reads = mutableListOf<Long>()
@@ -6389,17 +6437,255 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(listOf(0L, 20L), reads)
         assertTrue(again.isCompleted)
 
-        // The next one that Bitkit makes by itself names no wait, which ends none.
-        wait = null
+        // Bitkit's own reads wait as long.
         advanceTimeBy(30.seconds)
-        assertEquals(listOf(0L, 20L, 50L), reads)
+        assertEquals(listOf(0L, 20L), reads)
         again = tryAgain()
         advanceTimeBy(18.seconds)
         assertFalse(again.isCompleted)
-        assertEquals(listOf(0L, 20L, 50L), reads)
+        assertEquals(listOf(0L, 20L), reads)
         advanceTimeBy(2.seconds)
-        assertEquals(listOf(0L, 20L, 50L, 70L), reads)
+        assertEquals(listOf(0L, 20L, 70L), reads)
         assertTrue(again.isCompleted)
+    }
+
+    @Test
+    fun `a read under way as the user tries again can end with a wait, and one read follows after that`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+        val wallet = mock<NativeWallet>()
+        val reads = mutableListOf<Long>()
+        var read: suspend () -> WalletReceiveReport = { throw WalletException.RetryLater(mock<WalletFailure>()) }
+        stubReads(wallet) {
+            reads += testScheduler.currentTime / 1_000
+            read()
+        }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        service.runWallet(wallet)
+        advanceTimeBy(5.seconds)
+        read = {
+            delay(5.seconds)
+            throw refusalFor(60.seconds)
+        }
+        advanceTimeBy(27.seconds)
+        assertEquals(listOf(0L, 30L), reads)
+
+        val again = backgroundScope.launch(StandardTestDispatcher(testScheduler)) { service.readAgain() }
+        runCurrent()
+        assertFalse(again.isCompleted)
+        read = { report() }
+        advanceTimeBy(5.seconds)
+        assertTrue(again.isCompleted)
+        advanceTimeBy(57.seconds)
+        assertEquals(listOf(0L, 30L), reads)
+
+        advanceTimeBy(60.seconds)
+        assertEquals(listOf(0L, 30L, 95L), reads, "It serves all who asked before it")
+    }
+
+    @Test
+    fun `no server is asked again before the wait it asked for, also as whom the user blocked was asked`() = feedTest {
+        val seconds = mapOf<String, suspend () -> WalletReceiveReport>(
+            "goes through" to { report() },
+            "ends with a shorter wait" to {
+                delay(20.seconds)
+                throw refusalFor(10.seconds)
+            },
+        )
+        for ((name, second) in seconds) {
+            keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+            val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+            val wallet = mock<NativeWallet>()
+            var mayAskAt = 0L
+            val early = mutableListOf<String>()
+            fun note(call: String) {
+                if (testScheduler.currentTime < mayAskAt) early += call
+            }
+            var reads = 0
+            stubReads(wallet) {
+                note("read")
+                if (++reads == 2) second() else report()
+            }
+            whenever(wallet.feedWait(any())).doSuspendableAnswer {
+                delay(10.seconds)
+                FeedWake.QUIET
+            }
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+            var asked = 0
+            whenever(wallet.allowList()).doSuspendableAnswer {
+                note("allowList")
+                if (++asked > 1) return@doSuspendableAnswer allowList()
+                delay(15.seconds)
+                mayAskAt = testScheduler.currentTime + 60_000
+                throw refusalFor(60.seconds)
+            }
+
+            service.runWallet(wallet)
+            advanceTimeBy(70.seconds)
+            assertEquals(1, asked, name)
+            assertEquals(2, reads, name)
+            assertNull(service.blockedPeers(), name)
+
+            advanceTimeBy(30.seconds)
+            assertEquals(emptyList(), early, name)
+            assertEquals(emptySet(), service.blockedPeers(), name)
+            service.shutdown()
+        }
+    }
+
+    @Test
+    fun `trying again during a read ends with that one and makes no other, while word of news still does`() = feedTest {
+        for (isNews in listOf(false, true)) {
+            val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+            val wallet = mock<NativeWallet>()
+            val reads = mutableListOf<Long>()
+            val start = testScheduler.currentTime
+            stubReads(wallet) {
+                reads += (testScheduler.currentTime - start) / 1_000
+                delay(5.seconds)
+                throw WalletException.RetryLater(failure("transport"))
+            }
+            service.runWallet(wallet)
+            advanceTimeBy(2.seconds)
+            assertEquals(1, reads.size)
+
+            val again = backgroundScope.launch(StandardTestDispatcher(testScheduler)) { service.readAgain() }
+            if (isNews) service.onMessageLeft(readsNow = true)
+            advanceTimeBy(2.seconds)
+            assertFalse(again.isCompleted)
+            advanceTimeBy(3.seconds)
+            assertTrue(again.isCompleted)
+            advanceTimeBy(20.seconds)
+            assertEquals(if (isNews) 2 else 1, reads.size, "$reads")
+            service.shutdown()
+        }
+    }
+
+    @Test
+    fun `trying again ends once a new app knows whom the user blocked, or that failed`() = feedTest {
+        val offline = WalletException.RetryLater(failure("transport"))
+        for (listing in listOf(Result.success(allowList()), Result.failure(offline))) {
+            keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet) { report() }
+            whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+            var asked = 0
+            whenever(wallet.allowList()).doSuspendableAnswer {
+                if (++asked == 1) throw offline
+                delay(10.seconds)
+                listing.getOrThrow()
+            }
+            service.runWallet(wallet)
+            advanceTimeBy(5.seconds)
+            assertTrue(service.isFirstReadUnreached.value)
+
+            val again = backgroundScope.launch(StandardTestDispatcher(testScheduler)) { service.readAgain() }
+            advanceTimeBy(8.seconds)
+            assertEquals(2, asked)
+            assertFalse(again.isCompleted, "$listing")
+            advanceTimeBy(3.seconds)
+            assertTrue(again.isCompleted, "$listing")
+            assertEquals(listing.isFailure, service.isFirstReadUnreached.value)
+            service.shutdown()
+        }
+    }
+
+    @Test
+    fun `trying again ends also when another read follows before whom the user blocked was asked for its own`() =
+        feedTest {
+            keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            val reports = ArrayDeque(listOf(report(), report(), report(), report(more = true)))
+            stubReads(wallet, reports)
+            whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+            val offline = WalletException.RetryLater(failure("transport"))
+            val listing = CompletableDeferred<AllowList>()
+            var asked = 0
+            whenever(wallet.allowList()).doSuspendableAnswer { if (++asked == 1) throw offline else listing.await() }
+            service.runWallet(wallet)
+            advanceTimeBy(5.seconds)
+            assertTrue(service.isFirstReadUnreached.value)
+            service.onMessageLeft(readsNow = true)
+            advanceTimeBy(5.seconds)
+            assertEquals(2, asked)
+
+            val again = backgroundScope.launch(StandardTestDispatcher(testScheduler)) { service.readAgain() }
+            advanceTimeBy(5.seconds)
+            assertEquals(1, reports.size)
+            assertFalse(again.isCompleted, "Whom the user blocked is still asked")
+            service.onMessageLeft(readsNow = true)
+            advanceTimeBy(5.seconds)
+            assertEquals(0, reports.size)
+            listing.completeExceptionally(offline)
+            advanceTimeBy(5.seconds)
+
+            assertTrue(again.isCompleted)
+            assertTrue(service.isFirstReadUnreached.value)
+            service.shutdown()
+        }
+
+    @Test
+    fun `the longer of two waits that servers ask for at the same time counts`() = feedTest {
+        var meanwhile = {}
+        val timeSource = object : TimeSource {
+            override fun markNow(): TimeMark {
+                meanwhile()
+                return testScheduler.timeSource.markNow()
+            }
+        }
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = timeSource)
+        val wallet = mock<NativeWallet>()
+        val reads = mutableListOf<Long>()
+        stubReads(wallet) {
+            reads += testScheduler.currentTime / 1_000
+            awaitCancellation()
+        }
+        meanwhile = {
+            meanwhile = {}
+            service.noteReadWait(60.seconds)
+        }
+        service.noteReadWait(10.seconds)
+
+        service.runWallet(wallet)
+        advanceTimeBy(70.seconds)
+
+        assertEquals(listOf(60L), reads)
+        service.shutdown()
+    }
+
+    @Test
+    fun `a wallet another phone goes on with, or that is forgotten, waits for no first read`() = feedTest {
+        val ends = mapOf<String, suspend (PaykitWalletService, NativeWallet) -> Unit>(
+            "another phone" to { service, wallet -> service.onPaused(wallet) },
+            "wipe" to { service, _ -> service.wipe() },
+        )
+        for ((name, end) in ends) {
+            keepEnrollment(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2)))
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet) { throw WalletException.RetryLater(failure("transport")) }
+            service.runWallet(wallet)
+            advanceTimeBy(5.seconds)
+            assertTrue(service.isFirstReadUnreached.value, name)
+
+            end(service, wallet)
+            advanceTimeBy(5.seconds)
+
+            assertFalse(service.isFirstReadUnreached.value, name)
+            service.shutdown()
+        }
+    }
+
+    private fun refusalFor(wait: Duration): WalletException {
+        val failure = mock<WalletFailure> { on { retryAfterMs() } doReturn wait.inWholeMilliseconds.toULong() }
+        return WalletException.RetryLater(failure)
     }
 
     @Test

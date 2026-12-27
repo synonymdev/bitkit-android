@@ -57,6 +57,8 @@ data class PaykitAllowance(
      * it, or once Paykit said that its payments don't go on here.
      */
     val canPayHere: Boolean = true,
+    /** Another app of this identity pays under it, as it can until an end reaches the server. */
+    val isPaidByOtherApp: Boolean = false,
 ) {
     enum class Role { ALLOWER, ALLOWEE }
 
@@ -121,6 +123,7 @@ data class PaykitAllowance(
             limits: PaykitAllowanceLimits? = null,
             isPaused: Boolean = false,
             canPayHere: Boolean = true,
+            isPaidByOtherApp: Boolean = false,
         ): PaykitAllowance? {
             val counterparty = PubkyPublicKeyFormat.fromBytes(view.counterparty) ?: return null
             val role = when (view.role) {
@@ -151,6 +154,7 @@ data class PaykitAllowance(
                 paidSats = view.totals?.paid?.let(PaykitBitcoin::sats),
                 isReadyToPay = view.consented && view.totals != null,
                 canPayHere = canPayHere,
+                isPaidByOtherApp = isPaidByOtherApp,
             )
         }
 
@@ -262,7 +266,11 @@ data class PaykitAllowanceTry(
     }
 
     /** What is left of this try once the user saw the Allowance with [id]: nothing after its own. */
-    fun afterShown(id: String): PaykitAllowanceTry? = if (id == allowanceId) null else copy(seen = seen + id)
+    fun afterShown(id: String): PaykitAllowanceTry? = when (id) {
+        allowanceId -> null
+        in seen -> this
+        else -> copy(seen = seen + id)
+    }
 
     companion object {
         fun of(seen: List<String>, terms: AllowanceTerms, limits: PaykitAllowanceLimits) = PaykitAllowanceTry(

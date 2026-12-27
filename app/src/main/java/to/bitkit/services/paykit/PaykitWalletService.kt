@@ -100,6 +100,7 @@ import to.bitkit.utils.Logger
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
@@ -251,8 +252,12 @@ class PaykitWalletService @Inject constructor(
             error is WalletException.OutcomeUnknown && error.failure.code() == NO_ANSWER_CODE
 
         /** Whether the call's server couldn't be connected to, or gave no answer in time. */
-        fun isUnreachable(error: Throwable): Boolean = hadNoAnswer(error) ||
-            error is WalletException.RetryLater && error.failure.code() == NO_CONNECTION_CODE
+        fun isUnreachable(error: Throwable): Boolean = when (error) {
+            is WalletException.RetryLater, is WalletException.OutcomeUnknown, is WalletException.NotSent ->
+                error.walletFailure()?.code().let { it == NO_CONNECTION_CODE || it == NO_ANSWER_CODE }
+
+            else -> false
+        }
 
         fun isHandled(data: WalletEventData): Boolean = when (data) {
             is WalletEventData.Account -> account(data.event).second
@@ -519,6 +524,16 @@ class PaykitWalletService @Inject constructor(
     // Whether the open wallet reads its feed, or waits for the next read of it.
     private val isFeedRead = MutableStateFlow(false)
 
+    // Whether a read of the feed is under way, until it counts among [readsEnded].
+    @Volatile
+    private var isReading = false
+
+    // The number of the last read that had all of the identity's own, and of the last one [noteFirstRead] is through
+    // with.
+    @Volatile
+    private var wholeOwnRead = 0L
+    private val notedRead = MutableStateFlow(0L)
+
     // The reads that got to the end of the feed with no message left waiting, also while one is still handled.
     private val wholeReadsAnswered = AtomicLong()
 
@@ -570,8 +585,7 @@ class PaykitWalletService @Inject constructor(
     private var mayStartAt: TimeMark? = null
 
     // When a server that asked to wait, as it refused a read of the open wallet, may be asked again.
-    @Volatile
-    private var mayReadAt: TimeMark? = null
+    private val mayReadAt = AtomicReference<TimeMark?>()
 
     private fun TimeMark?.remaining(): Duration =
         this?.let { -it.elapsedNow() }?.coerceAtLeast(Duration.ZERO) ?: Duration.ZERO
@@ -1578,6 +1592,7 @@ class PaykitWalletService @Inject constructor(
         Logger.info("Paused the Paykit wallet, as another phone goes on with it", context = TAG)
         // Also what a read under way found since.
         accountLoss.reset()
+        _isFirstReadUnreached.update { false }
         storeBackups.forgetReads()
         storeBackups.forgetSent()
         reminders.get().removeAll()
@@ -1959,9 +1974,10 @@ class PaykitWalletService @Inject constructor(
         isOpenRefused = false
         isSignedElsewhere = false
         mayStartAt = null
-        mayReadAt = null
+        mayReadAt.set(null)
         _isPaused.update { false }
         _mayOpenLater.update { false }
+        _isFirstReadUnreached.update { false }
         allowances.get().reset()
         automaticPayments.get().reset()
     }
@@ -2705,10 +2721,13 @@ class PaykitWalletService @Inject constructor(
                 handedRead = it.number
                 // Before what follows the read, which else takes it for the next one.
                 it.wholeRead?.let { number -> wholeReads.value = number }
+                if (it.hasAllOwn) wholeOwnRead = it.number
                 reads.value = it
-                readsEnded.update { ended -> ended + 1 }
+                endRead()
             }
         } finally {
+            isReading = false
+            wholeOwnRead = 0L
             isFeedRead.update { false }
         }
         signIn.cancel()
@@ -2786,26 +2805,39 @@ class PaykitWalletService @Inject constructor(
     private suspend fun noteFirstRead(wallet: NativeWallet, reads: Flow<FeedRead>) {
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         var isOwed = true
-        reads.takeWhile { isOwed }.collect {
+        reads.takeWhile { isOwed }.collect { read ->
             besideFeed(wallet, "note the first read of a new Paykit app") {
                 val unread = stateStore.load()
                     ?.takeIf { it.isEnrolledUnread && it.appId == wallet.appId().toHex() }
                 isOwed = unread != null
                 if (unread == null) return@besideFeed
                 letListsBeRead(wallet)
+                awaitMayRead()
                 runSuspendCatching { allowList(wallet) }.onFailure(::noteUnreachedRead).getOrThrow()
                 // Anew, as the app can be removed or reconciled meanwhile.
                 stateStore.load()?.takeIf { it.appId == unread.appId }?.let { stateStore.save(it.read()) }
                 _isFirstReadUnreached.update { false }
                 requests.get().notifyChanged()
             }
+            notedRead.value = read.number
         }
     }
 
     // [error] ended a read, or the look at whom the user blocked after it.
     private fun noteUnreachedRead(error: Throwable) {
-        error.retryAfter()?.let { mayReadAt = timeSource.markNow() + it }
+        error.retryAfter()?.let(::noteReadWait)
         if (couldNotReach(error)) noteFirstReadUnreached()
+    }
+
+    // The feed and the look at whom the user blocked can be refused at the same time, and the longer wait counts.
+    @VisibleForTesting
+    internal fun noteReadWait(wait: Duration) {
+        mayReadAt.updateAndGet { if (wait > it.remaining()) timeSource.markNow() + wait else it }
+    }
+
+    // Also for a wait that a server asks for meanwhile.
+    private suspend fun awaitMayRead() {
+        while (mayReadAt.get().remaining() > Duration.ZERO) delay(mayReadAt.get().remaining())
     }
 
     // Whom the user blocked is asked only once there is a sign-in, see [noteFirstRead].
@@ -2820,16 +2852,25 @@ class PaykitWalletService @Inject constructor(
         if (runCatching { lacksFirstRead() }.getOrDefault(false)) _isFirstReadUnreached.update { true }
     }
 
+    private fun endRead() {
+        isReading = false
+        readsEnded.update { it + 1 }
+    }
+
     /**
-     * Reads the feed again, now or as soon as a server that asked to wait allows it. Returns once a read ended, also
-     * one that came before that by itself, and at once while nothing reads the feed.
+     * Reads the feed again, now or as soon as a server that asked to wait allows it, unless a read is under way.
+     * Returns once a read ended, also one that came before that by itself, and at once while nothing reads the feed. A
+     * new app's first whole read ends once whom the user blocked is known too, or can't be, as without a sign-in.
      */
     suspend fun readAgain() {
         val before = readsEnded.value
-        val isOver = combine(isFeedRead, readsEnded) { isRead, ended -> !isRead || ended > before }
-        if (withTimeoutOrNull(mayReadAt.remaining()) { isOver.first { it } } != null) return
-        feedReads.trySend(Unit)
-        isOver.first { it }
+        if (!isReading) feedReads.trySend(Unit)
+        val signedIn = pubkyRepo.get().publicKey
+        combine(isFeedRead, readsEnded, notedRead, isFirstReadUnreached, signedIn) { isRead, ended, noted, lacks, key ->
+            // [noteFirstRead] can miss that read when another one follows at once.
+            val isNoted = !lacks || key == null || noted >= wholeOwnRead || ended > before + 1
+            !isRead || ended > before && isNoted
+        }.first { it }
     }
 
     private suspend fun unreconciledEnrollment(wallet: NativeWallet): PaykitEnrollmentState? =
@@ -2963,6 +3004,10 @@ class PaykitWalletService @Inject constructor(
         wasRead: suspend (FeedRead) -> Unit,
     ) {
         while (currentCoroutineContext().isActive) {
+            // Whoever asks for a read meanwhile. This one is for all who asked before it.
+            awaitMayRead()
+            feedReads.tryReceive()
+            isReading = true
             runSuspendCatching { readFeedOnce(wallet, passes, wasRead) }
                 .onSuccess { shouldWait -> if (shouldWait) awaitRetry() }
                 .onFailure {
@@ -2974,7 +3019,7 @@ class PaykitWalletService @Inject constructor(
                     if (isPaused(it)) onPaused(wallet)
                     if (isRemoved(it) && endRemoved(wallet)) return
                     noteUnreachedRead(it)
-                    readsEnded.update { ended -> ended + 1 }
+                    endRead()
                     awaitRetry()
                 }
         }
@@ -3250,7 +3295,11 @@ class PaykitWalletService @Inject constructor(
         val report = runSuspendCatching {
             requests.get().receive(wallet) { if (it.isWhole()) wholeRead = wholeReadsAnswered.incrementAndGet() }
         }
-            .onFailure { lookForLoss(wallet, lossVersion, it) }
+            .onFailure {
+                // First, as a closing wallet cuts off what follows.
+                it.retryAfter()?.let(::noteReadWait)
+                lookForLoss(wallet, lossVersion, it)
+            }
             .getOrThrow()
         // The phone that goes on hears of the other one too, so Paykit says which of them this is.
         if (report.events.any { it.isRegisteredElsewhere } && checkPause(wallet)) return true

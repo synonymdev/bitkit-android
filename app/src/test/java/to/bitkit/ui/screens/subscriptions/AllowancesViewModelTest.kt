@@ -58,6 +58,7 @@ import to.bitkit.services.paykit.PaykitRequestSender.Companion.ANSWER_WAIT
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.pausedWalletError
+import to.bitkit.services.paykit.walletFailure
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -384,10 +385,14 @@ class AllowancesViewModelTest : BaseUnitTest() {
     @Test
     fun `whatever the user asks for says to check the connection without one, or when no answer came`() = test {
         fun failure(code: String) = mock<WalletFailure> { on { code() } doReturn code }
-        val errors = listOf(
-            WalletException.OutcomeUnknown(failure("transport_no_answer")),
-            WalletException.RetryLater(failure("transport")),
-        )
+        val errors = listOf("transport", "transport_no_answer").flatMap {
+            listOf(
+                WalletException.RetryLater(failure(it)),
+                WalletException.OutcomeUnknown(failure(it)),
+                // What was kept before has to go out first.
+                WalletException.NotSent(failure(it)),
+            )
+        }
         val calls = mapOf(
             "Set" to { sut.propose(profile(LEO_KEY, "Leo"), perPaymentUsd = 5, monthlyUsd = 100) },
             "Accept" to { sut.accept("id") },
@@ -405,7 +410,8 @@ class AllowancesViewModelTest : BaseUnitTest() {
                 ToastEventBus.events.test {
                     call()
 
-                    assertEquals("Check your connection.", awaitItem().description, "$name: ${error::class}")
+                    val description = "$name: ${error::class}, ${error.walletFailure()?.code()}"
+                    assertEquals("Check your connection.", awaitItem().description, description)
                 }
             }
         }

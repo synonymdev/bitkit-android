@@ -73,9 +73,16 @@ class WalletUnreachedViewModel @Inject constructor(
 
     private suspend fun tryAgain() {
         when {
+            walletService.openToken.value != 0L -> {
+                // It goes on by itself, however long it takes.
+                if (pubkyRepo.awaitsSession.value && !pubkyRepo.isRestoringSession.value) {
+                    viewModelScope.launch { pubkyRepo.awaitIdentityReady() }
+                }
+                walletService.readAgain()
+            }
+
             // The sign-in goes on with the wallet, which can't open before it.
             pubkyRepo.awaitsSession.value -> pubkyRepo.awaitIdentityReady()
-            walletService.openToken.value != 0L -> walletService.readAgain()
             else -> openWallet()
         }
     }

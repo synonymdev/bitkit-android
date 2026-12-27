@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -248,7 +249,8 @@ private class SheetVisibility(
             lifecycle.currentState == Lifecycle.State.RESUMED
 
     suspend fun awaitSeen() {
-        combine(app?.isAuthenticated ?: flowOf(true), lifecycle.currentStateFlow) { _, _ -> isSeen }.first { it }
+        val isUnlocked = app?.isAuthenticated ?: flowOf(true)
+        combine(isUnlocked, lifecycle.currentStateFlow, snapshotFlow(isClosing)) { _, _, _ -> isSeen }.first { it }
     }
 }
 
