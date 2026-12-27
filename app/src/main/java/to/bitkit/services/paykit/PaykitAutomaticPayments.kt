@@ -279,7 +279,8 @@ class PaykitAutomaticPayments internal constructor(
      * A look is complete when it saw every Allowance and noted what is stored, and [isAlone] says at its end that its
      * read is the only one. After any other, also one skipped while the wallet is paused, a message can have been
      * judged that no look saw waiting. So every new Allowance counts as stopped at the next one, and starts only anew
-     * until then, see [review]. This fails, and the read isn't made, when that can't be kept.
+     * until then, see [review]. This fails, and the read isn't made, when that can't be kept in a wallet that could
+     * pay by itself.
      *
      * A payment by hand can wait for this read, so this never waits for [reviewMutex], and only asks about new ones.
      * It waits for the stored requests as well, which the payment needs too, see [noteStored].
@@ -298,20 +299,30 @@ class PaykitAutomaticPayments internal constructor(
                 isComplete = isStoredNoted && listed.hasAll && isAlone()
             }
         } finally {
-            noteLook(missed, isComplete)
+            noteLook(wallet, missed, isComplete)
         }
     }
 
     // Kept before the read goes on, as the app can close before the next look. [missed] is the one that wasn't complete
-    // as this look began: another one can have ended since. Nothing is ever paid by a journal that makes no sense, so
-    // only that one doesn't end the read.
-    private fun noteLook(missed: Any?, isComplete: Boolean) {
+    // as this look began: another one can have ended since. Nothing is ever paid by a journal that makes no sense, nor
+    // by a wallet without Allowances, so those don't end the read.
+    private suspend fun noteLook(wallet: NativeWallet, missed: Any?, isComplete: Boolean) {
         if (isComplete) missedLook.compareAndSet(missed, null) else missedLook.set(Any())
         runCatching { journal.update { it.copy(hasMissedLook = missedLook.get() != null) } }.onFailure {
             val description = PaykitWalletService.describe(it)
             Logger.warn("Failed to note whether the allowances were looked at: '$description'", context = TAG)
-            if (!isComplete && it !is SerializationException) throw it
+            if (!isComplete && it !is SerializationException && couldPay(wallet)) throw it
         }
+    }
+
+    // Whether [wallet] has an Allowance that could pay by itself, now or once its contact accepts it, also while that
+    // can't be told. Out of use, as with payments off, it pays nothing, but one that another phone goes on with can be
+    // taken back.
+    private suspend fun couldPay(wallet: NativeWallet): Boolean {
+        val isOutOfUse = wallet !== this.wallet() && wallet.paused() == null
+        if (isOutOfUse || !isEnabled.first()) return false
+        val listed = runSuspendCatching { allowances.listed(wallet) }.getOrNull()?.takeIf { it.hasAll } ?: return true
+        return listed.entries.any { it.mayPay || it.isAllower && it.lifecycle == AllowanceStatus.PROPOSED }
     }
 
     // Any read can bring an Allowance, so what is stored before it is looked at first, see [withoutAllowance]: the
@@ -468,7 +479,9 @@ class PaykitAutomaticPayments internal constructor(
     private val PaykitIncomingRequest.hasEnded: Boolean get() = status in ENDED && !isEndKept
 
     private fun List<PaykitAllowance>.anyMayPay(request: PaykitIncomingRequest): Boolean =
-        any { it.isAllower && !it.needsNewOne && it.lifecycle !in UNPAID && it.isFrom(request) }
+        any { it.mayPay && it.isFrom(request) }
+
+    private val PaykitAllowance.mayPay: Boolean get() = isAllower && !needsNewOne && lifecycle !in UNPAID
 
     private suspend fun findUnstarted(): List<PaykitAllowance> {
         val kept = journal.read()

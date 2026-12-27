@@ -26,6 +26,7 @@ import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletPause
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
@@ -3129,6 +3130,42 @@ class PaykitAutomaticPaymentsTest {
 
         assertPaysOnlyLater(earlier, later = 2)
         reads.forEach { assertIs<IOException>(it.exceptionOrNull()) }
+    }
+
+    @Test
+    fun `a look that can't be kept ends the read only of a wallet that could pay by itself`() = runTest {
+        val proposed = allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED)
+        val wallets = listOf(
+            "allowances off" to { isEnabled.value = false },
+            "payments off" to { openWallet = { null } },
+            "no allowance" to { entries.value = emptyList() },
+            "all over" to { entries.value = listOf(allowance().copy(lifecycle = AllowanceStatus.ENDED)) },
+        ).map { it to true } + listOf(
+            "accepted" to {},
+            "proposed" to { entries.value = listOf(proposed) },
+            "paused" to {
+                openWallet = { null }
+                whenever { nativeWallet.paused() }.thenReturn(mock<WalletPause>())
+            },
+        ).map { it to false }
+        // Each file is first written beside itself.
+        File(folder.root, "allowances.json.tmp").mkdir()
+        for ((wallet, isReadOn) in wallets) {
+            val (name, set) = wallet
+            isEnabled.value = true
+            openWallet = { nativeWallet }
+            entries.value = listOf(allowance())
+            received.clear()
+            restart()
+            // Of a contact without an allowance, so it can't be noted either.
+            receive(1, payee = OTHER_PAYEE_BYTES)
+            isListWhole = name != "allowances off"
+            set()
+
+            val read = runCatching { requests.receive(nativeWallet) }
+            assertEquals(isReadOn, read.isSuccess, name)
+            if (!isReadOn) assertIs<IOException>(read.exceptionOrNull(), name)
+        }
     }
 
     @Test
