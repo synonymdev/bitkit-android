@@ -709,9 +709,14 @@ class SendPendingViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
 
-        sut.retryOriginal(2uL) { _, _ -> error("Nothing may be sent") }
+        var isSent = false
+        sut.retryOriginal(2uL) { _, _ ->
+            isSent = true
+            error("Nothing may be sent")
+        }
         advanceUntilIdle()
 
+        assertFalse(isSent)
         assertEquals(RetryRefusal(OnchainWait.CATCHING_UP), sut.uiState.value.retryRefusal)
         assertEquals(original, sut.uiState.value.recoveryAttempt)
     }
