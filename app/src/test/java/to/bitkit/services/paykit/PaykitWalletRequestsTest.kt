@@ -2798,7 +2798,7 @@ class PaykitWalletRequestsTest {
             isToldPaid: Boolean,
         ) = onKeep(attempt, requestHash, periodStartsAt, isToldPaid)
 
-        override suspend fun tellPaid(attemptId: String) = Unit
+        override suspend fun tellPaid(attempt: PaykitMethodAttempt) = Unit
     }
 
     @Test
@@ -5318,7 +5318,7 @@ class PaykitWalletRequestsTest {
                 isToldPaid: Boolean,
             ) = Unit
 
-            override suspend fun tellPaid(attemptId: String) = Unit
+            override suspend fun tellPaid(attempt: PaykitMethodAttempt) = Unit
         }
         val concurrent = createSut(effects = effects)
         whenever(wallet.payments()).thenReturn(emptyList())
@@ -6712,7 +6712,7 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `payments to two contacts don't hold each other up`() = runTest {
+    fun `a pending payment to one contact doesn't refuse one to another`() = runTest {
         val answers = stubContactPayments(CompletableDeferred(), CompletableDeferred())
         val sut = createSut(canPayWithoutRequest = true)
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
@@ -6726,7 +6726,7 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a payment to a contact that still waits at a sign-out holds up none after it`() = runTest {
+    fun `a payment to a contact that still waits at a sign-out refuses none after it`() = runTest {
         val answers = stubContactPayments(CompletableDeferred(), CompletableDeferred(pendingPayment()))
         val sut = createSut(canPayWithoutRequest = true)
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)

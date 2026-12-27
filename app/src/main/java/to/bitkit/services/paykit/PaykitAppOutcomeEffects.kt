@@ -123,7 +123,8 @@ class PaykitAppOutcomeEffects internal constructor(
                 ),
                 description = description,
                 testTag = testTag,
-                // Nothing else tells it, so a message about another payment waits.
+                // Nothing else tells it, so a message about another payment waits, also one with the same words.
+                replaceKey = attempt?.attemptId,
                 interruptible = false,
             )
         },
@@ -150,7 +151,7 @@ class PaykitAppOutcomeEffects internal constructor(
                 addNote(payment, attempt)
                 when {
                     attempt?.allowance != null -> notifyPaidAutomatically(payment, attempt)
-                    !isToldByApp(attemptId, true, isShown) -> notify(Notice.PAID, null)
+                    !isToldByApp(attemptId, true, isShown) -> notify(Notice.PAID, attempt)
                 }
             }
 
@@ -177,7 +178,7 @@ class PaykitAppOutcomeEffects internal constructor(
                 val isLeftToRequest = payment?.restored == true && payment.requestHash != null
                 // Nor is there a doubt to tell when only Paykit couldn't record yet that it was paid.
                 val isKnownPaid = attempt?.state == PaykitMethodAttempt.State.PAID || isToldPaid(attemptId)
-                if (!isShown && !isLeftToRequest && !isKnownPaid) notify(Notice.NEEDS_CHECK, null)
+                if (!isShown && !isLeftToRequest && !isKnownPaid) notify(Notice.NEEDS_CHECK, attempt)
             }
 
             PaykitOutcomeRank.OPEN -> Unit
@@ -195,8 +196,8 @@ class PaykitAppOutcomeEffects internal constructor(
         checks.save(check(attempt, requestHash, periodStartsAt, isToldPaid))
     }
 
-    override suspend fun tellPaid(attemptId: String) {
-        if (!isToldByApp(attemptId, true, false)) notify(Notice.PAID, null)
+    override suspend fun tellPaid(attempt: PaykitMethodAttempt) {
+        if (!isToldByApp(attempt.attemptId, true, false)) notify(Notice.PAID, attempt)
     }
 
     /** The check of a payment whose end nobody told, see [keepUnanswered]. */

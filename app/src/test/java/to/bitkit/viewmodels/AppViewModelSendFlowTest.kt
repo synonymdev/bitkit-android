@@ -13863,6 +13863,95 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `a link opened while a payment's success gets ready keeps its review`() = test {
+        val told = stubPaymentMessages()
+        openLightningSend(TestSend(isLink = false), hash = "01", sats = 1_000u)
+        val opened = CompletableDeferred<Unit>()
+        whenever { paykitRequests.lightningAmountSats("01") }.doSuspendableAnswer {
+            opened.await()
+            null
+        }
+
+        emitNodeEvent(Event.PaymentSuccessful("01", "01", paymentPreimage = null, feePaidMsat = null))
+        runCurrent()
+        openLightningSend(TestSend(isLink = true), hash = "02", sats = 2_000u)
+        val shown = sut.sendUiState.value
+        sut.sendEffect.test {
+            opened.complete(Unit)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertEquals(shown, sut.sendUiState.value)
+        assertEquals(listOf<String?>("PendingPaymentSucceededToast"), told)
+        assertNull(sut.successSendUiState.value.paymentHashOrTxId)
+    }
+
+    @Test
+    fun `payments that end in the same way once their Sends closed are each told`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        val refused = PaykitPayment(PaykitPayResult.Refused("dispatch_unavailable"), null)
+        val tooLow = PaykitRailNotSent("too low", PaykitPaymentFailure.BELOW_MINIMUM, minimumSats = 5_000u)
+        whenever { formatMoneyValue(any()) }.thenReturn("5 000")
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        val told = mutableListOf<Toast>()
+        whenever(toastManager.enqueue(any())).thenAnswer { told += it.getArgument<Toast>(0) }
+        suspend fun closeSend(ending: Result<PaykitPayment>) {
+            openContact(private = { listOf(onchainDestination(1u)) })
+            enterContactAmount(5_000u)
+            val answered = CompletableDeferred<Unit>()
+            whenever { payReviewedContact() }.doSuspendableAnswer {
+                answered.await()
+                ending.getOrThrow()
+            }
+            confirmCurrentPayment()
+            sut.hideSheet()
+            answered.complete(Unit)
+            advanceUntilIdle()
+        }
+        val ways = mapOf<String, suspend (index: Int) -> Unit>(
+            "Lightning" to { sut.onSendSuccess(sent(NewTransactionSheetType.LIGHTNING, it), isReplaced = true) },
+            "On-chain" to { sut.onSendSuccess(sent(NewTransactionSheetType.ONCHAIN, it), isReplaced = true) },
+            "Refused" to { closeSend(Result.success(refused)) },
+            "Not sent" to { closeSend(Result.failure(tooLow)) },
+        )
+        for ((way, end) in ways) {
+            told.clear()
+
+            repeat(2) { end(it) }
+
+            assertEquals(2, told.distinct().size, "$way: $told")
+            assertEquals(1, told.distinctBy { it.description to it.testTag }.size, "$way: $told")
+        }
+    }
+
+    private fun sent(type: NewTransactionSheetType, index: Int) = NewTransactionSheetDetails(
+        type = type,
+        direction = NewTransactionSheetDirection.SENT,
+        paymentHashOrTxId = "$type $index",
+        sats = 1_000L,
+    )
+
+    @Test
+    fun `a payment by Send of an invoice that Paykit failed to pay before is told once it fails too`() = test {
+        val told = stubPaymentMessages()
+        whenever { paykitRequests.isAttempted(any(), eq(false)) }.thenReturn(true)
+        whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.thenReturn(Result.success("01"))
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openLightningSend(TestSend(isLink = false), hash = "01", sats = 1_000u)
+        confirmCurrentPayment()
+        sut.hideSheet()
+        advanceUntilIdle()
+        val toldBefore = told.size
+
+        // The second one is Paykit's next try, which its outcome tells.
+        repeat(2) { emitNodeEvent(Event.PaymentFailed("01", "01", reason = null)) }
+        advanceUntilIdle()
+
+        assertEquals(listOf<String?>("PaymentFailedToast"), told.drop(toldBefore))
+    }
+
     /** A Lightning send, of an invoice or of a link with a fixed amount. */
     private data class TestSend(val isLink: Boolean, val isQuickPay: Boolean = false)
 

@@ -1421,10 +1421,9 @@ class PaykitWalletRequests internal constructor(
             paid.cancel()
         }
         // Also once Paykit answered: an error of its own can't say then that nothing was sent.
-        val attemptId = if (began.isCompleted) began.await() else null
-        val attempt = attemptId?.let { runCatching { journal.attempt(it) }.getOrNull() }
+        val attempt = if (began.isCompleted) attempt(began.await()) else null
         if (attempt == null || attempt.state != PaykitMethodAttempt.State.PAID) return call.await().getOrThrow()
-        if (!screen.isShown()) effects()?.tellPaid(attempt.attemptId)
+        if (!screen.isShown()) effects()?.tellPaid(attempt)
         return PaykitPayment(PaykitPayResult.Outcome(PaymentOutcome.PaidUnreported(attempt.attemptId)), attempt)
     }
 
@@ -3253,8 +3252,8 @@ interface PaykitOutcomeEffects {
         isToldPaid: Boolean = false,
     )
 
-    /** Tells that [attemptId], whose screen closed, went through, unless it was told before. */
-    suspend fun tellPaid(attemptId: String)
+    /** Tells that [attempt], whose screen closed, went through, unless it was told before. */
+    suspend fun tellPaid(attempt: PaykitMethodAttempt)
 }
 
 sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : AppError(message, cause) {
