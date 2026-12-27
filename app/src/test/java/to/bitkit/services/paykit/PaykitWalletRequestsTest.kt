@@ -1005,7 +1005,7 @@ class PaykitWalletRequestsTest {
                 if (!isNamed) throw WalletException.OutcomeUnknown(failure("transport_no_answer"))
                 pending(lateId)
             }
-            sut.payUnderAllowance(first.id, "0303", 5uL) { true }
+            sut.payUnderAllowance(shown(first.id, reference), "0303", 5uL) { true }
             var late: Result<MethodOutcome>? = null
             pay = {
                 late = runCatching { method.pay(automatic(lateId, reference)) }
@@ -1051,7 +1051,7 @@ class PaykitWalletRequestsTest {
     private fun pending(id: String) = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending(id)), emptyList())
 
     @Test
-    fun `a request gets its payment whatever its reference says, also while the wallet doesn't list it`() = runTest {
+    fun `a request gets its payment whatever its reference says and no other one, listed or not`() = runTest {
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
         val generated = PaykitPaymentReference.of(note = "", orderId = "0a1b2c3d")
         val references = listOf(
@@ -1065,25 +1065,29 @@ class PaykitWalletRequestsTest {
             val request = request((index + 1).toByte(), OneTimeRequestStatus.OPEN, reference = reference)
             listOf(requestList(request), requestList()).map { Triple(it, request.id, automatic("$index", reference)) }
         }
-        var isPaid: Boolean? = null
+        val isFor = mutableListOf<Boolean?>()
         for ((listed, id, automatic) in payments) {
             whenever(wallet.requests()).thenReturn(listed)
+            val reference = checkNotNull(automatic.paymentReference)
             val byHand = automatic.copy(payload = reviewed.payload, userStarted = true, allowanceRecordKey = null)
+            fun ask(payment: MethodPayment) = listOf(reference, "Gym").forEach {
+                isFor += stage.current?.isFor(payment.copy(paymentReference = it))
+            }
             whenever(wallet.payRequest(any(), any())).thenAnswer {
-                isPaid = stage.current?.isFor(byHand)
+                ask(byHand)
                 pending("by hand")
             }
             whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).thenAnswer {
-                isPaid = stage.current?.isFor(automatic)
+                ask(automatic)
                 pending("automatic")
             }
 
-            createSut().pay(id, plan)
-            assertEquals(true, isPaid, "By hand: '${automatic.paymentReference}'")
-            isPaid = null
-            createSut().payUnderAllowance(id, "0303", 5uL) { true }
-            assertEquals(true, isPaid, "Under an allowance: '${automatic.paymentReference}'")
-            isPaid = null
+            createSut().pay(shown(id, reference), plan, reviewed) { true }
+            assertEquals(listOf<Boolean?>(true, false), isFor, "By hand: '$reference'")
+            isFor.clear()
+            createSut().payUnderAllowance(shown(id, reference), "0303", 5uL) { true }
+            assertEquals(listOf<Boolean?>(true, false), isFor, "Under an allowance: '$reference'")
+            isFor.clear()
         }
     }
 

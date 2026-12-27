@@ -17904,7 +17904,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
 
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 2_000u, tags = listOf("rent"))
-        verifyBlocking(paykitRequests) { pay(eq(request.id), eq(plan), eq(lightning), any()) }
+        verifyBlocking(paykitRequests) { pay(argThat { id == request.id }, eq(plan), eq(lightning), any()) }
         assertEquals("010203", sut.successSendUiState.value.paymentHashOrTxId)
         assertEquals(NewTransactionSheetType.LIGHTNING, sut.successSendUiState.value.type)
     }
@@ -17932,7 +17932,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             savingsFeeCapSats = 100u,
             coins = listOf(coin.outpoint),
         )
-        verifyBlocking(paykitRequests) { pay(eq(request.id), eq(plan), eq(onchain), any()) }
+        verifyBlocking(paykitRequests) { pay(argThat { id == request.id }, eq(plan), eq(onchain), any()) }
         assertEquals("txid", sut.successSendUiState.value.paymentHashOrTxId)
         assertEquals(NewTransactionSheetType.ONCHAIN, sut.successSendUiState.value.type)
     }
@@ -17961,7 +17961,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             tags = listOf("coffee"),
             comment = "Thank",
         )
-        verifyBlocking(paykitRequests) { pay(eq(request.id), eq(plan), eq(destination), any()) }
+        verifyBlocking(paykitRequests) { pay(argThat { id == request.id }, eq(plan), eq(destination), any()) }
     }
 
     @Test
@@ -18742,7 +18742,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         stubPaid(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")
         confirmCurrentPayment()
-        verifyBlocking(paykitRequests) { pay(eq(request.id), any(), eq(changed), any()) }
+        verifyBlocking(paykitRequests) { pay(argThat { id == request.id }, any(), eq(changed), any()) }
     }
 
     @Test
@@ -18819,7 +18819,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         stubPaid(PaykitMethodAttempt.Rail.ONCHAIN, txid = "txid")
         confirmCurrentPayment()
-        verifyBlocking(paykitRequests) { pay(eq(request.id), any(), eq(repriced), any()) }
+        verifyBlocking(paykitRequests) { pay(argThat { id == request.id }, any(), eq(repriced), any()) }
     }
 
     @Test
@@ -19005,7 +19005,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             amountSats = 20_000u,
             signedTransaction = PaykitSignedTransaction(txId, signedTx, 250u),
         )
-        verifyBlocking(paykitRequests) { pay(eq(request.id), eq(plan), any(), any()) }
+        verifyBlocking(paykitRequests) { pay(argThat { id == request.id }, eq(plan), any(), any()) }
     }
 
     @Test
@@ -19027,7 +19027,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.payRequestWithHardware(signed)
 
             val plan = argumentCaptor<PaykitPaymentPlan>()
-            verifyBlocking(paykitRequests) { pay(eq(request.id), plan.capture(), any(), any()) }
+            verifyBlocking(paykitRequests) { pay(argThat { id == request.id }, plan.capture(), any(), any()) }
             assertEquals(mayBeOut, plan.firstValue.signedTransaction?.mayBeOut, "$record")
         }
 
@@ -19038,7 +19038,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.payRequestWithHardware(signed)
 
         val plan = argumentCaptor<PaykitPaymentPlan>()
-        verifyBlocking(paykitRequests) { pay(eq(request.id), plan.capture(), any(), any()) }
+        verifyBlocking(paykitRequests) { pay(argThat { id == request.id }, plan.capture(), any(), any()) }
         assertEquals(true, plan.firstValue.signedTransaction?.mayBeOut)
     }
 
@@ -19127,7 +19127,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             usdtFeeCap = 20u,
             usdtQuoteId = "quote",
         )
-        verifyBlocking(paykitRequests) { pay(eq(request.id), eq(plan), eq(usdt), any()) }
+        verifyBlocking(paykitRequests) { pay(argThat { id == request.id }, eq(plan), eq(usdt), any()) }
         val otherAmount = runCatching { sut.sendPaykitUsdt(quote.copy(amount = 4_000_000u)) }
         assertIs<PaykitPaymentRefusedError>(otherAmount.exceptionOrNull())
         verifyBlocking(paykitRequests) { payReviewedRequest() }

@@ -800,7 +800,7 @@ class PaykitAutomaticPayments internal constructor(
         if (wallet()?.awaitsRemoval(request.payee) == true) return PaykitAutomaticPayResult.WAITING
         val (ready, notReady) = fitting.partition { it.isReadyToPay }
         for (allowance in ready) {
-            val result = requests().payUnderAllowance(request.id, allowance.id, sats) { stillPays(allowance, request) }
+            val result = requests().payUnderAllowance(request, allowance.id, sats) { stillPays(allowance, request) }
             if (result != PaykitAutomaticPayResult.LIMIT_REACHED) return result
         }
         return if (notReady.isEmpty()) PaykitAutomaticPayResult.LIMIT_REACHED else PaykitAutomaticPayResult.WAITING
