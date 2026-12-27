@@ -22,6 +22,7 @@ import to.bitkit.repositories.QuickPayPaymentFailedError
 import to.bitkit.repositories.QuickPayRepo
 import to.bitkit.repositories.QuickPaySession
 import to.bitkit.repositories.QuickPaySessionEvent
+import to.bitkit.utils.Logger
 import javax.inject.Inject
 
 @HiltViewModel
@@ -80,7 +81,11 @@ class QuickPayViewModel @Inject constructor(
             paymentRequest = paymentRequest,
         )
         QuickPaySessionEvent.FallBackToConfirm -> QuickPayResult.FallBackToConfirm
-        is QuickPaySessionEvent.Error -> QuickPayResult.Error(error.toUiFailure(paymentRequest))
+        is QuickPaySessionEvent.Error -> {
+            // What is shown can be the general copy, so the reason is kept here.
+            Logger.warn("QuickPay failed", error, context = TAG)
+            QuickPayResult.Error(error.toUiFailure(paymentRequest))
+        }
     }
 
     private fun Throwable.toUiFailure(paymentRequest: String?): SendFailureDetails {
@@ -104,6 +109,10 @@ class QuickPayViewModel @Inject constructor(
     private fun QuickPayData.toPayRequest(): QuickPayPayRequest = when (this) {
         is QuickPayData.Bolt11 -> QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = sats)
         is QuickPayData.LnurlPay -> QuickPayPayRequest.LnurlPay(data = data, amountSats = sats)
+    }
+
+    private companion object {
+        const val TAG = "QuickPayViewModel"
     }
 }
 

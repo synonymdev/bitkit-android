@@ -121,6 +121,7 @@ import to.bitkit.ext.getSatsPerVByteFor
 import to.bitkit.ext.hasOneAmount
 import to.bitkit.ext.isFixedAmount
 import to.bitkit.ext.isHwUserCancellation
+import to.bitkit.ext.isNodeUnavailable
 import to.bitkit.ext.maxSendableSat
 import to.bitkit.ext.maxWithdrawableSat
 import to.bitkit.ext.minSendableSat
@@ -6710,10 +6711,16 @@ class AppViewModel @Inject constructor(
             return
         }
         Logger.error("Error sending onchain payment", error, context = TAG)
+        // A node that isn't running speaks in developer messages; they stay in the log.
+        val nodeError = if (error is OnchainSendNotDispatchedError) error.cause else error
         toast(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.wallet__error_sending_title),
-            description = error.message ?: context.getString(R.string.common__error_body),
+            description = if (nodeError?.isNodeUnavailable() == true) {
+                context.getString(R.string.other__try_again)
+            } else {
+                error.message ?: context.getString(R.string.common__error_body)
+            },
         )
         if (isSendShown(session)) hideSheet()
     }
