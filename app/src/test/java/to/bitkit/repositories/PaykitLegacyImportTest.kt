@@ -34,6 +34,7 @@ import org.mockito.Mockito.mockingDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
@@ -504,7 +505,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     fun `a wallet backup unreadable for a day is waited for no longer, whatever the homeserver says`() = test {
         whenever { backupRepo.keepPaykitLegacyBackup() }.thenReturn(Result.failure(AppError("damaged")))
         reader.server = { unavailable() }
-        assertFailsWith<AppError> { sut.run(list) }
+        assertFails { sut.run(list) }
         assertFalse(sut.areBlocksIn())
 
         now += 1.days
@@ -1079,10 +1080,132 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         val rows = listOf("failed", "later").associateWith {
             Json.parseToJsonElement("""{"contact":"$SAVED","value":"1","asset":"usd","at":1,"kind":"$it"}""")
         }
-        walletBackup.update { it.withLegacyRows(identity, rows) }
+        walletBackup.update { it.withLegacyRows(identity, rows).withLegacyImportDone(identity) }
         whenever { wallet.blockedPeers() }.thenReturn(null)
 
         assertEquals(emptyMap(), sut.payments(ACCOUNT))
+    }
+
+    /** The wallet can be read before the import ends, and an empty list says that nothing was paid. */
+    @Test
+    fun `the list waits for payments the import can still bring, and is told when it can't`() = test {
+        reader.server = {
+            assertNull(sut.payments(ACCOUNT), "While it runs")
+            CURRENT.copy(paymentAttempts = emptyList(), receipts = emptyList())
+        }
+        assertNull(sut.payments(ACCOUNT), "Before it runs")
+        assertEquals(emptyMap(), sut.payments(ACCOUNT, isLeftOut = true), "It never runs without a sign-in")
+
+        assertTrue(sut.run(list))
+        assertEquals(emptyMap(), sut.payments(ACCOUNT))
+        verify(requests).notifyChanged()
+
+        openToken.value = 2
+        assertEquals(emptyMap(), sut.payments(ACCOUNT), "Once done, a later start waits for nothing")
+        assertTrue(sut.run(list))
+
+        openToken.value = 0
+        walletBackup.update { PaykitWalletBackup() }
+        assertEquals(emptyMap(), sut.payments(ACCOUNT), "No wallet is open")
+    }
+
+    @Test
+    fun `the list is told when the wallet's other phone had done the import it waits for`() = test {
+        reader.server = { unavailable() }
+        assertFailsWith<LegacyPaykitBackupException> { sut.run(list) }
+        assertNull(sut.payments(ACCOUNT))
+
+        walletBackup.update { it.withLegacyImportDone(PubkyPublicKeyFormat.toBytes(ACCOUNT)!!) }
+        assertTrue(sut.run(list))
+        assertEquals(emptyMap(), sut.payments(ACCOUNT))
+        verify(requests).notifyChanged()
+    }
+
+    @Test
+    fun `the day the list waits also counts from a failure after the old data was read`() = test {
+        reader.server = { CURRENT }
+        list.onDeletedRead = {
+            isOnline.value = ConnectivityState.DISCONNECTED
+            throw AppError("offline")
+        }
+        assertFailsWith<AppError> { sut.run(list) }
+        now += 1.days
+        assertNull(sut.payments(ACCOUNT), "Offline")
+
+        isOnline.value = ConnectivityState.CONNECTED
+        list.onDeletedRead = { throw AppError("unavailable") }
+        repeat(2) {
+            assertFailsWith<AppError> { sut.run(list) }
+            assertNull(sut.payments(ACCOUNT))
+            now += 12.hours
+        }
+        assertEquals(emptyMap(), sut.payments(ACCOUNT))
+        assertFailsWith<AppError> { sut.run(list) }
+        assertEquals(emptyMap(), sut.payments(ACCOUNT))
+
+        list.onDeletedRead = {}
+        assertTrue(sut.run(list))
+        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT)?.keys)
+    }
+
+    @Test
+    fun `the list waits a day at most for an import that can't reach something, and says so`() = test {
+        val isUnreached = mutableListOf<Boolean>()
+        val collecting = launch { sut.isUnreached.collect { isUnreached += it } }
+        runCurrent()
+        assertEquals(listOf(false), isUnreached)
+
+        reader.server = { unavailable() }
+        assertFailsWith<LegacyPaykitBackupException> { sut.run(list) }
+        runCurrent()
+        assertEquals(listOf(false, true), isUnreached)
+        assertNull(sut.payments(ACCOUNT))
+
+        isOnline.value = ConnectivityState.DISCONNECTED
+        assertFalse(sut.run(list))
+        assertNull(sut.payments(ACCOUNT))
+        now += 1.days
+        assertEquals(emptyMap(), sut.payments(ACCOUNT))
+        now -= 1.days
+
+        isOnline.value = ConnectivityState.CONNECTED
+        reader.server = {
+            runCurrent()
+            assertEquals(listOf(false, true), isUnreached, "Also while it is tried again")
+            CURRENT
+        }
+        assertTrue(sut.run(list))
+        runCurrent()
+        assertEquals(listOf(false, true, false), isUnreached)
+        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT)?.keys)
+        collecting.cancelAndJoin()
+    }
+
+    @Test
+    fun `the list waits for no payments that no later try reads`() = test {
+        val damaged = LegacyPaykitBackupException.InvalidBackup()
+        for ((index, sources) in listOf(false, true).withIndex()) {
+            openToken.value = index + 1L
+            keep(export = sources)
+            reader.server = { throw damaged }
+            assertNull(sut.payments(ACCOUNT))
+            repeat(2) { assertFailsWith<LegacyPaykitBackupException> { sut.run(list) } }
+            assertEquals(emptyMap(), sut.payments(ACCOUNT))
+            assertFalse(sut.isUnreached.first())
+            verify(requests, times(index + 1)).notifyChanged()
+        }
+
+        openToken.value = 3
+        reader.server = { unavailable() }
+        assertFailsWith<LegacyPaykitBackupException> { sut.run(list) }
+        assertNull(sut.payments(ACCOUNT), "The backup's copy is damaged, but the homeserver may still answer")
+        assertTrue(sut.isUnreached.first())
+
+        openToken.value = 4
+        reader.server = { throw damaged }
+        whenever { backupRepo.keepPaykitLegacyBackup() }.thenReturn(Result.failure(AppError("offline")))
+        assertFails { sut.run(list) }
+        assertNull(sut.payments(ACCOUNT), "The backup may still have a copy")
     }
 
     @Test
