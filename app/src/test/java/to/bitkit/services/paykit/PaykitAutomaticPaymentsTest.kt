@@ -2254,6 +2254,21 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a payment held back is made again also after a read that a payment by hand waited for`() = runTest {
+        startPaying()
+        val held = WalletException.NeedsUser(failure("allowance_execution_held"))
+        pay = { refused(held) }
+        val request = receive(1)
+        repeat(2) { sut.pay() }
+        assertEquals(1, paid.size)
+
+        pay = { paidResult(it) }
+        requests.catchUp(nativeWallet)
+        sut.pay()
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+    }
+
+    @Test
     fun `a payment held once a read had ended is made again after another one, not once that one is looked at`() =
         runTest {
             startPaying()
@@ -3840,6 +3855,7 @@ class PaykitAutomaticPaymentsTest {
         clock = clock,
         covered = { incoming, tried -> sut.covered(incoming, tried) },
         onReading = { wallet, isAlone -> sut.onReading(wallet, isAlone) },
+        onReadAnswered = { sut.onRead() },
         leaveToUser = { key, canWrite -> sut.leaveToUser(key, canWrite) },
     )
 

@@ -152,6 +152,8 @@ class PaykitWalletRequests internal constructor(
     private val isExpected: suspend () -> Boolean = { false },
     /** A read of the wallet's feed is about to begin, also one that a payment by hand waits for. */
     private val onReading: suspend (NativeWallet, isAlone: () -> Boolean) -> Unit = { _, _ -> },
+    /** The wallet answered a read of its feed, with its records listed, and nothing else happened with that yet. */
+    private val onReadAnswered: () -> Unit = {},
     /** A read of the feed made here returned, for Paykit's own store to be backed up with where it ended. */
     private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
     /** The keys of the contacts saved in the wallet. */
@@ -397,6 +399,7 @@ class PaykitWalletRequests internal constructor(
         onPaused = { walletService.get().onPaused(it) },
         isExpected = { walletService.get().isWalletExpected() },
         onReading = { wallet, isAlone -> automaticPayments.get().onReading(wallet, isAlone) },
+        onReadAnswered = { automaticPayments.get().onRead() },
         onStoreRead = storeBackups::onRead,
         savedContacts = { contactLists.get().contacts(it) },
         onListsReceived = { wallet, senders -> contactLists.get().listsReceived(wallet, senders) },
@@ -2674,6 +2677,8 @@ class PaykitWalletRequests internal constructor(
             val start = underWay.feedReadBegins()
             wallet.receive().also { report ->
                 onAnswered(report)
+                // Paykit pays nothing before its records are listed.
+                if (report.recordsUnlisted == null) onReadAnswered()
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
                 val hasAllOwn = PaykitFeedReadEnd.hasAllOwn(report)
                 if (hasAllOwn) {
