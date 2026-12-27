@@ -197,6 +197,15 @@ class PaykitLegacyImport @Inject constructor(
         }
     }
 
+    /**
+     * The Shop import added [sellers] while nobody knew whom the user of [publicKey] deleted on 3.2. They count as
+     * taken over from there, so the import still blocks those. Fails as [forget] does.
+     */
+    suspend fun noteSellers(publicKey: String, sellers: Set<String>) = changeAdded(publicKey) { saved, identity ->
+        if (saved.isLegacyImportDone(identity)) return@changeAdded saved
+        saved.withLegacyNames(identity, sellers.associateWith { "" }, blocked = emptySet())
+    }
+
     private suspend fun changeAdded(
         publicKey: String,
         change: (PaykitWalletBackup, ByteArray) -> PaykitWalletBackup,

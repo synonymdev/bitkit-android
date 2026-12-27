@@ -2683,7 +2683,9 @@ class PubkyRepo @Inject constructor(
     private suspend fun addRingContacts(signIn: PubkySignIn, publicKeys: List<String>): List<String> {
         val known = pubkyStore.data.first().ringContacts[ringKey(signIn.publicKey)].orEmpty().map { it.publicKey }
         val added = publicKeys - known.toSet()
-        if (added.isNotEmpty()) updateRingContacts(signIn) { it + added.map { key -> RingContact(key, name = "") } }
+        if (added.isNotEmpty()) {
+            updateRingContacts(signIn) { it + added.map { key -> RingContact(key, name = "", isFromShop = true) } }
+        }
         return added
     }
 
@@ -2714,8 +2716,9 @@ class PubkyRepo @Inject constructor(
         override suspend fun block(publicKeys: List<String>, takenOver: () -> Set<String>) =
             contactWriteMutex.withLock {
                 requireContactWritable(signIn)
-                // Those that couldn't move onto the wallet yet were added back too.
-                val kept = pubkyStore.data.first().ringContacts[publicKey].orEmpty().map { it.publicKey }
+                // Those the user added that couldn't move onto the wallet yet were added back too.
+                val kept = pubkyStore.data.first().ringContacts[publicKey].orEmpty().filterNot { it.isFromShop }
+                    .map { it.publicKey }
                 paykitWalletService.importBlocks(publicKeys - kept.toSet(), takenOver())
             }
 
@@ -2819,10 +2822,12 @@ class PubkyRepo @Inject constructor(
                 contactWriteMutex.withLock {
                     requireContactWritable(signIn)
                     // Read again, as the user can have deleted one while the profiles were looked up.
-                    val stored = pubkyStore.data.first().ringContacts[key].orEmpty().map { it.publicKey }.toSet()
+                    val stored = pubkyStore.data.first().ringContacts[key].orEmpty().associateBy { it.publicKey }
                     val moved = contacts.map { it.publicKey }.filterTo(mutableSetOf()) { it in stored }
-                    // The user added them, which nothing tells an import from 3.2 any more once they are dropped here.
-                    if (moved.isNotEmpty()) paykitLegacyImport.forget(key, moved)
+                    // Who added them, which nothing tells an import from 3.2 any more once they are dropped here.
+                    val (sellers, added) = moved.partition { stored.getValue(it).isFromShop }
+                    if (added.isNotEmpty()) paykitLegacyImport.forget(key, added.toSet())
+                    if (sellers.isNotEmpty()) paykitLegacyImport.noteSellers(key, sellers.toSet())
                     paykitWalletService.importContacts(moved.toList())
                     // A remembered name lists its contact, so the wallet must have kept it: one it blocks is left out.
                     val kept = if (unresolved.isEmpty()) {
@@ -4697,7 +4702,10 @@ class PubkyRepo @Inject constructor(
         val merged = stored.toMutableMap()
         backup.forEach { (identity, contacts) ->
             val key = PubkyPublicKeyFormat.canonicalized(identity) ?: return@forEach
-            val current = merged[key].orEmpty()
+            // One the user added on another phone counts as added by the user here too.
+            val own = contacts.filterNot { it.isFromShop }
+                .mapNotNullTo(mutableSetOf()) { PubkyPublicKeyFormat.canonicalized(it.publicKey) }
+            val current = merged[key].orEmpty().map { if (it.publicKey in own) it.copy(isFromShop = false) else it }
             val known = current.mapTo(mutableSetOf()) { it.publicKey }
             val added = contacts.mapNotNull { contact ->
                 val publicKey = PubkyPublicKeyFormat.canonicalized(contact.publicKey)
@@ -4705,7 +4713,7 @@ class PubkyRepo @Inject constructor(
                     ?: return@mapNotNull null
                 contact.copy(publicKey = publicKey)
             }
-            if (added.isNotEmpty()) merged[key] = current + added
+            if (current.isNotEmpty() || added.isNotEmpty()) merged[key] = current + added
         }
         return merged
     }

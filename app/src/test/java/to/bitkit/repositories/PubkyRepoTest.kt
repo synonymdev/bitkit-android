@@ -5545,6 +5545,43 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a seller the Shop import added to the ring contacts doesn't count as added by the user`() = test {
+        val stored = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        stubShopPurchases(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        sut.loadContacts()
+        assertTrue(sut.importShopContacts().isSuccess)
+        lateinit var contacts: PaykitLegacyImport.ContactList
+        whenever { paykitLegacyImport.run(any()) }.doSuspendableAnswer {
+            contacts = it.getArgument(0)
+            true
+        }
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { throw TestAppError("offline") }
+        openWallet()
+        assertTrue(sut.importLegacyContacts())
+        assertEquals(2, stored().ringContacts[VALID_SELF_KEY]?.size, "They couldn't move")
+
+        contacts.block(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), takenOver = { emptySet() })
+
+        verify(paykitWalletService).importBlocks(listOf(VALID_CONTACT_KEY_B), emptySet())
+        verify(paykitLegacyImport, atLeastOnce()).forget(VALID_SELF_KEY, setOf(VALID_CONTACT_KEY_A))
+        verify(paykitLegacyImport, atLeastOnce()).noteSellers(VALID_SELF_KEY, setOf(VALID_CONTACT_KEY_B))
+    }
+
+    @Test
+    fun `a seller the user added on another phone counts as added by the user here too`() = test {
+        val seller = RingContact(VALID_CONTACT_KEY_A, "", isFromShop = true)
+        val stored = stubRingStore(seller, seller.copy(publicKey = VALID_CONTACT_KEY_B))
+        val backup = listOf(RingContact(VALID_CONTACT_KEY_A, "Alice"), seller.copy(publicKey = VALID_CONTACT_KEY_B))
+
+        sut.restoreRingContacts(mapOf(VALID_SELF_KEY to backup)).getOrThrow()
+
+        val added = listOf(false, true)
+        assertEquals(added, stored().ringContacts[VALID_SELF_KEY]?.map { it.isFromShop })
+    }
+
+    @Test
     fun `the import from 3_2 blocks no ring contact that couldn't move to the wallet`() = test {
         stubRingStore(RingContact(VALID_CONTACT_KEY_A, ""))
         authenticateForTesting(publicKey = VALID_SELF_KEY)
@@ -7576,8 +7613,8 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.importShopContacts().isSuccess)
         advanceUntilIdle()
 
-        val kept = listOf(RingContact(VALID_CONTACT_KEY_A, "Alice"), RingContact(VALID_CONTACT_KEY_B, ""))
-        assertEquals(kept, store().ringContacts[VALID_SELF_KEY])
+        val seller = RingContact(VALID_CONTACT_KEY_B, "", isFromShop = true)
+        assertEquals(listOf(RingContact(VALID_CONTACT_KEY_A, "Alice"), seller), store().ringContacts[VALID_SELF_KEY])
         assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), sut.contacts.value.map { it.publicKey }.toSet())
         verify(paykitWalletService, never()).importContacts(any())
     }

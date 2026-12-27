@@ -761,6 +761,19 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a seller the Shop import added is blocked all the same, unless the user adds them too`() = test {
+        list.contacts = setOf(REMOVED, BLOCKED)
+        sut.noteSellers(ACCOUNT, setOf(REMOVED, BLOCKED))
+        sut.forget(ACCOUNT, setOf(BLOCKED))
+        reader.server = { CURRENT }
+
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf(REMOVED), list.blocked)
+        assertEquals(setOf(SAVED, BLOCKED), list.peers().contacts)
+    }
+
+    @Test
     fun `once the import is done only whom it took over is noted as added by the user`() = test {
         reader.server = { CURRENT }
         sut.run(list)
