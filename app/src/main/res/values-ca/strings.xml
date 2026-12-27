@@ -1970,7 +1970,7 @@
     <string name="settings__quickpay__settings__daily_label">Límit diari de QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Paga fins a ${limit} al dia sense introduir el PIN. Després, confirma cada pagament.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">Aquesta actualització ha finalitzat les teves subscripcions i assignacions anteriors. Torna-les a configurar. Les sol·licituds de pagament obertes d\'abans ja no es poden pagar.</string>
+    <string name="subscriptions__ended_by_update">Aquesta actualització ha finalitzat les teves subscripcions i assignacions anteriors. Torna-les a configurar.</string>
     <string name="subscriptions__payment_due_description">Obre Bitkit per revisar el pagament</string>
     <string name="subscriptions__payment_due_title">Pagament de subscripció pendent</string>
     <string name="subscriptions__phone_paused_description">Aquest moneder s\'ha restaurat en un altre telèfon, per això les sol·licituds, les subscripcions i els pagaments automàtics estan en pausa aquí. Si fas servir aquest telèfon, es posaran en pausa a l\'altre.</string>

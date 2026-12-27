@@ -1972,7 +1972,7 @@
     <string name="settings__quickpay__settings__daily_label">Limite QuickPay quotidienne</string>
     <string name="settings__quickpay__settings__daily_text">Payez jusqu\'à ${limit} par jour sans saisir votre PIN. Au-delà, confirmez chaque paiement.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">Cette mise à jour a mis fin à vos abonnements et allocations précédents. Veuillez les configurer à nouveau. Les demandes de paiement encore ouvertes d\'avant ne peuvent plus être payées.</string>
+    <string name="subscriptions__ended_by_update">Cette mise à jour a mis fin à vos abonnements et allocations précédents. Veuillez les configurer à nouveau.</string>
     <string name="subscriptions__payment_due_description">Ouvrez Bitkit pour examiner le paiement</string>
     <string name="subscriptions__payment_due_title">Paiement d\'abonnement dû</string>
     <string name="subscriptions__phone_paused_description">Ce portefeuille a été restauré sur un autre téléphone, les demandes, les abonnements et les paiements automatiques sont donc en pause ici. Si vous utilisez ce téléphone, ils seront mis en pause sur l\'autre.</string>

@@ -1974,7 +1974,7 @@
     <string name="settings__quickpay__settings__daily_label">Dzienny limit QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Płać do ${limit} dziennie bez wprowadzania PIN-u. Po przekroczeniu limitu potwierdzaj każdą płatność.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">Ta aktualizacja zakończyła Twoje wcześniejsze subskrypcje i przydziały. Skonfiguruj je ponownie. Wcześniejszych otwartych żądań płatności nie można już opłacić.</string>
+    <string name="subscriptions__ended_by_update">Ta aktualizacja zakończyła Twoje wcześniejsze subskrypcje i przydziały. Skonfiguruj je ponownie.</string>
     <string name="subscriptions__payment_due_description">Otwórz Bitkit, aby przejrzeć płatność</string>
     <string name="subscriptions__payment_due_title">Termin płatności za subskrypcję</string>
     <string name="subscriptions__phone_paused_description">Ten portfel został przywrócony na innym telefonie, dlatego prośby, subskrypcje i płatności automatyczne są tutaj wstrzymane. Jeśli użyjesz tego telefonu, zostaną wstrzymane na drugim.</string>

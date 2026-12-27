@@ -1973,7 +1973,7 @@
     <string name="settings__quickpay__settings__daily_label">Limite diário do QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Pague até US$ {limit} por dia sem digitar seu PIN. Depois disso, confirme cada pagamento.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">Esta atualização encerrou suas assinaturas e pré-aprovações anteriores. Configure-as novamente. As solicitações de pagamento abertas de antes não podem mais ser pagas.</string>
+    <string name="subscriptions__ended_by_update">Esta atualização encerrou suas assinaturas e pré-aprovações anteriores. Configure-as novamente.</string>
     <string name="subscriptions__payment_due_description">Abra a Bitkit para revisar o pagamento</string>
     <string name="subscriptions__payment_due_title">Pagamento de Assinatura Pendente</string>
     <string name="subscriptions__phone_paused_description">Esta carteira foi restaurada em outro telefone, por isso as solicitações, as assinaturas e os pagamentos automáticos estão pausados aqui. Se você usar este telefone, eles serão pausados no outro.</string>

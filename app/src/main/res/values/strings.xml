@@ -1454,7 +1454,7 @@
     <string name="subscriptions__details">Subscription Details</string>
     <string name="subscriptions__empty_description">At the moment, you don’t have any active subscriptions from any providers.</string>
     <string name="subscriptions__empty_headline"><![CDATA[Welcome To\n<accent>Subscriptions</accent>]]></string>
-    <string name="subscriptions__ended_by_update">This update ended your earlier subscriptions and allowances. Please set them up again. Open payment requests from before can no longer be paid.</string>
+    <string name="subscriptions__ended_by_update">This update ended your previous subscriptions and allowances. Please set them up again.</string>
     <string name="subscriptions__every_days" tools:ignore="PluralsCandidate">Every %1$d days</string>
     <string name="subscriptions__every_months" tools:ignore="PluralsCandidate">Every %1$d months</string>
     <string name="subscriptions__every_weeks" tools:ignore="PluralsCandidate">Every %1$d weeks</string>

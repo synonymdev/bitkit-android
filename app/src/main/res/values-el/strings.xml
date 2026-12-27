@@ -1965,7 +1965,7 @@
     <string name="settings__quickpay__settings__daily_label">Ημερήσιο όριο QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Πλήρωσε έως ${limit} την ημέρα χωρίς να εισάγεις το PIN σου. Μετά από αυτό, επιβεβαίωσε κάθε πληρωμή.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">Αυτή η ενημέρωση τερμάτισε τις προηγούμενες συνδρομές και προεγκρίσεις σου. Ρύθμισέ τες ξανά. Τα ανοιχτά αιτήματα πληρωμής από πριν δεν μπορούν πλέον να πληρωθούν.</string>
+    <string name="subscriptions__ended_by_update">Αυτή η ενημέρωση τερμάτισε τις προηγούμενες συνδρομές και προεγκρίσεις σου. Ρύθμισέ τες ξανά.</string>
     <string name="subscriptions__payment_due_description">Άνοιξε το Bitkit για να ελέγξεις την πληρωμή</string>
     <string name="subscriptions__payment_due_title">Οφειλόμενη πληρωμή συνδρομής</string>
     <string name="subscriptions__phone_paused_description">Αυτό το πορτοφόλι επαναφέρθηκε σε άλλο τηλέφωνο, γι\' αυτό τα αιτήματα, οι συνδρομές και οι αυτόματες πληρωμές έχουν παυθεί εδώ. Αν χρησιμοποιήσεις αυτό το τηλέφωνο, θα παυθούν στο άλλο.</string>

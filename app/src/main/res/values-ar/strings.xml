@@ -1968,7 +1968,7 @@
     <string name="settings__quickpay__settings__daily_label">حد QuickPay اليومي</string>
     <string name="settings__quickpay__settings__daily_text">ادفع حتى ${limit} يوميًا دون إدخال رمز PIN. بعد ذلك، أكّد كل دفعة.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">أنهى هذا التحديث اشتراكاتك ومخصصاتك السابقة. يُرجى إعدادها من جديد. لم يعد من الممكن دفع طلبات الدفع السابقة التي ما زالت مفتوحة.</string>
+    <string name="subscriptions__ended_by_update">أنهى هذا التحديث اشتراكاتك ومخصصاتك السابقة. يُرجى إعدادها من جديد.</string>
     <string name="subscriptions__payment_due_description">افتح Bitkit لمراجعة الدفعة</string>
     <string name="subscriptions__payment_due_title">دفعة اشتراك مستحقة</string>
     <string name="subscriptions__phone_paused_description">تمت استعادة هذه المحفظة على هاتف آخر، لذلك تم إيقاف الطلبات والاشتراكات والدفعات التلقائية مؤقتًا هنا. إذا استخدمت هذا الهاتف، فستتوقف مؤقتًا على الهاتف الآخر.</string>
