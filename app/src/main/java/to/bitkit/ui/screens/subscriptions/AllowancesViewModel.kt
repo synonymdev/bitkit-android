@@ -227,7 +227,8 @@ class AllowancesViewModel @Inject constructor(
     fun end(entryId: String) {
         val subject = Subject.Allowance(entryId)
         authorizeThen(isGated = isAllower(entryId), isBusy = { isUnderWay(subject) }) {
-            runAction(Action.END, subject, isListed = { isGone(entryId) { it.canEnd } }) {
+            // While another app pays, the Allowance stays until its end is recorded, and can be ended again.
+            runAction(Action.END, subject, isListed = { isGone(entryId) { it.canEnd && !it.isPaidByOtherApp } }) {
                 walletAllowances.end(entryId)
             }
         }

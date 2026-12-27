@@ -709,6 +709,22 @@ class AllowancesViewModelTest : BaseUnitTest() {
         assertNull(loadedState().authorization)
     }
 
+    @Test
+    fun `an allowance another app pays under can be ended again as soon as the last end is over`() = test {
+        entries.value = listOf(entry().copy(isPaidByOtherApp = true))
+        val ended = CompletableDeferred<Result<Unit>>()
+        whenever(walletAllowances.end(any())).doSuspendableAnswer { ended.await() }
+
+        repeat(2) { sut.end("entry-1") }
+        assertEquals(mapOf<Subject, Action>(Subject.Allowance("entry-1") to Action.END), loadedState().underWay)
+        verify(walletAllowances).end("entry-1")
+
+        ended.complete(Result.success(Unit))
+        assertTrue(loadedState().underWay.isEmpty())
+        sut.end("entry-1")
+        verify(walletAllowances, times(2)).end("entry-1")
+    }
+
     private fun TestScope.wentThrough() = mutableSetOf<Done>().also { done ->
         backgroundScope.launch { sut.wentThrough.collect { done += it } }
         runCurrent()
