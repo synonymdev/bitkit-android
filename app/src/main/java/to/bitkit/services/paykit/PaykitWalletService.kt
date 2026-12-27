@@ -2410,14 +2410,21 @@ class PaykitWalletService @Inject constructor(
     private fun homeserverSession(publicKey: String, enrollment: PaykitEnrollmentState?): String? =
         enrollment?.ringSessionOf(publicKey) ?: pubkyService.sessionSecret(publicKey)
 
-    // As [homeserverSession], once the restore at launch ended, which the wallet can open before. Waits only while the
+    // As [homeserverSession], but none as long as the identity's own lacks some of Paykit's folders, as after a sign-in
+    // that [checkSession] still has to extend: Paykit never asks again for what the homeserver refuses. What the user
+    // didn't approve in Ring stays refused.
+    private fun approvedSession(publicKey: String, enrollment: PaykitEnrollmentState?): String? =
+        enrollment?.ringSessionOf(publicKey)
+            ?: pubkyService.sessionSecret(publicKey)?.takeUnless { pubkyService.lacksDispatchAccess() }
+
+    // As [approvedSession], once the restore at launch ended, which the wallet can open before. Waits only while the
     // wallet may be open, as a close waits for its calls.
     @VisibleForTesting
     internal suspend fun restoredSession(publicKey: String, enrollment: PaykitEnrollmentState?): String? {
-        homeserverSession(publicKey, enrollment)?.let { return it }
+        approvedSession(publicKey, enrollment)?.let { return it }
         combine(pubkyRepo.get().isRestoringSession, _isInUse) { isRestoring, isUsed -> isRestoring && isUsed }
             .first { !it }
-        return homeserverSession(publicKey, enrollment)
+        return approvedSession(publicKey, enrollment)
     }
 
     private fun host(store: WalletStore, method: PaymentMethod, enrollment: PaykitEnrollmentState?) = WalletHost(

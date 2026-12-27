@@ -649,6 +649,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the own session counts as none until it covers paykit's folders, and one from ring as it is`() = test {
+        whenever(pubkyService.sessionSecret(ALICE)).thenReturn("own")
+        whenever(pubkyService.lacksDispatchAccess()).thenReturn(true)
+
+        assertNull(sut.restoredSession(ALICE, null))
+        val approvedByRing = PaykitEnrollmentState.fresh(ALICE).withRingSession("ring")
+        assertEquals("ring", sut.restoredSession(ALICE, approvedByRing))
+
+        whenever(pubkyService.lacksDispatchAccess()).thenReturn(false)
+        assertEquals("own", sut.restoredSession(ALICE, null))
+    }
+
+    @Test
     fun `before the sign-in a wallet reads its lists and feed, and only then acts for the identity`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         publicKey.value = null
