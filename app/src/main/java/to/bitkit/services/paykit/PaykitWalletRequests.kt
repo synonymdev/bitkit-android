@@ -1020,7 +1020,13 @@ class PaykitWalletRequests internal constructor(
         val keys: MutableSet<String> = ConcurrentHashMap.newKeySet()
     }
 
-    private class FeedRead(val wallet: NativeWallet, val atMs: Long)
+    /** A read of [wallet]'s feed that ended at [atMs], see [wasLastReadWhole] and [wasLastReadToEnd]. */
+    private class FeedRead(
+        val wallet: NativeWallet,
+        val atMs: Long,
+        val isWhole: Boolean,
+        val isAtEnd: Boolean,
+    )
 
     /** The latest read of the feed that a payment by hand waited for. */
     private class ReadToPay(val wallet: NativeWallet, val end: Deferred<Result<PaykitFeedReadEnd>>)
@@ -1522,7 +1528,7 @@ class PaykitWalletRequests internal constructor(
 
     /** The last read of [wallet]'s feed, if that brought all there is and is still new. */
     private fun newRead(wallet: NativeWallet): FeedRead? =
-        lastRead?.takeIf { it.wallet === wallet && isNew(it.atMs) }
+        lastRead?.takeIf { it.wallet === wallet && it.isWhole && isNew(it.atMs) }
 
     private fun isNew(readAtMs: Long) = clock.nowMs() - readAtMs in 0..<FRESH_READ.inWholeMilliseconds
 
@@ -3028,7 +3034,12 @@ class PaykitWalletRequests internal constructor(
             expireReads()
             beforeLoss.set(BeforeLoss(wallet))
             noteReceivedLists(wallet, report)
-            lastRead = if (it == PaykitFeedReadEnd.COMPLETE) FeedRead(wallet, clock.nowMs()) else null
+            lastRead = FeedRead(
+                wallet = wallet,
+                atMs = clock.nowMs(),
+                isWhole = it == PaykitFeedReadEnd.COMPLETE,
+                isAtEnd = !report.more && !report.stopped,
+            )
         }
 
     private fun noteReceivedLists(wallet: NativeWallet, report: WalletReceiveReport) {
@@ -3045,7 +3056,13 @@ class PaykitWalletRequests internal constructor(
     }
 
     /** Whether the last feed read of [wallet] brought all there is, see [PaykitFeedReadEnd.COMPLETE]. */
-    fun wasLastReadWhole(wallet: NativeWallet): Boolean = lastRead?.wallet === wallet
+    fun wasLastReadWhole(wallet: NativeWallet): Boolean = lastRead?.let { it.wallet === wallet && it.isWhole } == true
+
+    /**
+     * Whether the last feed read of [wallet] got to the end of the feed, so that it knows whom it keeps as contacts.
+     * Unlike after [wasLastReadWhole], it may still wait for a key or keep something to send.
+     */
+    fun wasLastReadToEnd(wallet: NativeWallet): Boolean = lastRead?.let { it.wallet === wallet && it.isAtEnd } == true
 
     /**
      * Whether a feed read of [wallet] since it opened brought all it did itself, see [PaykitFeedReadEnd.hasAllOwn], and

@@ -422,35 +422,60 @@ class PaykitAutomaticPaymentsTest {
         }
     }
 
-    // Another phone can have added one who isn't kept, until a read brought all there is.
+    // Another phone can have added one who isn't kept, until a read got to the end of the feed.
     @Test
     fun `a request waits while the wallet can't tell whether its payee is a contact, and is paid once`() = runTest {
         startPaying()
-        for ((index, answer) in listOf(KeptPeer.UNKNOWN, KeptPeer.NOT_KEPT).withIndex()) {
-            keptPeer = answer
+        val answers = listOf(
+            KeptPeer.UNKNOWN to report(),
+            KeptPeer.NOT_KEPT to report(more = true),
+            KeptPeer.NOT_KEPT to report(stopped = true),
+        )
+        for ((index, answer) in answers.withIndex()) {
+            val (kept, report) = answer
+            val isAtEnd = !report.more && !report.stopped
+            val case = "$kept, more ${report.more}, stopped ${report.stopped}"
+            keptPeer = kept
             val request = receive(index + 1)
             val started = journal.read().startedAtMs
-            val isWhole = answer != KeptPeer.NOT_KEPT
-            onReceive = { report(scopeKeysAwaited = !isWhole) }
+            onReceive = { report }
             repeat(2) {
                 requests.onRead(nativeWallet, requests.receive(nativeWallet))
-                sut.onReceived(isAtEnd = true, mayStart = isWhole)
+                sut.onReceived(isAtEnd = isAtEnd, mayStart = isAtEnd)
                 sut.pay()
             }
-            assertEquals(index, paid.size, "$answer")
+            assertEquals(index, paid.size, case)
             assertPaidByAllowance(request)
             nowMs += MINUTE
             assertAwaited(request)
-            assertEquals(started, journal.read().startedAtMs, "$answer")
-            assertEquals(emptySet(), journal.read().manualRequests, "$answer")
+            assertEquals(started, journal.read().startedAtMs, case)
+            assertEquals(emptySet(), journal.read().manualRequests, case)
 
             keptPeer = KeptPeer.KEPT
             onReceive = { report() }
             repeat(2) { sut.afterReceive() }
-            assertEquals(request, paid.lastOrNull()?.first, "$answer")
-            assertEquals(index + 1, paid.size, "$answer")
+            assertEquals(request, paid.lastOrNull()?.first, case)
+            assertEquals(index + 1, paid.size, case)
         }
     }
+
+    @Test
+    fun `a contact removed elsewhere is gone by a read to the end of the feed, also while a key is awaited`() =
+        runTest {
+            startPaying()
+            nowMs += MINUTE
+            keptPeer = KeptPeer.NOT_KEPT
+            onReceive = { report(scopeKeysAwaited = true) }
+            requests.onRead(nativeWallet, requests.receive(nativeWallet))
+            sut.onReceived(isAtEnd = true, mayStart = false)
+            val meanwhile = receive(1)
+            sut.pay()
+            assertLeftToUser(meanwhile)
+
+            keptPeer = KeptPeer.KEPT
+            onReceive = { report() }
+            assertStartsOver(meanwhile)
+        }
 
     @Test
     fun `no limit is told while the wallet can't tell whether the payee is a contact`() = runTest {

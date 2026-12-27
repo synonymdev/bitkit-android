@@ -581,17 +581,17 @@ class PaykitAutomaticPayments internal constructor(
     /**
      * Whether the wallet keeps [publicKey] as a contact, which alone lets it pay them by itself, and null while it
      * can't tell: their requests wait then, and nothing is noted. It answers from what it has read, so another device
-     * can have added one it doesn't keep, until a read brought all there is. This fails when the wallet does: nothing
-     * is paid then, and no Allowance counts as stopped.
+     * can have added one it doesn't keep, until a read got to the end of the feed. This fails when the wallet does:
+     * nothing is paid then, and no Allowance counts as stopped.
      */
     private suspend fun NativeWallet.isContact(publicKey: String): Boolean? {
         val peer = PubkyPublicKeyFormat.toBytes(publicKey) ?: return false
         // Before the wallet answers, as a read can end meanwhile.
-        val isReadWhole = this@PaykitAutomaticPayments.requests().wasLastReadWhole(this)
+        val isReadToEnd = this@PaykitAutomaticPayments.requests().wasLastReadToEnd(this)
         return when (keptPeer(peer)) {
             KeptPeer.KEPT -> true
             KeptPeer.BLOCKED -> false
-            KeptPeer.NOT_KEPT -> if (isReadWhole) false else null
+            KeptPeer.NOT_KEPT -> if (isReadToEnd) false else null
             KeptPeer.UNKNOWN -> null
         }
     }
