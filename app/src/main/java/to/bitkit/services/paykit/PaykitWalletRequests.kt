@@ -778,7 +778,13 @@ class PaykitWalletRequests internal constructor(
         val proposalExpiriesMs = requests.filter { !it.isSubscribed && !it.isOver }.mapNotNull { it.expiresAtMs }
             .filter { it > read.atMs }.map { it.coerceAtLeast(nowMs + 1) }
         val startsMs = requests.mapNotNull { nextStartMs(it, nowMs) }
-        dueChange.schedule(expiriesMs + proposalExpiriesMs + startsMs, nowMs)
+        val endMs = clock.nowMs()
+        if (endMs < nowMs) {
+            // The clock was set back while the list was put together: it is read again at once.
+            dueChange.schedule(listOf(endMs + 1), endMs)
+        } else {
+            dueChange.schedule(expiriesMs + proposalExpiriesMs + startsMs, nowMs)
+        }
         // The clock can be set back since the read as well.
         return PaykitRecurringRead(requests, minOf(read.atMs, nowMs))
     }

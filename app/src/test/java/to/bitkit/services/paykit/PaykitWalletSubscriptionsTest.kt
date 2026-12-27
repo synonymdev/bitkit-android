@@ -1145,6 +1145,33 @@ class PaykitWalletSubscriptionsTest {
             }
         }
 
+    /** The blocked contacts are read after the wallet listed the subscriptions. */
+    @Test
+    fun `the subscriptions are read again at once when the clock was put right after the wallet listed them`() =
+        runTest {
+            withDays {
+                val dispatcher = UnconfinedTestDispatcher(testScheduler)
+                sut = createSut(ioDispatcher = dispatcher)
+                var changes = 0
+                backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+                val open = subscription(acceptedAtMs = null)
+                    .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = (2 * DAY).toULong())
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open))
+                whenever(wallet.blockedCounterparties()).thenAnswer {
+                    nowMs = DAY
+                    emptyList<ByteArray>()
+                }
+                nowMs = 3 * DAY
+                sut.recurringRequests()
+
+                advanceTimeBy(1.seconds)
+                assertEquals(1, changes)
+                assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.recurringRequests().single().status)
+                advanceTimeBy(1.seconds)
+                assertEquals(1, changes)
+            }
+        }
+
     @Test
     fun `an accepted proposal isn't expired by a list that isn't complete and is behind its record`() = runTest {
         withDays {
