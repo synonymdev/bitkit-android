@@ -42,6 +42,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -2058,7 +2059,7 @@ class PaykitWalletRequests internal constructor(
         wallet: NativeWallet,
         watch: PaykitSendWatch?,
     ): PaykitSentRequest {
-        val sent = runSuspendCatching { wallet.sendRequest(peer, draft) }
+        val sent = runSuspendCatching { wallet.sendRequestUnlessSlow(peer, draft) }
             .getOrElse { return lookedUp(order, it, wallet, watch) }
         // One Paykit keeps is sent by the next read of the feed, and by no pass before that.
         if (sent.delivery is MessageDelivery.Kept) onMessageLeft(true) else onStoreChanged()
@@ -2077,6 +2078,22 @@ class PaykitWalletRequests internal constructor(
         }.onFailure { Logger.warn("Failed to record a sent Paykit request", it, context = TAG) }.getOrNull()
         notifyChanged()
         return recorded ?: order.sent()
+    }
+
+    // A request without an answer is kept once the user waited for one: Paykit then sends it with the next read of the
+    // feed. It is asked for until the call ends, as Paykit takes that only while the request's first try is under way.
+    private suspend fun NativeWallet.sendRequestUnlessSlow(peer: ByteArray, draft: RequestDraft) = coroutineScope {
+        val impatience = launch {
+            while (true) {
+                delay(PaykitRequestSender.ANSWER_WAIT)
+                stopWaitingForFirstTry()
+            }
+        }
+        try {
+            sendRequest(peer, draft)
+        } finally {
+            impatience.cancel()
+        }
     }
 
     /**

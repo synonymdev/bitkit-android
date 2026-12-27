@@ -4069,6 +4069,50 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request without an answer is kept once the user waited, also when it began behind another call`() = runTest {
+        val answer = CompletableDeferred<SentRequest>()
+        val kept = SentRequest("msg", MessageDelivery.Kept(ByteArray(1)), RequestId(PAYER_BYTES, HASH))
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer { answer.await() }
+        var asked = 0
+        // The first ask finds another call under way, which it doesn't end.
+        doAnswer { if (++asked == 2) answer.complete(kept) }.whenever(wallet).stopWaitingForFirstTry()
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+
+        val send = async { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
+        advanceTimeBy(PaykitRequestSender.ANSWER_WAIT)
+        assertEquals(0, asked)
+        runCurrent()
+        assertEquals(1, asked)
+        assertFalse(send.isCompleted)
+
+        assertEquals(HASH.toHex(), send.await().requestHash)
+        assertEquals(listOf(true), messagesLeft)
+        advanceTimeBy(1.minutes)
+        assertEquals(2, asked)
+    }
+
+    @Test
+    fun `a request answered in time, or whose wallet closed, isn't asked to stop waiting`() = runTest {
+        val answers = ArrayDeque<() -> SentRequest>(
+            listOf(
+                { SentRequest("msg", MessageDelivery.Queued(1uL, null), RequestId(PAYER_BYTES, HASH)) },
+                { throw WalletException.Closed() },
+            ),
+        )
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            delay(4.seconds)
+            answers.removeFirst()()
+        }
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+
+        sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList())
+        assertFailsWith<WalletException.Closed> { sut.sendRequest(PAYER, bitcoin(1uL), "", null, emptyList()) }
+        advanceTimeBy(1.minutes)
+
+        verify(wallet, never()).stopWaitingForFirstTry()
+    }
+
+    @Test
     fun `a request counts as sent once its first try ended, and holds up no other send until then`() = runTest {
         val queued = MessageDelivery.Queued(0uL, null)
         val tries = listOf("a", "b").associateWith { CompletableDeferred<MessageDelivery?>() }
