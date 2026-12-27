@@ -45,8 +45,8 @@ class PaykitAccountLoss @Inject constructor(
 
         data class Lost(override val loss: AccountLoss?) : State
 
-        /** Pubky Ring manages the pubky, so the account starts again there. */
-        data class InRing(override val loss: AccountLoss?) : State
+        /** Pubky Ring manages the pubky, so the account starts again there. [isRefused] once Paykit said so here. */
+        data class InRing(override val loss: AccountLoss?, val isRefused: Boolean = false) : State
 
         /** The account is being started again. A start that fails leads back to what was [before]. */
         data class Running(override val loss: AccountLoss?, val before: State = Lost(loss)) : State
@@ -94,13 +94,14 @@ class PaykitAccountLoss @Inject constructor(
      * [keepsRefused] a start that Paykit refused here stays with Ring until this device's signer signs again.
      */
     fun signedElsewhere(version: Int, keepsRefused: Boolean) = synchronized(lock) {
-        val isRefused = keepsRefused && signerState is State.InRing
+        val isRefused = keepsRefused && (signerState as? State.InRing)?.isRefused == true
         if (version == this.version && !isRefused) set(signerState = State.None)
     }
 
-    // Whether Paykit already refused to start again here what [found] would offer.
+    // Whether Paykit already refused to start again here what was [found]. That stays, while what only goes by Ring on
+    // this phone changes as Ring comes and goes.
     private fun isRefused(current: State, found: State): Boolean =
-        current is State.InRing && found == State.Lost(current.loss)
+        current is State.InRing && current.isRefused && found != State.None && found.loss == current.loss
 
     /**
      * Begins the one start that runs at a time. Null without one to begin, as while nothing is lost or Pubky Ring

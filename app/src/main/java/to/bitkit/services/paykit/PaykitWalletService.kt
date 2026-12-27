@@ -1558,7 +1558,7 @@ class PaykitWalletService @Inject constructor(
             val end = when {
                 error == null -> State.None
                 hasFailed -> begun.before
-                else -> State.InRing(begun.loss)
+                else -> State.InRing(begun.loss, isRefused = true)
             }
             // What ends the identity's use of Paykit forgets the loss as it begins, and so does a takeover by another
             // phone.

@@ -10043,10 +10043,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val answers = listOf(
             Triple(WalletException.NotSigner(), Result.success(persistentListOf<String>()), lost),
             Triple(WalletException.NotSigner(), shared, inRing),
+            // Ring isn't on this phone any more.
+            Triple(WalletException.NotSigner(), Result.failure(AppError("Ring provider unavailable")), lost),
+            Triple(WalletException.NotSigner(), shared, inRing),
             Triple(null, shared, lost),
         )
         for ((periodicWork, ringPubkys, state) in answers) {
-            accountLoss.reset()
             whenever(sharedPubkyClient.listRingIdentities()).thenReturn(ringPubkys)
             whenever(host.resumeAppApprovals(any(), any()))
                 .thenReturn(ResumedAppApprovals(ByteArray(16), emptyList(), periodicWork))
@@ -10732,11 +10734,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         // The feed isn't read again before this.
         assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
-        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.InRing(null), accountLoss.offered.value)
+        val inRing = PaykitAccountLoss.State.InRing(null, isRefused = true)
+        assertEquals<PaykitAccountLoss.State>(inRing, accountLoss.offered.value)
         assertTrue(service.isReconciled(wallet))
 
         // That another app signs doesn't have this one sign again.
-        val inRing = PaykitAccountLoss.State.InRing(null)
         val shown = listOf(WalletException.NotSigner(), stopped, null, stopped).map { error ->
             whenever(host.resumeAppApprovals(any(), any()))
                 .thenReturn(ResumedAppApprovals(ByteArray(16), emptyList(), error))
@@ -10953,7 +10955,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         runCurrent()
         enrolling { assertFailsWith<WalletException.NotSigner> { service.startAccountAgain() } }
         advanceTimeBy(1.minutes)
-        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.InRing(ACCOUNT_LOSS), accountLoss.state.value)
+        val refused = PaykitAccountLoss.State.InRing(ACCOUNT_LOSS, isRefused = true)
+        assertEquals<PaykitAccountLoss.State>(refused, accountLoss.state.value)
         service.shutdown()
 
         accountLoss.reset()
@@ -10962,7 +10965,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val (other, _) = losingWallet(idless, signerId = null) { report(stopped = true) }
         runCurrent()
         enrolling { assertFailsWith<WalletException.SignerRestoreRequired> { other.startAccountAgain() } }
-        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.InRing(ACCOUNT_LOSS), accountLoss.state.value)
+        assertEquals<PaykitAccountLoss.State>(refused, accountLoss.state.value)
         verifyBlocking(idless, never()) { startAccountAgain(any(), any(), any(), anyOrNull()) }
     }
 
