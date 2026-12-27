@@ -270,6 +270,10 @@ class PaykitAutomaticPayments internal constructor(
     // Names the last look of [onReading] that wasn't complete, until a complete one that began after it.
     private val missedLook = AtomicReference<Any?>()
 
+    // The wallet whose stored requests were looked at, see [noteStored].
+    @Volatile
+    private var storedOf: NativeWallet? = null
+
     /**
      * Before each read of the feed of [wallet], which can judge a message that waits since the last one: a new
      * Allowance that has to wait counts as stopped, see [startable], also while Paykit still checks its acceptance.
@@ -279,6 +283,7 @@ class PaykitAutomaticPayments internal constructor(
      * So every new Allowance counts as stopped at the next one, and starts only anew until then, see [review].
      *
      * A payment by hand can wait for this read, so this never waits for [reviewMutex], and only asks about new ones.
+     * The first read of [wallet] waits for the stored requests as well, which the payment needs too, see [noteStored].
      */
     suspend fun onReading(wallet: NativeWallet, isAlone: () -> Boolean) = withContext(ioDispatcher) {
         if (wallet !== this@PaykitAutomaticPayments.wallet()) return@withContext missedLook.set(Any())
@@ -286,6 +291,7 @@ class PaykitAutomaticPayments internal constructor(
         var isComplete = false
         try {
             logged("Failed to note which allowances have to wait") {
+                noteStored(wallet)
                 val kept = journal.read()
                 val listed = allowances.listed(wallet)
                 val new = listed.entries.filter { it.isAllower && it.acceptedAtMs != null && kept.isNew(it) }
@@ -296,6 +302,17 @@ class PaykitAutomaticPayments internal constructor(
             // Another one that wasn't complete can have ended since this one began.
             if (isComplete) missedLook.compareAndSet(missed, null) else missedLook.set(Any())
         }
+    }
+
+    // The app can have closed once a request was shown and before the review after its read. The first read of [wallet]
+    // can bring an Allowance already, so what is stored before that is looked at first, see [withoutAllowance].
+    private suspend fun noteStored(wallet: NativeWallet) {
+        if (storedOf === wallet || !isEnabled.first()) return
+        val early = requests().receivedRequests().filterNot { it.hasEnded }.withoutAllowance(wallet, emptyList())
+        if (early.isNotEmpty()) {
+            journal.update({ this.wallet() === wallet }) { it.copy(manualRequests = it.manualRequests + early) }
+        }
+        storedOf = wallet
     }
 
     /**
@@ -399,8 +416,7 @@ class PaykitAutomaticPayments internal constructor(
         val received = requests().receivedRequests(isShared = starting.isEmpty())
         // Asked after the requests are read: a read that judged one of them has had its look by then.
         val hasMissed = missedLook.get() != null
-        // One whose end Paykit only kept can be open again, also after a restart.
-        val (ended, open) = received.partition { it.status in ENDED && !it.isEndKept }
+        val (ended, open) = received.partition { it.hasEnded }
         val early = open.withoutAllowance(wallet, listed)
         val answered = requests().triedRequests() + settled + early
         val nowMs = clock.nowMs()
@@ -437,6 +453,9 @@ class PaykitAutomaticPayments internal constructor(
             .filterKeys { !awaitsMessage(wallet, it) }
             .values.flatten().keys
     }
+
+    // One whose end Paykit only kept can be open again, also after a restart.
+    private val PaykitIncomingRequest.hasEnded: Boolean get() = status in ENDED && !isEndKept
 
     private fun List<PaykitAllowance>.anyMayPay(request: PaykitIncomingRequest): Boolean =
         any { it.isAllower && !it.needsNewOne && it.lifecycle !in UNPAID && it.isFrom(request) }

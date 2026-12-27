@@ -2886,6 +2886,32 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `what was stored as the app closed stays the user's, also when an allowance comes first`() = runTest {
+        val proposed = allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED)
+        for ((index, isStored) in listOf(true, false).withIndex()) {
+            paid.clear()
+            received.clear()
+            nowMs += 60 * MINUTE
+            entries.value = listOf(proposed.copy(id = "0$index"))
+            // As far ahead as a clock may be.
+            fun ask() = receive(seed = index, createdAtMs = nowMs + 5 * MINUTE)
+            var request = if (isStored) ask() else null
+            restart()
+
+            onReceive = {
+                entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "0$index"))
+                request = request ?: ask()
+                report()
+            }
+            requests.receive(nativeWallet)
+            sut.afterReceive()
+
+            assertEquals(listOfNotNull(request.takeUnless { isStored }), paid.map { it.first })
+            if (isStored) assertLeftToUser(checkNotNull(request))
+        }
+    }
+
+    @Test
     fun `what a contact asks for while their acceptance may still wait is paid once it is there`() = runTest {
         val accepted = allowance(acceptedAtMs = nowMs)
         val waits = mapOf(
@@ -2959,6 +2985,8 @@ class PaykitAutomaticPaymentsTest {
     @Test
     fun `a read of the feed, which a payment by hand can wait for, waits for no look at the requests`() = runTest {
         requests.onSynced()
+        // Only the first one looks at what is stored.
+        requests.receive(nativeWallet)
         val answer = CompletableDeferred<Unit>()
         whenever(nativeWallet.requests()).doSuspendableAnswer {
             answer.await()
