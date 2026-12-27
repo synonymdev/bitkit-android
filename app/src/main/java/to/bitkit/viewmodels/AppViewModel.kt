@@ -3111,13 +3111,17 @@ class AppViewModel @Inject constructor(
     /** Closes the review of a request that can't be paid any more. A payment under way shows its end itself. */
     private suspend fun closeEndedRequestReview() {
         val request = reviewedRequest() ?: return
-        val listed = runSuspendCatching { paykitRequests.current(request) }
-        val current = listed.getOrNull()
-        // A list that can't be read closes nothing; one without the request does, unless it may be among the records
-        // Paykit can't open right now. Nobody can pay one past its deadline, whatever the list says.
-        val isUnknown = listed.isFailure ||
-            current == null && runSuspendCatching { paykitRequests.listedKeys() }.getOrNull() == null
-        if (isUnknown && !isPastExpiry(request)) return
+        suspend fun read() = runSuspendCatching { paykitRequests.current(request) }
+        // Nobody can pay one past its deadline, whatever the list says, which can wait long behind another call.
+        val listed = if (isPastExpiry(request)) withTimeoutOrNull(EXPIRED_REQUEST_READ_TIMEOUT) { read() } else read()
+        val current = listed?.getOrNull()
+        // Until then a list that can't be read closes nothing; one without the request does, unless it may be among the
+        // records Paykit can't open right now.
+        if (!isPastExpiry(request) && current == null) {
+            val isWhole = listed?.isSuccess == true &&
+                runSuspendCatching { paykitRequests.listedKeys() }.getOrNull() != null
+            if (!isWhole) return
+        }
         val isPayable = current?.isOver == false && !(current.isOpen && isPastExpiry(current))
         if (isPayable || reviewedRequest()?.key != request.key) return
         hideSheet()
@@ -9192,6 +9196,9 @@ class AppViewModel @Inject constructor(
         private const val RECOVERY_MODE_DEEPLINK = "recovery-mode"
 
         private const val USDT_ADDRESS_LENGTH = 42
+
+        /** How long the review of a request past its deadline waits for the list, which may say that it was paid. */
+        private val EXPIRED_REQUEST_READ_TIMEOUT = 2.seconds
 
         /** How often a request the user opened asks again for its payment details before it gives up. */
         private const val PAYMENT_DETAILS_QUICK_RETRIES = 14

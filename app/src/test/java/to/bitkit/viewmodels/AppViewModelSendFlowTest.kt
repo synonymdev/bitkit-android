@@ -17167,6 +17167,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
     }
 
+    /** As behind another call of the wallet, which waits for its server. */
+    @Test
+    fun `a request closes its review soon after its deadline also while the list takes long`() = test {
+        readClock = { Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+        val bolt11 = "lnbcrt1slowlist"
+        val request = incomingRequest().copy(expiresAtMs = testScheduler.currentTime + 1.hours.inWholeMilliseconds)
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        stubDestinations { listOf(lightningDestination(bolt11)) }
+        sut.setIsAuthenticated(true)
+        sut.openPaymentRequest(request)
+        advanceTimeBy(1.minutes)
+        whenever { paykitRequests.incomingRequests() }.doSuspendableAnswer { awaitCancellation() }
+        clearInvocations(toastManager)
+        requestChanges.emit(Unit)
+        advanceTimeBy(59.minutes)
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        verify(toastManager, never()).enqueue(any())
+
+        advanceTimeBy(3.seconds)
+
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
+    }
+
     @Test
     fun `a request closes its review at its deadline also after the clock was set back`() = test {
         var behind = Duration.ZERO
