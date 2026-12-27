@@ -1302,6 +1302,15 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         sut.importLdkIndexes(reread = true)
         assertEquals(keys(account1), record().scanned)
         assertEquals(30u, record().floorOf(SEGWIT))
+
+        // A good answer ends it, so the next bad one is news again
+        ldkIndexes = listOf(index("native_segwit", 30u))
+        sut.importLdkIndexes(reread = true)
+        assertEquals(keys(account1), record().refusedIndex)
+        syncAndScan()
+        ldkIndexes = listOf(index("native_segwit", UInt.MAX_VALUE))
+        sut.importLdkIndexes(reread = true)
+        assertScanOwed()
     }
 
     @Test

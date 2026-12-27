@@ -1242,7 +1242,7 @@ class OnchainWalletService @Inject constructor(
                 Logger.error("Refused the index ldk-node stored for '${account.floorKey()}'", context = TAG)
                 val isNews = index != null && (floor == null || index > floor)
                 // A scan that runs now began before this was known
-                if (isNews || account.floorKey() !in floors.outOfRange) open.changed(account)
+                if (isNews || account.floorKey() !in floors.refusedIndex) open.changed(account)
                 updateRecord(open) { it.refused(account, isNews) }
             }
             // Every account above 0 is a watch-only one, which released versions revealed that far in advance. The
@@ -1251,12 +1251,12 @@ class OnchainWalletService @Inject constructor(
         }
         if (index == null || (floor != null && index <= floor)) {
             // ldk-node revealed nothing of this account, or nothing above its floor, so no scan is owed for it
-            updateRecord(open) { if (isKnown) it.imported(account).indexed(account) else it.imported(account) }
+            updateRecord(open) { if (isKnown) it.imported(account).indexed(account).accepted(account) else it.imported(account) }
             return
         }
         open.floorRaises++
         raiseFloor(open, account, index, isLoaded) {
-            if (isKnown) it.imported(account).indexed(account) else it.imported(account)
+            if (isKnown) it.imported(account).indexed(account).accepted(account) else it.imported(account)
         }
     }
 

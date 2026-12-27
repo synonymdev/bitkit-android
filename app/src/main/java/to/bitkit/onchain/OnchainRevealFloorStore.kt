@@ -140,8 +140,8 @@ const val ONCHAIN_RECOVERY_STOP_GAP = 1_000u
  * device reserved, ldk-node revealed or a caller asked for. They hand out no address until a sync or a full scan that
  * began at that floor succeeded. One is enough: it asks every revealed address, also behind a long unpaid stretch,
  * and the next 25. A lost store keeps it.
- * @property outOfRange The accounts for which ldk-node stored an index no wallet reaches. The answer stays in VSS and
- * comes with every read, and the scan it takes back is owed once and not after each of them.
+ * @property refusedIndex The accounts for which ldk-node stored an index no wallet reaches. The answer stays in VSS and
+ * comes with every read, and the scan it takes back is owed once and not after each of them. A good answer ends it.
  */
 @Serializable
 data class OnchainWalletFloors(
@@ -159,7 +159,7 @@ data class OnchainWalletFloors(
     val completeOnce: Boolean = false,
     val indexed: Set<String> = emptySet(),
     val syncOwed: Set<String> = emptySet(),
-    val outOfRange: Set<String> = emptySet(),
+    val refusedIndex: Set<String> = emptySet(),
 ) {
     fun floorOf(account: OnchainAccount): UInt? = floors[account.floorKey()]
 
@@ -241,9 +241,12 @@ data class OnchainWalletFloors(
     fun refused(account: OnchainAccount, isNews: Boolean): OnchainWalletFloors {
         val key = account.floorKey()
         val floors = requireGap(ONCHAIN_RECOVERY_STOP_GAP).unindexed(account)
-        if (key in outOfRange && !isNews) return floors
-        return floors.unscanned(account).copy(outOfRange = outOfRange + key)
+        if (key in refusedIndex && !isNews) return floors
+        return floors.unscanned(account).copy(refusedIndex = refusedIndex + key)
     }
+
+    /** What ldk-node stored for [account] is good. */
+    fun accepted(account: OnchainAccount): OnchainWalletFloors = copy(refusedIndex = refusedIndex - account.floorKey())
 
     /** True while what ldk-node handed out of [account] is not known. */
     fun isImportOwed(account: OnchainAccount): Boolean = importOwed && account.floorKey() !in imported
