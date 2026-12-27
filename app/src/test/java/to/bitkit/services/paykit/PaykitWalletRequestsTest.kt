@@ -62,6 +62,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -107,6 +108,7 @@ import to.bitkit.async.appScope
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.fromHex
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PaykitAmount
@@ -3376,6 +3378,59 @@ class PaykitWalletRequestsTest {
         sut.incomingRequests()
         advanceTimeBy(1.minutes)
         assertEquals(told, changes.size)
+    }
+
+    /** Told at once, two screens would have each other read on and on without a pause. */
+    @Test
+    fun `lists that can be read only now and then are read again after a while, not at once`() = runTest {
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        var reads = 0
+        whenever(wallet.requests()).thenAnswer {
+            reads++
+            // It ends in any case, so that this fails and doesn't hang.
+            if (reads % 2 == 1 && reads < 20) throw WalletException.RetryLater(failure("transport"))
+            requestList()
+        }
+        repeat(2) {
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                sut.changes.onStart { emit(Unit) }.collect { runSuspendCatching { sut.incomingRequests() } }
+            }
+        }
+        runCurrent()
+        assertEquals(2, reads)
+        advanceTimeBy(29.seconds)
+        assertEquals(2, reads)
+        advanceTimeBy(2.seconds)
+        assertEquals(4, reads)
+    }
+
+    /** Only the first read that works after it tells the lists at once. */
+    @Test
+    fun `lists that can be read only now and then don't read on and on once a change came due`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val expiring = requestList(request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 60_000uL))
+        whenever(wallet.requests()).thenReturn(expiring)
+        repeat(2) {
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                sut.changes.onStart { emit(Unit) }.collect { runSuspendCatching { sut.incomingRequests() } }
+            }
+        }
+        runCurrent()
+        var reads = 0
+        doAnswer {
+            reads++
+            // It ends in any case, so that this fails and doesn't hang.
+            if (reads % 2 == 1 && reads < 20) throw WalletException.RetryLater(failure("transport"))
+            requestList()
+        }.whenever(wallet).requests()
+
+        advanceTimeBy(61.seconds)
+        assertEquals(4, reads)
+        advanceTimeBy(31.seconds)
+        assertEquals(6, reads)
     }
 
     @Test

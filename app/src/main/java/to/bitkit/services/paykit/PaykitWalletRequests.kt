@@ -994,9 +994,11 @@ class PaykitWalletRequests internal constructor(
         fun schedule(changesMs: List<Long>, nowMs: Long) {
             val isDue = synchronized(this) {
                 // A list read before that moment lacks the change, and this read ends its reload: it is told now. So is
-                // the first one that works after a failed read, which would wait for the next try otherwise.
+                // the first one that works after a read that failed since then, which would wait for the next try
+                // otherwise. After any other failure nothing is told at once, or lists that fail now and then would
+                // have each other read on and on.
                 val isDue = hasFailed || job?.isActive == true && nextMs?.let { it <= nowMs } == true
-                if (hasFailed) readRetry.cancel()
+                if (hasFailed) readRetry.onChangeTold()
                 hasFailed = false
                 job?.cancel()
                 nextMs = changesMs.filter { it > nowMs }.minOrNull()
@@ -1044,19 +1046,19 @@ class PaykitWalletRequests internal constructor(
 
         fun onChangeDue() = synchronized(this) { hasChangeCome = true }
 
-        /** Has the lists told again after a while if that [isOwed] or a moment came; returns whether they will be. */
+        /** Has the lists told again after a while if that [isOwed] or a moment came; returns whether one came. */
         fun start(isOwed: Boolean): Boolean = synchronized(this) {
-            val isRetried = isOwed || hasChangeCome
-            if (isRetried && job?.isActive != true) {
+            if ((isOwed || hasChangeCome) && job?.isActive != true) {
                 job = scope.launch {
                     delay(READ_RETRY_DELAY)
                     notifyChanged()
                 }
             }
-            isRetried
+            hasChangeCome
         }
 
-        fun cancel() = synchronized(this) { job?.cancel() }
+        /** The lists are told of the change that came, so a later failure is only an ordinary one. */
+        fun onChangeTold() = reset()
 
         fun reset() = synchronized(this) {
             job?.cancel()
