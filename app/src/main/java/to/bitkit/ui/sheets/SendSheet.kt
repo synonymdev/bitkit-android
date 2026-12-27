@@ -75,7 +75,6 @@ import to.bitkit.ui.screens.wallets.send.HwSendSignScreen
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.ui.screens.wallets.send.PIN_CHECK_RESULT_KEY
 import to.bitkit.ui.screens.wallets.send.RECOVERY_PIN_CHECK_RESULT_KEY
-import to.bitkit.ui.screens.wallets.send.SEND_CONFIRM_RESET_RESULT_KEY
 import to.bitkit.ui.screens.wallets.send.SendAddressScreen
 import to.bitkit.ui.screens.wallets.send.SendAmountScreen
 import to.bitkit.ui.screens.wallets.send.SendCoinSelectionScreen
@@ -91,6 +90,7 @@ import to.bitkit.ui.screens.wallets.send.SendPendingViewModel
 import to.bitkit.ui.screens.wallets.send.SendPinCheckScreen
 import to.bitkit.ui.screens.wallets.send.SendQuickPayScreen
 import to.bitkit.ui.screens.wallets.send.SendRecipientScreen
+import to.bitkit.ui.screens.wallets.send.resetSendConfirm
 import to.bitkit.ui.screens.wallets.usdt.PaykitUsdtReview
 import to.bitkit.ui.screens.wallets.withdraw.WithdrawConfirmScreen
 import to.bitkit.ui.screens.wallets.withdraw.WithdrawErrorScreen
@@ -287,12 +287,12 @@ internal fun NavController.navigateToSendConfirm() {
     leaveSendApproval()
     // A contact's USDT payment, QuickPay and a withdrawal have their own screen, whose place this one takes.
     if (currentDestination?.isOtherReview() == true) return replaceSendConfirmation(SendRoute.Confirm)
-    returnToSendConfirm()
+    returnToSendConfirm(isOpening = true)
     navigateTo(SendRoute.Confirm)
 }
 
 internal fun NavController.navigateToCoinSelection() {
-    currentBackStackEntry?.savedStateHandle?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
+    currentBackStackEntry?.savedStateHandle?.resetSendConfirm()
     navigateTo(SendRoute.CoinSelection)
 }
 
@@ -300,18 +300,18 @@ internal fun NavController.navigateToCoinSelection() {
 internal fun NavController.navigateToSendError(route: SendRoute.Error) {
     currentBackStackEntry?.takeIf { it.destination.hasRoute<SendRoute.Confirm>() }
         ?.savedStateHandle
-        ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
+        ?.resetSendConfirm()
     navigateTo(route) { popUpTo<SendRoute.Pending> { inclusive = true } }
 }
 
 /** Goes back to the review from the screens a swipe opened, if one is shown, and resets it for another swipe. */
-internal fun NavController.returnToSendConfirm() {
+internal fun NavController.returnToSendConfirm(isOpening: Boolean = false) {
     if (currentBackStackEntry?.destination?.isPaymentReview() == true) {
         popBackStack(SendRoute.Confirm, inclusive = false)
     }
     currentBackStackEntry?.takeIf { it.destination.hasRoute<SendRoute.Confirm>() }
         ?.savedStateHandle
-        ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
+        ?.resetSendConfirm(isOpening)
 }
 
 /** Shows [route] in place of the review, QuickPay or withdrawal there is, so Back never returns to its stale terms. */
@@ -882,9 +882,7 @@ fun SendSheet(
                         payRequest = appViewModel::payRequestWithHardware,
                         beginPaymentSubmission = appViewModel::beginHardwarePaymentSubmission,
                         onBack = {
-                            navController.previousBackStackEntry
-                                ?.savedStateHandle
-                                ?.set(SEND_CONFIRM_RESET_RESULT_KEY, true)
+                            navController.previousBackStackEntry?.savedStateHandle?.resetSendConfirm()
                             // The review reads the record as soon as it recomposes, before this screen is disposed.
                             hwSendViewModel.cancel()
                             if (!navController.popBackStack()) appViewModel.hideSheet()

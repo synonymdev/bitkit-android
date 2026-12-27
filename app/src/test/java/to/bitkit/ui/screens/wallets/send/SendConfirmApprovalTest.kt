@@ -188,6 +188,67 @@ class SendConfirmApprovalTest {
         assertEquals(false, approvals.last())
     }
 
+    @Test
+    fun `a send opened over a running payment does not show its loading`() {
+        releaseSwipe()
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitUntil { events.isNotEmpty() }
+
+        composeRule.runOnUiThread { shown = opened }
+        composeRule.waitForIdle()
+        dragPastThreshold()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(reviewed, opened), released)
+    }
+
+    @Test
+    fun `the late opening of a send leaves the loading of its swipe on`() {
+        val handle = SavedStateHandle()
+        renderSend(handle = handle)
+        swipeToTheEnd()
+
+        composeRule.runOnUiThread { handle.resetSendConfirm(isOpening = true) }
+        composeRule.waitForIdle()
+
+        assertEquals(true, isLocked)
+    }
+
+    @Test
+    fun `a swipe that failed or left for another screen takes another one`() {
+        val handle = SavedStateHandle()
+        renderSend(handle = handle)
+        swipeToTheEnd()
+
+        composeRule.runOnUiThread { handle.resetSendConfirm() }
+        composeRule.waitForIdle()
+
+        assertEquals(false, isLocked)
+    }
+
+    @Test
+    fun `a swipe on one send does not stop the first payment of the next from going out by itself`() {
+        releaseSwipe()
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitUntil { events.isNotEmpty() }
+        composeRule.onNodeWithTag("AutoPay").assertDoesNotExist()
+
+        composeRule.runOnUiThread {
+            shown = opened.copy(isInitialSubscriptionPayment = true, initialSubscriptionPaymentAutoStartPending = true)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("AutoPay").assertExists()
+    }
+
+    private fun swipeToTheEnd() {
+        dragPastThreshold()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitUntil { events.isNotEmpty() }
+        assertEquals(true, isLocked)
+    }
+
     private fun releaseSwipe() {
         renderSend()
         composeRule.mainClock.autoAdvance = false
@@ -207,7 +268,7 @@ class SendConfirmApprovalTest {
         }
     }
 
-    private fun renderSend(asksForBiometrics: Boolean = false) {
+    private fun renderSend(asksForBiometrics: Boolean = false, handle: SavedStateHandle = SavedStateHandle()) {
         val settings = mock<SettingsViewModel> {
             on { isPinEnabled } doReturn MutableStateFlow(asksForBiometrics)
             on { isPinForPaymentsEnabled } doReturn MutableStateFlow(asksForBiometrics)
@@ -224,7 +285,7 @@ class SendConfirmApprovalTest {
             ) {
                 AppThemeSurface {
                     SendConfirmScreen(
-                        savedStateHandle = SavedStateHandle(),
+                        savedStateHandle = handle,
                         uiState = shown,
                         isNodeRunning = isNodeRunning,
                         canAutoStart = false,
@@ -237,6 +298,7 @@ class SendConfirmApprovalTest {
                         onLockChange = { isLocked = it },
                         onApprovalChange = { approvals += it },
                         onSwipeRelease = { released.add(it) },
+                        autoPayContent = { Box(Modifier.testTag("AutoPay")) },
                     )
                 }
             }
