@@ -7859,25 +7859,113 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `where no read can end any more what the wallet holds decides whether a profile can go`() = test {
         var subscribed = emptySet<String>()
-        var loss: AccountLoss? = null
+        var loss: () -> AccountLoss? = { throw removal() }
         var read: () -> PaykitFeedReadEnd = { throw removal() }
         var ringPubky: String? = "to.pubky.ring:$RING_PUBKY"
         whenever(requests.activeSubscriptions()).thenAnswer { subscribed }
         whenever(requests.bringUpToDate(any())).thenAnswer { read() }
         whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenAnswer { ringPubky }
-        runningWallet { whenever(it.accountLoss()).thenAnswer { loss } }
+        runningWallet { whenever(it.accountLoss()).thenAnswer { loss() } }
 
-        // Pubky Ring removed the app.
+        // Pubky Ring removed the app, which its wallet then answers whatever it is asked.
         sut.requireDeletableProfile()
+        assertFalse(sut.isAccountLost())
 
         ringPubky = null
-        loss = AccountLoss(DISPATCH_ORIGIN, 1uL, AccountLossReason.DATA_LOST)
+        loss = { AccountLoss(DISPATCH_ORIGIN, 1uL, AccountLossReason.DATA_LOST) }
         read = { throw WalletException.RetryLater(failure("transport")) }
         sut.requireDeletableProfile()
         read = { PaykitFeedReadEnd.INCOMPLETE }
         sut.requireDeletableProfile()
+        assertTrue(sut.isAccountLost())
         subscribed = setOf(ALICE)
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile() }
+    }
+
+    @Test
+    fun `a profile stays while its server shows other data than before, as that can still have the contacts`() = test {
+        val loss = AccountLoss(DISPATCH_ORIGIN, 1uL, AccountLossReason.DATA_CONTRADICTS)
+        whenever(requests.activeSubscriptions()).thenReturn(emptySet())
+        whenever(requests.bringUpToDate(any())).thenAnswer { throw refusal("stopped") }
+        runningWallet { whenever(it.accountLoss()).thenReturn(loss) }
+
+        assertFalse(sut.isAccountLost())
+        assertFailsWith<PaykitRequestsError.NotUpToDate> { sut.requireDeletableProfile() }
+    }
+
+    @Test
+    fun `a server that stays silent keeps a profile in time, though the wallet answers nothing meanwhile`() = feedTest {
+        whenever(requests.bringUpToDate(any())).doSuspendableAnswer { awaitCancellation() }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        // It goes on with the read nobody waits for any more, and takes one call at a time.
+        val wallet = runningWallet(service)
+        whenever(wallet.paused()).doSuspendableAnswer { awaitCancellation() }
+        whenever(wallet.accountLoss()).doSuspendableAnswer { awaitCancellation() }
+
+        val deletion = async { runCatching { service.requireDeletableProfile() } }
+        advanceTimeBy(31.seconds)
+        assertTrue(deletion.isCompleted)
+        assertIs<PaykitRequestsError.NotUpToDate>(deletion.await().exceptionOrNull())
+
+        val lost = async { runCatching { service.isAccountLost() } }
+        advanceTimeBy(31.seconds)
+        assertTrue(lost.isCompleted)
+        assertIs<PaykitRequestsError.DeletionTimeout>(lost.await().exceptionOrNull())
+    }
+
+    @Test
+    fun `deleting all contacts ends once the server gives no answer, however long those before took`() = feedTest {
+        val list = allowList(listOf(ALICE_BYTES, BOB_BYTES).map { AllowedPeer(it, kept = true, reply = null) })
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        var answers: suspend () -> Unit = { delay(20.seconds) }
+        val wallet = runningWallet(service) {
+            whenever(it.allowList()).thenReturn(list)
+            whenever(it.removeKeptPeer(any())).doSuspendableAnswer { answers() }
+        }
+
+        val slow = async { runCatching { service.deleteAllContacts() } }
+        advanceTimeBy(41.seconds)
+        assertTrue(slow.isCompleted)
+        assertTrue(slow.await().isSuccess)
+
+        answers = { awaitCancellation() }
+        val silent = async { runCatching { service.deleteAllContacts() } }
+        advanceTimeBy(31.seconds)
+        assertTrue(silent.isCompleted)
+        assertIs<PaykitRequestsError.DeletionTimeout>(silent.await().exceptionOrNull())
+
+        // Only the second one gets no answer.
+        clearInvocations(wallet)
+        var removals = 0
+        answers = { if (removals++ == 0) delay(20.seconds) else awaitCancellation() }
+        val partly = async { runCatching { service.deleteAllContacts() } }
+        advanceTimeBy(51.seconds)
+        assertTrue(partly.isCompleted)
+        assertIs<PaykitRequestsError.DeletionTimeout>(partly.await().exceptionOrNull())
+        verify(wallet).removeKeptPeer(ALICE_BYTES)
+        verify(wallet).removeKeptPeer(BOB_BYTES)
+
+        whenever(wallet.allowList()).doSuspendableAnswer { awaitCancellation() }
+        val unread = async { runCatching { service.deleteAllContacts() } }
+        advanceTimeBy(31.seconds)
+        assertTrue(unread.isCompleted)
+        assertIs<PaykitRequestsError.DeletionTimeout>(unread.await().exceptionOrNull())
+    }
+
+    @Test
+    fun `a wallet that can't name its requests keeps no contact from being deleted with the profile`() = feedTest {
+        val list = allowList(listOf(ALICE_BYTES, BOB_BYTES).map { AllowedPeer(it, kept = true, reply = null) })
+        whenever(requestPresenter.markRequestsShown(any())).doSuspendableAnswer { awaitCancellation() }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = runningWallet(service) { whenever(it.allowList()).thenReturn(list) }
+
+        val deletion = async { runCatching { service.deleteAllContacts() } }
+        advanceTimeBy(11.seconds)
+
+        assertTrue(deletion.isCompleted)
+        assertTrue(deletion.await().isSuccess)
+        verify(wallet).removeKeptPeer(ALICE_BYTES)
+        verify(wallet).removeKeptPeer(BOB_BYTES)
     }
 
     @Test

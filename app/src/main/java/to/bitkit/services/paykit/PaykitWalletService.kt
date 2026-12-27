@@ -4,6 +4,7 @@ import androidx.annotation.VisibleForTesting
 import com.synonym.bitkitcore.LegacyPaykitBackupException
 import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.AccountLoss
+import com.synonym.paykit.AccountLossReason
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.DispatchRefusalKind
 import com.synonym.paykit.FeedWake
@@ -184,6 +185,15 @@ class PaykitWalletService @Inject constructor(
 
         /** How long a wallet that closes may take to say whether another phone goes on with it. */
         private val PAUSE_TIMEOUT = 1.seconds
+
+        /**
+         * How long a profile deletion waits for the feed that decides about it, and then for each step of deleting the
+         * contacts. On Bitkit 3.2 each request had as long.
+         */
+        private val DELETION_LIMIT = 30.seconds
+
+        /** How long a profile deletion waits to mark the contacts' requests as shown, which nothing depends on. */
+        private val MARKING_LIMIT = 10.seconds
 
         /** How long the app may take to leave the Dispatch, the most Paykit waits. */
         private val LEAVE_LIMIT = 5.seconds
@@ -1765,10 +1775,15 @@ class PaykitWalletService @Inject constructor(
     /**
      * Refuses a profile deletion while another phone goes on with the wallet, which uses the profile, or as
      * [requireNoActiveSubscription] does. What this phone last read can be old, so the feed is read anew first, and one
-     * that can't be read to its end refuses too, with [PaykitRequestsError.NotUpToDate] whatever kept it from that.
-     * Only where no read can end any more does what the wallet holds decide, as once Pubky Ring removed the app.
+     * that can't be read to its end in time refuses too, with [PaykitRequestsError.NotUpToDate] whatever kept it from
+     * that. Only where no read can end any more does what the wallet holds decide, as once Pubky Ring removed the app.
      */
     suspend fun requireDeletableProfile() = withContext(ioDispatcher) {
+        // All of it, as the wallet answers nothing else before the read it is at ends, also once nobody waits for that.
+        withTimeoutOrNull(DELETION_LIMIT) { checkDeletableProfile() } ?: throw PaykitRequestsError.NotUpToDate()
+    }
+
+    private suspend fun checkDeletableProfile() {
         whileOpen {
             val wallet = openWallet()
             val read = runSuspendCatching { requests.get().bringUpToDate(wallet) }
@@ -1786,12 +1801,29 @@ class PaykitWalletService @Inject constructor(
             val isUpToDate = read.getOrNull() == PaykitFeedReadEnd.COMPLETE
             val isAppGone = error != null && isRemoved(error)
             // Neither an app Ring removed nor an account its Dispatch lost can read the feed any more.
-            if (!isUpToDate && !isAppGone && wallet.accountLoss() == null) {
+            if (!isUpToDate && !isAppGone && !hasLostData(wallet.accountLoss())) {
                 throw PaykitRequestsError.NotUpToDate(error)
             }
             requireNoActiveSubscription()
         }
     }
+
+    /**
+     * Whether the last read of the feed found that the Dispatch lost the account. Its allow list went with it, so there
+     * is none to take contacts out of. The wallet of an app Ring removed tells of no loss.
+     */
+    suspend fun isAccountLost(): Boolean = withContext(ioDispatcher) {
+        whileOpen {
+            val wallet = openWallet()
+            deleting {
+                runSuspendCatching { hasLostData(wallet.accountLoss()) }
+                    .getOrElse { if (isRemoved(it)) false else throw it }
+            }
+        }
+    }
+
+    // One that only shows other data than before can still have the contacts and subscriptions.
+    private fun hasLostData(loss: AccountLoss?): Boolean = loss?.reason == AccountLossReason.DATA_LOST
 
     /**
      * Deletes a contact: its payment list is withdrawn and both reasons it was admitted go, so it can't write first
@@ -1802,7 +1834,9 @@ class PaykitWalletService @Inject constructor(
         whileOpen {
             val wallet = openWallet()
             requireNoActiveSubscription(publicKey)
-            removePeers(wallet, listOf(peer(publicKey)))
+            val peers = listOf(peer(publicKey))
+            markRequestsShown(peers)
+            removePeers(peers) { removePeer(wallet, it) }
         }
     }
 
@@ -1815,19 +1849,31 @@ class PaykitWalletService @Inject constructor(
     /** The deletion of contacts ended, however it did. */
     fun onDeletionEnded() = contactLists.get().onDeletionEnded()
 
-    /** Deletes every contact, as deleting the profile does. */
+    /**
+     * Deletes every contact, as deleting the profile does. It goes on for as long as the server answers, and fails with
+     * [PaykitRequestsError.DeletionTimeout] once that stays silent.
+     */
     suspend fun deleteAllContacts() = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            removePeers(wallet, allowList(wallet).peers.filter { it.kept }.map { it.pubky })
+            val peers = deleting { allowList(wallet) }.peers.filter { it.kept }.map { it.pubky }
+            withTimeoutOrNull(MARKING_LIMIT) { markRequestsShown(peers) }
+                ?: Logger.warn("Gave up marking the requests of deleted contacts as shown", context = TAG)
+            removePeers(peers) { deleting { removePeer(wallet, it) } }
         }
     }
 
-    // What an Allowance would have paid is the user's from here on: it stays in the list, and doesn't ask by itself.
-    private suspend fun removePeers(wallet: NativeWallet, peers: List<ByteArray>) {
+    private suspend fun <T : Any> deleting(step: suspend () -> T): T =
+        withTimeoutOrNull(DELETION_LIMIT) { step() } ?: throw PaykitRequestsError.DeletionTimeout()
+
+    // Before [peers] are removed: what an Allowance would have paid is the user's from then on. It stays in the list,
+    // and doesn't ask by itself.
+    private suspend fun markRequestsShown(peers: List<ByteArray>) =
         requestPresenter.get().markRequestsShown(peers.mapNotNull(PubkyPublicKeyFormat::fromBytes).toSet())
+
+    private suspend fun removePeers(peers: List<ByteArray>, remove: suspend (ByteArray) -> Unit) {
         try {
-            peers.forEach { removePeer(wallet, it) }
+            peers.forEach { remove(it) }
         } finally {
             requests.get().notifyChanged()
         }
