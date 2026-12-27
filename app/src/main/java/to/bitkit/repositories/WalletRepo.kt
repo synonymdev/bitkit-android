@@ -64,6 +64,8 @@ import to.bitkit.models.toBalance
 import to.bitkit.models.toDerivationPath
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.isOnchainWalletNotReady
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.CoreService
 import to.bitkit.usecases.DeriveBalanceStateUseCase
@@ -106,6 +108,7 @@ class WalletRepo @Inject constructor(
     private val vssClients: VssClientCoordinator,
     private val invoiceParser: QuickPayInvoiceParser,
     private val saveWalletSeed: SaveWalletSeedUseCase,
+    private val onchainReadiness: OnchainReadiness,
 ) {
     private val repoScope = appScope(bgDispatcher, TAG)
 
@@ -625,7 +628,17 @@ class WalletRepo @Inject constructor(
     }
 
     private suspend fun cacheBalance(balance: BalanceState) {
-        runSuspendCatching { cacheStore.cacheBalance(balance) }
+        runSuspendCatching {
+            if (!onchainReadiness.state.value.showsSavedBalance) {
+                cacheStore.cacheBalance(balance)
+                return@runSuspendCatching
+            }
+            // The saved savings stay until the wallet's own number counts
+            cacheStore.update { data ->
+                val saved = data.balance ?: return@update data
+                data.copy(balance = balance.copy(totalOnchainSats = saved.totalOnchainSats))
+            }
+        }
     }
 
     private suspend fun publishBalance(
@@ -772,7 +785,9 @@ class WalletRepo @Inject constructor(
 
     private suspend fun refreshAddressForInvoice(): Result<Unit> {
         val result = refreshAddressIfNeeded()
-        if (result.isFailure && getOnchainAddress().isNotEmpty()) return Result.success(Unit)
+        val error = result.exceptionOrNull() ?: return result
+        // Lightning and Spark receive do not wait for the on-chain wallet
+        if (getOnchainAddress().isNotEmpty() || error.isOnchainWalletNotReady()) return Result.success(Unit)
         return result
     }
 
@@ -1042,7 +1057,7 @@ class WalletRepo @Inject constructor(
             _walletState.update {
                 it.copy(onchainAddress = "", bolt11 = "", bolt11PaymentHash = "", isBolt11OnSpark = false, bip21 = "")
             }
-            newAddress().getOrThrow()
+            newAddress().onFailure { if (!it.isOnchainWalletNotReady()) throw it }
             updateBip21InvoiceLocked().getOrThrow()
             Unit
         }.onFailure {

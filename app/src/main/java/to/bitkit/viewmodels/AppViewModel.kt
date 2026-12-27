@@ -414,6 +414,13 @@ class AppViewModel @Inject constructor(
     val isSavingsScanOwed: StateFlow<Boolean> = onchainReadiness.state.map { it.scanOwed }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    /** The savings amount is not final yet. */
+    val isSavingsSyncing: StateFlow<Boolean> = onchainReadiness.state.map { it.isSyncing }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val isSavingsCatchingUp: StateFlow<Boolean> = onchainReadiness.state.map { it.isCatchingUp }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val healthState = healthRepo.healthState
 
     val isOnline = connectivityRepo.isOnline
@@ -3106,10 +3113,10 @@ class AppViewModel @Inject constructor(
         val isMigrating = isShowingLoading || needsPostMigrationSync || isRestoringRemote
 
         when {
-            isMigrating && allWalletsSyncedHeight == null -> Unit
+            isMigrating && (allWalletsSyncedHeight == null || !onchainReadiness.state.value.isFirstSyncOver) -> Unit
             (isShowingLoading || needsPostMigrationSync) && !isCompletingMigration -> completeMigration()
             isRestoringRemote && !isCompletingMigration -> completeRNRemoteBackupRestore()
-            pendingPrune && allWalletsSyncedHeight != null -> {
+            pendingPrune && allWalletsSyncedHeight != null && onchainReadiness.state.value.isHistoryComplete -> {
                 settingsStore.update { it.copy(pendingRestoreAddressTypePrune = false) }
                 delay(POST_RESTORE_PRUNE_DELAY_MS)
                 lightningRepo.pruneEmptyAddressTypesAfterRestore()
@@ -3376,6 +3383,17 @@ class AppViewModel @Inject constructor(
             is OnchainEventNotice.Unconfirmed -> notifyTransactionUnconfirmed()
             is OnchainEventNotice.Removed -> notifyTransactionRemoved()
         }
+    }
+
+    /** The receive screen saw [sats] at its address before the wallet lists the payment, so there is no txid yet. */
+    fun onOnchainReceivedAtShownAddress(sats: ULong) {
+        showTransactionSheet(
+            NewTransactionSheetDetails(
+                type = NewTransactionSheetType.ONCHAIN,
+                direction = NewTransactionSheetDirection.RECEIVED,
+                sats = sats.toLong(),
+            ),
+        )
     }
 
     private suspend fun schedulePublicPaykitRefreshAfterActivitySync(canPublish: () -> Boolean) {

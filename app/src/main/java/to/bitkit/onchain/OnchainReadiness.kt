@@ -47,6 +47,15 @@ data class OnchainReadinessState(
 
     /** The balance is not final yet. */
     val isSyncing: Boolean get() = isCatchingUp || (phase == OnchainWalletPhase.Ready && scanOwed)
+
+    /** The wallet's own balance says nothing yet, so savings show the balance that was saved last. */
+    val showsSavedBalance: Boolean get() = !syncedOnce || phase is OnchainWalletPhase.Unavailable
+
+    /** The first sync of the wallet ended, with or without success, so a screen that waits for it goes on. */
+    val isFirstSyncOver: Boolean get() = syncedOnce || isLastSyncFailed || phase is OnchainWalletPhase.Unavailable
+
+    /** Every address that was ever used is known, so an address type without a balance is really empty. */
+    val isHistoryComplete: Boolean get() = !scanOwed && !importOwed
 }
 
 /**

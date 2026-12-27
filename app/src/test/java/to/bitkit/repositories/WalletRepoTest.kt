@@ -36,6 +36,7 @@ import org.lightningdevkit.ldknode.TransactionDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -73,6 +74,8 @@ import to.bitkit.models.PaymentEvent
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.onchain.OnchainWalletService
 import to.bitkit.onchain.toReading
 import to.bitkit.security.WipeCoordinator
@@ -114,6 +117,7 @@ class WalletRepoTest : BaseUnitTest() {
     private val settingsStore = mock<SettingsStore>()
     private val lightningRepo = mock<LightningRepo>()
     private val cacheStore = mock<CacheStore>()
+    private val onchainReadiness = OnchainReadiness()
     private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
     private val deriveBalanceStateUseCase = mock<DeriveBalanceStateUseCase>()
     private val wipeWalletUseCase = mock<WipeWalletUseCase>()
@@ -237,7 +241,55 @@ class WalletRepoTest : BaseUnitTest() {
         vssClients = vssClients,
         invoiceParser = { bolt11 -> "parsedHashOf$bolt11" },
         saveWalletSeed = SaveWalletSeedUseCase(keychain, onchainWallet, cacheStore),
+        onchainReadiness = onchainReadiness,
     )
+
+    @Test
+    fun `the saved savings are not overwritten before the wallet synced once`() = test {
+        val derived = BalanceState(totalOnchainSats = 5uL, totalLightningSats = 9uL)
+        whenever(deriveBalanceStateUseCase.invoke()).thenReturn(Result.success(derived))
+        onchainReadiness.update { it.copy(syncedOnce = false) }
+
+        sut.syncBalances()
+
+        verify(cacheStore, never()).cacheBalance(any())
+        val saved = AppCacheData(balance = BalanceState(totalOnchainSats = 77_000uL))
+        val change = argumentCaptor<(AppCacheData) -> AppCacheData>()
+        verify(cacheStore, atLeastOnce()).update(change.capture())
+        assertEquals(derived.copy(totalOnchainSats = 77_000uL), change.lastValue(saved).balance)
+        assertEquals(null, change.lastValue(AppCacheData()).balance)
+
+        onchainReadiness.update { it.copy(syncedOnce = true) }
+        sut.syncBalances()
+        verify(cacheStore).cacheBalance(derived)
+    }
+
+    @Test
+    fun `lightning receive goes on while no address can be handed out`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        sut.loadFromCache()
+        whenever(lightningRepo.getChannels()).thenReturn(channels)
+        whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress())
+            .thenReturn(Result.failure(OnchainWalletScanOwed()))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+
+        assertTrue(sut.refreshReceiveState().isSuccess)
+
+        assertEquals("", sut.walletState.value.onchainAddress)
+        assertEquals(INVOICE, sut.walletState.value.bolt11)
+        assertFalse(sut.walletState.value.hasReceiveInvoiceError)
+    }
+
+    @Test
+    fun `the address of the old type leaves the screen when the new type has none yet`() = test {
+        sut.setOnchainAddress(ADDRESS)
+        whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress())
+            .thenReturn(Result.failure(OnchainWalletScanOwed()))
+
+        assertTrue(sut.refreshReceiveAddressAfterTypeChange().isSuccess)
+
+        assertEquals("", sut.walletState.value.onchainAddress)
+    }
 
     @Test
     fun `incomplete wallet wipe rejects replacement seed before any write`() = test {
@@ -401,6 +453,8 @@ class WalletRepoTest : BaseUnitTest() {
             hwWalletRepo = hwWalletRepo,
             sparkRepo = spark,
             sparkExitRepo = sparkExitRepo,
+            cacheStore = cacheStore,
+            onchainReadiness = onchainReadiness,
         )
         sut = createSut(spark = spark, balances = balances)
         testScheduler.runCurrent()
@@ -457,6 +511,8 @@ class WalletRepoTest : BaseUnitTest() {
             hwWalletRepo = hwWalletRepo,
             sparkRepo = spark,
             sparkExitRepo = sparkExitRepo,
+            cacheStore = cacheStore,
+            onchainReadiness = onchainReadiness,
         )
         sut = createSut(spark = spark, balances = balances)
         testScheduler.runCurrent()

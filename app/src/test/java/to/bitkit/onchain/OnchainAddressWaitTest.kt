@@ -1,0 +1,51 @@
+package to.bitkit.onchain
+
+import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class OnchainAddressWaitTest {
+    private val ready = OnchainReadinessState()
+
+    @Test
+    fun `nothing holds an address back once all is known`() {
+        assertEquals(OnchainAddressWait.NONE, ready.addressWait())
+        assertEquals(OnchainAddressWait.NONE, ready.copy(isLastSyncFailed = true).addressWait())
+    }
+
+    @Test
+    fun `an address waits for the first sync, the import, an owed sync and an owed scan`() {
+        listOf(
+            ready.copy(phase = OnchainWalletPhase.CatchingUp),
+            ready.copy(syncedOnce = false),
+            ready.copy(importOwed = true),
+            ready.copy(syncOwed = true),
+            ready.copy(scanOwed = true),
+        ).forEach {
+            assertEquals(OnchainAddressWait.LOADING, it.addressWait(), "$it")
+            assertEquals(OnchainAddressWait.FAILED, it.copy(isLastSyncFailed = true).addressWait(), "$it")
+        }
+    }
+
+    @Test
+    fun `a failed scan is an error until the next one runs`() {
+        val failed = ready.copy(scanOwed = true, isLastScanFailed = true)
+
+        assertEquals(OnchainAddressWait.FAILED, failed.addressWait())
+        assertEquals(OnchainAddressWait.LOADING, failed.copy(isScanRunning = true).addressWait())
+    }
+
+    @Test
+    fun `a wallet that did not open is an error`() {
+        val closed = OnchainWalletPhase.Unavailable(OnchainUnavailableCause.OTHER)
+        assertEquals(OnchainAddressWait.FAILED, ready.copy(phase = closed).addressWait())
+    }
+
+    @Test
+    fun `only a wallet that is not that far is no error`() {
+        assertTrue(IllegalStateException(OnchainWalletScanOwed()).isOnchainWalletNotReady())
+        assertTrue(OnchainWalletNotOpen().isOnchainWalletNotReady())
+        assertFalse(IllegalStateException("other").isOnchainWalletNotReady())
+    }
+}

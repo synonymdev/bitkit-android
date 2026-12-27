@@ -33,6 +33,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -47,12 +48,16 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Devices.NEXUS_5
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
@@ -66,6 +71,7 @@ import to.bitkit.ext.calculateRemoteBalance
 import to.bitkit.ext.setClipboardText
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.ReceiveLiquidityDecision
+import to.bitkit.onchain.OnchainAddressWait
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.WalletState
 import to.bitkit.ui.appViewModel
@@ -124,6 +130,10 @@ fun ReceiveQrScreen(
     showPaymentRequestContacts: Boolean = false,
     onClickPaymentRequestContacts: () -> Unit = {},
     canReceiveWithSpark: Boolean = false,
+    addressWait: OnchainAddressWait = OnchainAddressWait.NONE,
+    onRetryOnchainAddress: () -> Unit = {},
+    /** Runs for as long as the given on-chain address is on the screen. */
+    onShowOnchainAddress: suspend (String) -> Unit = {},
 ) {
     SetMaxBrightness()
 
@@ -182,6 +192,7 @@ fun ReceiveQrScreen(
         walletState.bip21AmountSats,
         walletState.bip21Description,
         walletState.isReceiveInvoiceUpdating,
+        addressWait,
     ) {
         visibleTabs.associateWith { tab ->
             getInvoiceForTab(
@@ -195,6 +206,7 @@ fun ReceiveQrScreen(
                 hardwareAmountSats = walletState.bip21AmountSats,
                 hardwareMessage = walletState.bip21Description,
                 isReceiveInvoiceUpdating = walletState.isReceiveInvoiceUpdating,
+                isWaitingForAddress = addressWait != OnchainAddressWait.NONE,
             )
         }
     }
@@ -329,9 +341,26 @@ fun ReceiveQrScreen(
             request = invoicesByTab[selectedTab],
             hasInvoiceError = walletState.hasReceiveInvoiceError,
             isUpdating = walletState.isReceiveInvoiceUpdating,
+            addressWait = addressWait,
         ),
         isUpdating = walletState.isReceiveInvoiceUpdating && selectedTab.usesLightningInvoice(),
     )
+
+    val shownOnchainAddress = walletState.onchainAddress.takeIf {
+        it.isNotEmpty() && isOnchainAddressShown(
+            tab = selectedTab,
+            hasInvoiceError = walletState.hasReceiveInvoiceError,
+            isUpdating = walletState.isReceiveInvoiceUpdating,
+        )
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentOnShowOnchainAddress by rememberUpdatedState(onShowOnchainAddress)
+    LaunchedEffect(shownOnchainAddress, lifecycleOwner) {
+        if (shownOnchainAddress == null) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            currentOnShowOnchainAddress(shownOnchainAddress)
+        }
+    }
 
     if (selectedTab == ReceiveTab.USDT) {
         Column(
@@ -428,6 +457,7 @@ fun ReceiveQrScreen(
                         hasInvoiceError = walletState.hasReceiveInvoiceError,
                         isUpdating = walletState.isReceiveInvoiceUpdating,
                         showDetails = showDetails,
+                        addressWait = addressWait,
                     )
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -449,6 +479,18 @@ fun ReceiveQrScreen(
                                 ReceiveInvoiceErrorView(
                                     onRetry = onRetryInvoice,
                                     onEdit = { onClickEditInvoice(tab) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            displayMode == ReceiveInvoiceDisplayMode.ONCHAIN_LOADING -> {
+                                OnchainAddressLoadingView(modifier = Modifier.weight(1f))
+                            }
+
+                            displayMode == ReceiveInvoiceDisplayMode.ONCHAIN_ERROR -> {
+                                ReceiveInvoiceErrorView(
+                                    onRetry = onRetryOnchainAddress,
+                                    onEdit = null,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -545,7 +587,11 @@ fun ReceiveQrScreen(
                     BottomButtonVariant.SHOW_DETAILS -> PrimaryButton(
                         text = stringResource(R.string.wallet__receive_show_details),
                         onClick = { showDetails = true },
-                        enabled = selectedTab != ReceiveTab.HARDWARE || hardwareReceiveState.address != null,
+                        enabled = when (selectedTab) {
+                            ReceiveTab.HARDWARE -> hardwareReceiveState.address != null
+                            ReceiveTab.SAVINGS -> addressWait == OnchainAddressWait.NONE
+                            else -> true
+                        },
                         fullWidth = true,
                         modifier = Modifier
                             .padding(horizontal = 16.dp)
@@ -850,9 +896,28 @@ private fun HardwareAddressLoadingView(
 }
 
 @Composable
+private fun OnchainAddressLoadingView(modifier: Modifier = Modifier) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("ReceiveOnchainLoading")
+    ) {
+        GradientCircularProgressIndicator(modifier = Modifier.size(24.dp))
+        VerticalSpacer(16.dp)
+        BodyM(
+            text = stringResource(R.string.wallet__onchain_keep_open),
+            color = Colors.White64,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
 private fun ReceiveInvoiceErrorView(
     onRetry: () -> Unit,
-    onEdit: () -> Unit,
+    onEdit: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -867,6 +932,7 @@ private fun ReceiveInvoiceErrorView(
             onClick = onRetry,
             modifier = Modifier.testTag("ReceiveInvoiceRetry")
         )
+        if (onEdit == null) return@Column
         VerticalSpacer(16.dp)
         SecondaryButton(
             text = stringResource(R.string.common__edit),

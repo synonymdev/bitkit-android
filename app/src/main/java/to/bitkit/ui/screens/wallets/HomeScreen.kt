@@ -658,6 +658,7 @@ internal fun WalletPage(
         ?: remember { mutableStateOf(UsdtWalletState()) }
     val slotCapacity = if (isSmallScreen) SMALL_SCREEN_SLOT_CAPACITY else LARGE_SCREEN_SLOT_CAPACITY
     val showUsdt = appViewModel?.isUsdtVisible?.collectAsStateWithLifecycle()?.value == true
+    val isSavingsSyncing = appViewModel?.isSavingsSyncing?.collectAsStateWithLifecycle()?.value == true
     val rate = LocalCurrencies.current.paykitRate
     val usdtSats = usdtHeadlineSats(usdt.balance ?: usdt.cachedBalance, showUsdt, rate)
     val balanceUpdating = showUsdt && usdtBalanceUpdating(usdt, LocalCurrencies.current)
@@ -716,6 +717,7 @@ internal fun WalletPage(
                     VerticalSpacer(32.dp)
                     BalancesSection(
                         balances = balances,
+                        isSavingsSyncing = isSavingsSyncing,
                         hardwareWallets = homeUiState.hardwareWallets,
                         onNavigateToSavings = onNavigateToSavings,
                         onNavigateToSpending = onNavigateToSpending,
@@ -782,6 +784,7 @@ internal fun WalletPage(
 @Composable
 private fun BalancesSection(
     balances: BalanceState,
+    isSavingsSyncing: Boolean,
     hardwareWallets: ImmutableList<HwWallet>,
     onNavigateToSavings: () -> Unit,
     onNavigateToSpending: () -> Unit,
@@ -799,6 +802,7 @@ private fun BalancesSection(
                 title = stringResource(R.string.wallet__savings__title),
                 sats = balances.totalOnchainSats.toLong(),
                 icon = painterResource(id = R.drawable.ic_btc_circle),
+                isSyncing = isSavingsSyncing,
                 modifier = Modifier
                     .clickableAlpha(onClick = onNavigateToSavings)
                     .padding(vertical = 4.dp)

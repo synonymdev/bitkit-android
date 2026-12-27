@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.wallets.receive
 
 import to.bitkit.R
+import to.bitkit.onchain.OnchainAddressWait
 import to.bitkit.utils.Bip21Utils
 
 /**
@@ -13,10 +14,22 @@ internal fun nearbyReceiveRequest(
     request: String?,
     hasInvoiceError: Boolean,
     isUpdating: Boolean,
+    addressWait: OnchainAddressWait = OnchainAddressWait.NONE,
 ): String? {
     if (tab == ReceiveTab.USDT) return null
-    val mode = getReceiveInvoiceDisplayMode(tab, hasInvoiceError, isUpdating, showDetails = false)
+    val mode = getReceiveInvoiceDisplayMode(tab, hasInvoiceError, isUpdating, showDetails = false, addressWait)
     return request.takeIf { mode == ReceiveInvoiceDisplayMode.QR }
+}
+
+/** Whether [tab] shows the wallet's on-chain address, in its QR or its details. */
+internal fun isOnchainAddressShown(
+    tab: ReceiveTab,
+    hasInvoiceError: Boolean,
+    isUpdating: Boolean,
+): Boolean = when (tab) {
+    ReceiveTab.SAVINGS -> true
+    ReceiveTab.AUTO -> !hasInvoiceError && !isUpdating
+    else -> false
 }
 
 /** A cached node invoice waits for the node, while one Spark made can be paid without it. */
@@ -28,10 +41,15 @@ internal fun getReceiveInvoiceDisplayMode(
     hasInvoiceError: Boolean,
     isUpdating: Boolean,
     showDetails: Boolean,
+    addressWait: OnchainAddressWait = OnchainAddressWait.NONE,
 ): ReceiveInvoiceDisplayMode {
     if (tab.usesLightningInvoice()) {
         if (isUpdating) return ReceiveInvoiceDisplayMode.LOADING
         if (hasInvoiceError) return ReceiveInvoiceDisplayMode.ERROR
+    }
+    if (tab == ReceiveTab.SAVINGS) {
+        if (addressWait == OnchainAddressWait.LOADING) return ReceiveInvoiceDisplayMode.ONCHAIN_LOADING
+        if (addressWait == OnchainAddressWait.FAILED) return ReceiveInvoiceDisplayMode.ONCHAIN_ERROR
     }
     return if (showDetails) ReceiveInvoiceDisplayMode.DETAILS else ReceiveInvoiceDisplayMode.QR
 }
@@ -44,6 +62,7 @@ internal fun getReceiveInvoiceDisplayMode(
  * @param bolt11 Lightning invoice
  * @param canShowBolt11 Whether [bolt11] can be paid now: the node runs, or Spark made it
  * @param onchainAddress Pure Bitcoin address (fallback)
+ * @param isWaitingForAddress Whether there is no on-chain address yet
  * @return The invoice string to display/encode in QR
  */
 fun getInvoiceForTab(
@@ -57,6 +76,7 @@ fun getInvoiceForTab(
     hardwareAmountSats: ULong? = null,
     hardwareMessage: String = "",
     isReceiveInvoiceUpdating: Boolean = false,
+    isWaitingForAddress: Boolean = false,
 ): String {
     if (isReceiveInvoiceUpdating && tab.usesLightningInvoice()) {
         return ""
@@ -69,7 +89,10 @@ fun getInvoiceForTab(
         }
 
         ReceiveTab.AUTO -> {
-            if (canShowBolt11 && canCreateLightningInvoice) {
+            if (isWaitingForAddress) {
+                // Many wallets cannot read a BIP21 without an address, so the invoice stands alone
+                bolt11.takeIf { canShowBolt11 && canCreateLightningInvoice }.orEmpty()
+            } else if (canShowBolt11 && canCreateLightningInvoice) {
                 bip21.takeIf { containsLightningParameter(it) }.orEmpty()
             } else {
                 removeLightningFromBip21(bip21, onchainAddress)

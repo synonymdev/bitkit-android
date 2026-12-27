@@ -17,10 +17,16 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import to.bitkit.data.AppCacheData
+import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.entities.TransferEntity
+import to.bitkit.models.BalanceState
 import to.bitkit.models.TransferType
+import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainUnavailableCause
+import to.bitkit.onchain.OnchainWalletPhase
 import to.bitkit.onchain.toReading
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
@@ -45,6 +51,10 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
     private val sparkRepo: SparkRepo = idleSparkRepo()
     private val sparkExitState = MutableStateFlow(SparkExitState())
     private val sparkExitRepo = mock<SparkExitRepo> { on { state } doReturn sparkExitState }
+
+    private val cache = MutableStateFlow(AppCacheData())
+    private val cacheStore = mock<CacheStore> { on { data } doReturn cache }
+    private val onchainReadiness = OnchainReadiness()
 
     private lateinit var sut: DeriveBalanceStateUseCase
 
@@ -73,7 +83,39 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
             hwWalletRepo = hwWalletRepo,
             sparkRepo = sparkRepo,
             sparkExitRepo = sparkExitRepo,
+            cacheStore = cacheStore,
+            onchainReadiness = onchainReadiness,
         )
+    }
+
+    @Test
+    fun `savings show the saved balance until the wallet synced once`() = test {
+        newBalanceDetails()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        cache.value = AppCacheData(balance = BalanceState(totalOnchainSats = 77_000uL))
+        val own = sut().getOrThrow().totalOnchainSats
+
+        onchainReadiness.update { it.copy(syncedOnce = false) }
+        assertEquals(77_000uL, sut().getOrThrow().totalOnchainSats)
+
+        val closed = OnchainWalletPhase.Unavailable(OnchainUnavailableCause.OTHER)
+        onchainReadiness.update { it.copy(syncedOnce = true, phase = closed) }
+        assertEquals(77_000uL, sut().getOrThrow().totalOnchainSats)
+
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.Ready) }
+        assertEquals(own, sut().getOrThrow().totalOnchainSats)
+        assertTrue(own != 77_000uL)
+    }
+
+    @Test
+    fun `a restored wallet without a saved balance shows what is found so far`() = test {
+        newBalanceDetails()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        val own = sut().getOrThrow().totalOnchainSats
+
+        onchainReadiness.update { it.copy(syncedOnce = false) }
+
+        assertEquals(own, sut().getOrThrow().totalOnchainSats)
     }
 
     @Test

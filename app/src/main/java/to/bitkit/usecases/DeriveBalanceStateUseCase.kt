@@ -7,6 +7,7 @@ import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.BalanceSource
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.LightningBalance
+import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.di.BgDispatcher
@@ -23,6 +24,7 @@ import to.bitkit.models.safe
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toBalance
 import to.bitkit.onchain.OnchainBalanceReading
+import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.SparkExitRepo
@@ -43,6 +45,8 @@ class DeriveBalanceStateUseCase @Inject constructor(
     private val hwWalletRepo: HwWalletRepo,
     private val sparkRepo: SparkRepo,
     private val sparkExitRepo: SparkExitRepo,
+    private val cacheStore: CacheStore,
+    private val onchainReadiness: OnchainReadiness,
 ) {
     suspend operator fun invoke(): Result<BalanceState> = withContext(bgDispatcher) {
         runSuspendCatching {
@@ -57,7 +61,7 @@ class DeriveBalanceStateUseCase @Inject constructor(
             val coopCloseSavingsSats = getCoopCloseTransferSats(activeTransfers, channels, balanceDetails)
             val lingeringCoopCloseSats = getLingeringCoopCloseSats(activeTransfers, channels, balanceDetails)
 
-            val totalOnchainSats = onchainBalance.totalSats
+            val totalOnchainSats = getSavedOnchainSats() ?: onchainBalance.totalSats
             val afterPendingChannels = balanceDetails.totalLightningBalanceSats.safe() - pendingChannelsSats.safe()
             val afterClosingChannels = afterPendingChannels.safe() - toSavingsAmount.safe()
             val afterLingeringCoopClose = afterClosingChannels.safe() - lingeringCoopCloseSats.safe()
@@ -96,6 +100,12 @@ class DeriveBalanceStateUseCase @Inject constructor(
 
             return@runSuspendCatching balanceState
         }
+    }
+
+    /** Null when the wallet's own balance counts, and for a restored wallet, which has no saved one. */
+    private suspend fun getSavedOnchainSats(): ULong? {
+        if (!onchainReadiness.state.value.showsSavedBalance) return null
+        return cacheStore.data.first().balance?.totalOnchainSats
     }
 
     private suspend fun getPendingChannelsSats(

@@ -472,6 +472,7 @@ class LightningRepoTest : BaseUnitTest() {
             vssClients = vssClients,
             invoiceParser = { null },
             saveWalletSeed = mock(),
+            onchainReadiness = onchainReadiness,
         )
     }
 

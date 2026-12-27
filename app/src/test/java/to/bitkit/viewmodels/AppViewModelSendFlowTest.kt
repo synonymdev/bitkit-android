@@ -186,6 +186,7 @@ import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainReadinessState
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainUnavailableCause
 import to.bitkit.onchain.OnchainUtxo
@@ -11758,6 +11759,24 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `migration waits for the first sync of savings, and not when it failed`() = test {
+        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
+        whenever(migrationService.needsPostMigrationSync()).thenReturn(true)
+        whenever(activityRepo.syncLdkNodePayments()).thenReturn(Result.success(Unit))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen()).thenReturn(Result.success(Unit))
+        onchainReadiness.update { it.copy(syncedOnce = false) }
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(activityRepo, never()).syncLdkNodePayments()
+
+        onchainReadiness.update { it.copy(isLastSyncFailed = true) }
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 101u))
+        advanceUntilIdle()
+        verify(activityRepo, atLeastOnce()).syncLdkNodePayments()
+    }
+
+    @Test
     fun `restore waits for the wallet sync when the extra wallets sync first`() = test {
         settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
         whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
@@ -11825,6 +11844,42 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(any())
         assertTrue(settingsData.value.pendingRestoreActivitySeen)
+    }
+
+    @Test
+    fun `address types are pruned only once no scan and no import is owed`() = test {
+        settingsData.value = SettingsData(pendingRestoreAddressTypePrune = true)
+        whenever(lightningRepo.pruneEmptyAddressTypesAfterRestore()).thenReturn(Result.success(Unit))
+        val owed = listOf<(OnchainReadinessState) -> OnchainReadinessState>(
+            { it.copy(scanOwed = true) },
+            { it.copy(scanOwed = false, importOwed = true) },
+        )
+        for (change in owed) {
+            onchainReadiness.update(change)
+            emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+            advanceUntilIdle()
+        }
+        verify(lightningRepo, never()).pruneEmptyAddressTypesAfterRestore()
+        assertTrue(settingsData.value.pendingRestoreAddressTypePrune)
+
+        onchainReadiness.update { it.copy(importOwed = false) }
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 101u))
+        advanceUntilIdle()
+        verify(lightningRepo).pruneEmptyAddressTypesAfterRestore()
+    }
+
+    @Test
+    fun `money seen at the shown address opens the received sheet without a transaction`() = test {
+        sut.enabledTransactionSheet(true)
+
+        sut.onOnchainReceivedAtShownAddress(700uL)
+        advanceUntilIdle()
+
+        val sheet = sut.transactionSheet.value
+        assertEquals(NewTransactionSheetType.ONCHAIN, sheet.type)
+        assertEquals(NewTransactionSheetDirection.RECEIVED, sheet.direction)
+        assertEquals(700L, sheet.sats)
+        assertNull(sheet.paymentHashOrTxId)
     }
 
     @Test

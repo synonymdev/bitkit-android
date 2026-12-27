@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -540,6 +541,8 @@ fun ContentView(
         LocalCurrencies provides currencies,
     ) {
         AutoReadClipboardHandler()
+        val isSavingsCatchingUp by appViewModel.isSavingsCatchingUp.collectAsStateWithLifecycle()
+        if (isSavingsCatchingUp) Box(modifier = Modifier.keepScreenOn())
         if (appViewModel.showUsdtEnablePrompt) {
             AppAlertDialog(
                 title = stringResource(R.string.usdt__enable_title),
@@ -1350,8 +1353,10 @@ private fun NavGraphBuilder.home(
         val hasSeenSpendingIntro by settingsViewModel.hasSeenSpendingIntro.collectAsStateWithLifecycle()
         val onchainActivities by activityListViewModel.onchainActivities.collectAsStateWithLifecycle()
         val forceCloseRemainingDuration by appViewModel.forceCloseRemainingDuration.collectAsStateWithLifecycle()
+        val isSyncing by appViewModel.isSavingsSyncing.collectAsStateWithLifecycle()
 
         SavingsWalletScreen(
+            isSyncing = isSyncing,
             onchainActivities = onchainActivities ?: persistentListOf(),
             onAllActivityButtonClick = { navController.navigateToAllActivity(activityListViewModel::clearFilters) },
             onActivityItemClick = {
