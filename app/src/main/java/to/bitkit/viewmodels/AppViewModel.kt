@@ -126,6 +126,7 @@ import to.bitkit.ext.maxWithdrawableSat
 import to.bitkit.ext.minSendableSat
 import to.bitkit.ext.minWithdrawableSat
 import to.bitkit.ext.nowMillis
+import to.bitkit.ext.nowMs
 import to.bitkit.ext.rawId
 import to.bitkit.ext.removeSpaces
 import to.bitkit.ext.runSuspendCatching
@@ -382,6 +383,7 @@ class AppViewModel @Inject constructor(
     private val paykitAppsRepo: PaykitAppsRepo,
     private val walletAllowances: PaykitWalletAllowances,
     private val automaticPayments: PaykitAutomaticPayments,
+    private val clock: Clock,
 ) : ViewModel() {
     val healthState = healthRepo.healthState
 
@@ -2819,6 +2821,15 @@ class AppViewModel @Inject constructor(
         // refresh. Each check runs to its end before the next change is read.
         viewModelScope.launch { paymentRequestPresenter.changes.collect { presentNextPaymentRequest() } }
         viewModelScope.launch { paymentRequestPresenter.changes.collect { closeEndedRequestReview() } }
+        // A wallet that can't be read tells of no change at the deadline of the request under review.
+        viewModelScope.launch {
+            currentSheet.map { (it as? Sheet.Send)?.request }.distinctUntilChanged().collectLatest { request ->
+                val leftMs = request?.expiresAtMs?.let { it - clock.nowMs() }?.takeIf { it > 0 } ?: return@collectLatest
+                delay(leftMs)
+                // On its own, as it closes the sheet, which ends this wait.
+                viewModelScope.launch { closeEndedRequestReview() }
+            }
+        }
         // A payment recorded before its request was known gets its payer, as on master after each refresh.
         viewModelScope.launch { paymentRequestPresenter.changes.collect { activityRepo.backfillPaykitContacts() } }
         viewModelScope.launch { paymentRequestPresenter.expired.collect(::toastExpiredPaymentRequests) }
@@ -3094,11 +3105,13 @@ class AppViewModel @Inject constructor(
     /** Closes the review of a request that can't be paid any more. A payment under way shows its end itself. */
     private suspend fun closeEndedRequestReview() {
         val request = reviewedRequest() ?: return
-        // A list that can't be read closes nothing; one without the request does.
-        val current = runSuspendCatching { paykitRequests.current(request) }.getOrElse { return }
-        // It may be among the records Paykit can't open right now.
-        if (current == null && runSuspendCatching { paykitRequests.listedKeys() }.getOrNull() == null) return
-        // The list keeps one open while Paykit can't open its record, but nobody can pay it past its deadline.
+        val listed = runSuspendCatching { paykitRequests.current(request) }
+        val current = listed.getOrNull()
+        // A list that can't be read closes nothing; one without the request does, unless it may be among the records
+        // Paykit can't open right now. Nobody can pay one past its deadline, whatever the list says.
+        val isUnknown = listed.isFailure ||
+            current == null && runSuspendCatching { paykitRequests.listedKeys() }.getOrNull() == null
+        if (isUnknown && !isPastExpiry(request)) return
         val isPayable = current?.isOver == false && !(current.isOpen && isPastExpiry(current))
         if (isPayable || reviewedRequest()?.key != request.key) return
         hideSheet()
@@ -3133,7 +3146,7 @@ class AppViewModel @Inject constructor(
     }
 
     private fun isPastExpiry(request: PaykitIncomingRequest): Boolean =
-        request.expiresAtMs?.let { it <= nowMillis() } == true
+        request.expiresAtMs?.let { it <= clock.nowMs() } == true
 
     private fun reviewedRequest(): PaykitIncomingRequest? =
         (currentSheet.value as? Sheet.Send)?.request?.takeUnless { isContactPaymentUnderWay }
