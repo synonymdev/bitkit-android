@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -114,6 +116,9 @@ class OnchainWalletStarter @Inject constructor(
         /** A rotation takes the app off the screen for less than this. */
         val BACKGROUND_DELAY = 1.seconds
 
+        /** How long an open goes unmentioned on the screens. */
+        val OPENING_LIMIT = 5.seconds
+
         private val RETRY_DELAYS = listOf(1.seconds, 2.seconds, 4.seconds, 8.seconds, 16.seconds, 30.seconds)
         private val SCAN_RETRY_DELAYS = listOf(1.minutes, 2.minutes, 4.minutes, 8.minutes, 10.minutes)
 
@@ -189,6 +194,7 @@ class OnchainWalletStarter @Inject constructor(
         }
         scope.launch { observeWalletExists() }
         scope.launch { readiness.openRequests.collect { if (walletExists()) openOrJoin(walletIndex = 0) } }
+        scope.launch { observeOpening() }
         scope.launch { observeForeground() }
         scope.launch { observeConnectivity() }
         scope.launch { nodeServiceFgState.isRunning.collect { wake() } }
@@ -257,6 +263,15 @@ class OnchainWalletStarter @Inject constructor(
             if (walletExists()) openOrJoin(walletIndex)
         }
     }
+
+    private suspend fun observeOpening() =
+        combine(walletRepo.get().walletState, readiness.state) { wallet, state ->
+            wallet.walletExists && state.isOpening
+        }.distinctUntilChanged().collectLatest { isOpening ->
+            if (!isOpening) return@collectLatest
+            delay(OPENING_LIMIT)
+            readiness.update { if (it.isOpening) it.copy(phase = OnchainWalletPhase.CatchingUp) else it }
+        }
 
     private suspend fun awaitRestore() {
         val isRestoring = backupRepo.get().restoreInProgress

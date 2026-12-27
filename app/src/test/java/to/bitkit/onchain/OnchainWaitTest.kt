@@ -51,6 +51,34 @@ class OnchainWaitTest {
     }
 
     @Test
+    fun `a wallet that was not opened yet refuses sends, shows the saved balance and no mark`() {
+        val opening = OnchainReadinessState.NOT_OPENED
+
+        assertFalse(opening.canSend)
+        assertFalse(opening.syncedOnce)
+        assertTrue(opening.showsSavedBalance)
+        assertFalse(opening.isCatchingUp)
+        assertFalse(opening.isSyncing)
+        assertFalse(opening.isFirstSyncOver)
+        assertFalse(opening.isHistoryComplete)
+        assertEquals(OnchainWait.CATCHING_UP, opening.waitAfter())
+        assertEquals(OnchainAddressWait.LOADING, opening.addressWait())
+    }
+
+    @Test
+    fun `the history is complete only for an open wallet that synced and owes nothing`() {
+        assertTrue(ready.isHistoryComplete)
+        listOf(
+            ready.copy(phase = OnchainWalletPhase.Opening),
+            ready.copy(phase = OnchainWalletPhase.CatchingUp),
+            ready.copy(phase = OnchainWalletPhase.Unavailable(OnchainUnavailableCause.OTHER)),
+            ready.copy(syncedOnce = false),
+            ready.copy(scanOwed = true),
+            ready.copy(importOwed = true),
+        ).forEach { assertFalse(it.isHistoryComplete, "$it") }
+    }
+
+    @Test
     fun `a refused address while sends work says nothing of sends`() {
         listOf(ready.copy(scanOwed = true), ready.copy(isScanRunning = true)).forEach {
             val wait = it.waitAfter(owed)

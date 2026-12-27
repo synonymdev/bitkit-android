@@ -229,6 +229,27 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `an open that takes longer than 5 seconds reads as catching up`() = starterTest {
+        foreground.set(true)
+        sut.start(mock())
+        settle()
+        readiness.update { it.copy(phase = OnchainWalletPhase.Opening) }
+        advance(1.minutes)
+        assertEquals(OnchainWalletPhase.Opening, state().phase, "no wallet yet")
+
+        val hold = Hold().also { openHold = it }
+        setWalletExists(true)
+        advance(5.seconds - TICK)
+        assertEquals(OnchainWalletPhase.Opening, state().phase)
+        advance(TICK)
+        assertEquals(OnchainWalletPhase.CatchingUp, state().phase)
+
+        hold.release()
+        settle()
+        assertEquals(OnchainWalletPhase.Ready, state().phase)
+    }
+
+    @Test
     fun `an open that fails throws nothing and is tried after 1, 2, 4, 8, 16, 30 and 30 seconds`() = starterTest {
         repeat(20) { openErrors += OnchainWalletException.Persistence("disk full") }
         sut.start(mock())

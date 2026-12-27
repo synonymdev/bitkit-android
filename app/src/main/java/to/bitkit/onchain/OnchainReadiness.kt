@@ -14,6 +14,12 @@ import kotlin.time.Instant
 
 /** What the on-chain wallet can do for the user now. */
 sealed interface OnchainWalletPhase {
+    /**
+     * The wallet has not been opened yet in this run of the app. Savings show the saved balance and refuse sends, and
+     * no screen says why: that takes a moment. [OnchainWalletStarter] calls a longer one [CatchingUp].
+     */
+    data object Opening : OnchainWalletPhase
+
     /** The wallet's coins were complete once: it sends. */
     data object Ready : OnchainWalletPhase
 
@@ -47,6 +53,9 @@ data class OnchainReadinessState(
 ) {
     val isCatchingUp: Boolean get() = phase == OnchainWalletPhase.CatchingUp
 
+    /** Nothing is known of the wallet yet. */
+    val isOpening: Boolean get() = phase == OnchainWalletPhase.Opening
+
     /** Sends from savings are refused. */
     val canSend: Boolean get() = phase == OnchainWalletPhase.Ready
 
@@ -54,13 +63,24 @@ data class OnchainReadinessState(
     val isSyncing: Boolean get() = isCatchingUp || (phase == OnchainWalletPhase.Ready && scanOwed)
 
     /** The wallet's own balance says nothing yet, so savings show the balance that was saved last. */
-    val showsSavedBalance: Boolean get() = !syncedOnce || phase is OnchainWalletPhase.Unavailable
+    val showsSavedBalance: Boolean
+        get() = !syncedOnce || isOpening || phase is OnchainWalletPhase.Unavailable
 
     /** The first sync of the wallet ended, with or without success, so a screen that waits for it goes on. */
-    val isFirstSyncOver: Boolean get() = syncedOnce || isLastSyncFailed || phase is OnchainWalletPhase.Unavailable
+    val isFirstSyncOver: Boolean
+        get() = !isOpening && (syncedOnce || isLastSyncFailed || phase is OnchainWalletPhase.Unavailable)
 
-    /** Every address that was ever used is known, so an address type without a balance is really empty. */
-    val isHistoryComplete: Boolean get() = !scanOwed && !importOwed
+    /**
+     * Every address that was ever used is known, so an address type without a balance is really empty. Only an open
+     * wallet that synced can say so.
+     */
+    val isHistoryComplete: Boolean
+        get() = phase == OnchainWalletPhase.Ready && syncedOnce && !scanOwed && !importOwed
+
+    companion object {
+        /** Before the first open in this run of the app: nothing is known, so nothing counts as done. */
+        val NOT_OPENED = OnchainReadinessState(phase = OnchainWalletPhase.Opening, syncedOnce = false)
+    }
 }
 
 /**

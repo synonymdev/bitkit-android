@@ -19,7 +19,7 @@ enum class OnchainAddressWait {
 fun OnchainReadinessState.addressWait(): OnchainAddressWait = when {
     phase is OnchainWalletPhase.Unavailable -> OnchainAddressWait.FAILED
     isScanRunning -> OnchainAddressWait.LOADING
-    !isCatchingUp && syncedOnce && !scanOwed && !importOwed && !syncOwed -> OnchainAddressWait.NONE
+    canSend && syncedOnce && !scanOwed && !importOwed && !syncOwed -> OnchainAddressWait.NONE
     isOffline -> OnchainAddressWait.OFFLINE
     isLastSyncFailed || isLastScanFailed -> OnchainAddressWait.FAILED
     else -> OnchainAddressWait.LOADING

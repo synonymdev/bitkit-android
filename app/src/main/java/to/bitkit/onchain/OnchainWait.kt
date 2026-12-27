@@ -36,7 +36,7 @@ fun OnchainReadinessState.waitAfter(error: Throwable? = null): OnchainWait? {
     val causes = generateSequence(error) { it.cause }
     return when {
         phase is OnchainWalletPhase.Unavailable -> phase.wait
-        isCatchingUp -> OnchainWait.CATCHING_UP
+        isCatchingUp || isOpening -> OnchainWait.CATCHING_UP
         causes.any { it is OnchainWalletNotOpen } -> OnchainWait.UNAVAILABLE
         causes.any { it is OnchainWalletScanOwed } -> OnchainWait.ADDRESS_OWED
         isScanRunning -> OnchainWait.SCANNING
