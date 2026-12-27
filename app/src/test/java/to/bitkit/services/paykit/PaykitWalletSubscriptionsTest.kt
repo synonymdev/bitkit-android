@@ -993,7 +993,7 @@ class PaykitWalletSubscriptionsTest {
             val subscribed = subscription().copy(periods = listOf(periodView(day(0)), beingPaid(day(2))))
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscribed, complete = false))
 
-            val shown = sut.recurringSoFar().single()
+            val shown = sut.recurringSoFar().requests.single()
             assertEquals(listOf(day(0)), shown.paidPeriods)
             assertEquals(
                 listOf(day(2) to PaykitIncomingRequest.Status.BEING_PAID),
@@ -1023,7 +1023,8 @@ class PaykitWalletSubscriptionsTest {
                 sut = createSut()
                 whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal, complete = false))
                 sut.notifyChanged()
-                assertEquals(PaykitSubscription.State.PROPOSED, sut.recurringSoFar().single().toSubscription()?.state)
+                val shown = sut.recurringSoFar().requests.single().toSubscription()
+                assertEquals(PaykitSubscription.State.PROPOSED, shown?.state)
 
                 whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal))
                 sut.notifyChanged()
@@ -1060,6 +1061,26 @@ class PaykitWalletSubscriptionsTest {
         }
     }
 
+    @Test
+    fun `a proposal read by a clock that was ahead isn't expired once its deadline comes with nothing read between`() =
+        runTest {
+            withDays {
+                nowMs = 2 * DAY
+                val open = subscription(acceptedAtMs = null)
+                    .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open))
+                assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.recurringRequests().single().status)
+
+                nowMs = DAY
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(leftOut = 1uL))
+                sut.notifyChanged()
+
+                val read = sut.recurringForLists()
+                val shown = assertNotNull(read.requests.single().toSubscription()).asReadAt(read.atMs)
+                assertFalse(shown.isExpired(Instant.fromEpochMilliseconds(nowMs)))
+            }
+        }
+
     /** The list was read once for all who ask, such as the reminders, before one of them asks after the expiry. */
     @Test
     fun `a proposal doesn't expire by a list read before that, and is read again at once`() = runTest {
@@ -1092,6 +1113,65 @@ class PaykitWalletSubscriptionsTest {
         }
     }
 
+    /** That read may have begun before the deadline. */
+    @Test
+    fun `a proposal doesn't expire by a read during which the clock was put right, and is read again at once`() =
+        runTest {
+            withDays {
+                val dispatcher = UnconfinedTestDispatcher(testScheduler)
+                sut = createSut(ioDispatcher = dispatcher)
+                var changes = 0
+                backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+                val open = subscription(acceptedAtMs = null)
+                    .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+                whenever(wallet.recurringRequests()).thenAnswer {
+                    nowMs = DAY
+                    recurringRequestList(open)
+                }
+                suspend fun isExpired(): Boolean {
+                    val read = sut.recurringForLists()
+                    val shown = assertNotNull(read.requests.single().toSubscription()).asReadAt(read.atMs)
+                    return shown.isExpired(Instant.fromEpochMilliseconds(nowMs))
+                }
+                nowMs = 2 * DAY
+
+                assertFalse(isExpired())
+
+                advanceTimeBy(1.seconds)
+                assertEquals(1, changes)
+                assertTrue(isExpired())
+                advanceTimeBy(1.seconds)
+                assertEquals(1, changes)
+            }
+        }
+
+    /** The blocked contacts are read after the wallet listed the subscriptions. */
+    @Test
+    fun `the subscriptions are read again at once when the clock was put right after the wallet listed them`() =
+        runTest {
+            withDays {
+                val dispatcher = UnconfinedTestDispatcher(testScheduler)
+                sut = createSut(ioDispatcher = dispatcher)
+                var changes = 0
+                backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+                val open = subscription(acceptedAtMs = null)
+                    .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = (2 * DAY).toULong())
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open))
+                whenever(wallet.blockedCounterparties()).thenAnswer {
+                    nowMs = DAY
+                    emptyList<ByteArray>()
+                }
+                nowMs = 3 * DAY
+                sut.recurringRequests()
+
+                advanceTimeBy(1.seconds)
+                assertEquals(1, changes)
+                assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.recurringRequests().single().status)
+                advanceTimeBy(1.seconds)
+                assertEquals(1, changes)
+            }
+        }
+
     @Test
     fun `an accepted proposal isn't expired by a list that isn't complete and is behind its record`() = runTest {
         withDays {
@@ -1106,7 +1186,7 @@ class PaykitWalletSubscriptionsTest {
 
                 whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal, complete = false))
                 sut.notifyChanged()
-                val shown = assertNotNull(sut.recurringSoFar().single().toSubscription())
+                val shown = assertNotNull(sut.recurringSoFar().requests.single().toSubscription())
                 assertFalse(shown.isExpired(Instant.fromEpochMilliseconds(nowMs)))
             }
         }
@@ -1136,7 +1216,7 @@ class PaykitWalletSubscriptionsTest {
                 assertTrue(isShownExpired(recurringRequestList(leftOut = 1uL)), "$status, read since")
                 whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal, complete = false))
                 sut.notifyChanged()
-                val soFar = assertNotNull(sut.recurringSoFar().single().toSubscription())
+                val soFar = assertNotNull(sut.recurringSoFar().requests.single().toSubscription())
                 assertTrue(soFar.isExpired(now), "$status, read since, and the list isn't complete any more")
             }
         }
@@ -1191,7 +1271,7 @@ class PaykitWalletSubscriptionsTest {
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(complete = false))
             sut.notifyChanged()
 
-            assertEquals(listed.id, sut.recurringSoFar().single().id)
+            assertEquals(listed.id, sut.recurringSoFar().requests.single().id)
             assertEquals(listOf(listed), sut.lastSubscriptions()?.first?.requests)
         }
     }
@@ -1688,6 +1768,34 @@ class PaykitWalletSubscriptionsTest {
 
         sut.onStoreReplaced()
         assertNull(sut.lastSubscriptions())
+    }
+
+    @Test
+    fun `what was read by a clock that was ahead isn't shown as read last`() = runTest {
+        withDays {
+            val open = subscription(acceptedAtMs = null)
+                .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open))
+            orders.save(listOf(created().copy(status = PaykitSentRequest.Status.REQUESTED, expiresAtMs = DAY)))
+            whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.REQUESTED)))
+            suspend fun lastSent(): PaykitSubscription {
+                val sent = assertNotNull(sut.lastSubscriptions()).second
+                return assertNotNull(sent.requests.single().toSubscription()).asReadAt(sent.atMs)
+            }
+            nowMs = 2 * DAY
+            sut.recurringRequests()
+            sut.sentForLists()
+            assertTrue(lastSent().isExpired(Instant.fromEpochMilliseconds(nowMs)))
+
+            nowMs = DAY
+            assertNull(sut.lastSubscriptions())
+
+            // The received ones are read again, and the records of the sent ones are not.
+            sut.recurringRequests()
+            assertFalse(lastSent().isExpired(Instant.fromEpochMilliseconds(nowMs)))
+            sut.sentForLists()
+            assertTrue(lastSent().isExpired(Instant.fromEpochMilliseconds(nowMs)))
+        }
     }
 
     @Test

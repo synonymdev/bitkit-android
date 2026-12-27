@@ -1907,7 +1907,7 @@ class PaykitWalletService @Inject constructor(
     }
 
     // Calls only what the peer holds: removing a reason it lacks isn't documented as a no-op. [onRemoving] comes right
-    // before the first call that can remove it.
+    // before the call after which the peer may be no contact any more, or first when it is none already.
     private suspend fun removePeer(
         wallet: NativeWallet,
         peer: ByteArray,
@@ -1918,12 +1918,17 @@ class PaykitWalletService @Inject constructor(
             requireStillOpen(wallet)
             val allowed = allowList(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }
             requireStillOpen(wallet)
-            onRemoving(publicKey)
+            if (allowed?.kept != true) onRemoving(publicKey)
             // Noted by itself, as what comes after it can fail.
             if (allowed?.reply != null) noting(wallet, peer) { wallet.removeReply(it) }
             requireStillOpen(wallet)
             // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
-            noting(wallet, peer) { if (allowed?.kept == true) wallet.removeKeptPeer(it) }
+            noting(wallet, peer) {
+                if (allowed?.kept == true) {
+                    onRemoving(publicKey)
+                    wallet.removeKeptPeer(it)
+                }
+            }
         }
     }
 

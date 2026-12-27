@@ -8565,6 +8565,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `deleting all contacts leaves one out of those begun for as long as it surely stays a contact`() = test {
+        val kept = AllowedPeer(ALICE_BYTES, kept = true, reply = mock<ReplyGrant>())
+        val unanswered = WalletException.OutcomeUnknown(mock<WalletFailure>())
+        // Another phone or app can have removed her since the contacts were read.
+        val cases = listOf(
+            kept to emptySet(),
+            kept.copy(reply = null) to setOf(ALICE),
+            kept.copy(kept = false) to setOf(ALICE),
+            null to setOf(ALICE, BOB),
+        )
+        for ((peer, begun) in cases) {
+            val bob = AllowedPeer(BOB_BYTES, kept = true, reply = null)
+            val lists = listOf(listOf(kept, bob), listOfNotNull(peer, bob)).map { allowList(it) }
+            val wallet = runningWallet {
+                whenever(it.allowList()).thenReturn(lists[0], lists[1])
+                whenever(it.removeReply(ALICE_BYTES)).thenAnswer { throw unanswered }
+                whenever(it.removeKeptPeer(any())).thenAnswer { throw unanswered }
+            }
+
+            val failure = assertFailsWith<PaykitRequestsError.PartlyDeleted> { sut.deleteAllContacts() }
+
+            assertEquals(unanswered, failure.cause)
+            assertEquals(begun, failure.begun, "$peer")
+            verify(wallet, never()).block(any())
+        }
+    }
+
+    @Test
     fun `deleting a peer calls only what it holds`() = test {
         val list = allowList(
             peers = listOf(AllowedPeer(ALICE_BYTES, kept = false, reply = null)),

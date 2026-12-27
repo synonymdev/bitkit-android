@@ -47,9 +47,14 @@ internal class PaykitSharedRead<T>(
                 caller.ensureActive()
                 val startedMs = nowMs()
                 val value = read(wallet)
-                // The clock can be set back during the read as well.
-                Timed(value, minOf(startedMs, nowMs())).also { last = Result(wallet, current, it) }
+                Timed(value, readTimeMs(startedMs, nowMs())).also { last = Result(wallet, current, it) }
             }
         }.await()
     }
 }
+
+/**
+ * The time to go by for a read that began at [startedMs] and ended at [endedMs]. When the clock was set back meanwhile,
+ * nothing tells how long ago the read began, so it is 0 and says nothing of what passed since.
+ */
+internal fun readTimeMs(startedMs: Long, endedMs: Long): Long = if (startedMs > endedMs) 0L else startedMs
