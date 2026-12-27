@@ -6844,6 +6844,33 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `no payee is kept once the last payment to them ended or gave up its turn`() = runTest {
+        fun plan(payee: String) = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1uL, payee = payee)
+        val answers = List(2) { CompletableDeferred<Unit>() }
+        val first = backgroundScope.async {
+            stage.during(plan(PAYER)) {
+                stage.began("first")
+                answers[0].await()
+            }
+        }
+        val waiting = List(2) { backgroundScope.async { stage.during(plan(PAYER)) { answers[1].await() } } }
+        val other = backgroundScope.async { runCatching { stage.during(plan(OTHER_PAYEE)) { error("refused") } } }
+        runCurrent()
+        assertTrue(other.isCompleted)
+        assertEquals(setOf(PAYER), stage.payees)
+
+        waiting[0].cancelAndJoin()
+        answers[0].complete(Unit)
+        first.await()
+        runCurrent()
+        assertEquals(setOf(PAYER), stage.payees)
+
+        answers[1].complete(Unit)
+        waiting[1].await()
+        assertEquals(emptySet(), stage.payees)
+    }
+
+    @Test
     fun `a second payment to a contact waits until the first has its answer`() = runTest {
         val answer = CompletableDeferred<PaymentResult>()
         val asked = mutableListOf<RequestId>()

@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import androidx.annotation.VisibleForTesting
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.DeliveryEvent
@@ -37,7 +38,6 @@ import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
@@ -880,17 +880,23 @@ data class PaykitSentRequest(
 class PaykitPaymentPlans {
     private class Staged(val plan: PaykitPaymentPlan, val onBegan: (attemptId: String) -> Unit)
 
+    /** Held until Paykit answered the payment. [payments] counts those that hold it or wait for it. */
+    private class Turn(val mutex: Mutex = Mutex(), var payments: Int = 0)
+
     // Held while a payment is staged or previewed.
     private val mutex = Mutex()
 
-    // By payee, each held until Paykit answered the payment.
-    private val payees = ConcurrentHashMap<String, Mutex>()
+    // By payee, and only while a payment to them is under way.
+    private val turns = mutableMapOf<String, Turn>()
     private val stagedLock = Any()
 
     @Volatile
     private var staged: Staged? = null
 
     val current: PaykitPaymentPlan? get() = staged?.plan
+
+    @VisibleForTesting
+    val payees: Set<String> get() = synchronized(turns) { turns.keys.toSet() }
 
     /**
      * The method saved the attempt [attemptId], which pays [plan]. The plan pays no other one, so the next payment can
@@ -939,7 +945,7 @@ class PaykitPaymentPlans {
         plan: PaykitPaymentPlan,
         onBegan: (attemptId: String) -> Unit = {},
         body: suspend () -> T,
-    ): T = payees.getOrPut(plan.payee.orEmpty()) { Mutex() }.withLock {
+    ): T = inTurn(plan.payee.orEmpty()) {
         mutex.lock()
         withContext(NonCancellable) {
             val payment = Staged(plan, onBegan).also { staged = it }
@@ -948,6 +954,15 @@ class PaykitPaymentPlans {
             } finally {
                 end(payment)
             }
+        }
+    }
+
+    private suspend fun <T> inTurn(payee: String, pay: suspend () -> T): T {
+        val turn = synchronized(turns) { turns.getOrPut(payee) { Turn() }.also { it.payments++ } }
+        try {
+            return turn.mutex.withLock { pay() }
+        } finally {
+            synchronized(turns) { if (--turn.payments == 0) turns -= payee }
         }
     }
 }
