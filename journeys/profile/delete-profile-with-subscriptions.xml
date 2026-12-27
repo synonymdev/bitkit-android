@@ -1,0 +1,29 @@
+<journey name="delete profile with subscriptions">
+  <description>
+    Deleting a profile ends the subscriptions that still run, on both sides, once the user confirmed it
+    in one question. The profile stays where one can't end, and the way out then is Subscriptions.
+
+    Precondition: two onboarded disposable test wallets with Paykit enabled, each with a profile created
+    through Bitkit and saved as the other's contact, as the subscriptions journeys use them. The first
+    wallet's profile is deleted; do not use a personal identity. Set up per
+    journeys/subscriptions/create-and-propose.xml and review-and-subscribe.xml: the first wallet pays
+    "Journey Sub" of the second one, and the second wallet pays "Journey Sub Two" of the first one.
+
+    What only a fault or another app can cause is a manual check: a contact whose server can't be reached,
+    a subscription with a fixed end date, which Bitkit doesn't create, and one that another phone accepted
+    a moment ago.
+  </description>
+  <actions>
+    <action>On the first wallet, open Subscriptions and verify "Journey Sub" is listed as active and "Journey Sub Two" under CREATED</action>
+    <action>Open the existing profile from the Home header (testTag "ProfileButton")</action>
+    <action>Open Edit Profile (testTag "ProfileEdit")</action>
+    <action>Scroll to Delete Profile (testTag "ProfileEditDelete") and tap it</action>
+    <action>Verify the dialog title reads "Delete Profile?", its message reads "This will cancel all your active subscriptions and delete your profile.", and its buttons read "Cancel" and "Confirm"</action>
+    <action>Tap "Cancel" and verify Edit Profile is shown again</action>
+    <action>Open Subscriptions and verify both subscriptions are still active</action>
+    <action>Open Edit Profile again, tap Delete Profile and then "Confirm"</action>
+    <action>Verify a progress indicator is visible while deletion is pending and profile actions cannot be used</action>
+    <action>Wait for deletion to finish and verify profile onboarding is shown</action>
+    <action>On the second wallet, open Subscriptions and verify "Journey Sub Two" can't be paid or canceled any more, and "Journey Sub" doesn't renew</action>
+  </actions>
+</journey>

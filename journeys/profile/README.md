@@ -12,7 +12,14 @@ so the same identity signs in again without a new enrollment. While another phon
 wallet, nothing is deleted until the user taps Use This Phone, which
 `backup-restore/restored-on-another-phone.xml` checks.
 
+Before that, the deletion ends every subscription still running, those the identity pays and those it
+created, and waits until each end is recorded and the other side has it. The question before the deletion
+says so. Where one can't end, as with a Ring identity, or didn't within 30 seconds, nothing of the profile
+is deleted.
+
 `delete-profile.xml` verifies visible progress and completion when deleting a disposable profile. Use a test identity that may be deleted.
+
+`delete-profile-with-subscriptions.xml` verifies that the question names the subscriptions, that Cancel leaves them, and that both sides' subscriptions end with the profile. It needs a second Bitkit wallet.
 
 `unlink-ring-pubky.xml` verifies that a pubky adopted from Pubky Ring shows "Unlink pubky" instead of "Delete Profile" in Edit Profile, returns to profile onboarding after unlinking, and stays available in Pubky Ring. It needs Pubky Ring (`to.pubky.ring`) on the same emulator or device, signed with the same key as the Bitkit build (`app/debug.keystore` for a dev build), which is not a listed capability. Use a disposable Ring identity; a profile created in Bitkit keeps "Delete Profile", covered by `delete-profile.xml`.
 
