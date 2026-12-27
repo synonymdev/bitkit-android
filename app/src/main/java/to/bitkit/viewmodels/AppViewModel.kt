@@ -1784,6 +1784,8 @@ class AppViewModel @Inject constructor(
 
     private suspend fun handlePaymentSuccessful(event: Event.PaymentSuccessful) {
         val paymentHash = event.paymentHash
+        // It has no failure to come any more, so the next one of its invoice is another payment's.
+        failedByEvent.remove(paymentHash, false)
         val quickPay = quickPayRepo.signalCompletion(
             paymentId = event.paymentId,
             paymentHash = paymentHash,

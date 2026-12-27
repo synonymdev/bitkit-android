@@ -13998,6 +13998,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(emptyList(), told.drop(toldBefore))
     }
 
+    @Test
+    fun `a payment by Paykit of an invoice that Send paid before is told once it fails`() = test {
+        val pending = usePendingPayments()
+        val told = stubPaymentMessages()
+        whenever { paykitRequests.isAttempted(any(), eq(false)) }.thenReturn(true)
+        whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.thenReturn(Result.success("01"))
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openLightningSend(TestSend(isLink = false), hash = "01", sats = 1_000u)
+        confirmCurrentPayment(settle = { advanceTimeBy(1.seconds) })
+        emitNodeEvent(succeeded("01"))
+        advanceUntilIdle()
+        sut.hideSheet()
+        advanceUntilIdle()
+        val toldBefore = told.size
+
+        assertEquals(listOf("FAILED"), failedByPaykit("01", pending))
+
+        assertEquals(emptyList(), told.drop(toldBefore))
+    }
+
     /** Paykit pays the invoice of [hash], and fails once Send closed. Returns what its outcome tells. */
     private suspend fun TestScope.failedByPaykit(hash: String, pending: PendingPaymentRepo): List<String> {
         val told = mutableListOf<String>()
