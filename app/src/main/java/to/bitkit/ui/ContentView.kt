@@ -1172,6 +1172,7 @@ private fun RootNavHost(
                     canFundWithSpark = sparkState.isUsable,
                     canFundOnChain = canFundOnChain,
                     onTransfer = { navController.navigateToTransferSpendingStart(hasSeenSpendingIntro) },
+                    onSavingsEmpty = appViewModel::tellSavingsWait,
                     onFund = {
                         scope.launch {
                             navController.navigateToHome()

@@ -173,6 +173,7 @@ class OnchainWalletStarter @Inject constructor(
             }
         }
         scope.launch { observeWalletExists() }
+        scope.launch { readiness.openRequests.collect { if (walletExists()) openOrJoin(walletIndex = 0) } }
         scope.launch { observeForeground() }
         scope.launch { observeConnectivity() }
         scope.launch { nodeServiceFgState.isRunning.collect { wake() } }

@@ -89,6 +89,10 @@ fun SpendingAmountScreen(
         viewModel.refreshMax()
     }
 
+    LaunchedEffect(Unit) {
+        viewModel.onAmountAppear()
+    }
+
     LaunchedEffect(amountUiState.sats) {
         viewModel.onAmountChange(amountUiState.sats)
     }

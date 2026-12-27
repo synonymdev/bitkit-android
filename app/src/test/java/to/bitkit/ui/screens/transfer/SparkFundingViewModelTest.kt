@@ -383,6 +383,58 @@ class SparkFundingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the amount screen tells what savings wait for, and has their maximum once they are ready`() = test {
+        whenever(context.getString(R.string.wallet__onchain_catching_up)).thenReturn("Safe.")
+        whenever(context.getString(R.string.wallet__onchain_keep_open)).thenReturn("Keep open.")
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
+        val sut = createSut()
+        advanceUntilIdle()
+        assertEquals(0L, sut.uiState.value.maxSats)
+
+        val toasts = collectToasts {
+            sut.onAmountAppear()
+            sut.onMaxExceeded()
+        }
+        assertEquals(List(2) { "Safe.\nKeep open." }, toasts.map { it.description })
+
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.Ready) }
+        advanceUntilIdle()
+        assertEquals(99_500L, sut.uiState.value.maxSats)
+        assertEquals(emptyList(), collectToasts { sut.onAmountAppear() })
+
+        // A hardware wallet does not wait for savings
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
+        sut.useHardwareWallet("hw")
+        assertEquals(emptyList(), collectToasts { sut.onAmountAppear() })
+    }
+
+    @Test
+    fun `a swipe while savings are syncing sends nothing and says that the bitcoin is safe`() = test {
+        whenever(context.getString(R.string.wallet__onchain_catching_up)).thenReturn("Safe.")
+        whenever(context.getString(R.string.wallet__onchain_keep_open)).thenReturn("Keep open.")
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.onAmountChange(50_000)
+        sut.onAmountContinue()
+        advanceUntilIdle()
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
+        whenever { lightningRepo.getOnchainBalance() }.thenReturn(Result.success(balances(0uL)))
+
+        val toasts = collectToasts { sut.onConfirm() }
+
+        assertEquals("Safe.\nKeep open.", toasts.single().description)
+        verify(lightningRepo, never()).sendOnChain(
+            any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
+            any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            paymentDeadlineAt = anyOrNull(),
+            contactPublicKey = anyOrNull(),
+            approvedMiningFeeSats = anyOrNull(),
+            reviewHigherFee = anyOrNull(),
+            recheckBeforeSubmission = any(),
+        )
+    }
+
+    @Test
     fun `swipe refuses with real copy when savings no longer cover the transfer`() = test {
         val sut = createSut()
         advanceUntilIdle()

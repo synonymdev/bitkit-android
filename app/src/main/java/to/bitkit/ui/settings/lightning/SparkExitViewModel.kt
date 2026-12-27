@@ -25,9 +25,8 @@ import to.bitkit.models.FeeRate
 import to.bitkit.models.Toast
 import to.bitkit.models.safe
 import to.bitkit.onchain.OnchainReadiness
-import to.bitkit.onchain.OnchainWait
 import to.bitkit.onchain.refusalText
-import to.bitkit.onchain.waitAfter
+import to.bitkit.onchain.waitForUser
 import to.bitkit.repositories.OnchainSendChangedError
 import to.bitkit.repositories.SparkExitBackgroundLimits
 import to.bitkit.repositories.SparkExitCancel
@@ -386,11 +385,12 @@ class SparkExitViewModel @Inject constructor(
 
     /** Says so when savings were not ready to pay. The start and a higher fee can fail for other reasons too. */
     private suspend fun toastRefusedPayment(error: Throwable) {
-        if (onchainReadiness.state.value.waitAfter(error) != OnchainWait.CATCHING_UP) return ToastEventBus.send(error)
+        val wait = onchainReadiness.waitForUser(error)
+        if (wait?.isReason != true) return ToastEventBus.send(error)
         ToastEventBus.send(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.wallet__error_sending_title),
-            description = context.refusalText("", OnchainWait.CATCHING_UP),
+            description = context.refusalText("", wait),
         )
     }
 

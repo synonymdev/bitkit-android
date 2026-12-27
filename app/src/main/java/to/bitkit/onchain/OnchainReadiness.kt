@@ -1,8 +1,11 @@
 package to.bitkit.onchain
 
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -69,6 +72,15 @@ data class OnchainReadinessState(
 class OnchainReadiness @Inject constructor() {
     private val _state = MutableStateFlow(OnchainReadinessState())
     val state: StateFlow<OnchainReadinessState> = _state.asStateFlow()
+
+    private val _openRequests = Channel<Unit>(Channel.CONFLATED)
+
+    /** For [OnchainWalletStarter]: the user asked for something that needs the wallet while it is closed. */
+    internal val openRequests: Flow<Unit> = _openRequests.receiveAsFlow()
+
+    fun requestOpen() {
+        _openRequests.trySend(Unit)
+    }
 
     internal fun update(transform: (OnchainReadinessState) -> OnchainReadinessState) = _state.update(transform)
 

@@ -270,6 +270,23 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `an action that needs the closed wallet opens it again, and only a wallet that exists`() = starterTest {
+        openErrors += OnchainWalletOpenError.AppUpdateRequired(IllegalStateException())
+        givenStarted()
+        readiness.requestOpen()
+        settle()
+        assertEquals(2, count("open"))
+        assertEquals(0, openIndex)
+
+        openIndex = null
+        setWalletExists(false)
+        settle()
+        readiness.requestOpen()
+        settle()
+        assertEquals(2, count("open"))
+    }
+
+    @Test
     fun `a store of a newer version is tried once and not again`() = starterTest {
         openErrors += OnchainWalletOpenError.AppUpdateRequired(IllegalStateException())
         givenStarted()

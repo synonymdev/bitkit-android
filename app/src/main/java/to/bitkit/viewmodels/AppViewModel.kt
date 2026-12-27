@@ -194,13 +194,13 @@ import to.bitkit.onchain.OnchainListedTransaction
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainSendOutcome
-import to.bitkit.onchain.OnchainUnavailableCause
 import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.onchain.OnchainWait
 import to.bitkit.onchain.OnchainWalletPhase
 import to.bitkit.onchain.refusalText
 import to.bitkit.onchain.toListedTransaction
-import to.bitkit.onchain.waitAfter
+import to.bitkit.onchain.wait
+import to.bitkit.onchain.waitForUser
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
@@ -4276,7 +4276,7 @@ class AppViewModel @Inject constructor(
         toast(
             type = Toast.ToastType.ERROR,
             title = context.getString(
-                if (wait == OnchainWait.CATCHING_UP) R.string.wallet__error_sending_title else titleRes
+                if (wait?.isReason == true) R.string.wallet__error_sending_title else titleRes
             ),
             description = context.refusalText(description, wait),
             testTag = testTag,
@@ -4285,10 +4285,22 @@ class AppViewModel @Inject constructor(
 
     /** What a refused payment from savings waits for. A hardware wallet does not wait for the savings. */
     private fun savingsWait(hardwareWalletId: String?, error: Throwable? = null): OnchainWait? =
-        if (hardwareWalletId == null) onchainReadiness.state.value.waitAfter(error) else null
+        if (hardwareWalletId == null) onchainReadiness.waitForUser(error) else null
 
     /** [text] for a refused boost, with what the user has to know of savings that are not ready. */
     fun savingsRefusalText(text: String): String = context.refusalText(text, savingsWait(hardwareWalletId = null))
+
+    /** Tells why nothing can be moved out of savings now. False when they are ready, so that they are really empty. */
+    fun tellSavingsWait(): Boolean {
+        val wait = savingsWait(hardwareWalletId = null)?.takeIf { it.isReason } ?: return false
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.wallet__error_sending_title),
+            description = context.refusalText("", wait),
+            testTag = "SavingsWaitToast",
+        )
+        return true
+    }
 
     private suspend fun toastInsufficientSavings(hardwareWalletId: String?, shortfall: ULong? = null) {
         val wait = savingsWait(hardwareWalletId)
@@ -4301,7 +4313,7 @@ class AppViewModel @Inject constructor(
         toast(
             type = Toast.ToastType.ERROR,
             title = context.getString(
-                if (wait == OnchainWait.CATCHING_UP) {
+                if (wait?.isReason == true) {
                     R.string.wallet__error_sending_title
                 } else {
                     R.string.other__pay_insufficient_savings
@@ -4323,13 +4335,7 @@ class AppViewModel @Inject constructor(
         toast(
             type = Toast.ToastType.WARNING,
             title = context.getString(R.string.wallet__savings__title),
-            description = context.getString(
-                if (unavailable.cause == OnchainUnavailableCause.STORAGE) {
-                    R.string.wallet__onchain_unavailable_storage
-                } else {
-                    R.string.wallet__onchain_unavailable
-                }
-            ),
+            description = context.refusalText("", unavailable.wait),
             testTag = "SavingsUnavailableToast",
         )
     }

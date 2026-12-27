@@ -1,19 +1,29 @@
 package to.bitkit.onchain
 
 import android.content.Context
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import to.bitkit.R
 import to.bitkit.repositories.OnchainSendNotDispatchedError
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class OnchainWaitTest {
     private val ready = OnchainReadinessState()
+    private val owed = OnchainSendNotDispatchedError(OnchainWalletScanOwed())
     private val context = mock<Context> {
         on { getString(R.string.wallet__onchain_catching_up) } doReturn "Safe."
         on { getString(R.string.wallet__onchain_keep_open) } doReturn "Keep open."
+        on { getString(R.string.wallet__onchain_unavailable) } doReturn "Restart."
+        on { getString(R.string.wallet__onchain_unavailable_storage) } doReturn "Free up storage."
     }
 
     @Test
@@ -33,12 +43,49 @@ class OnchainWaitTest {
     }
 
     @Test
-    fun `savings that sync are the reason, whether the state or the error says so`() {
-        val byState = ready.copy(phase = OnchainWalletPhase.CatchingUp, isScanRunning = true).waitAfter()
-        val byError = ready.waitAfter(OnchainSendNotDispatchedError(OnchainWalletScanOwed()))
+    fun `savings that sync are the reason`() {
+        val wait = ready.copy(phase = OnchainWalletPhase.CatchingUp, isScanRunning = true).waitAfter(owed)
 
-        assertEquals(OnchainWait.CATCHING_UP, byState)
-        assertEquals(OnchainWait.CATCHING_UP, byError)
-        assertEquals("Safe.\nKeep open.", context.refusalText("No funds", byState))
+        assertEquals(OnchainWait.CATCHING_UP, wait)
+        assertEquals("Safe.\nKeep open.", context.refusalText("No funds", wait))
+    }
+
+    @Test
+    fun `a refused address while sends work says nothing of sends`() {
+        listOf(ready.copy(scanOwed = true), ready.copy(isScanRunning = true)).forEach {
+            val wait = it.waitAfter(owed)
+
+            assertEquals(OnchainWait.ADDRESS_OWED, wait)
+            assertEquals("Keep open.", context.refusalText("No address", wait))
+        }
+    }
+
+    @Test
+    fun `savings that did not open are the reason, and asking for them opens them again`() = runTest {
+        fun closed(cause: OnchainUnavailableCause) = ready.copy(phase = OnchainWalletPhase.Unavailable(cause))
+        val other = closed(OnchainUnavailableCause.OTHER).waitAfter()
+        val storage = closed(OnchainUnavailableCause.STORAGE).waitAfter(owed)
+        val byError = ready.waitAfter(OnchainSendNotDispatchedError(OnchainWalletNotOpen()))
+
+        assertEquals("Restart.", context.refusalText("No funds", other))
+        assertEquals("Free up storage.", context.refusalText("No funds", storage))
+        assertEquals(OnchainWait.UNAVAILABLE, byError)
+        listOf(other, storage).forEach {
+            assertTrue(checkNotNull(it).isReason)
+            assertFalse(it.asksToKeepOpen)
+        }
+
+        val readiness = OnchainReadiness()
+        var requests = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            readiness.openRequests.collect { requests++ }
+        }
+        readiness.waitForUser()
+        readiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
+        readiness.waitForUser()
+        assertEquals(0, requests)
+        readiness.update { closed(OnchainUnavailableCause.OTHER) }
+        readiness.waitForUser()
+        assertEquals(1, requests)
     }
 }

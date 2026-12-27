@@ -48,7 +48,6 @@ import to.bitkit.models.Toast
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
-import to.bitkit.onchain.OnchainWait
 import to.bitkit.onchain.refusalText
 import to.bitkit.repositories.OnchainRecoveryFeeRate
 import to.bitkit.repositories.OnchainSendAttempt
@@ -241,13 +240,15 @@ private fun SendPendingUiState.abandonErrorMessage(): String? = when (abandonErr
     AbandonError.SyncUnavailable -> stringResource(R.string.wallet__send_pending__abandon_sync)
     AbandonError.ReleasePending -> stringResource(R.string.wallet__send_pending__abandon_pending)
     AbandonError.ScanRunning -> stringResource(R.string.wallet__onchain_cancel_wait)
-    AbandonError.CatchingUp -> LocalContext.current.refusalText("", OnchainWait.CATCHING_UP)
+    AbandonError.CatchingUp,
+    AbandonError.SavingsUnavailable,
+    AbandonError.SavingsUnavailableStorage,
+    -> LocalContext.current.refusalText("", abandonError.wait)
 }
 
 /** The text asks to keep the app open, so the screen stays on. */
 private val SendPendingUiState.asksToKeepOpen: Boolean
-    get() = abandonError == AbandonError.ScanRunning || abandonError == AbandonError.CatchingUp ||
-        retryRefusal?.wait != null
+    get() = listOfNotNull(abandonError?.wait, retryRefusal?.wait).any { it.asksToKeepOpen }
 
 @Composable
 private fun SendPendingUiState.recoveryErrorMessage(): String? = when {

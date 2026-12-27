@@ -1,21 +1,27 @@
 package to.bitkit.ui.screens.transfer
 
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import to.bitkit.R
 import to.bitkit.ui.theme.AppThemeSurface
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -63,6 +69,24 @@ class FundingScreenTest {
         composeRule.onNodeWithTag("FundTransfer").performScrollTo().assertIsNotEnabled()
         composeRule.onNodeWithTag("FundHardware").performScrollTo().assertIsNotEnabled()
         composeRule.onNodeWithTag("FundReceive").performScrollTo().assertIsEnabled()
+    }
+
+    @Test
+    fun `savings that look empty because they are not ready show no advice to fund the wallet`() {
+        var isWaiting by mutableStateOf(true)
+        composeRule.setContent {
+            AppThemeSurface { FundingScreen(canFundWithSpark = true, onSavingsEmpty = { isWaiting }) }
+        }
+        val advice = ApplicationProvider.getApplicationContext<Context>().getString(R.string.lightning__no_funds__title)
+
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+        composeRule.onNodeWithTag("FundTransfer").performScrollTo().performClick()
+        composeRule.onAllNodesWithText(advice).assertCountEquals(0)
+
+        isWaiting = false
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+        composeRule.onNodeWithTag("FundTransfer").performClick()
+        composeRule.onNodeWithText(advice).assertExists()
     }
 
     @Test

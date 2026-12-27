@@ -34,9 +34,8 @@ import to.bitkit.models.formatToModernDisplay
 import to.bitkit.models.safe
 import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainSendOutcome
-import to.bitkit.onchain.OnchainWait
 import to.bitkit.onchain.refusalText
-import to.bitkit.onchain.waitAfter
+import to.bitkit.onchain.waitForUser
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.HwRetainedSend
 import to.bitkit.repositories.HwRetainedSendRepo
@@ -112,9 +111,10 @@ class SparkFundingViewModel @Inject constructor(
                 .collect { isRunning -> _uiState.update { it.copy(isNodeRunning = isRunning) } }
         }
         viewModelScope.launch {
-            walletRepo.balanceState.map { it.maxSendOnchainSats }.distinctUntilChanged().collectLatest {
-                refreshMax()
-            }
+            val maxSendable = walletRepo.balanceState.map { it.maxSendOnchainSats }
+            // Nothing can be sent before savings are ready, whatever the balance says by then
+            combine(maxSendable, onchainReadiness.state.map { it.canSend }, ::Pair).distinctUntilChanged()
+                .collectLatest { refreshMax() }
         }
         viewModelScope.launch {
             combine(sparkRepo.depositClaims, sparkRepo.claimChoices) { claims, choices -> claims to choices }
@@ -184,14 +184,19 @@ class SparkFundingViewModel @Inject constructor(
                         satsPerVByte = feeRates.satsPerVByte(),
                     ).getOrThrow().toLong()
                 }
-                val spendable = spendableSats()
+                // Not the saved balance: nothing can be sent before savings are ready
+                val spendable = if (onchainReadiness.state.value.canSend) spendableSats() else 0uL
                 if (spendable == 0uL) return@runSuspendCatching 0L
                 val fee = lightningRepo.estimateSendAllFee(address = address, speed = SPEED, feeRates = feeRates)
                     .getOrThrow()
                 (spendable.safe() - fee.safe()).toLong()
             }.getOrElse {
                 Logger.warn("Failed to estimate the most Spark funding can send", it, context = TAG)
-                if (_uiState.value.hwWalletId != null) 0L else walletRepo.balanceState.value.maxSendOnchainSats.toLong()
+                if (_uiState.value.hwWalletId != null || !onchainReadiness.state.value.canSend) {
+                    0L
+                } else {
+                    walletRepo.balanceState.value.maxSendOnchainSats.toLong()
+                }
             }
             _uiState.update { it.copy(maxSats = max, isMaxLoading = false, retainedRetrySats = retainedRetrySats) }
         }
@@ -213,7 +218,20 @@ class SparkFundingViewModel @Inject constructor(
 
     fun quarterSats(): Long = _uiState.value.maxSats.let { max -> minOf((max * QUARTER).roundToLong(), max) }
 
+    /** Savings that are not ready have nothing to move, and the amount screen says why. */
+    fun onAmountAppear() {
+        tellSavingsWait()
+    }
+
+    private fun tellSavingsWait(): Boolean {
+        if (_uiState.value.hwWalletId != null) return false
+        val wait = onchainReadiness.waitForUser()?.takeIf { it.isReason } ?: return false
+        toast(title = R.string.wallet__error_sending_title, description = context.refusalText("", wait))
+        return true
+    }
+
     fun onMaxExceeded() {
+        if (tellSavingsWait()) return
         toast(
             title = R.string.lightning__spending_amount__error_max__title,
             description = context.getString(R.string.lightning__spending_amount__error_max__description)
@@ -607,9 +625,9 @@ class SparkFundingViewModel @Inject constructor(
 
     /** Adds what savings that are not ready wait for. A hardware wallet does not wait for them. */
     private fun toastSavingsRefused(title: Int, description: String, error: Throwable? = null) {
-        val wait = if (_uiState.value.hwWalletId == null) onchainReadiness.state.value.waitAfter(error) else null
+        val wait = if (_uiState.value.hwWalletId == null) onchainReadiness.waitForUser(error) else null
         toast(
-            title = if (wait == OnchainWait.CATCHING_UP) R.string.wallet__error_sending_title else title,
+            title = if (wait?.isReason == true) R.string.wallet__error_sending_title else title,
             description = context.refusalText(description, wait),
         )
     }

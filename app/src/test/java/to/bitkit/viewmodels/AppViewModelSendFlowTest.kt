@@ -21646,9 +21646,29 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.showSheet(Sheet.Send())
         advanceUntilIdle()
 
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
         confirmCurrentPayment()
 
         verify(toastManager).enqueue(check { assertEquals("Safe.\nKeep open.", it.description) })
+    }
+
+    @Test
+    fun `a send from savings that did not open does not say that they are insufficient`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        whenever(context.getString(R.string.wallet__onchain_unavailable)).thenReturn("Restart.")
+        whenever(context.getString(R.string.wallet__error_sending_title)).thenReturn("Error Sending")
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.Unavailable(OnchainUnavailableCause.OTHER)) }
+        clearInvocations(toastManager)
+
+        assertEquals("Restart.", sut.savingsRefusalText("Boost failed"))
+        assertTrue(sut.tellSavingsWait())
+
+        verify(toastManager).enqueue(
+            check { assertEquals("Error Sending" to "Restart.", it.title to it.description) },
+        )
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.Ready) }
+        assertFalse(sut.tellSavingsWait())
     }
 
     @Test
