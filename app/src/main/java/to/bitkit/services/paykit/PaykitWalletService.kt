@@ -2267,11 +2267,12 @@ class PaykitWalletService @Inject constructor(
     // Paykit reads the feed before this edit, but only so far, and refuses it until a later read reached the end. No
     // read follows a teardown, so one is made here.
     private suspend fun takeDownEndpoints(wallet: NativeWallet) {
-        runSuspendCatching { publicEndpoints.get().withdraw(wallet) }.onFailure {
+        suspend fun withdraw() = requests.get().editingRecord(wallet) { publicEndpoints.get().withdraw(wallet) }
+        runSuspendCatching { withdraw() }.onFailure {
             if (it !is WalletException.RetryLater || it.failure.code() != READ_OWED_CODE) throw it
             // What the feed brings a wallet opened for this alone is left to the next one that runs.
             requests.get().run { if (wallet === nativeWallet) readFeed(wallet) else receiveAside(wallet) }
-            publicEndpoints.get().withdraw(wallet)
+            withdraw()
         }
     }
 

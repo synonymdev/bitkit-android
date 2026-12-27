@@ -2831,13 +2831,21 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun receiveAside(wallet: NativeWallet): WalletReceiveReport = reading(wallet) { wallet.receive() }
 
-    private suspend fun reading(
+    /**
+     * Runs the [edit] of the record of [wallet], which can be open for that alone. Before the first one Paykit can read
+     * the feed by itself, and more than once, so the look before it counts as one that missed something.
+     */
+    suspend fun <T> editingRecord(wallet: NativeWallet, edit: suspend () -> T): T =
+        reading(wallet, isOneRead = false) { edit() }
+
+    private suspend fun <T> reading(
         wallet: NativeWallet,
-        read: suspend (FeedReads) -> WalletReceiveReport,
-    ): WalletReceiveReport {
+        isOneRead: Boolean = true,
+        read: suspend (FeedReads) -> T,
+    ): T {
         val begun = reads.updateAndGet { FeedReads(it.begun + 1, it.underWay + 1) }
         return try {
-            onReading(wallet) { begun.underWay == 1 && reads.get() == begun }
+            onReading(wallet) { isOneRead && begun.underWay == 1 && reads.get() == begun }
             read(begun)
         } finally {
             reads.updateAndGet { it.copy(underWay = it.underWay - 1) }

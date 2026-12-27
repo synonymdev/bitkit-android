@@ -246,6 +246,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             report
         }
         onBlocking { receiveAside(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).receive() }
+        onBlocking { editingRecord<Any?>(any(), any()) } doSuspendableAnswer {
+            it.getArgument<suspend () -> Any?>(1)()
+        }
         onBlocking { followDeliveries(any()) } doReturn false
         onBlocking { missingPayments(any()) } doReturn 0
         onBlocking { payments(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).payments() }
@@ -6315,6 +6318,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         start.join()
         verifyBlocking(wallet) { shutdown() }
     }
+
+    @Test
+    fun `every withdrawal of the endpoints counts as a look that missed something, as Paykit can read before it`() =
+        test {
+            var isCounted = false
+            whenever { requests.editingRecord<Any?>(any(), any()) }.doSuspendableAnswer {
+                isCounted = true
+                it.getArgument<suspend () -> Any?>(1)().also { isCounted = false }
+            }
+            val opens = listOf<suspend (PaykitWalletService) -> NativeWallet>(
+                { installedWallet(it) },
+                { runningWallet(it) },
+            )
+            for (open in opens) {
+                for ((name, teardown) in teardowns()) {
+                    val service = createSut(testDispatcher)
+                    val wallet = open(service)
+                    val counted = mutableListOf<Boolean>()
+                    whenever { publicEndpoints.withdraw(wallet) }.thenAnswer { counted += isCounted }
+
+                    teardown(service)
+
+                    assertEquals(listOf(true), counted, name)
+                }
+            }
+        }
 
     @Test
     fun `removals that couldn't be noted go with their store and stay with its identity`() = test {

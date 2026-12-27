@@ -3367,6 +3367,28 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `an allowance pays nothing that Paykit read by itself for a withdrawal, nor what was there before`() = runTest {
+        nowMs = 60 * MINUTE
+        entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+        // As far ahead as a clock may be.
+        val earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+        openWallet = { null }
+        isOpenAside = true
+        val between = requests.editingRecord(nativeWallet) {
+            // One read each.
+            val request = receive(2, createdAtMs = nowMs + 5 * MINUTE)
+            entries.value = listOf(allowance(acceptedAtMs = nowMs))
+            request
+        }
+        openWallet = { nativeWallet }
+        isOpenAside = false
+        restart()
+
+        assertPaysOnlyLater(earlier, later = 3)
+        assertLeftToUser(between)
+    }
+
+    @Test
     fun `a wallet that is open for a push message alone doesn't read when its look can't be kept`() = runTest {
         // Paykit can't read every Allowance, so the look misses something.
         isListWhole = false
