@@ -99,6 +99,7 @@ class PaymentRequestsViewModel @Inject constructor(
         ListPart(
             // Each period of a subscription is paid as a request of its own; Subscriptions shows the subscriptions.
             // They are read first: what was sent is kept in a file, and is shown only while a wallet is open or opens.
+            hasSent = true,
             read = { isSoFar ->
                 val recurring = if (isSoFar) requests.recurringSoFar() else requests.recurringRequests()
                 val periods = recurring.flatMap { it.duePayments() + it.paidPayments() }
@@ -166,6 +167,8 @@ class PaymentRequestsViewModel @Inject constructor(
     private suspend fun load() = coroutineScope { parts.forEach { launch { it.load() } } }
 
     private inner class ListPart<T>(
+        /** Whether the part reads what was sent, which counts as expired only by the time that was read. */
+        private val hasSent: Boolean = false,
         /** Reads the part, or while its list isn't complete what that has so far. */
         private val read: suspend (isSoFar: Boolean) -> T,
         private val change: PaymentRequestsUiState.(T) -> PaymentRequestsUiState,
@@ -224,7 +227,10 @@ class PaymentRequestsViewModel @Inject constructor(
 
         private fun showRead(list: T, store: Long) {
             val readAtMs = clock.nowMs()
-            show(store) { it.change(list).copy(hasLoaded = hasLists(store), loadedAtMs = readAtMs) }
+            show(store) {
+                val loadedAtMs = if (hasSent || it.loadedAtMs == 0L) readAtMs else it.loadedAtMs
+                it.change(list).copy(hasLoaded = hasLists(store), loadedAtMs = loadedAtMs)
+            }
         }
     }
 
@@ -326,7 +332,7 @@ data class PaymentRequestsUiState(
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
     /** The payments that may already have been made and need checking, null while they can't all be read. */
     val checks: ImmutableList<PaykitPaymentCheck>? = persistentListOf(),
-    /** When the requests were read, which says the ones expired by then and on which day each was sent. */
+    /** When the sent requests were read, which says the ones expired by then and on which day each was sent. */
     val loadedAtMs: Long = 0,
 ) {
     /** Whether the list shows only its loading state. */

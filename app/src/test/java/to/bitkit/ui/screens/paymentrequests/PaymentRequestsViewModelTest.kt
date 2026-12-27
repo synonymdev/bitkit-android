@@ -13,6 +13,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -510,6 +511,34 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
                 sut.viewModelScope.cancel()
             }
         }
+    }
+
+    @Test
+    fun `a sent request stays open past its deadline when only the other lists are read since`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        nowMs = 1_000L
+        whenever(requests.changes).thenReturn(changes)
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests())
+            .thenReturn(listOf(SENT.copy(status = PaykitSentRequest.Status.REQUESTED, expiresAtMs = 2_000L)))
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        fun statuses() = sut.uiState.value.items.map { it.statusRes }
+        advanceUntilIdle()
+        val open = listOf(R.string.wallet__payment_request_waiting)
+        assertEquals(open, statuses())
+
+        nowMs = 3_000L
+        doSuspendableAnswer {
+            delay(1)
+            throw PaykitRequestsError.RecordsNotListed()
+        }.whenever(requests).recurringRequests()
+        changes.emit(Unit)
+        advanceUntilIdle()
+
+        assertEquals(open, statuses(), "It may have been paid")
+        sut.viewModelScope.cancel()
     }
 
     @Test
