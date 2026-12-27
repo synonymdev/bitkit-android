@@ -1402,20 +1402,38 @@ class QuickPayRepoTest : BaseUnitTest() {
 
     @Test
     fun `a payment of an invoice given out twice is shown on the open screen of its request`() = test {
-        payOnOpenScreen(invoices = List(2) { testLnurlInvoices().first() }) {
+        payOnOpenScreen(closedRequestId = "other", invoices = List(2) { testLnurlInvoices().first() }) {
             sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
             assertEquals(QuickPaySessionEvent.Success(TEST_HASH, amountWithFee = 500L), awaitItem())
         }
     }
 
+    @Test
+    fun `a closed screen that starts late leaves the payment to the open screen of its request`() = test {
+        stubLnurlSends()
+        val (closed, open) = List(2) { QuickPaySession(requestId = "request") }
+        sut.attach(closed)
+        sut.detach(closed)
+
+        sut.attach(open).test {
+            backgroundScope.launch { sut.payNow(open, testLnurlRequest()) }
+            advanceTimeBy(1)
+            sut.payNow(closed, testLnurlRequest())
+            sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+            assertEquals(QuickPaySessionEvent.Success(TEST_HASH, amountWithFee = 500L), awaitItem())
+        }
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
     /** Pays a request on its open screen, with a closed one that gets its invoice after that. */
     private suspend fun TestScope.payOnOpenScreen(
+        closedRequestId: String = "request",
         invoices: List<Result<LightningInvoice>> = testLnurlInvoices(),
         assertShown: suspend TurbineTestContext<QuickPaySessionEvent>.() -> Unit,
     ) {
         stubLnurlSends()
         val fetches = holdLnurlInvoices(invoices)
-        val (closed, open) = List(2) { QuickPaySession(requestId = "request") }
+        val (closed, open) = listOf(closedRequestId, "request").map { QuickPaySession(requestId = it) }
         val events = listOf(closed, open).map { sut.attach(it) }
         listOf(closed, open).forEach { backgroundScope.launch { sut.payNow(it, testLnurlRequest()) } }
         sut.detach(closed)
