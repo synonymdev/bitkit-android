@@ -43,7 +43,7 @@ sealed interface OnchainError {
             is OnchainCancelCannotOutbid -> CoinsNotWorthFee
             is OnchainWalletNotOpen,
             is OnchainWalletScanOwed,
-            is OnchainReservedIndexesUnknown,
+            is OnchainReservedIndexesUnreadable,
             is ServiceError.NodeNotSetup -> NotReady
 
             else -> of(error.cause.takeIf { it !== error })

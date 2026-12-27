@@ -191,6 +191,12 @@ data class OnchainWalletFloors(
         return copy(floors = floors + (key to index))
     }
 
+    /** Addresses up to [index] are kept for contacts, which no scan so far knew of. */
+    fun reserved(account: OnchainAccount, index: UInt): OnchainWalletFloors {
+        val raised = raise(account, index)
+        return if (raised === this) this else raised.unscanned(account)
+    }
+
     /** The required gap never shrinks. A wider one than before was covered by no scan so far. */
     fun requireGap(stopGap: UInt): OnchainWalletFloors {
         val required = requiredGap

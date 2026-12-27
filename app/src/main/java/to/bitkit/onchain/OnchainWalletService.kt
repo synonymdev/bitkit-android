@@ -179,11 +179,11 @@ class OnchainWalletNotOpen : AppError("On-chain wallet is not open")
 class OnchainWalletScanOwed : AppError("On-chain wallet has not looked for its earlier payments yet")
 
 /**
- * The addresses kept for contacts could not be read, or the wallet could not be brought past them, so its next address
- * could be one of them. Asked for an address only: the balance, sends and the scan go on.
+ * The addresses kept for contacts could not be read, so the next address could be one of them. Asked for an address
+ * only: the balance, sends and the scan go on.
  */
-class OnchainReservedIndexesUnknown(cause: Throwable) :
-    AppError("The addresses reserved for contacts are not known", cause)
+class OnchainReservedIndexesUnreadable(cause: Throwable) :
+    AppError("The addresses reserved for contacts cannot be read", cause)
 
 /** A full scan runs, which can take minutes, and a sync would wait for its end. */
 class OnchainScanRunning : AppError("A full scan of the on-chain wallet is running")
@@ -238,7 +238,7 @@ data class OnchainWalletFacts(
  * in place an account with such an index hands out the next address at once; every other one waits for its scan.
  *
  * Addresses can be reserved for contacts that this store never handed out, see [OnchainReservedIndexes]. Their indexes
- * become floors by themselves, see [raiseToReserved], so that no caller of [newAddress] gets one.
+ * become floors by themselves, see [applyReservedIndexes], so that no caller of [newAddress] gets one.
  */
 @OptIn(ExperimentalTime::class)
 @Singleton
@@ -557,16 +557,16 @@ class OnchainWalletService @Inject constructor(
 
     /**
      * Fails with [OnchainWalletScanOwed] while the account may hand out none, see [OnchainWalletFloors.mayHandOut],
-     * and with [OnchainReservedIndexesUnknown] while the address could be one that is reserved for a contact.
+     * and with [OnchainReservedIndexesUnreadable] while the address could be one that is reserved for a contact.
      * Returns no address whose floor is not written.
      */
     override suspend fun newAddress(account: OnchainAccount?): OnchainAddress = storeTurn.withLock {
         val open = requireOpen()
         val target = account ?: open.wallet.primaryAccount()
+        // Asked each time: another device's reservations can come in at any moment
+        applyReservedIndexes(open, listOf(target))
         // Never an address at or below the floor: an account whose reveal failed is tried again first
         if (target in open.belowFloor) revealToFloor(open, target).getOrThrow()
-        // Asked each time: another device's reservations can come in at any moment
-        raiseToReserved(open, listOf(target)).onFailure { throw OnchainReservedIndexesUnknown(it) }
         // Once the store has revealed the address, its floor is written whatever happens to the caller
         withContext(NonCancellable) {
             if (!record(open).mayHandOut(target)) throw OnchainWalletScanOwed()
@@ -606,7 +606,7 @@ class OnchainWalletService @Inject constructor(
      *
      * A caller reveals addresses to give them to payers. So an index above the floor is refused as [newAddress]
      * refuses: with [OnchainWalletScanOwed] while the account may hand out none. An index at or below the floor hands
-     * out nothing new and is taken.
+     * out nothing new and is taken. Above it [OnchainReservedIndexesUnreadable] is thrown as by [newAddress].
      */
     override suspend fun revealReceiveAddresses(account: OnchainAccount, toIndex: UInt): Unit = storeTurn.withLock {
         val open = requireOpen()
@@ -618,7 +618,8 @@ class OnchainWalletService @Inject constructor(
             if (account in open.belowFloor) revealToFloor(open, account).getOrThrow()
             return@withLock
         }
-        if (!floors.mayHandOut(account)) throw OnchainWalletScanOwed()
+        applyReservedIndexes(open, listOf(account))
+        if (!record(open).mayHandOut(account)) throw OnchainWalletScanOwed()
         raiseFloor(open, account, toIndex, isLoaded = true) { it }
     }
 
@@ -855,10 +856,10 @@ class OnchainWalletService @Inject constructor(
             val seedMark = seedMark(request.mnemonic, request.passphrase)
             val open = OpenedWallet(store.wallet, walletIndex, tag, seedMark)
             val accounts = store.wallet.loadedAccounts()
+            // Before the scan, so that one covers these addresses too
+            applyReservedIndexesLogged(open, accounts)
             // An account whose reveal fails does not keep the wallet closed. It hands out nothing until one works.
             accounts.forEach { revealToFloor(open, it) }
-            // Before the scan, so that one covers these addresses too
-            raiseToReserved(open, accounts)
             currentCoroutineContext().ensureActive()
             val owedScanStopGap = owedScanStopGap(open)
             val importPending = accounts.any(record(open)::isImportOwed)
@@ -1022,26 +1023,39 @@ class OnchainWalletService @Inject constructor(
 
     // Makes the highest index that is reserved for a contact the floor of each of `accounts`. It hands out nothing, so
     // it is not refused while a scan is owed, and it changes nothing for an account whose floor is there already.
-    // After a failure the account may be below a reserved index: it hands out no address, and newAddress tries again.
-    // Only account 0 has reserved addresses. Guarded by storeTurn.
-    private suspend fun raiseToReserved(open: OpenedWallet, accounts: List<OnchainAccount>): Result<Unit> =
-        runSuspendCatching {
-            val reserved = reservedIndexes.highest()
-            // One account that fails does not hold back the others
-            val errors = accounts.filter { it.accountIndex == 0u }.mapNotNull { account ->
-                val index = reserved[account.addressType] ?: return@mapNotNull null
-                val floor = record(open).floorOf(account)
-                if (floor != null && index <= floor) return@mapNotNull null
-                runSuspendCatching {
-                    if (index > MAX_REVEAL_INDEX) throw OnchainRevealLimitError()
-                    open.floorRaises++
-                    raiseFloor(open, account, index, isLoaded = true) { it }
-                }.exceptionOrNull()
+    // Floor and owed scan are one write, so that a reveal that keeps failing takes back a scan once and not at each
+    // try. The caller reveals up to the floors after it. Only account 0 has reserved addresses. Guarded by storeTurn.
+    private suspend fun applyReservedIndexes(open: OpenedWallet, accounts: List<OnchainAccount>) {
+        val main = accounts.filter { it.accountIndex == 0u }
+        if (main.isEmpty()) return
+        val reserved = runSuspendCatching { reservedIndexes.highest() }
+            .getOrElse { throw OnchainReservedIndexesUnreadable(it) }
+        val floors = record(open)
+        main.forEach { account ->
+            val index = reserved[account.addressType] ?: return@forEach
+            val floor = floors.floorOf(account)
+            if (floor != null && index <= floor) return@forEach
+            if (index > MAX_REVEAL_INDEX) {
+                // Only a damaged backup has one, and no wallet reaches it
+                Logger.error("Refused the reserved index of '${account.floorKey()}': out of range", context = TAG)
+                return@forEach
             }
-            errors.firstOrNull()?.let { throw it }
-        }.onFailure {
-            Logger.error("Failed to pass the addresses reserved for contacts: ${redacted(it)}", context = TAG)
+            // A scan or a sync that runs now did not ask for these addresses
+            open.changed(account)
+            open.floorRaises++
+            open.belowFloor += account
+            withContext(NonCancellable) { updateRecord(open) { it.reserved(account, index) } }
         }
+    }
+
+    // For the steps that hand out nothing: they go on without the reserved indexes, and newAddress asks again
+    private suspend fun applyReservedIndexesLogged(open: OpenedWallet, accounts: List<OnchainAccount>) {
+        try {
+            applyReservedIndexes(open, accounts)
+        } catch (error: OnchainReservedIndexesUnreadable) {
+            Logger.error("Failed to read the indexes reserved for contacts: ${redacted(error)}", context = TAG)
+        }
+    }
 
     // Starts the import for a wallet with an account that owes it and waits a short time for it. For a wallet
     // without one it starts nothing, and so waits for no other wallet's read. The import and its read of VSS run in
@@ -1304,13 +1318,12 @@ class OnchainWalletService @Inject constructor(
         // Until the reveal below has worked, whatever happens to the caller in between
         open.belowFloor += account
         withContext(NonCancellable) { load(open.wallet) }
+        applyReservedIndexesLogged(open, listOf(account))
         revealToFloor(open, account).getOrThrow()
         val floor = record(open).floorOf(account)
         if (revealToIndex != null && (floor == null || floor < revealToIndex)) {
             raiseFloor(open, account, revealToIndex, isLoaded = true) { it }
         }
-        // The account is loaded whatever this says
-        raiseToReserved(open, listOf(account))
     }
 
     private suspend fun scan(open: OpenedWallet, stopGap: UInt) {
@@ -1329,9 +1342,9 @@ class OnchainWalletService @Inject constructor(
         // An account that is loaded or revealed by the caller from here on, or that is below its floor now, may be in
         // bitkit-core's plan as it was before, so the scan does not count for it.
         val (changesBefore, belowFloorBefore) = storeTurn.withLock {
+            applyReservedIndexesLogged(open, open.wallet.loadedAccounts())
             // An account whose reveal failed is tried again first, so that this scan can count for it
             open.belowFloor.toList().forEach { revealToFloor(open, it) }
-            raiseToReserved(open, open.wallet.loadedAccounts())
             open.changes.toMap() to open.belowFloor.toSet()
         }
         val scanned = runSuspendCatching { open.wallet.fullScan(stopGap) }

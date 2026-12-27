@@ -246,7 +246,7 @@ class OnchainReservedIndexesTest : BaseUnitTest() {
 
         assertFalse(sut.facts().scanOwed)
         assertEquals(1000uL, sut.balance().totalSats)
-        assertFailsWith<OnchainReservedIndexesUnknown> { sut.newAddress() }
+        assertFailsWith<OnchainReservedIndexesUnreadable> { sut.newAddress() }
 
         ledger.value = PrivatePaykitReservationData()
         assertEquals(0u, sut.newAddress().index)
@@ -259,11 +259,10 @@ class OnchainReservedIndexesTest : BaseUnitTest() {
         wallet.revealErrors[SEGWIT] = IllegalStateException("disk full")
         reserve(SEGWIT_KEY to 3, TAPROOT_KEY to 4)
         sut.open(0)
-        assertEquals(null, floor(SEGWIT))
+        assertEquals(3u, floor(SEGWIT))
         assertEquals(4u, floor(TAPROOT))
 
-        val error = assertFailsWith<OnchainReservedIndexesUnknown> { sut.newAddress(SEGWIT) }
-        assertIs<IllegalStateException>(error.cause)
+        assertFailsWith<IllegalStateException> { sut.newAddress(SEGWIT) }
         assertEquals(5u, sut.newAddress(TAPROOT).index)
 
         wallet.revealErrors.clear()
@@ -271,17 +270,51 @@ class OnchainReservedIndexesTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a reserved index no wallet reaches becomes no floor and hands out no address`() = test {
-        givenWallet()
+    fun `a reserved index no wallet reaches becomes no floor and holds back no address`() = test {
+        givenWallet(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
         createdMark.write(0, MNEMONIC, null)
-        reserve(SEGWIT_KEY to 100_001)
+        reserve(SEGWIT_KEY to 100_001, TAPROOT_KEY to 100_000)
         sut.open(0)
 
-        val error = assertFailsWith<OnchainReservedIndexesUnknown> { sut.newAddress() }
+        assertEquals(null, floor(SEGWIT))
+        assertEquals(100_000u, floor(TAPROOT))
+        assertEquals(listOf("reveal taproot:0 to 100000"), wallet.reveals())
+        assertEquals(0u, sut.newAddress(SEGWIT).index)
+    }
 
-        assertIs<OnchainRevealLimitError>(error.cause)
-        assertEquals(null, floor())
-        assertEquals(emptyList(), wallet.reveals())
+    @Test
+    fun `a reveal to a reserved index that keeps failing takes back the scan once`() = test {
+        givenWallet()
+        sut.open(0)
+        syncAndScan()
+        wallet.revealErrors[SEGWIT] = IllegalStateException("disk full")
+        reserve(SEGWIT_KEY to 9)
+
+        assertFailsWith<IllegalStateException> { sut.newAddress() }
+        assertEquals(9u, floor())
+        assertTrue(sut.facts().scanOwed)
+        val record = floorStore.load(0)
+        repeat(3) { assertFailsWith<IllegalStateException> { sut.newAddress() } }
+        assertEquals(record, floorStore.load(0))
+
+        wallet.revealErrors.clear()
+        assertTrue(sut.runOwedScan())
+        assertEquals(2, wallet.scans().size)
+        assertEquals(10u, sut.newAddress().index)
+    }
+
+    @Test
+    fun `a reveal by the caller above the floor asks for the reserved indexes first`() = test {
+        givenWallet()
+        sut.open(0)
+        syncAndScan()
+        reserve(SEGWIT_KEY to 9)
+
+        assertFailsWith<OnchainWalletScanOwed> { sut.revealReceiveAddresses(SEGWIT, 3u) }
+        assertEquals(9u, floor())
+        ledger.value = PrivatePaykitReservationData(receiptSourceReadable = false)
+        assertFailsWith<OnchainReservedIndexesUnreadable> { sut.revealReceiveAddresses(SEGWIT, 12u) }
+        sut.revealReceiveAddresses(SEGWIT, 9u)
     }
 
     @Test

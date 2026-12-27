@@ -43,7 +43,7 @@ class OnchainErrorTest {
         )
         assertEquals(OnchainError.NotReady, OnchainError.of(ServiceError.NodeNotSetup()))
         assertEquals(OnchainError.NotReady, OnchainError.of(OnchainWalletNotOpen()))
-        assertEquals(OnchainError.NotReady, OnchainError.of(OnchainReservedIndexesUnknown(IOException("disk"))))
+        assertEquals(OnchainError.NotReady, OnchainError.of(OnchainReservedIndexesUnreadable(IOException("disk"))))
         assertEquals(OnchainError.Refused("conflict"), OnchainError.of(OnchainSendRefusedByServer("conflict")))
     }
 
