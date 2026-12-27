@@ -19,7 +19,7 @@ import org.robolectric.annotation.Config
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.ext.nowMillis
-import to.bitkit.ui.EXTRA_PAYKIT_DUE_PAYMENT
+import to.bitkit.ui.EXTRA_PAYKIT_PAYMENT
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.days
@@ -49,7 +49,7 @@ class PaykitSubscriptionReminderWorkerTest {
         assertEquals(ListenableWorker.Result.success(), worker(dueAtMs = nowMillis() - 1).doWork())
 
         val tap = shadowOf(notifications.allNotifications.single().contentIntent).savedIntent
-        assertEquals(PAYMENT, tap.getStringExtra(EXTRA_PAYKIT_DUE_PAYMENT))
+        assertEquals(PAYMENT, tap.getStringExtra(EXTRA_PAYKIT_PAYMENT))
     }
 
     @Test

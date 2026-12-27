@@ -2729,6 +2729,32 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a wake after acceptance keeps older requests manual across restarts`() = runTest {
+        nowMs = 60 * MINUTE
+        sut.beforeWake { true }
+        entries.value = listOf(allowance(acceptedAtMs = nowMs))
+        restart()
+        sut.beforeWake { true }
+        val earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+        restart()
+        assertTrue(journal.read().wakeReadPending)
+        sut.onReading(nativeWallet) { true }
+        assertFalse(journal.read().wakeReadPending)
+        assertPaysOnlyLater(earlier, later = 2)
+    }
+
+    @Test
+    fun `a wake leaves a request under an active allowance quiet but can name a manual one`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        val covered = receive(1)
+        receive(2, manualOnly = true)
+        val incoming = received.map { PaykitIncomingRequest.from(it, PAYEE, nowMs) }
+        assertEquals(setOf(covered), sut.coveredOnWake(nativeWallet, incoming))
+        assertTrue(paid.isEmpty())
+    }
+
+    @Test
     fun `a new allowance starts also while paykit leaves out another one that may still open`() = runTest {
         isListWhole = false
         nowMs = 60 * MINUTE

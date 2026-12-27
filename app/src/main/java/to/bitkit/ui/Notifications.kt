@@ -27,10 +27,11 @@ import kotlin.random.Random
 const val ID_NOTIFICATION_SKIPPED = -1
 const val ID_NOTIFICATION_NODE = 1
 const val ID_NOTIFICATION_WAKE = 2
+const val ID_NOTIFICATION_PAYKIT_WAKE = 3
 const val EXTRA_SPARK_EXIT = "spark_exit"
 
-/** The key of the subscription payment a reminder is for, which its tap opens. */
-const val EXTRA_PAYKIT_DUE_PAYMENT = "paykit_due_payment"
+/** The key of the payment request or subscription payment a notification is for, which its tap opens. */
+const val EXTRA_PAYKIT_PAYMENT = "paykit_payment"
 
 /**
  * The channel of app alerts. The wake gateway posts its fallback alerts to the channel its config names as
@@ -76,8 +77,10 @@ internal fun Context.pushNotification(
     extras: Bundle? = null,
     bigText: String? = null,
     id: Int = Random.nextInt(),
+    tag: String? = null,
 ): Int {
-    Logger.debug("Push notification requested: $title, $text", context = TAG)
+    // Not its text, which can name a contact.
+    Logger.debug("Push notification requested: '$title'", context = TAG)
 
     // Only check permission if running on Android 13+ (SDK 33+)
     val needsPermissionGrant = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -92,7 +95,7 @@ internal fun Context.pushNotification(
                     setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
                 }
             }
-        notificationManagerCompat.notify(id, builder.build())
+        notificationManagerCompat.notify(tag, id, builder.build())
         Logger.debug("Push notification posted with id: $id", context = TAG)
 
         return id

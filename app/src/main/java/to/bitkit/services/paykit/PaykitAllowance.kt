@@ -206,6 +206,8 @@ data class PaykitAllowanceState(
      * file can stay for the next identity.
      */
     val openTries: Map<String, PaykitAllowanceTry> = emptyMap(),
+    /** A background feed read may have judged a message before the app saw its Allowance. */
+    val wakeReadPending: Boolean = false,
 ) {
     /**
      * Since when this wallet pays under [allowance], null for one that starts only now, as after a stop. So does a new

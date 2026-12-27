@@ -81,6 +81,7 @@ val e2eHomeserverPubkyEnv = providers.environmentVariable("E2E_HOMESERVER_PUBKY"
 val e2eHomegateOverrideEnv = providers.environmentVariable("E2E_HOMEGATE_URL").orElse("")
 val pubkySwapsRoutesEnv = envFlag("PUBKY_SWAPS_ROUTES", false)
 val pubkySwapsProvidersEnv = providers.environmentVariable("PUBKY_SWAPS_PROVIDERS").orElse("")
+val paykitTestPushEnv = envFlag("PAYKIT_TEST_PUSH_ENABLED", false)
 val paykitUiDisabledEnv = envFlag("PAYKIT_UI_DISABLED", false)
 val trezorBridgeEnv = localProp("TREZOR_BRIDGE").map { it.toBoolean().toString() }.orElse("false")
 val trezorBridgeUrlEnv = localProp("TREZOR_BRIDGE_URL").orElse("http://10.0.2.2:21325")
@@ -400,6 +401,7 @@ androidComponents {
             (if (isDebug) jadeEmulatorEnv else provider { "false" }).booleanField(),
         )
         buildConfigFields.put("JADE_EMULATOR_URL", jadeEmulatorUrlEnv.stringField())
+        buildConfigFields.put("PAYKIT_TEST_PUSH_ENABLED", paykitTestPushEnv.booleanField())
         buildConfigFields.put("FEATURE_PAYKIT_UI_DISABLED", paykitUiDisabledEnv.booleanField())
         buildConfigFields.put("LOCALES", provider { bcp47Locales.joinToString(",") }.stringField())
 

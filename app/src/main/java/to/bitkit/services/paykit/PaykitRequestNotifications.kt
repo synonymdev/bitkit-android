@@ -1,0 +1,63 @@
+package to.bitkit.services.paykit
+
+import android.content.Context
+import androidx.core.os.bundleOf
+import dagger.hilt.android.qualifiers.ApplicationContext
+import to.bitkit.R
+import to.bitkit.env.Env
+import to.bitkit.ext.notificationManager
+import to.bitkit.ui.EXTRA_PAYKIT_PAYMENT
+import to.bitkit.ui.pushNotification
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** The notifications of payment requests, one for each. One goes once its request no longer waits for the user. */
+@Singleton
+class PaykitRequestNotifications internal constructor(
+    private val context: Context,
+    val isEnabled: Boolean,
+) {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(context, Env.paykitPushRelayOrigin != null)
+
+    companion object {
+        private const val TAG = "paykit_request"
+    }
+
+    /** Tells of [request] from the payee called [name]. A tap opens it. */
+    fun post(request: PaykitIncomingRequest, name: String) {
+        context.pushNotification(
+            title = context.getString(R.string.notification__payment_request__title),
+            text = context.getString(R.string.notification__payment_request__body, name),
+            extras = bundleOf(EXTRA_PAYKIT_PAYMENT to request.key),
+            id = requestNotificationId(request.key),
+            tag = TAG,
+        )
+    }
+
+    /** The ids of those the user still has. */
+    fun posted(): Set<Int> {
+        if (!isEnabled) return emptySet()
+        return context.notificationManager.activeNotifications.filter { it.tag == TAG }.mapTo(mutableSetOf()) { it.id }
+    }
+
+    /**
+     * Removes those of [posted] whose request [incoming] shows as settled or not at all. [posted] has to be read before
+     * [incoming], so that one that came since stays.
+     */
+    fun removeSettled(posted: Set<Int>, incoming: List<PaykitIncomingRequest>) {
+        if (posted.isEmpty()) return
+        remove(posted - incoming.filter { it.isPayable }.mapTo(mutableSetOf()) { requestNotificationId(it.key) })
+    }
+
+    /** Removes them all, as once the identity they are for left. */
+    fun clear() = remove(posted())
+
+    private fun remove(ids: Set<Int>) = ids.forEach { context.notificationManager.cancel(TAG, it) }
+}
+
+/**
+ * The notification id of a request: always the same, so a repeat replaces the notification instead of adding one, and
+ * at least 2^30, clear of the app's fixed ids.
+ */
+internal fun requestNotificationId(key: String): Int = (key.hashCode() or (1 shl 30)) and Int.MAX_VALUE

@@ -10172,8 +10172,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a tapped subscription reminder asks for its payment`() = test {
-        sut.onSubscriptionReminderTapped("payment")
+    fun `a tapped request notification or subscription reminder asks for its payment`() = test {
+        sut.onPaykitNotificationTapped("payment")
 
         verify(paymentRequestPresenter).open("payment")
     }

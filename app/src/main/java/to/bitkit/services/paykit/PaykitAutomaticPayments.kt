@@ -261,6 +261,24 @@ class PaykitAutomaticPayments internal constructor(
     // Names the last look of [onReading] that wasn't complete, until a complete one that began after it.
     private val missedLook = AtomicReference<Any?>()
 
+    /** The wake owns the closed store until shutdown. Persist before receiving, even if the process dies mid-read. */
+    fun beforeWake(canWrite: () -> Boolean) {
+        journal.update(canWrite) { it.copy(wakeReadPending = true) }
+    }
+
+    /** A wake cannot promise the user needs to pay while an existing Allowance could cover the request. */
+    suspend fun coveredOnWake(wallet: NativeWallet, incoming: List<PaykitIncomingRequest>): Set<String> {
+        if (!isEnabled.first()) return emptySet()
+        val kept = journal.read()
+        val listed = allowances.listed(wallet)
+        check(listed.hasAll) { "Incomplete Allowance list" }
+        val paying = listed.entries.filter { it.isAllower && kept.isPaying(it) }
+        val since = enabledAtMs.first()
+        return incoming.filter {
+            isUnanswered(it, emptySet(), kept, paying, since, emptyList()) && paying.anyCovers(it)
+        }.keys
+    }
+
     /**
      * Before each read of the feed of [wallet], which can judge a message that waits since the last one: a new
      * Allowance that has to wait counts as stopped, see [startable], also while Paykit still checks its acceptance.
@@ -280,8 +298,11 @@ class PaykitAutomaticPayments internal constructor(
                 val kept = journal.read()
                 val listed = allowances.listed(wallet)
                 val new = listed.entries.filter { it.isAllower && it.acceptedAtMs != null && kept.isNew(it) }
-                startAnew(new.filter { missed != null || it.awaitsMessage(wallet) })
+                startAnew(new.filter { kept.wakeReadPending || missed != null || it.awaitsMessage(wallet) })
                 isComplete = listed.hasAll && isAlone()
+                if (isComplete && kept.wakeReadPending) {
+                    journal.update { it.copy(wakeReadPending = false) }
+                }
             }
         } finally {
             // Another one that wasn't complete can have ended since this one began.
@@ -387,7 +408,9 @@ class PaykitAutomaticPayments internal constructor(
         val answered = requests().triedRequests() + settled
         val nowMs = clock.nowMs()
         val kept = journal.update { kept ->
-            val starts = ready.filter { !kept.isPaying(it) }.associateWith { kept.startOf(it).takeUnless { hasMissed } }
+            val starts = ready.filter { !kept.isPaying(it) }.associateWith {
+                kept.startOf(it).takeUnless { hasMissed || kept.wakeReadPending }
+            }
             val resumed = starts.filterValues { it == null }.keys
             val manual = open.filter { request -> request.key in answered || resumed.any { it.isFrom(request) } }
             kept.copy(
