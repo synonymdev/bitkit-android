@@ -942,6 +942,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet that a sign-out overtakes while it is asked for a pause or a loss is shut down and never runs`() =
+        feedTest {
+            val ran = listOf("pause", "loss").filter { answer ->
+                val service = createSut(StandardTestDispatcher(testScheduler))
+                var isCurrent = true
+                val wallet = openWallet()
+                whenever(wallet.paused()).thenAnswer { null.also { if (answer == "pause") isCurrent = false } }
+                whenever(wallet.accountLoss()).thenAnswer { null.also { if (answer == "loss") isCurrent = false } }
+                var isClosed = false
+                whenever(wallet.shutdown()).doSuspendableAnswer { isClosed = true }
+
+                service.runIfCurrent(wallet, { isCurrent })
+
+                assertFalse(isCurrent, answer)
+                service.nativeWallet != null || !isClosed
+            }
+            assertEquals(emptyList(), ran)
+        }
+
+    @Test
     fun `a wallet whose start was cancelled as it opened is shut down and never runs`() = test {
         val wallet = mock<NativeWallet>()
 
@@ -4890,6 +4910,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private fun unreadable() = WalletException.Storage(StorageException.Corrupt())
 
     private suspend fun openWallet() = mock<NativeWallet>().also { wallet -> stubReads(wallet) { awaitCancellation() } }
+
+    private suspend fun PaykitWalletService.runIfCurrent(
+        wallet: NativeWallet,
+        isCurrent: Boolean,
+        openedWith: String? = null,
+    ) = runIfCurrent(wallet, { isCurrent }, openedWith)
 
     /** Runs [block] with the objects of the native library that a start makes, which unit tests lack. */
     private suspend fun withHost(

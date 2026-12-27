@@ -1102,7 +1102,7 @@ class PaykitWalletService @Inject constructor(
             }
             isAppDropped = wallet == null
             // A reset that began during the open finds the wallet closed, never running.
-            wallet?.let { runIfCurrent(it, isCurrent(), openedWith = key.secretKeyHex.takeIf { isBeforeSignIn }) }
+            wallet?.let { runIfCurrent(it, isCurrent, openedWith = key.secretKeyHex.takeIf { isBeforeSignIn }) }
             null
         }
         if (!isAppDropped || firstStartedAt != null) return otherSigner
@@ -1370,17 +1370,18 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
-     * Runs a wallet just opened, or shuts it down when a stop overtook the open, even if the start is cancelled.
-     * [openedWith] is the key of one that opened before its session.
+     * Runs a wallet just opened, or shuts it down when a stop or sign-out overtook the open, even if the start is
+     * cancelled. [openedWith] is the key of one that opened before its session.
      */
     @VisibleForTesting
-    internal suspend fun runIfCurrent(wallet: NativeWallet, isCurrent: Boolean, openedWith: String? = null) {
+    internal suspend fun runIfCurrent(wallet: NativeWallet, isCurrent: () -> Boolean, openedWith: String? = null) {
         withContext(NonCancellable) {
             // Another phone that goes on with the wallet starts a lost account again.
-            if (!checkPause(wallet) && isCurrent) noteLoss(wallet)
+            if (!checkPause(wallet) && isCurrent()) noteLoss(wallet)
         }
-        // A start cancelled meanwhile, as by a node stop, leaves the wallet closed too.
-        if (isCurrent && currentCoroutineContext().isActive) {
+        // Asked again, as what overtakes it can begin meanwhile. A start cancelled by then, as by a node stop, leaves
+        // the wallet closed too.
+        if (isCurrent() && currentCoroutineContext().isActive) {
             uncheckedOpen.update { openedWith?.let { UncheckedOpen(wallet, it) } }
             return runWallet(wallet)
         }
