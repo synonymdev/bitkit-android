@@ -54,6 +54,7 @@ import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.notListedError
 import to.bitkit.services.paykit.pausedWalletError
+import to.bitkit.services.paykit.stubSentForLists
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -87,6 +88,10 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     @get:Rule
     val folder = TemporaryFolder()
 
+    private var nowMs = 0L
+    private val clock = object : Clock {
+        override fun now() = Instant.fromEpochMilliseconds(nowMs)
+    }
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val storeVersion = MutableStateFlow(0L)
     private val requests = mock<PaykitWalletRequests> {
@@ -94,6 +99,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         on { storeVersion } doReturn storeVersion
         onBlocking { receivedSoFar() } doReturn emptyList()
         onBlocking { recurringSoFar() } doReturn emptyList()
+        stubSentForLists(clock)
         onBlocking { isWalletExpected() } doReturn false
         onBlocking { isHistoryLoading() } doReturn false
         onBlocking { recurringRequests() } doReturn emptyList()
@@ -112,10 +118,6 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         on { contactsLoadVersion } doReturn contactsLoadVersion
         on { namedContacts } doReturn MutableStateFlow(emptyList())
         on { legacyPayments() } doReturn emptyMap()
-    }
-    private var nowMs = 0L
-    private val clock = object : Clock {
-        override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
 
     @Test
@@ -620,6 +622,29 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(open, statuses(), "It may have been paid")
         sut.viewModelScope.cancel()
+    }
+
+    /** Its record is looked for only by a read that begins after it expired. */
+    @Test
+    fun `a sent request that expires after it was read isn't told expired before the next read`() = test {
+        nowMs = 1_000L
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        var isRead = false
+        whenever(requests.sentRequests()).thenAnswer {
+            isRead = true
+            listOf(SENT.copy(status = PaykitSentRequest.Status.REQUESTED, expiresAtMs = 2_000L))
+        }
+        whenever(walletService.warnedPayments()).thenAnswer {
+            if (isRead) nowMs = 3_000L
+            emptyList<PaykitPaymentCheck>()
+        }
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+
+        assertEquals(3_000L, nowMs)
+        assertEquals(listOf(R.string.wallet__payment_request_waiting), sut.uiState.value.items.map { it.statusRes })
     }
 
     /** The headings of the days go by the last read of any part, and what was sent expires only once it is read. */
@@ -1352,6 +1377,7 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
         onBlocking { isWalletExpected() } doReturn false
         onBlocking { isHistoryLoading() } doReturn false
         onBlocking { recurringRequests() } doReturn emptyList()
+        stubSentForLists()
     }
     private val allowances = mock<PaykitWalletAllowances> { on { changes } doReturn MutableSharedFlow() }
     private val walletService = mock<PaykitWalletService> {

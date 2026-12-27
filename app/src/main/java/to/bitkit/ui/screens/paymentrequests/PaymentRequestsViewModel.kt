@@ -98,18 +98,19 @@ class PaymentRequestsViewModel @Inject constructor(
         ListPart(
             // Each period of a subscription is paid as a request of its own; Subscriptions shows the subscriptions.
             // They are read first: what was sent is kept in a file, and is shown only while a wallet is open or opens.
-            hasSent = true,
             read = { isSoFar ->
                 val recurring = if (isSoFar) requests.recurringSoFar() else requests.recurringRequests()
                 val periods = recurring.flatMap { it.duePayments() + it.paidPayments() }
-                val sent = requests.sentRequests().filter { it.frequency == null }
+                val read = requests.sentForLists()
+                val sent = read.requests.filter { it.frequency == null }
                 val isHistoryLoading = !isSoFar && sent.isEmpty() && requests.isHistoryLoading()
-                OtherLists(periods, sent, isHistoryLoading) to openChecks()
+                OtherLists(periods, sent, read.atMs, isHistoryLoading) to openChecks()
             },
             change = { (lists, checks) ->
                 copy(
                     incoming = incoming(incoming.filter { it.period == null }, lists.periods),
                     sent = lists.sent.toImmutableList(),
+                    sentLoadedAtMs = lists.sentAtMs,
                     isHistoryLoading = lists.isHistoryLoading,
                     checks = checks,
                 )
@@ -163,14 +164,13 @@ class PaymentRequestsViewModel @Inject constructor(
     private class OtherLists(
         val periods: List<PaykitIncomingRequest>,
         val sent: List<PaykitSentRequest>,
+        val sentAtMs: Long,
         val isHistoryLoading: Boolean,
     )
 
     private suspend fun load() = coroutineScope { parts.forEach { launch { it.load() } } }
 
     private inner class ListPart<T>(
-        /** Whether the part reads what was sent, which counts as expired only by the time that was read. */
-        private val hasSent: Boolean = false,
         /** Whether the part is the payments of 3.2, which an empty list waits for until they were read once. */
         private val isLegacy: Boolean = false,
         /** Reads the part, or while its list isn't complete what that has so far. */
@@ -235,13 +235,7 @@ class PaymentRequestsViewModel @Inject constructor(
 
         private fun showRead(list: T, store: Long) {
             val readAtMs = clock.nowMs()
-            show(store) {
-                it.change(list).copy(
-                    hasLoaded = hasLists(store),
-                    loadedAtMs = readAtMs,
-                    sentLoadedAtMs = if (hasSent) readAtMs else it.sentLoadedAtMs,
-                )
-            }
+            show(store) { it.change(list).copy(hasLoaded = hasLists(store), loadedAtMs = readAtMs) }
         }
     }
 

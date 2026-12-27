@@ -2428,7 +2428,12 @@ class PaykitWalletRequests internal constructor(
         receivedPaymentContacts().contactsForAddresses(listOf(address)).isNotEmpty()
 
     /** The requests this identity sent, without those to a contact it blocked, as on Bitkit 3.2. */
-    suspend fun sentRequests(): List<PaykitSentRequest> = sentExpiry.reading {
+    suspend fun sentRequests(): List<PaykitSentRequest> = readSent().requests
+
+    /** What [sentRequests] gives, for the lists that show it beside other requests, with when that was read. */
+    suspend fun sentForLists(): PaykitSentRead = readSent()
+
+    private suspend fun readSent(): PaykitSentRead = sentExpiry.reading {
         val wallet = wallet()
         val nowMs = clock.nowMs()
         val blocked = wallet?.let { blockedRead.of(it) }.orEmpty()
@@ -2437,7 +2442,7 @@ class PaykitWalletRequests internal constructor(
         val sent = sentRequests(blocked)
         sentExpiry.schedule(sent.filter { it.isUnanswered }.mapNotNull { it.expiresAtMs }, nowMs)
         val endMs = clock.nowMs()
-        sent.map {
+        val requests = sent.map {
             // One from an older backup is as it was then, and its record, still to load, may say that it was paid
             // since. Of one that expired meanwhile the next read, which is due now, looks for the record.
             val isUnchecked = if (it.isOverdue(nowMs)) {
@@ -2447,6 +2452,7 @@ class PaykitWalletRequests internal constructor(
             }
             if (isUnchecked) it.copy(isRecordUnloaded = true) else it
         }
+        PaykitSentRead(requests, nowMs)
     }
 
     // The record of a subscription never moves.

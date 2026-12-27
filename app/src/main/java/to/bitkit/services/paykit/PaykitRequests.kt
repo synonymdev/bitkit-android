@@ -644,6 +644,9 @@ enum class PaykitFeedReadEnd {
     }
 }
 
+/** The sent [requests] as read from [atMs] on, which says the ones that count as expired. */
+class PaykitSentRead(val requests: List<PaykitSentRequest>, val atMs: Long)
+
 /** A request this identity sent: the host's own order, kept before Paykit sends it. */
 @Serializable
 data class PaykitSentRequest(

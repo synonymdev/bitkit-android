@@ -6313,7 +6313,7 @@ class PaykitWalletRequestsTest {
         sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
         stubSending()
         sut.sendRequest(PAYER, bitcoin(1_500uL), "coffee", expiresAtMs = 1_000L, listOf(invoice))
-        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        whenever(wallet.payeeActivity()).thenReturn(activityList(notLoaded = 1uL))
         whenever(wallet.blockedCounterparties()).thenAnswer {
             nowMs = 1_000
             emptyList<ByteArray>()
@@ -6321,9 +6321,14 @@ class PaykitWalletRequestsTest {
         sut.expireReads()
         val changes = changesSeen()
 
-        assertEquals(listOf(true), sut.sentRequests().map { it.isRecordUnloaded })
+        val read = sut.sentForLists()
+        assertEquals(0L, read.atMs)
+        assertEquals(listOf(true), read.requests.map { it.isRecordUnloaded })
         runCurrent()
         assertEquals(1, changes.size)
+        assertEquals(listOf(true), sut.sentRequests().map { it.isRecordUnloaded }, "Its record is still to load")
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        sut.expireReads()
         assertEquals(listOf(false), sut.sentRequests().map { it.isRecordUnloaded })
     }
 

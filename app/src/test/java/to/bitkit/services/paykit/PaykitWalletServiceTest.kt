@@ -1435,7 +1435,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             if (service.listedWallet == null) throw PaykitWalletClosedError()
             emptyList()
         }
-        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.sentForLists()).thenReturn(PaykitSentRead(emptyList(), atMs = 0L))
         whenever(allowances.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(pubkyRepo.namedContacts).thenReturn(MutableStateFlow(emptyList()))
