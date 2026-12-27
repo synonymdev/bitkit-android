@@ -714,10 +714,11 @@ class PaykitWalletService @Inject constructor(
     val payingWallet: NativeWallet? get() = nativeWallet.takeUnless { isPaused.value }
 
     /**
-     * The [payingWallet] while it may pay by itself: not out of use, as for the store's last backup, nor once a
-     * sign-out or anything else that ends the identity's use of Paykit here has begun.
+     * The [payingWallet] while it may pay by itself: not out of use, nor once a sign-out or anything else that ends the
+     * identity's use of Paykit here has begun, though it stays open for the store's last backup.
      */
-    val allowanceWallet: NativeWallet? get() = payingWallet.takeIf { isInUse && it !== endingWallet }
+    val allowanceWallet: NativeWallet?
+        get() = payingWallet.takeIf { isInUse && !hasSignedOut && it !== endingWallet }
 
     // The installed wallet while it is open for a withdrawal alone.
     @Volatile
@@ -1145,6 +1146,8 @@ class PaykitWalletService @Inject constructor(
         val open = mutex.withLock { uncheckedOpen.value } ?: return
         val key = identityKey() ?: return
         if (key.secretKeyHex == open.secretKeyHex) return
+        // At once, though the lock may still be held.
+        endingWallet = open.wallet
         stop {
             if (nativeWallet !== open.wallet) return@stop
             beginIdentityEnd()

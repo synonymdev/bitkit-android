@@ -6265,6 +6265,56 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `no wallet pays by itself from when a sign-out begins, until the next one opens`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.failure(AppError("offline")))
+        val service = createSut(testDispatcher)
+        val wallet = runningWallet(service)
+        service.isInUse = true
+
+        // It stays open and in use for the store's last backup.
+        service.endLists()
+
+        assertSame(wallet, service.payingWallet)
+        assertNull(service.allowanceWallet)
+        service.signOut()
+        service.start(DISPATCH_ORIGIN)
+        val next = runningWallet(service)
+        assertSame(next, service.allowanceWallet)
+    }
+
+    @Test
+    fun `a wallet pays nothing by itself once another pubky's key is found, also before it closes`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        service.isInUse = true
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(BOB, 1))
+        whenever(pubkyRepo.ensureDispatchSession(eq("cc"), any())).thenReturn(Result.success(Unit))
+        whenever(pubkyService.publicKeyFromSecret("cc")).thenAnswer { throw AppError("open") }
+        val wallet = openWallet()
+        service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
+        assertSame(wallet, service.allowanceWallet)
+        whenever(publicEndpoints.withdraw(wallet)).doSuspendableAnswer { delay(10.seconds) }
+        var isHeld = false
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer {
+            // It holds the wallet for as long as it takes.
+            if (!isHeld) {
+                isHeld = true
+                launch(start = CoroutineStart.UNDISPATCHED) { service.withdrawPublicEndpoints() }
+            }
+            "cc"
+        }
+
+        val start = launch { service.start(DISPATCH_ORIGIN) }
+        runCurrent()
+
+        assertTrue(isHeld)
+        assertSame(wallet, service.nativeWallet)
+        assertNull(service.allowanceWallet)
+        start.join()
+        verifyBlocking(wallet) { shutdown() }
+    }
+
+    @Test
     fun `a wallet reads the feed as any other when it is open for a push message or a withdrawal alone`() = test {
         stubWakeEnrollment()
         val service = createSut(testDispatcher)
