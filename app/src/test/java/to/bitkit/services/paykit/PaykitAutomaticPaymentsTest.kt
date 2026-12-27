@@ -3572,15 +3572,16 @@ class PaykitAutomaticPaymentsTest {
         nowMs += MINUTE
         val request = receive(1)
         // They came together, and the list the payments go by was read before that.
-        whenever { allowances.listed(any()) } doReturn PaykitListedAllowances(listOf(allowance(), other), hasAll = true)
+        entries.value = listOf(allowance(), other)
+        whenever { allowances.current() } doReturn listOf(allowance())
         pay = {
-            entries.value = listOf(allowance(), other)
             pay = { paidResult(it) }
             refused(WalletException.RetryLater(failure("allowance_limit")))
         }
 
         sut.afterReceive()
         assertEquals(emptyList(), events)
+        whenever { allowances.current() } doAnswer { entries.value.orEmpty() }
         entries.value = listOf(allowance().copy(isReadyToPay = false), other)
         repeat(2) { sut.afterReceive() }
 
@@ -3588,6 +3589,27 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(listOf(request), paid.map { it.first }.distinct())
         assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
         assertEquals(emptyList(), events)
+    }
+
+    @Test
+    fun `a request over the limit of an allowance waits while paykit can't read another one`() = runTest {
+        val events = events()
+        startPaying()
+        val request = receive(1)
+        pay = {
+            isListWhole = false
+            refused(WalletException.RetryLater(failure("allowance_limit")))
+        }
+        sut.afterReceive()
+        assertEquals(emptyList(), events)
+        assertEquals(emptySet(), journal.read().manualRequests)
+
+        isListWhole = true
+        pay = { refused(WalletException.RetryLater(failure("allowance_limit"))) }
+        sut.afterReceive()
+
+        assertEquals(listOf(PaykitAllowanceEvent.LimitReached(PAYEE, 1_000uL)), events)
+        assertLeftToUser(request)
     }
 
     @Test

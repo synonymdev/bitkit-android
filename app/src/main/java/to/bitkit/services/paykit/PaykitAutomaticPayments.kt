@@ -872,8 +872,9 @@ class PaykitAutomaticPayments internal constructor(
         // When that can't be told now, or an Allowance that wasn't [tried] pays it as they are listed by now, the next
         // pass decides, and this one goes on with the other requests. One within the limit of a payment is hidden until
         // it is decided, so it waits as any other.
+        val wallet = wallet() ?: return
         val isContact = runSuspendCatching {
-            if (isPaidByAnother(request, sats, tried)) null else wallet()?.mayPayNow(request.payee) == true
+            if (isPaidByAnother(request, sats, tried, wallet)) null else wallet.mayPayNow(request.payee)
         }.getOrElse {
             Logger.warn("Failed to look at a request again: '${PaykitWalletService.describe(it)}'", context = TAG)
             null
@@ -887,8 +888,14 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     // Whether an Allowance that isn't one of [tried] pays [request], now, once it starts or once it was checked again.
-    private suspend fun isPaidByAnother(request: PaykitIncomingRequest, sats: ULong, tried: Set<String>): Boolean {
-        val listed = allowances.current()
+    // True as well while Paykit can't read every Allowance. One can have come since the ones that pay were listed.
+    private suspend fun isPaidByAnother(
+        request: PaykitIncomingRequest,
+        sats: ULong,
+        tried: Set<String>,
+        wallet: NativeWallet,
+    ): Boolean {
+        val listed = allowances.listed(wallet).takeIf { it.hasAll }?.entries ?: return true
         val kept = journal.read()
         return (coveringAllowances(listed) + checkedAgain(request, kept, listed))
             .any { it.id !in tried && kept.covers(it, request) && it.fits(sats) }
