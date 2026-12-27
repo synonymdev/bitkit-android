@@ -1138,6 +1138,7 @@ fun SendSheet(
                                         amount = amount,
                                         retryRoute = SendRetryRoute.QuickPay,
                                         paymentRequest = paymentRequest,
+                                        quickPayId = request.id,
                                     )
                                 )
                             },
@@ -1154,6 +1155,7 @@ fun SendSheet(
                                     SendRoute.errorFromFailure(
                                         failure = failure,
                                         retryRoute = SendRetryRoute.QuickPay,
+                                        quickPayId = request.id,
                                     )
                                 ) {
                                     popUpTo<SendRoute.QuickPay> { inclusive = true }
@@ -1202,12 +1204,11 @@ fun SendSheet(
                         },
                         onPaymentError = { failure ->
                             navController.navigateTo(
-                                SendRoute.errorFromFailure(
-                                    failure = failure.reason.toSendFailureDetails(
+                                route.errorFromFailure(
+                                    failure.reason.toSendFailureDetails(
                                         context = context,
                                         paymentRequest = route.paymentRequest ?: sendUiState.failurePaymentRequest(),
                                     ),
-                                    retryRoute = route.retryRoute,
                                 )
                             ) {
                                 popUpTo<SendRoute.Pending> { inclusive = true }
@@ -1231,8 +1232,6 @@ fun SendSheet(
                     val isRetryingInitialSubscriptionPayment by
                         appViewModel.isRetryingInitialSubscriptionPayment.collectAsStateWithLifecycle()
                     val scope = rememberCoroutineScope()
-                    // The one that failed here, as another can be the current one once it is tried again.
-                    val quickPayId = rememberSaveable { appViewModel.quickPayData.value?.id.orEmpty() }
                     SendErrorScreen(
                         title = if (sendUiState.isInitialSubscriptionPayment) {
                             stringResource(R.string.subscriptions__first_payment_failed)
@@ -1275,7 +1274,9 @@ fun SendSheet(
                                             appViewModel.retryIncomingPaymentRequest(requestId)
                                         } else {
                                             val isQuickPay = route.retryRoute == SendRetryRoute.QuickPay
-                                            if (isQuickPay && !appViewModel.retryQuickPay(quickPayId)) return@onSuccess
+                                            if (isQuickPay && !appViewModel.retryQuickPay(route.quickPayId)) {
+                                                return@onSuccess
+                                            }
                                             appViewModel.setSendEvent(SendEvent.ClearPayConfirmation)
                                             navController.navigateTo(route.retryRoute.sendRoute) {
                                                 popUpTo(navController.graph.id) { inclusive = true }
@@ -1412,7 +1413,12 @@ sealed interface SendRoute {
         val refusalReason: String? = null,
         val retryRoute: SendRetryRoute = SendRetryRoute.Confirm,
         val paymentRequest: String? = null,
-    ) : InternalOnly
+        /** The QuickPay request that pays it, which only its own failure tries again. */
+        val quickPayId: String? = null,
+    ) : InternalOnly {
+        fun errorFromFailure(failure: SendFailureDetails): Error =
+            SendRoute.errorFromFailure(failure, retryRoute = retryRoute, quickPayId = quickPayId)
+    }
 
     @Serializable
     data class Error(
@@ -1421,6 +1427,8 @@ sealed interface SendRoute {
         val resetRoutingCachesOnRetry: Boolean = false,
         val failureType: String = "Unknown",
         val paymentRequest: String? = null,
+        /** The QuickPay request that failed, as another can be the current one by now. */
+        val quickPayId: String? = null,
     ) : InternalOnly
 
     companion object {
@@ -1442,6 +1450,7 @@ sealed interface SendRoute {
         fun errorFromFailure(
             failure: SendFailureDetails,
             retryRoute: SendRetryRoute = SendRetryRoute.Confirm,
+            quickPayId: String? = null,
         ): Error {
             return Error(
                 message = failure.message,
@@ -1449,6 +1458,7 @@ sealed interface SendRoute {
                 resetRoutingCachesOnRetry = failure.resetRoutingCachesOnRetry,
                 failureType = failure.failureType,
                 paymentRequest = failure.paymentRequest,
+                quickPayId = quickPayId,
             )
         }
     }

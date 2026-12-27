@@ -20,6 +20,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -27,6 +29,7 @@ import org.mockito.kotlin.verify
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import to.bitkit.models.SendFailureDetails
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
@@ -41,6 +44,7 @@ import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.WalletViewModel
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -56,7 +60,9 @@ class SendSheetNavigationTest {
     @Test
     fun `an error tries only the QuickPay again that failed there`() {
         val data = QuickPayData.Bolt11(sats = 500u, bolt11 = "lnbcrt1quickpay")
-        val request = MutableStateFlow<QuickPayRequest?>(QuickPayRequest(data, lockGeneration = 0L, id = "failed"))
+        val other = QuickPayRequest(data, lockGeneration = 0L, id = "other")
+        // Another one is the current one already as the error opens.
+        val request = MutableStateFlow<QuickPayRequest?>(other)
         val app = mock<AppViewModel> {
             on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
             on { sendUiState } doReturn MutableStateFlow(SendUiState())
@@ -64,7 +70,12 @@ class SendSheetNavigationTest {
             on { isSendSwipeRunning } doReturn MutableStateFlow(false)
             on { sendEffect } doReturn MutableSharedFlow()
             on { quickPayData } doReturn request
-            on { retryQuickPay("failed") }.doReturn(false, true)
+            on { retryQuickPay(anyOrNull()) } doAnswer { call ->
+                val isCurrent = request.value?.id == call.getArgument<String?>(0)
+                // The QuickPay screen that opens then shows none.
+                if (isCurrent) request.value = null
+                isCurrent
+            }
             on { isRetryingInitialSubscriptionPayment } doReturn MutableStateFlow(false)
             on { pubkyContacts } doReturn MutableStateFlow(emptyList())
             on { resolvedHardwarePayments } doReturn MutableStateFlow(persistentMapOf())
@@ -75,26 +86,49 @@ class SendSheetNavigationTest {
             on { isRetryingLightningPayment } doReturn MutableStateFlow(false)
         }
         val hardware = mock<HwSendViewModel> { on { results } doReturn emptyFlow() }
-        val error = SendRoute.Error(retryRoute = SendRetryRoute.QuickPay)
+        val error = SendRoute.Error(retryRoute = SendRetryRoute.QuickPay, quickPayId = "failed")
         composeRule.setContent {
             AppThemeSurface { SendSheet(app, wallet, hardware, startDestination = error) }
         }
         composeRule.waitForIdle()
 
-        // It isn't the current one any more.
-        request.value = null
-        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
-        composeRule.onNodeWithTag("Retry").performSemanticsAction(SemanticsActions.OnClick)
-        composeRule.waitForIdle()
-        verify(app).retryQuickPay("failed")
-        verify(app, never()).setSendEvent(any())
-        composeRule.onNodeWithTag("SendFailure").assertExists()
+        fun tryAgain() {
+            ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+            composeRule.onNodeWithTag("Retry").performSemanticsAction(SemanticsActions.OnClick)
+            composeRule.waitForIdle()
+        }
 
-        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
-        composeRule.onNodeWithTag("Retry").performSemanticsAction(SemanticsActions.OnClick)
-        composeRule.waitForIdle()
+        for (current in listOf(other, null)) {
+            request.value = current
+            tryAgain()
+            assertEquals(current, request.value)
+            verify(app, never()).setSendEvent(any())
+            composeRule.onNodeWithTag("SendFailure").assertExists()
+        }
+
+        request.value = other.copy(id = "failed")
+        tryAgain()
         verify(app).setSendEvent(SendEvent.ClearPayConfirmation)
         composeRule.onNodeWithTag("SendFailure").assertDoesNotExist()
+    }
+
+    @Test
+    fun `the failure of a pending payment names what is tried again`() {
+        val failure = SendFailureDetails("message", failureType = "Unknown", resetRoutingCachesOnRetry = false)
+        val quickPay = SendRoute.Pending(
+            paymentHash = "hash",
+            amount = 500,
+            walletId = "wallet0",
+            retryRoute = SendRetryRoute.QuickPay,
+            quickPayId = "failed",
+        )
+        for (pending in listOf(quickPay, SendRoute.Pending(paymentHash = "hash", amount = 500, walletId = "wallet0"))) {
+            val error = pending.errorFromFailure(failure)
+
+            assertEquals(pending.retryRoute, error.retryRoute)
+            assertEquals(pending.quickPayId, error.quickPayId)
+            assertEquals("message", error.message)
+        }
     }
 
     @Test
