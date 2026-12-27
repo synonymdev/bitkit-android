@@ -1837,6 +1837,44 @@ class PaykitAutomaticPaymentsTest {
         }
     }
 
+    /** As one over the monthly limit, which only this phone keeps from being paid. */
+    @Test
+    fun `a request left to the user stays theirs after a clock that was ahead had it expired`() = runTest {
+        for (isLeftOut in listOf(false, true)) {
+            received.clear()
+            paid.clear()
+            restart()
+            startPaying()
+            pay = { refused(WalletException.RetryLater(failure("allowance_limit"))) }
+            val request = receive(if (isLeftOut) 2 else 1)
+            received[0] = received.single().copy(proposalExpiresAtMs = (nowMs + 10 * MINUTE).toULong())
+            sut.afterReceive()
+            assertEquals(1, paid.size)
+            assertLeftToUser(request)
+
+            restart()
+            nowMs += 60 * MINUTE
+            assertEquals(PaykitIncomingRequest.Status.EXPIRED, status(request))
+            val unread = received.toList()
+            if (isLeftOut) {
+                received.clear()
+                leftOut = 1uL
+            }
+            sut.afterReceive()
+            assertEquals(PaykitIncomingRequest.Status.EXPIRED, status(request))
+            nowMs -= 60 * MINUTE
+            if (isLeftOut) {
+                received += unread
+                leftOut = 0uL
+            }
+            pay = { paidResult(it) }
+            repeat(2) { sut.afterReceive() }
+
+            assertEquals(1, paid.size, "Left out: $isLeftOut")
+            assertLeftToUser(request)
+        }
+    }
+
     @Test
     fun `a request the user declined stays theirs after a restart`() = runTest {
         startPaying()
@@ -2885,6 +2923,21 @@ class PaykitAutomaticPaymentsTest {
             entries.value = listed + allowance(acceptedAtMs = nowMs).copy(id = "0$index")
             assertPaysOnlyLater(earlier, later = 2 * index + 2)
         }
+    }
+
+    @Test
+    fun `what a clock that was ahead had expired stays the user's once its contact has an allowance`() = runTest {
+        requests.onSynced()
+        entries.value = emptyList()
+        val earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+        received[0] = received.single().copy(proposalExpiresAtMs = (nowMs + 120 * MINUTE).toULong())
+        nowMs += 180 * MINUTE
+        sut.onReceived(isAtEnd = true, mayStart = false)
+        nowMs -= 180 * MINUTE
+        restart()
+
+        entries.value = listOf(allowance(acceptedAtMs = nowMs))
+        assertPaysOnlyLater(earlier, later = 2)
     }
 
     @Test

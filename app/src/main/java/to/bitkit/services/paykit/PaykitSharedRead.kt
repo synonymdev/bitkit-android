@@ -45,8 +45,10 @@ internal class PaykitSharedRead<T>(
                     ?.let { return@withLock it.read }
                 // Given up while it waited for its turn: nobody would get what it reads.
                 caller.ensureActive()
-                val atMs = nowMs()
-                Timed(read(wallet), atMs).also { last = Result(wallet, current, it) }
+                val startedMs = nowMs()
+                val value = read(wallet)
+                // The clock can be set back during the read as well.
+                Timed(value, minOf(startedMs, nowMs())).also { last = Result(wallet, current, it) }
             }
         }.await()
     }

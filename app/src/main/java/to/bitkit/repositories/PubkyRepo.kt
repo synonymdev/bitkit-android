@@ -4559,7 +4559,7 @@ class PubkyRepo @Inject constructor(
         val key = ringKey(signIn.publicKey)
         val chosen = profiles.mapTo(mutableSetOf()) { it.publicKey }
         if (keepsRingContacts()) {
-            noteAddedAgain(signIn, chosen)
+            noteNotDeleted(signIn, chosen)
             val kept = profiles.map { RingContact(it.publicKey, it.ringName()) }
             val keys = kept.mapTo(mutableSetOf()) { it.publicKey }
             updateRingContacts(signIn) { current -> current.filter { it.publicKey !in keys } + kept }
@@ -4577,11 +4577,11 @@ class PubkyRepo @Inject constructor(
         }
         // Only now, as no Allowance may pay a deleted contact whom the wallet didn't keep. One still noted is a contact
         // all the same, so the save never fails for it.
-        runSuspendCatching { noteAddedAgain(signIn, chosen) }
+        runSuspendCatching { noteNotDeleted(signIn, chosen) }
             .onFailure { Logger.warn("Failed to note contacts added again", it, context = TAG) }
     }
 
-    private suspend fun noteAddedAgain(signIn: PubkySignIn, publicKeys: Set<String>) {
+    private suspend fun noteNotDeleted(signIn: PubkySignIn, publicKeys: Set<String>) {
         val key = ringKey(signIn.publicKey)
         if (pubkyStore.data.first().deletedContacts[key].orEmpty().none { it in publicKeys }) return
         updateStoreWhile(signIn) {
@@ -4637,7 +4637,8 @@ class PubkyRepo @Inject constructor(
      * Notes [publicKeys] as deleted before [delete] takes them out of the wallet, so a deletion the app doesn't see
      * end is known all the same, and no Allowance pays them any more. Nothing is deleted when that can't be noted. Once
      * [delete] fails, whom the wallet still has is no longer noted, unless the removal may still arrive after any look
-     * at the wallet's contacts: as Paykit sends it again later, or its server gave no answer in time.
+     * at the wallet's contacts: as Paykit sends it again later, or its server gave no answer in time. One whose removal
+     * was never sent isn't noted either.
      */
     private suspend fun notingDeletion(signIn: PubkySignIn, publicKeys: List<String>, delete: suspend () -> Unit) {
         // Before they are noted, as the wallet still has them until the removal arrives.
@@ -4662,18 +4663,16 @@ class PubkyRepo @Inject constructor(
         // known as deleted here already: another phone that saved them again since made the last backup without them.
         notifyBackupStateChanged()
         runSuspendCatching { delete() }.onFailure {
-            if (it.leavesMessage() || it is PaykitRequestsError.DeletionTimeout) throw it
+            val partly = it as? PaykitRequestsError.PartlyDeleted
+            val error = partly?.cause ?: it
+            val begun = partly?.let { noted intersect partly.begun } ?: noted
+            noteNotDeleted(signIn, noted - begun)
+            if (begun.isEmpty() || error.leavesMessage() || error is PaykitRequestsError.DeletionTimeout) throw error
             val contacts = withTimeoutOrNull(CONTACTS_WALLET_OPEN_TIMEOUT) {
                 runSuspendCatching { paykitWalletService.contacts() }.getOrDefault(emptyList())
-            } ?: throw PaykitRequestsError.DeletionTimeout(it)
-            val left = noted intersect contacts
-            if (left.isEmpty()) throw it
-            updateStoreWhile(signIn) { data ->
-                val deleted = data.deletedContacts[identity].orEmpty() - left
-                data.copy(deletedContacts = data.deletedContacts + (identity to deleted))
-            }
-            notifyBackupStateChanged()
-            throw it
+            } ?: throw PaykitRequestsError.DeletionTimeout(error)
+            noteNotDeleted(signIn, begun intersect contacts)
+            throw error
         }
     }
 
