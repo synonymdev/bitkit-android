@@ -1007,7 +1007,7 @@ class PaykitWalletRequestsTest {
             attemptId = id,
             paymentReference = null,
             userStarted = false,
-            allowanceRecordKey = ByteArray(32),
+            allowanceRecordKey = byteArrayOf(0x03, 0x03),
         )
         fun pending(id: String) = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending(id)), emptyList())
         var late: Result<MethodOutcome>? = null

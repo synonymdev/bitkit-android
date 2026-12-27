@@ -385,14 +385,15 @@ data class PaykitPaymentPlan(
     }
 
     /**
-     * Whether [payment] is the one the user reviewed, or one that Paykit makes under an Allowance. It doesn't say for
-     * which request or under which Allowance, see [PaykitRunningPays.refuse].
+     * Whether [payment] is the one the user reviewed, or one that Paykit makes under the plan's Allowance. It doesn't
+     * say for which request, see [PaykitRunningPays.refuse].
      */
     fun isFor(payment: MethodPayment): Boolean {
-        val isAutomatic = request?.allowance != null
-        val isStartedAlike = payment.userStarted != isAutomatic && (payment.allowanceRecordKey != null) == isAutomatic
+        val allowance = request?.allowance
+        val isStartedAlike = payment.userStarted == (allowance == null) &&
+            payment.allowanceRecordKey?.toHex() == allowance
         val isSentThere = destination?.let { it.endpoint == payment.endpoint && it.payload == payment.payload }
-            ?: isAutomatic
+            ?: (allowance != null)
         return isStartedAlike && isSentThere && isFor(payment.amount) &&
             payee == PubkyPublicKeyFormat.fromBytes(payment.payee)
     }

@@ -2960,9 +2960,11 @@ class PaykitAutomaticPaymentsTest {
             requests.receive(nativeWallet)
             // As far ahead as a clock may be.
             val earlier = receive(seed = 3 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
-            receive(seed = 3 * index + 2, payee = OTHER_PAYEE_BYTES)
+            val ofOther = receive(seed = 3 * index + 2, payee = OTHER_PAYEE_BYTES)
             onUnjudgedAsked = { if (it == contact) throw WalletException.Storage(StorageException.Unavailable()) }
             sut.onReceived(isAtEnd = true, mayStart = true)
+            val known = if (contact == PAYEE) ofOther else earlier
+            assertTrue(known in journal.load().manualRequests, "Before the next read already")
             onUnjudgedAsked = {}
             onReceive = {
                 entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "0$index"))

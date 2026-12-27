@@ -364,9 +364,9 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
-    fun `only the payment that was reviewed goes out, or one under an allowance while such a one is due`() = runTest {
+    fun `only the payment that was reviewed goes out, or one under the allowance that one is due under`() = runTest {
         val byHand = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)
-        val automatic = byHand.copy(userStarted = false, allowanceRecordKey = ByteArray(32))
+        val automatic = byHand.copy(userStarted = false, allowanceRecordKey = byteArrayOf(0x01))
         val spending = checkNotNull(rails.plan)
         val reviewed = spending.copy(destination = destination(byHand))
         val underAllowance = spending.copy(request = PaykitReviewedRequest("key", null, allowance = "01"))
@@ -379,6 +379,7 @@ class PaykitWalletPaymentMethodTest {
             reviewed.copy(destination = null) to byHand,
             underAllowance to byHand,
             underAllowance to automatic.copy(payee = PAYER),
+            underAllowance to automatic.copy(allowanceRecordKey = byteArrayOf(0x02)),
         )
         rails.reviewed = null
 
@@ -559,7 +560,7 @@ class PaykitWalletPaymentMethodTest {
     fun `an attempt keeps the Allowance it is made under, and none for a payment the user makes`() = runTest {
         sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "manual"))
         rails.hash = "11".repeat(32)
-        rails.plan = rails.plan?.copy(request = PaykitReviewedRequest("request", null, allowance = "01"))
+        rails.plan = rails.plan?.copy(request = PaykitReviewedRequest("request", null, allowance = "0a"))
         val automatic = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "automatic")
         sut.pay(automatic.copy(userStarted = false, allowanceRecordKey = byteArrayOf(0x0A)))
 
