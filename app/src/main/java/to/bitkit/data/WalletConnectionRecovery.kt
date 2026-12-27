@@ -52,6 +52,9 @@ class WalletConnectionRecovery @Inject constructor(
 
     /** The create, restore or import that has its turn. A wipe is not in here: nothing ends it. */
     private var identityChange: Job? = null
+
+    /** Wipes that wait for the change that runs. No other change starts before them. */
+    private var takeOversWaiting = 0
     private val json = Json { encodeDefaults = true }
 
     class Owner internal constructor(val walletIndex: Int, internal val binding: String?, internal val generation: Long)
@@ -160,7 +163,10 @@ class WalletConnectionRecovery @Inject constructor(
             coroutineScope {
                 // Before anything is read: a wipe that comes now has to find the change it is to end
                 val change = currentCoroutineContext()[Job]
-                synchronized(stateLock) { identityChange = change }
+                synchronized(stateLock) {
+                    if (takeOversWaiting > 0) throw CancellationException("Wallet wipe started")
+                    identityChange = change
+                }
                 try {
                     checkGeneration(capturedGeneration)
                     if (!isStillNeeded()) throw CancellationException("Wallet identity transition no longer needed")
@@ -198,8 +204,15 @@ class WalletConnectionRecovery @Inject constructor(
         var isClear = false
         try {
             withTimeoutOrNull(limit) {
-                synchronized(stateLock) { identityChange }?.cancel(CancellationException("Wallet wipe started"))
-                lifecycleMutex.lock()
+                synchronized(stateLock) {
+                    takeOversWaiting += 1
+                    identityChange
+                }?.cancel(CancellationException("Wallet wipe started"))
+                try {
+                    lifecycleMutex.lock()
+                } finally {
+                    synchronized(stateLock) { takeOversWaiting -= 1 }
+                }
                 hasTurn = true
                 if (!isStillNeeded()) throw CancellationException("Wallet identity transition no longer needed")
                 beginWipe().joinAll()

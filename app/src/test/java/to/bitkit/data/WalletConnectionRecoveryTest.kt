@@ -637,6 +637,22 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a change that queued behind the one a wipe ends does not start before the wipe`() = test {
+        val steps = mutableListOf<String>()
+        val first = launch { runCatching { sut.withIdentityChange(isStillNeeded = { awaitCancellation() }) { } } }
+        val second = launch { runCatching { sut.withIdentityChange { awaitCancellation() } } }
+        runCurrent()
+
+        sut.takeOverIdentity(30.seconds) { steps += "wiped" }
+        first.join()
+        second.join()
+
+        assertEquals(listOf("wiped"), steps)
+        sut.withIdentityChange { steps += "next" }
+        assertEquals("next", steps.last())
+    }
+
+    @Test
     fun `a wipe also ends a change that still looks whether it is needed`() = test {
         val steps = mutableListOf<String>()
         val restore = launch {
