@@ -313,6 +313,28 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         }
     }
 
+    /** Only the list of the wallet says whether it was accepted, not the user's own copy of what they sent. */
+    @Test
+    fun `a sent proposal that expires after the wallet's list was read doesn't look expired before the next`() = test {
+        val sent = sentSubscription.copy(expiresAtMs = 1L)
+        var atMs = 0L
+        doAnswer { PaykitRecurringRead(emptyList(), atMs) }.whenever(requests).recurringForLists()
+        doReturn(PaykitSentRead(listOf(sent), atMs = 1L)).whenever(requests).sentForLists()
+        val sut = createSut()
+        fun shown() = sut.uiState.value.subscriptions.single()
+        advanceUntilIdle()
+        val now = Clock.System.now()
+        assertFalse(shown().isExpired(now))
+        assertFalse(shown().canCancel(now))
+        verify(requests).notifyChanged()
+
+        atMs = 1L
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(shown().isExpired(now))
+        verify(requests).notifyChanged()
+    }
+
     @Test
     fun `a proposal that expires after a whole list doesn't look expired before the next one`() = test {
         val received = proposal.copy(expiresAtMs = 1L)

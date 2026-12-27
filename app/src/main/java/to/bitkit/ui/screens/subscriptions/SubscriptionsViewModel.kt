@@ -30,7 +30,7 @@ import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitRecurringRead
 import to.bitkit.services.paykit.PaykitRequestsError
-import to.bitkit.services.paykit.PaykitSentRead
+import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -97,12 +97,13 @@ class SubscriptionsViewModel @Inject constructor(
         // One that can't be read now is read again by the load.
         val (recurring, sent) = runSuspendCatching { requests.lastSubscriptions() }.getOrNull() ?: return
         if (store != requests.storeVersion.value) return
-        show(recurring.requests, subscriptionsOf(recurring, sent), hasLoaded = false)
+        show(recurring.requests, subscriptionsOf(recurring, sent.requests), hasLoaded = false)
     }
 
-    private fun subscriptionsOf(recurring: PaykitRecurringRead, sent: PaykitSentRead) =
-        recurring.requests.mapNotNull { it.toSubscription()?.asReadAt(recurring.atMs) } +
-            sent.requests.mapNotNull { it.toSubscription()?.asReadAt(sent.atMs) }
+    // The sent ones are the user's own copy. Whether one was accepted before it expired only the wallet's list says.
+    private fun subscriptionsOf(recurring: PaykitRecurringRead, sent: List<PaykitSentRequest>) =
+        (recurring.requests.mapNotNull { it.toSubscription() } + sent.mapNotNull { it.toSubscription() })
+            .map { it.asReadAt(recurring.atMs) }
 
     private fun show(
         recurring: List<PaykitIncomingRequest>,
@@ -120,10 +121,14 @@ class SubscriptionsViewModel @Inject constructor(
         fun isCurrent() = current == generation.get() && store == requests.storeVersion.value
         return runSuspendCatching {
             val recurring = requests.recurringForLists()
-            val subscriptions = subscriptionsOf(recurring, requests.sentForLists())
+            val subscriptions = subscriptionsOf(recurring, requests.sentForLists().requests)
             if (isCurrent()) {
                 listedStore = store
                 show(recurring.requests, subscriptions, hasLoaded = true)
+                // The next list says so, and nothing else has one read for a proposal the user sent.
+                val now = Clock.System.now()
+                val isDue = subscriptions.any { it.isCreatedByUser && it.hasExpiredSince(recurring.atMs, now) }
+                if (isDue) requests.notifyChanged()
             }
             subscriptions
         }.onFailure {

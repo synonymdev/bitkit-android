@@ -496,12 +496,12 @@ internal class PaykitLastListed<T>(private val key: (T) -> String) {
         isComplete: Boolean,
         leftOut: ULong,
         wallet: NativeWallet,
-        nowMs: Long,
+        atMs: Long,
     ): Read<T> {
         val before = if (from === wallet) kept else emptyMap()
         val read = listed.associate {
             val key = key(it)
-            key to Kept(it, readAtMs = if (isComplete) nowMs else before[key]?.readAtMs ?: 0L)
+            key to Kept(it, readAtMs = if (isComplete) atMs else before[key]?.readAtMs ?: 0L)
         }
         val unread = if (isComplete && leftOut == 0uL) emptyMap() else before - read.keys
         from = wallet

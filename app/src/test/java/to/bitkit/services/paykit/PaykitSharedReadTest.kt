@@ -21,7 +21,7 @@ class PaykitSharedReadTest : BaseUnitTest() {
         var reads = 0
         val answer = CompletableDeferred<Unit>()
         val wallet = mock<NativeWallet>()
-        val sut = PaykitSharedRead(CoroutineScope(testDispatcher + SupervisorJob()), { news }) {
+        val sut = PaykitSharedRead(CoroutineScope(testDispatcher + SupervisorJob()), { news }, { 0L }) {
             val read = ++reads
             answer.await()
             read

@@ -1058,6 +1058,38 @@ class PaykitWalletSubscriptionsTest {
         }
     }
 
+    /** The list was read once for all who ask, such as the reminders, before one of them asks after the expiry. */
+    @Test
+    fun `a proposal doesn't expire by a list read before that, and is read again at once`() = runTest {
+        withDays {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            sut = createSut(ioDispatcher = dispatcher)
+            var changes = 0
+            backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+            val open = subscription(acceptedAtMs = null)
+                .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open))
+            nowMs = DAY - 1
+            sut.readLists(wallet)
+            nowMs = DAY
+            val now = Instant.fromEpochMilliseconds(nowMs)
+            suspend fun shown(): PaykitSubscription {
+                val read = sut.recurringForLists()
+                return assertNotNull(read.requests.single().toSubscription()).asReadAt(read.atMs)
+            }
+
+            val before = shown()
+            assertFalse(before.isExpired(now))
+            assertFalse(before.isProposalActionable(now))
+
+            advanceTimeBy(1.seconds)
+            assertEquals(1, changes)
+            assertTrue(shown().isExpired(now))
+            advanceTimeBy(1.seconds)
+            assertEquals(1, changes)
+        }
+    }
+
     @Test
     fun `a subscription listed before stays while the list isn't complete`() = runTest {
         withDays {

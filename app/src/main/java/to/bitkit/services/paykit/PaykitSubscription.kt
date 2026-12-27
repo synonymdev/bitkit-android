@@ -194,6 +194,11 @@ data class PaykitSubscription(
     fun asReadAt(atMs: Long): PaykitSubscription =
         copy(mayBeBehind = mayBeBehind || !isPast(proposalExpiresAt, Instant.fromEpochMilliseconds(atMs)))
 
+    /** Whether its proposal expired only after a list read at [atMs], which can't say so. */
+    fun hasExpiredSince(atMs: Long, now: Instant): Boolean =
+        state == State.PROPOSED && isPast(proposalExpiresAt, now) &&
+            !isPast(proposalExpiresAt, Instant.fromEpochMilliseconds(atMs))
+
     private fun isPast(date: Instant?, now: Instant): Boolean = date != null && date <= now
 }
 
