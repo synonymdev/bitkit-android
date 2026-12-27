@@ -174,7 +174,8 @@ internal fun canSendWithoutWaiting(
     isHardwareWallet: Boolean,
     sparkCanPay: Boolean,
     isSubmitted: Boolean = false,
-): Boolean = isNodeRunning || isHardwareWallet || sparkCanPay || isSubmitted
+    paysFromSavings: Boolean = false,
+): Boolean = isNodeRunning || isHardwareWallet || sparkCanPay || isSubmitted || paysFromSavings
 
 /**
  * A Lightning payment Spark can pay goes ahead without the node. Otherwise the node must run, and with channels a
@@ -187,7 +188,9 @@ internal fun waitsForNode(
     hasUsableChannels: Boolean,
     sparkCanPay: Boolean,
     destination: NavDestination? = null,
+    paysFromSavings: Boolean = false,
 ): Boolean {
+    if (paysFromSavings) return false
     if (destination?.hasRoute<SendRoute.Pending>() == true ||
         destination?.hasRoute<SendRoute.Success>() == true ||
         destination?.hasRoute<SendRoute.Error>() == true
@@ -200,7 +203,7 @@ internal fun waitsForNode(
 }
 
 /**
- * Savings Confirm has no coins or fee to approve before the node's first on-chain sync, so it waits behind the overlay.
+ * Savings Confirm has no coins or fee to approve before the wallet's first sync, so it waits behind the overlay.
  * Confirm stays open when the payer can pick another funding source there, as for a contact payment or with a funded
  * hardware wallet; its swipe waits instead.
  */
@@ -431,7 +434,9 @@ fun SendSheet(
     var routingCacheResetAttempted by rememberSaveable(startDestination) { mutableStateOf(false) }
 
     val hasAnyChannels = lightningState.channels.isNotEmpty()
-    val awaitsSavingsSync = sendUiState.awaitsSavingsSync(lightningState.hasSavingsHistory)
+    val hasSavingsHistory by appViewModel.hasSavingsHistory.collectAsStateWithLifecycle()
+    val paysFromSavings = sendUiState.payMethod == SendMethod.ONCHAIN
+    val awaitsSavingsSync = sendUiState.awaitsSavingsSync(hasSavingsHistory)
     val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
     val invoiceSats = sendUiState.decodedInvoice?.amountSatoshis
     val sparkCanPay = sparkCanPayInvoice(
@@ -495,6 +500,7 @@ fun SendSheet(
         hasUsableChannels = lightningState.channels.any { it.isUsable },
         sparkCanPay = sparkCanPay || isAmountStep && sparkTakesAmount || sparkTakesWithdraw,
         destination = entry?.destination,
+        paysFromSavings = paysFromSavings,
     )
     val shouldShowSyncOverlay = isWaitingForSavingsSync || isWaitingForNodeOverlay
     val syncNodeVariant = if (hasAnyChannels && !isWaitingForSavingsSync) {
@@ -791,9 +797,10 @@ fun SendSheet(
                     }
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
-                    // Spark takes an amountless invoice's or a withdrawal's amount without the node, as a hardware
-                    // wallet does
-                    val isWithoutNode = uiState.hardwareWalletId != null || sparkTakesAmount || sparkTakesWithdraw
+                    // Spark takes an amountless invoice's or a withdrawal's amount without the node, as savings and a
+                    // hardware wallet do
+                    val isWithoutNode = uiState.payMethod == SendMethod.ONCHAIN || uiState.hardwareWalletId != null ||
+                        sparkTakesAmount || sparkTakesWithdraw
                     SendAmountScreen(
                         uiState = uiState,
                         nodeLifecycleState = if (isWithoutNode) {
@@ -928,6 +935,7 @@ fun SendSheet(
                             isHardwareWallet = uiState.hardwareWalletId != null,
                             sparkCanPay = sparkCanPay,
                             isSubmitted = isSendSwipeRunning,
+                            paysFromSavings = uiState.payMethod == SendMethod.ONCHAIN,
                         ),
                         canAutoStart = !isOffline && !shouldShowSyncOverlay && !awaitsSavingsSync,
                         isAwaitingSavingsSync = awaitsSavingsSync,

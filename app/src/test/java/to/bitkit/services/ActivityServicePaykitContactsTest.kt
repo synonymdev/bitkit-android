@@ -59,7 +59,6 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.ext.create
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.onchain.LdkOnchainBackend
-import to.bitkit.onchain.LdkOnchainReader
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.repositories.LightningRepo
@@ -115,7 +114,6 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
             cacheStore,
             lightningService,
             LdkOnchainBackend(lightningService),
-            LdkOnchainReader(lightningService),
             settingsStore,
             Provider { resolver },
         )
@@ -518,16 +516,13 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         val outputs = listOf(output(address))
         details = mock { on { this.outputs }.thenReturn(outputs) }
 
-        sut.syncLdkNodePaymentsToActivities({ listOf(payment()) })
+        rows = listOf(Activity.Onchain(onchain(address)))
 
-        val stored = (updates.single() as Activity.Onchain).v1
-        assertEquals(15_000uL, stored.value)
-        assertFalse(stored.confirmed)
-        assertEquals(address, stored.address)
-        assertNull(stored.contact)
+        assertFalse(sut.attachPaykitContact("transaction"))
+
+        // The payment stays as the wallet wrote it
+        assertTrue(updates.isEmpty())
         verify(lightning).addressInfoForType(AddressType.P2WPKH, 9000)
-        rows = updates.toList()
-        updates.clear()
         assertFalse(sut.backfillPaykitContacts())
         assertTrue(updates.isEmpty())
         whenever(lightning.addressInfoForType(any(), any()))
@@ -689,11 +684,8 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     @Test
     fun `account listing cancellation does not fall back to derivation or write activity`() = coreTest {
         whenever(lightningService.listOnchainWalletAccounts()).thenThrow(CancellationException("Cancelled"))
-        whenever(lightningService.listPayments()).thenReturn(listOf(payment()))
-        val outputs = listOf(output("primary-receive"))
-        details = mock { on { this.outputs }.thenReturn(outputs) }
 
-        assertFailsWith<CancellationException> { sut.handlePaymentEvent("received") }
+        assertFailsWith<CancellationException> { receive("primary-receive") }
 
         verify(lightningService, never()).addressInfosForType(any(), any(), any(), any(), any())
         assertTrue(updates.isEmpty())
@@ -853,8 +845,9 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         whenever(reservations.contactPublicKeyForReservedAddress("wallet-address")).thenReturn(BUYER)
         val id = UUID.randomUUID().toString()
         profileRemovalStore.withAccess(id) { profileRemovalStore.begin(id) }
+        rows = listOf(Activity.Onchain(onchain("wallet-address")))
 
-        sut.syncLdkNodePaymentsToActivities({ listOf(payment()) })
+        assertTrue(sut.attachPaykitContact("transaction"))
 
         val first = updates.single() as Activity.Onchain
         assertEquals(15_000uL, first.v1.value)
@@ -862,38 +855,38 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         rows = listOf(first)
         whenever(reservations.contactPublicKeyForReservedAddress("wallet-address")).thenReturn(null)
         profileRemovalStore.withAccess(id) { profileRemovalStore.complete(id) }
-        sut.syncLdkNodePaymentsToActivities({ listOf(payment()) })
-        assertEquals(BUYER, (updates.last() as Activity.Onchain).v1.contact)
+        assertFalse(sut.attachPaykitContact("transaction"))
+        assertEquals(listOf<Activity>(first), updates)
     }
 
     @Test
-    fun `payment sync uses stored outputs for receiving address attribution`() = coreTest {
+    fun `a payment gets its contact by its stored outputs`() = coreTest {
         val outputs = listOf(output("wallet-address"), output("unrelated-address"))
         details = mock { on { this.outputs }.thenReturn(outputs) }
         sharedAddresses("wallet-address" to BUYER)
+        rows = listOf(Activity.Onchain(onchain("wallet-address")))
 
-        sut.syncLdkNodePaymentsToActivities({ listOf(payment()) })
+        assertTrue(sut.attachPaykitContact("transaction"))
 
         assertEquals(BUYER, (updates.single() as Activity.Onchain).v1.contact)
     }
 
     @Test
-    fun `payment sync skips contact discovery for an attributed activity`() = coreTest {
+    fun `a payment that has a contact is not looked up again`() = coreTest {
         val original = onchain("wallet-address").copy(id = "stored-id", contact = BUYER)
         rows = listOf(Activity.Onchain(original))
         val outputs = listOf(output("wallet-address"))
         details = mock { on { this.outputs }.thenReturn(outputs) }
 
-        repeat(2) { sut.syncLdkNodePaymentsToActivities({ listOf(payment()) }) }
+        repeat(2) { assertFalse(sut.attachPaykitContact("transaction")) }
 
-        assertEquals(2, updates.size)
-        assertTrue(updates.all { (it as Activity.Onchain).v1.contact == BUYER })
+        assertTrue(updates.isEmpty())
         verify(reservations, never()).contactPublicKeyForReservedAddress(any())
         verify(contacts, never()).contactsForAddresses(any())
     }
 
     @Test
-    fun `payment sync skips contact discovery for a manually detached activity`() = coreTest {
+    fun `a payment whose contact the user removed gets none`() = coreTest {
         val original = onchain("wallet-address").copy(id = "stored-id")
         rows = listOf(Activity.Onchain(original))
         cacheData.value = cacheData.value.copy(
@@ -903,28 +896,19 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         details = mock { on { this.outputs }.thenReturn(outputs) }
         sharedAddresses("wallet-address" to BUYER)
 
-        repeat(2) { sut.syncLdkNodePaymentsToActivities({ listOf(payment()) }) }
+        repeat(2) { assertFalse(sut.attachPaykitContact("transaction")) }
 
-        assertEquals(2, updates.size)
-        assertTrue(updates.all { (it as Activity.Onchain).v1.contact == null })
-        verify(reservations, never()).contactPublicKeyForReservedAddress(any())
-        verify(contacts, never()).contactsForAddresses(any())
+        assertTrue(updates.isEmpty())
     }
 
     @Test
-    fun `repeated incoming payment sync does not fetch missing node transaction details`() = coreTest {
+    fun `the node's payment sync writes no on-chain payment and asks for no details`() = coreTest {
         val txid = "ab".repeat(32)
         val incoming = payment().copy(kind = PaymentKind.Onchain(txid, ConfirmationStatus.Unconfirmed))
-        whenever(lightningService.getTransactionDetails(txid, 0)).thenReturn(
-            LdkTransactionDetails(15_000, emptyList(), listOf(LdkTxOutput("", "", "request-address", 15_000, 0u))),
-        )
 
-        repeat(2) {
-            sut.syncLdkNodePaymentsToActivities({ listOf(incoming) })
-            rows = listOf(updates.last())
-        }
+        repeat(2) { sut.syncLdkNodePaymentsToActivities({ listOf(incoming) }) }
 
-        assertEquals(txid, (rows.single() as Activity.Onchain).v1.txId)
+        assertTrue(updates.isEmpty())
         verify(lightningService, never()).getTransactionDetails(any(), any())
         verify(lightningService, never()).addressInfosForType(any(), any(), any(), any(), any())
     }

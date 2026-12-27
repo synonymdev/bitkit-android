@@ -1,9 +1,15 @@
 package to.bitkit.usecases
 
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
 import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.di.IoDispatcher
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.onchain.OnchainCreatedMark
 import to.bitkit.onchain.OnchainWalletService
 import to.bitkit.utils.AppError
+import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -19,17 +25,30 @@ import javax.inject.Singleton
 class SaveWalletSeedUseCase @Inject constructor(
     private val keychain: Keychain,
     private val onchainWallet: OnchainWalletService,
+    private val createdMark: OnchainCreatedMark,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val cacheStore: CacheStore,
 ) {
+    private companion object {
+        const val TAG = "SaveWalletSeedUseCase"
+    }
+
     /** Throws [WalletAlreadyExists] when a seed is stored, and the keychain's own error when that cannot be read. */
     fun requireNoSeed() {
         if (keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)) throw WalletAlreadyExists()
     }
 
-    /** For words that were just made up, which no other phone can have used. */
+    /**
+     * For words that were just made up, which no other phone can have used. The mark that says so goes first: a seed
+     * without it owes a scan of a wallet that has nothing.
+     */
     suspend fun saveCreated(mnemonic: String, passphrase: String?) {
         requireNoSeed()
         onchainWallet.stop()
+        withContext(ioDispatcher) {
+            runSuspendCatching { createdMark.write(walletIndex = 0, mnemonic, passphrase) }
+                .onFailure { Logger.warn("Failed to mark the wallet as created here", it, context = TAG) }
+        }
         save(mnemonic, passphrase)
     }
 
@@ -43,7 +62,13 @@ class SaveWalletSeedUseCase @Inject constructor(
     private suspend fun save(mnemonic: String, passphrase: String?) {
         // On a phone set up from a backup they are of another wallet
         cacheStore.update {
-            it.resetBip21().copy(balance = null, lastShownOnchainAddress = "", toldOnchainReceipts = emptyList())
+            it.resetBip21().copy(
+                balance = null,
+                usdtDisplayBalance = null,
+                lastShownOnchainAddress = "",
+                toldOnchainReceipts = emptyList(),
+                sparkSentDeposits = emptyMap(),
+            )
         }
         // Nobody asks for a passphrase that is there without a seed, and the words alone would not restore the wallet
         keychain.delete(Keychain.Key.BIP39_PASSPHRASE.name)

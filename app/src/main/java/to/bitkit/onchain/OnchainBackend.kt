@@ -195,6 +195,12 @@ interface OnchainBackend : OnchainSendWallet {
     /** Asks the Electrum server, so it also answers for addresses the wallet does not hold. */
     suspend fun addressBalanceSats(address: String): ULong
 
+    /**
+     * The highest receive index of each address type up to which the wallet's last sync asked for every address.
+     * Empty when it owes a sync or a scan, so that what it knows may be incomplete.
+     */
+    suspend fun watchedReceiveIndexes(): Map<AddressType, UInt> = emptyMap()
+
     /** A new receive address of [account], or of the primary address type when it is null. */
     suspend fun newAddress(account: OnchainAccount? = null): OnchainAddress
     suspend fun addressAt(account: OnchainAccount, keychain: OnchainKeychain, index: UInt): OnchainAddress

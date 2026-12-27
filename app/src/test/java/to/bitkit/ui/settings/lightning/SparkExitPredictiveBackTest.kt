@@ -23,7 +23,6 @@ import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.repositories.SparkExitFixtures
 import to.bitkit.repositories.SparkExitQuote
 import to.bitkit.repositories.SparkExitRepo
@@ -31,6 +30,7 @@ import to.bitkit.repositories.SparkExitSavingsFunding
 import to.bitkit.repositories.SparkExitState
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
+import to.bitkit.test.readyOnchainReadiness
 import to.bitkit.ui.theme.AppThemeSurface
 import java.time.Duration
 import kotlin.test.assertEquals
@@ -69,7 +69,7 @@ class SparkExitPredictiveBackTest {
             exitState.value = exitState.value.copy(fundingSeenSats = seen, fundingSeenCount = if (isPaid) 1 else 0)
             Result.success(seen)
         }
-        val viewModel = SparkExitViewModel(mock<Context>(), repo, sparkRepo, OnchainReadiness())
+        val viewModel = SparkExitViewModel(mock<Context>(), repo, sparkRepo, readyOnchainReadiness())
         viewModel.loadQuote()
         composeRule.setContent {
             dispatcher = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher

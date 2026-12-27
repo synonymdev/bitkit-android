@@ -69,10 +69,11 @@ class ElectrumConfigViewModel @Inject constructor(
         viewModelScope.launch(bgDispatcher) {
             combine(lightningRepo.lightningState, onchainReadiness.state, ::Pair).collect { (lightningState, onchain) ->
                 val isNodeRunning = lightningState.nodeStatus?.isRunning == true
-                val hasSyncError = lightningState.lastSyncError != null || onchain.isLastSyncFailed
+                // Savings use the server on their own, in every state of the node
+                val hasSyncError = onchain.isLastSyncFailed || isNodeRunning && lightningState.lastSyncError != null
                 _uiState.update { currentState ->
                     currentState.copy(
-                        isConnected = isNodeRunning && !hasSyncError,
+                        isConnected = (isNodeRunning || onchain.lastSyncAt != null) && !hasSyncError,
                     )
                 }
             }

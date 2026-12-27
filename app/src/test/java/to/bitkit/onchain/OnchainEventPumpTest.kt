@@ -350,6 +350,67 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
+    fun `what spends the funding output of an open channel is its close, and a known sweep is marked by its txid`() =
+        pumpTest {
+            activities.open = mapOf(OnchainOutpoint("funding", 0u) to CHANNEL_ID)
+            activities.sweeps = mapOf(OTHER_TX to "swept")
+
+            drain(received(TX, inputs = listOf(input("funding", 0u))), received(OTHER_TX))
+
+            assertEquals(CHANNEL_ID, stored().channelId)
+            assertEquals("swept", stored(OTHER_TX).channelId)
+            assertTrue(stored().isTransfer && stored(OTHER_TX).isTransfer)
+            assertEquals(emptyList(), notices)
+        }
+
+    @Test
+    fun `a sweep or a close the app learns of after its payment was listed is marked then, and once`() = pumpTest {
+        val pump = pump()
+        store.pending += listOf(received(TX), received(OTHER_TX), received("later"))
+        pump.drain(store, 0)
+        activities.sweeps = mapOf(TX to CHANNEL_ID)
+        activities.closed = mapOf(OnchainOutpoint("funding", 0u) to "closed")
+        activities.stored[OTHER_TX] = OnchainStoredTransaction(
+            inputs = listOf(OnchainOutpoint("funding", 0u)),
+            outputs = emptyList(),
+        )
+
+        repeat(2) { pump.markChannelCloses() }
+
+        assertEquals(CHANNEL_ID, stored().channelId)
+        assertEquals("closed", stored(OTHER_TX).channelId)
+        assertTrue(stored().isTransfer && stored(OTHER_TX).isTransfer)
+        assertFalse(stored("later").isTransfer)
+        assertEquals(1, activities.calls.count { it == "markTransfers" })
+        assertEquals(1, activities.calls.count { it == "newestReceived" })
+    }
+
+    @Test
+    fun `no event is applied while work that must not meet one runs`() = pumpTest {
+        val pump = pump()
+        store.pending += received()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val work = launch {
+            pump.whileNothingIsApplied {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        entered.await()
+        val draining = launch { pump.drain(store, 0) }
+        try {
+            testScheduler.runCurrent()
+            assertNull(activities.of(TX))
+        } finally {
+            release.complete(Unit)
+        }
+        work.join()
+        draining.join()
+        assertNotNull(activities.of(TX))
+    }
+
+    @Test
     fun `a payment the user deleted has no activity and is silent`() = pumpTest {
         activities.deleted = setOf(TX)
 
@@ -1619,6 +1680,9 @@ internal class FakeEventActivities : OnchainEventActivities {
     var spark = emptySet<String>()
     var deposits = emptySet<String>()
     var closed = emptyMap<OnchainOutpoint, String>()
+    var open = emptyMap<OnchainOutpoint, String>()
+    var sweeps = emptyMap<String, String>()
+    val stored = mutableMapOf<String, OnchainStoredTransaction>()
 
     fun of(txid: String): OnchainActivity? = byId.values.firstOrNull { it.txId == txid }
 
@@ -1722,6 +1786,16 @@ internal class FakeEventActivities : OnchainEventActivities {
     }
 
     override suspend fun closedChannelFundings() = call("closedChannelFundings") { closed }
+
+    override suspend fun openChannelFundings() = call("openChannelFundings") { open }
+
+    override suspend fun sweepChannels() = call("sweepChannels") { sweeps }
+
+    override suspend fun newestReceived() = call("newestReceived") {
+        byId.values.filter { it.txType == PaymentType.RECEIVED }
+    }
+
+    override suspend fun storedTransaction(txid: String) = stored[txid]
 
     override suspend fun sparkWithdrawalTxids() = call("sparkWithdrawalTxids") { spark }
 

@@ -333,12 +333,37 @@ class MigrationServiceTest : BaseUnitTest() {
         }
     }
 
-    private fun legacyService(store: DataStore<Preferences>, keyStore: KeyStore): MigrationService {
+    @Test
+    fun `a remote restore that fails or is cancelled takes its flag back`() = test {
+        withLegacyAppData { _, store, keyStore ->
+            listOf(IOException("offline"), CancellationException("left")).forEach { error ->
+                var wasSet = false
+                val client = mock<RNBackupClient>()
+                val service = legacyService(store, keyStore, client)
+                whenever { client.listFiles(anyOrNull()) }.thenAnswer {
+                    wasSet = service.isRestoringFromRNRemoteBackup.value
+                    throw error
+                }
+
+                assertTrue(runCatching { service.restoreFromRNRemoteBackup() }.isFailure)
+
+                assertTrue(wasSet)
+                assertFalse(service.isRestoringFromRNRemoteBackup.value)
+            }
+        }
+    }
+
+    private fun legacyService(
+        store: DataStore<Preferences>,
+        keyStore: KeyStore,
+        rnBackupClient: RNBackupClient = mock(),
+    ): MigrationService {
         val context = mock<Context>()
         whenever(context.applicationContext).thenReturn(context)
         whenever(context.filesDir).thenReturn(temporaryFolder.root)
         return MigrationService(
-            context, mock(), mock(), mock(), mock(), mock(), mock(), mock(),
+            context, mock(), mock(), mock(), mock(), mock(), mock(),
+            rnBackupClient = rnBackupClient,
             bip39Service = bip39Service,
             saveWalletSeed = saveWalletSeed,
             rnMigrationStore = store,

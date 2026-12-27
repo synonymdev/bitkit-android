@@ -11,15 +11,18 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import to.bitkit.data.CacheStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.di.json
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.WalletScope
+import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.services.CoreService
 import to.bitkit.utils.Logger
@@ -251,6 +254,15 @@ interface OnchainEventActivities {
     /** The funding outputs of the closed channels on record, with their channel ids. */
     suspend fun closedChannelFundings(): Map<OnchainOutpoint, String>
 
+    /** The funding outputs of the open channels the node told of in this run. Whatever spends one closes it. */
+    suspend fun openChannelFundings(): Map<OnchainOutpoint, String> = emptyMap()
+
+    /** The sweeps of closed channels the app or the node knows, by txid, each with a channel it pays. */
+    suspend fun sweepChannels(): Map<String, String> = emptyMap()
+
+    /** The newest received payments, for a look whether one closed a channel. */
+    suspend fun newestReceived(): List<OnchainActivity> = emptyList()
+
     /** The transactions Spark made to pay out of Spending, as far as the app knows them now. */
     suspend fun sparkWithdrawalTxids(): Set<String>
 
@@ -269,6 +281,8 @@ interface OnchainEventActivities {
 class CoreOnchainEventActivities @Inject constructor(
     private val coreService: Provider<CoreService>,
     private val sparkRepo: Provider<SparkRepo>,
+    private val lightningRepo: Provider<LightningRepo>,
+    private val cacheStore: CacheStore,
 ) : OnchainEventActivities {
     private val activity get() = coreService.get().activity
 
@@ -293,6 +307,17 @@ class CoreOnchainEventActivities @Inject constructor(
         activity.markOnchainTransfers(channelIdByTxid, walletId)
 
     override suspend fun closedChannelFundings() = activity.closedChannelFundings()
+
+    override suspend fun openChannelFundings() = lightningRepo.get().knownChannelFundings()
+
+    override suspend fun sweepChannels(): Map<String, String> {
+        // The saved ones are there without the node
+        val saved = cacheStore.data.first().balance?.closesToSavings.orEmpty()
+            .mapNotNull { (it.txid?.lowercase() ?: return@mapNotNull null) to (it.channelId ?: return@mapNotNull null) }
+        return lightningRepo.get().knownSweepChannels() + saved
+    }
+
+    override suspend fun newestReceived() = activity.newestReceivedOnchain(walletId)
 
     override suspend fun sparkWithdrawalTxids() = sparkRepo.get().knownWithdrawalTxids()
 
@@ -372,6 +397,9 @@ class OnchainEventPump internal constructor(
     // the syncs of one session do not give it up, and again after RECOUNT_AFTER, because a process with the
     // foreground service can live for days and the event holds back every later one. Guarded by turn.
     private val counted = mutableMapOf<Counted, TimeMark>()
+
+    // The closed channels whose payment was looked for among the stored ones. Guarded by turn.
+    private val lookedAtCloses = mutableSetOf<String>()
 
     fun setEffects(effects: OnchainEventEffects) {
         this.effects = effects
@@ -488,6 +516,39 @@ class OnchainEventPump internal constructor(
         withContext(NonCancellable) { activities.markTransfers(txids.associateWith { null }) }
         tell { it.activitiesChanged(false) }
     }
+
+    /**
+     * Marks the received payments that turn out to come from a closed channel: a sweep whose txid the app learned, or a
+     * channel that was recorded as closed, after the wallet listed the payment.
+     */
+    suspend fun markChannelCloses() = turn.withLock {
+        val marks = activities.sweepChannels().toMutableMap()
+        val fundings = activities.closedChannelFundings().filterValues { it !in lookedAtCloses }
+        if (fundings.isNotEmpty()) {
+            activities.newestReceived().filter { !it.isTransfer && it.txId !in marks }.forEach { payment ->
+                val inputs = activities.storedTransaction(payment.txId)?.inputs.orEmpty()
+                inputs.firstNotNullOfOrNull { fundings[it] }?.let { marks[payment.txId] = it }
+            }
+        }
+        val unmarked = if (marks.isEmpty()) {
+            emptySet()
+        } else {
+            activities.byTxid(marks.keys).filterValues {
+                it.txType == PaymentType.RECEIVED && (!it.isTransfer || it.channelId == null)
+            }.keys
+        }
+        if (unmarked.isNotEmpty()) {
+            withContext(NonCancellable) { activities.markTransfers(marks.filterKeys { it in unmarked }) }
+            tell { it.activitiesChanged(false) }
+        }
+        lookedAtCloses += fundings.values
+    }
+
+    /**
+     * Runs [block] while no event is applied, for work on activities that must not meet one half way. It has to be
+     * short and to call nothing of the on-chain wallet: a drain holds the wallet's turn when it waits for this one.
+     */
+    suspend fun <T> whileNothingIsApplied(block: suspend () -> T): T = turn.withLock { block() }
 
     private suspend fun applyBatch(drain: Drain, events: List<OnchainWalletEvent>) {
         val failure = runSuspendCatching { activities.apply(events) }.exceptionOrNull()
@@ -617,15 +678,20 @@ class OnchainEventPump internal constructor(
             .onFailure { Logger.error("Failed to mark confirmed payments as seen: ${redacted(it)}", context = TAG) }
     }
 
-    // A withdrawal from Spending and the close of a channel on record are transfers. Both lists are read once per
-    // read of events, and only an event that matches one costs a look at its activity. Returns the txids it matched.
+    // A withdrawal from Spending, the sweep of a closed channel and what spends a channel's funding output are
+    // transfers. The lists are read once per read of events, and only an event that matches one costs a look at its
+    // activity. Returns the txids it matched.
     private suspend fun markTransfers(incoming: List<Found>): Set<String> {
         val spark = runSuspendCatching { activities.sparkWithdrawalTxids() }
             .onFailure { Logger.warn("Failed to read the withdrawals from Spending: ${redacted(it)}", context = TAG) }
             .getOrDefault(emptySet())
-        val closed = if (incoming.any { it.transaction.inputs.isNotEmpty() }) {
-            runSuspendCatching { activities.closedChannelFundings() }
-                .onFailure { Logger.warn("Failed to read the closed channels: ${redacted(it)}", context = TAG) }
+        val sweeps = runSuspendCatching { activities.sweepChannels() }
+            .onFailure { Logger.warn("Failed to read the channel sweeps: ${redacted(it)}", context = TAG) }
+            .getOrDefault(emptyMap())
+        val fundings = if (incoming.any { it.transaction.inputs.isNotEmpty() }) {
+            // An open channel too: its close can reach the wallet before the node tells it
+            runSuspendCatching { activities.openChannelFundings() + activities.closedChannelFundings() }
+                .onFailure { Logger.warn("Failed to read the channels: ${redacted(it)}", context = TAG) }
                 .getOrDefault(emptyMap())
         } else {
             emptyMap()
@@ -633,7 +699,9 @@ class OnchainEventPump internal constructor(
         val marks = mutableMapOf<String, String?>()
         incoming.forEach { found ->
             val txid = found.event.txid
-            val channelId = found.transaction.inputs.firstNotNullOfOrNull { closed[OnchainOutpoint(it.txid, it.vout)] }
+            // A sweep spends the closing transaction, not the funding output
+            val channelId = sweeps[txid]
+                ?: found.transaction.inputs.firstNotNullOfOrNull { fundings[OnchainOutpoint(it.txid, it.vout)] }
             if (txid in spark || channelId != null) marks[txid] = channelId
         }
         if (marks.isEmpty()) return emptySet()

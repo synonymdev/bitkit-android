@@ -2,11 +2,13 @@ package to.bitkit.ui
 
 import android.app.Activity
 import android.content.Context
+import androidx.lifecycle.viewModelScope
 import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -50,6 +52,7 @@ import to.bitkit.data.keychain.hasPendingWalletRestore
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BalanceState
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.onchain.OnchainSyncReason
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.ConnectivityRepo
@@ -71,6 +74,7 @@ import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PendingChannelMigration
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
+import to.bitkit.test.idleOnchainStarter
 import to.bitkit.test.idleSparkRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.usecases.WalletAlreadyExists
@@ -87,6 +91,7 @@ import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WalletViewModelTest : BaseUnitTest() {
+    private val onchainStarter = idleOnchainStarter()
     private lateinit var sut: WalletViewModel
 
     private val context = mock<Context>()
@@ -165,6 +170,7 @@ class WalletViewModelTest : BaseUnitTest() {
         pubkySwapsRouteRepo = pubkySwapsRouteRepo,
         nodeServiceFgState = nodeServiceFgState,
         sparkRepo = sparkRepo,
+        onchainStarter = onchainStarter,
     )
 
     @Test
@@ -398,9 +404,18 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `refreshState should sync wallet`() = test {
-        sut.refreshState()
+    fun `refreshState asks for savings, and the node only while it runs`() = test {
+        whenever(walletRepo.syncNodeAndWallet(any())).thenReturn(Result.success(Unit))
 
+        sut.refreshState()
+        advanceUntilIdle()
+        verify(onchainStarter).requestSync(OnchainSyncReason.PULL_TO_REFRESH)
+        verify(walletRepo, never()).syncNodeAndWallet(any())
+
+        lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        sut.refreshState()
+        advanceUntilIdle()
+        verify(onchainStarter, times(2)).requestSync(OnchainSyncReason.PULL_TO_REFRESH)
         verify(walletRepo).syncNodeAndWallet()
     }
 
@@ -413,10 +428,28 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `onPullToRefresh should sync wallet`() = test {
-        sut.onPullToRefresh()
+    fun `pull to refresh ends with the sync of savings while the node's hangs, and needs no node`() = test {
+        val synced = CompletableDeferred<Result<Unit>>()
+        whenever(onchainStarter.sync(any())).doSuspendableAnswer { synced.await() }
+        whenever(walletRepo.syncNodeAndWallet(any())).doSuspendableAnswer { awaitCancellation() }
 
+        sut.onPullToRefresh()
+        advanceUntilIdle()
+        assertTrue(sut.isRefreshing.value)
+        verify(walletRepo, never()).syncNodeAndWallet(any())
+
+        lightningState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        sut.onPullToRefresh()
+        advanceUntilIdle()
         verify(walletRepo).syncNodeAndWallet(SyncSource.MANUAL)
+        assertTrue(sut.isRefreshing.value)
+
+        synced.complete(Result.success(Unit))
+        advanceUntilIdle()
+        assertFalse(sut.isRefreshing.value)
+        verify(onchainStarter, times(2)).sync(OnchainSyncReason.PULL_TO_REFRESH)
+        // The node's sync that still hangs is the test's own to end
+        sut.viewModelScope.cancel()
     }
 
     @Test
@@ -449,6 +482,7 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
+            onchainStarter = onchainStarter,
         )
         advanceUntilIdle()
         verify(migrationService, never()).isMigrationChecked()
@@ -480,6 +514,7 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
+            onchainStarter = onchainStarter,
         )
 
         assertTrue(testSut.walletExists)
@@ -584,20 +619,6 @@ class WalletViewModelTest : BaseUnitTest() {
         sut.restoreWallet("test_mnemonic", null)
 
         verify(lightningRepo).setInitNodeLifecycleState()
-    }
-
-    @Test
-    fun `restoreWallet should arm the received sheet hold before the node syncs`() = test {
-        // The node starts replaying historical txs as soon as the restore begins, so the hold has to
-        // be armed here rather than when the user taps continue.
-        whenever(walletRepo.restoreWallet(any(), anyOrNull())).thenReturn(Result.success(Unit))
-        val settingsData = stubSettingsUpdate()
-
-        sut.restoreWallet("test_mnemonic", null)
-        advanceUntilIdle()
-
-        assertTrue(settingsData.value.pendingRestoreActivitySeen)
-        assertTrue(settingsData.value.pendingRestoreActivitySeenSince > 0)
     }
 
     @Test
@@ -1320,6 +1341,62 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start opens the on-chain wallet offline, where the node waits for the network`() = test {
+        stubWalletExists()
+        isOnline.value = ConnectivityState.DISCONNECTED
+        advanceUntilIdle()
+
+        sut.start()
+        advanceUntilIdle()
+
+        verify(onchainStarter).ensureOpen(0)
+        verifyNodeStarts(0)
+    }
+
+    @Test
+    fun `the wallet hears of the server after each replay and after one is saved, before the node starts`() = test {
+        stubWalletExists()
+        whenever(lightningRepo.startAny()).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.validateElectrumServer(any())).thenReturn(Result.success(Unit))
+        val settings = stubSettingsUpdate()
+        whenever(settingsStore.data).thenReturn(settings)
+
+        sut.start()
+        advanceUntilIdle()
+        val order = inOrder(onchainStarter, lightningRepo)
+        order.verify(onchainStarter).compareServer()
+        order.verify(lightningRepo).startAny()
+        verifyNodeStarts(1)
+
+        sut.openConnectionRecovery()
+        advanceUntilIdle()
+        verify(onchainStarter, times(2)).compareServer()
+
+        sut.editRecoveryElectrum("ssl://electrum.example.com:50002")
+        sut.saveRecoveryConnection(electrum = true)
+        advanceUntilIdle()
+        order.verify(lightningRepo).validateElectrumServer(any())
+        order.verify(onchainStarter).compareServer()
+        verify(onchainStarter, times(3)).compareServer()
+    }
+
+    @Test
+    fun `the wallet hears of the server when a connection is tried again, before the node starts`() = test {
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
+        sut.openConnectionRecovery()
+        advanceUntilIdle()
+        clearInvocations(onchainStarter)
+
+        sut.retryRecoveryConnection()
+        advanceUntilIdle()
+
+        val order = inOrder(onchainStarter, lightningRepo)
+        order.verify(onchainStarter).compareServer()
+        order.verify(lightningRepo).restartNode(anyOrNull(), any(), any(), anyOrNull())
+        verify(onchainStarter).compareServer()
+    }
+
+    @Test
     fun `a start that succeeds with no foreground start asked for meanwhile runs once`() = test {
         stubWalletExists()
         whenever(lightningRepo.startAny()).thenReturn(Result.success(Unit))
@@ -1921,7 +1998,9 @@ class WalletViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(RestoreState.Completed(), sut.restoreState.value)
-        verify(backupRepo).performFullRestoreFromLatestBackup(any(), anyOrNull())
+        val ordered = inOrder(migrationService, backupRepo)
+        ordered.verify(migrationService).setRestoringFromRNRemoteBackup(false)
+        ordered.verify(backupRepo).performFullRestoreFromLatestBackup(any(), anyOrNull())
         verify(migrationService, never()).restoreFromRNRemoteBackup()
     }
 
@@ -2085,6 +2164,7 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
+            onchainStarter = onchainStarter,
         )
 
         assertEquals(RestoreState.Initial, testSut.restoreState.value)
@@ -2157,6 +2237,7 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
+            onchainStarter = onchainStarter,
         )
 
         testSut.start()
@@ -2217,6 +2298,7 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
+            onchainStarter = onchainStarter,
         )
 
         // Trigger restore to put state in non-idle
@@ -2260,6 +2342,7 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
+            onchainStarter = onchainStarter,
         )
 
         testSut.restoreWallet("mnemonic", null)
@@ -2355,6 +2438,7 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
+            onchainStarter = onchainStarter,
         )
         advanceUntilIdle()
 
@@ -2391,6 +2475,7 @@ class WalletViewModelTest : BaseUnitTest() {
         pubkySwapsRouteRepo = pubkySwapsRouteRepo,
         nodeServiceFgState = nodeServiceFgState,
         sparkRepo = sparkRepo,
+        onchainStarter = onchainStarter,
     )
 
     // The migration loader hides the wallet screen, so that screen's foreground cannot start the node

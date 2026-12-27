@@ -31,7 +31,6 @@ import to.bitkit.models.WalletScope
 import to.bitkit.onchain.FakeOnchainSendWallet
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
-import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainReadinessState
 import to.bitkit.onchain.OnchainScanHold
 import to.bitkit.onchain.OnchainScanRunning
@@ -52,6 +51,7 @@ import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PendingPaymentResolution
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.readyOnchainReadiness
 import to.bitkit.viewmodels.SanityWarning
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -68,7 +68,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
     private val activityRepo: ActivityRepo = mock()
     private val lightningRepo: LightningRepo = mock()
     private val paykitPaymentProofRepo: PaykitPaymentProofRepo = mock()
-    private val onchainReadiness = OnchainReadiness()
+    private val onchainReadiness = readyOnchainReadiness()
     private val scanHold = mock<AutoCloseable>()
     private val starter = mock<OnchainWalletStarter> { on { holdScan(any()) } doReturn scanHold }
 

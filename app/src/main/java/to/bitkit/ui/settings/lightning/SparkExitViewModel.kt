@@ -28,6 +28,7 @@ import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.refusalText
 import to.bitkit.onchain.waitForUser
 import to.bitkit.repositories.OnchainSendChangedError
+import to.bitkit.repositories.SavingsLimit
 import to.bitkit.repositories.SparkExitBackgroundLimits
 import to.bitkit.repositories.SparkExitCancel
 import to.bitkit.repositories.SparkExitCancelUnreadable
@@ -247,13 +248,13 @@ class SparkExitViewModel @Inject constructor(
     fun loadFeeBump() {
         viewModelScope.launch {
             _uiState.update { it.copy(feeBump = SparkExitFeeBumpUiState(isLoading = true)) }
-            val spendable = sparkExitRepo.spendableSavingsSats().getOrNull()
+            val savings = sparkExitRepo.savingsLimit().getOrNull()
             sparkExitRepo.feeBumpOptions()
                 .onSuccess { priced ->
                     val options = priced.map { it.withFeeFloor(feeBumpFeeFloors[it.rateSatPerVbyte]) }
                     val bump = SparkExitFeeBumpUiState(
                         options = options.toImmutableList(),
-                        spendableSats = spendable,
+                        savings = savings,
                         sharesNodeChain = sharesNodeChain(),
                     )
                     // The fastest rate savings can pay for, or none when it covers no rate.
@@ -604,7 +605,7 @@ data class SparkExitFeeBumpUiState(
     val isLeavingLeaves: Boolean = false,
     val options: ImmutableList<SparkExitFeeBumpOption> = persistentListOf(),
     val selected: FeeRate? = null,
-    val spendableSats: ULong? = null,
+    val savings: SavingsLimit? = null,
     /** Spark reads the node's chain, which a savings payment goes out on. */
     val sharesNodeChain: Boolean = false,
     val isPaying: Boolean = false,
@@ -616,7 +617,8 @@ data class SparkExitFeeBumpUiState(
 
     /** Savings covers [option]'s cost on a chain Spark reads, or there is nothing to pay. */
     fun canPay(option: SparkExitFeeBumpOption): Boolean =
-        option.totalSats == 0uL || (sharesNodeChain && (spendableSats ?: 0uL) >= option.totalSats)
+        option.totalSats == 0uL || sharesNodeChain &&
+            savings?.covers(option.extraSats, feeSats = option.totalSats.safe() - option.extraSats.safe()) == true
 }
 
 private fun SparkExitFeeBumpOption.withFeeFloor(floorSats: ULong?): SparkExitFeeBumpOption {

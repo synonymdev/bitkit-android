@@ -430,7 +430,7 @@ class OnchainGapRuleTest : BaseUnitTest() {
             }
         }
         whenever { keychain.delete(Keychain.Key.BIP39_PASSPHRASE.name) }.thenAnswer { passphrase = null }
-        SaveWalletSeedUseCase(keychain, sut, mock())
+        SaveWalletSeedUseCase(keychain, sut, mock(), testDispatcher, mock())
     }
 
     @Test
@@ -441,7 +441,7 @@ class OnchainGapRuleTest : BaseUnitTest() {
 
         sut.wipe(0)
         seed = null
-        SaveWalletSeedUseCase(keychain, sut, mock()).saveExisting("restored", null)
+        SaveWalletSeedUseCase(keychain, sut, mock(), testDispatcher, mock()).saveExisting("restored", null)
         assertOpensAsUsed("restored")
 
         verify(mark, never()).write(any(), any(), anyOrNull())

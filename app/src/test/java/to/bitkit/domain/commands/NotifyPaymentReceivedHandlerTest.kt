@@ -41,6 +41,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration
@@ -676,7 +677,7 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
     }
 
     @Test
-    fun `from maps a confirmed onchain event to a confirmed-only command`() {
+    fun `a confirmed onchain event of the node maps to a command only for the adapter`() {
         val details = TransactionDetails(amountSats = 5000L, inputs = emptyList(), outputs = emptyList())
         val event = LdkNodeEvent(
             Event.OnchainTransactionConfirmed(
@@ -688,8 +689,10 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
             ),
         )
 
-        val command = NotifyPaymentReceived.Command.from(event, includeNotification = true)
+        // The on-chain wallet announces payments itself, so the node's event tells nobody
+        assertNull(NotifyPaymentReceived.Command.from(event, includeNotification = true))
 
+        val command = NotifyPaymentReceived.Command.fromOnchain(event.event, includeNotification = true)
         assertEquals(
             NotifyPaymentReceived.Command.Onchain(
                 txid = "txidMapped",

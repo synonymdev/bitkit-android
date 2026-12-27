@@ -1,0 +1,814 @@
+package to.bitkit.repositories
+
+import com.synonym.bitkitcore.AddressType
+import com.synonym.bitkitcore.FeeRates
+import com.synonym.bitkitcore.OnchainWalletException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import org.junit.Before
+import org.junit.Test
+import org.lightningdevkit.ldknode.BalanceDetails
+import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.Node
+import org.lightningdevkit.ldknode.PendingSweepBalance
+import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.isNull
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.whenever
+import to.bitkit.data.AppCacheData
+import to.bitkit.data.CacheStore
+import to.bitkit.data.ProfileRemovalStore
+import to.bitkit.data.SettingsData
+import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.VssClientCoordinator
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.models.CoinSelectionPreference
+import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.TransactionSpeed
+import to.bitkit.onchain.OnchainAccount
+import to.bitkit.onchain.OnchainBackend
+import to.bitkit.onchain.OnchainBalance
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainSendAllQuote
+import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainSyncReason
+import to.bitkit.onchain.OnchainUtxo
+import to.bitkit.onchain.OnchainWalletNotOpen
+import to.bitkit.onchain.OnchainWalletPhase
+import to.bitkit.onchain.PreparedOnchainSend
+import to.bitkit.services.BlocktankService
+import to.bitkit.services.CoreService
+import to.bitkit.services.LightningService
+import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.idleOnchainStarter
+import to.bitkit.test.idleSparkRepo
+import to.bitkit.test.readyOnchainReadiness
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+
+private typealias LdkHandler = suspend (Event) -> Unit
+
+/** What [LightningRepo] asks of the on-chain wallet of bitkit-core, beside a node that is something else. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class LightningRepoOnchainTest : BaseUnitTest() {
+    private companion object {
+        val TAPROOT = AddressType.P2TR
+        val SEGWIT = AddressType.P2WPKH
+        val LEGACY = AddressType.P2PKH
+        val RATES = FeeRates(fast = 20u, mid = 10u, slow = 5u)
+        val COIN = OnchainUtxo(OnchainOutpoint("aa".repeat(32), 0u), 60_000uL)
+        val OTHER_COIN = OnchainUtxo(OnchainOutpoint("bb".repeat(32), 1u), 50_000uL)
+        const val ADDRESS = "bcrt1qtest"
+        const val SERVER = "ssl://test.example.com:50002"
+    }
+
+    /** What the wallet, the setting and the node were asked, in order. */
+    private val steps = mutableListOf<String>()
+    private val loaded = mutableListOf(SEGWIT)
+    private val balances = mutableMapOf<AddressType, ULong>()
+    private val errors = mutableMapOf<String, Throwable>()
+
+    private val settings = MutableStateFlow(
+        SettingsData(selectedAddressType = "nativeSegwit", addressTypesToMonitor = listOf("nativeSegwit")),
+    )
+    private val settingsStore = mock<SettingsStore> {
+        on { data } doReturn settings
+        onBlocking { update(any()) } doSuspendableAnswer {
+            step("save")
+            settings.value = it.getArgument<(SettingsData) -> SettingsData>(0)(settings.value)
+        }
+    }
+    private val backend = mock<OnchainBackend> {
+        onBlocking { monitoredAddressTypes() } doSuspendableAnswer { loaded.toList() }
+        onBlocking { setPrimaryAddressType(any()) } doSuspendableAnswer {
+            val type = it.getArgument<AddressType>(0)
+            step("wallet primary $type")
+            loaded.remove(type)
+            loaded.add(0, type)
+        }
+        onBlocking { addMonitoredAddressType(any()) } doSuspendableAnswer {
+            step("wallet add ${it.getArgument<AddressType>(0)}")
+            loaded += it.getArgument<AddressType>(0)
+        }
+        onBlocking { removeMonitoredAddressType(any()) } doSuspendableAnswer {
+            step("wallet remove ${it.getArgument<AddressType>(0)}")
+            loaded -= it.getArgument<AddressType>(0)
+        }
+        onBlocking { balance(any()) } doSuspendableAnswer {
+            val type = it.getArgument<OnchainAccount>(0).addressType
+            step("balance $type")
+            val sats = balances[type] ?: 0uL
+            OnchainBalance(sats, sats)
+        }
+    }
+    private var ldkHandler: LdkHandler? = null
+    private val lightningService = mock<LightningService> {
+        onBlocking { start(anyOrNull(), any()) } doSuspendableAnswer {
+            step("node start")
+            @Suppress("UNCHECKED_CAST")
+            ldkHandler = it.arguments[1] as LdkHandler
+        }
+        onBlocking { aresRequiredPeersInNetworkGraph() } doReturn true
+        onBlocking { isLegacyRoutingDataCleared(any()) } doReturn true
+        onBlocking { setPrimaryAddressType(any()) } doSuspendableAnswer {
+            step("node primary ${it.getArgument<AddressType>(0)}")
+        }
+        onBlocking { addAddressTypeToMonitor(any()) } doSuspendableAnswer {
+            step("node add ${it.getArgument<AddressType>(0)}")
+        }
+        onBlocking { removeAddressTypeFromMonitor(any()) } doSuspendableAnswer {
+            step("node remove ${it.getArgument<AddressType>(0)}")
+        }
+    }
+    private val starter = idleOnchainStarter()
+    private val readiness = readyOnchainReadiness()
+    private val attemptStore = mock<OnchainSendAttemptStore>()
+    private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
+    private val coreService = mock<CoreService>()
+    private lateinit var sut: LightningRepo
+
+    @Before
+    fun setUp() {
+        val blocktank = mock<BlocktankService>()
+        whenever(coreService.blocktank).thenReturn(blocktank)
+        whenever(coreService.activity).thenReturn(mock())
+        val cacheStore = mock<CacheStore> {
+            on { data } doReturn flowOf(AppCacheData(onchainAddress = "bcrt1qown", ldkSendHashesSeeded = true))
+        }
+        val connectivityRepo = mock<ConnectivityRepo> {
+            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
+        }
+        sut = LightningRepo(
+            bgDispatcher = testDispatcher,
+            lightningService = lightningService,
+            onchainBackend = backend,
+            onchainReader = mock(),
+            onchainReadiness = readiness,
+            settingsStore = settingsStore,
+            coreService = coreService,
+            keychain = mock<Keychain>(),
+            lnurlService = mock(),
+            cacheStore = cacheStore,
+            preActivityMetadataRepo = preActivityMetadataRepo,
+            onchainSendAttemptStore = attemptStore,
+            connectivityRepo = connectivityRepo,
+            vssBackupClientLdk = mock(),
+            vssClients = VssClientCoordinator(),
+            urlValidator = { Result.success(Unit) },
+            electrumProbeService = mock { onBlocking { probe(any(), any()) } doReturn Result.success(Unit) },
+            profileRemovalStore = ProfileRemovalStore.inMemoryForTesting(),
+            sparkRepo = idleSparkRepo(),
+            onchainStarter = { starter },
+            nodeStopWork = mock(),
+        )
+    }
+
+    private fun step(name: String) {
+        steps += name
+        errors[name]?.let { throw it }
+    }
+
+    private suspend fun startNode() {
+        whenever(lightningService.node).thenReturn(mock())
+        assertTrue(sut.start(shouldRetry = false).isSuccess)
+        steps.clear()
+    }
+
+    private fun monitor(vararg types: String, selected: String = "nativeSegwit") {
+        settings.value = SettingsData(selectedAddressType = selected, addressTypesToMonitor = types.toList())
+    }
+
+    // region address types
+
+    @Test
+    fun `a new address type goes to the wallet, then the setting, then the node, and is scanned`() = test {
+        startNode()
+
+        assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isSuccess)
+
+        assertEquals(listOf("wallet primary P2TR", "save", "node primary P2TR"), steps)
+        assertEquals("taproot", settings.value.selectedAddressType)
+        // Native SegWit stays: Blocktank pays refunds to it
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor.sorted())
+        verify(starter).scanSoon()
+    }
+
+    @Test
+    fun `a new address type needs no node, and one the wallet has needs no scan`() = test {
+        loaded += TAPROOT
+
+        assertTrue(sut.updateAddressType("taproot", listOf("taproot", "nativeSegwit")).isSuccess)
+
+        assertEquals(listOf("wallet primary P2TR", "save"), steps)
+        verify(starter, never()).scanSoon()
+    }
+
+    @Test
+    fun `nothing is saved when the wallet refuses a new address type`() = test {
+        startNode()
+        val before = settings.value
+        errors["wallet primary P2TR"] = IllegalStateException("store busy")
+
+        assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isFailure)
+
+        assertEquals(before, settings.value)
+        assertTrue(steps.none { it.startsWith("node") })
+        verify(starter, never()).scanSoon()
+    }
+
+    @Test
+    fun `setting and wallet go back when the node refuses a new address type`() = test {
+        startNode()
+        val before = settings.value
+        errors["node primary P2TR"] = IllegalStateException("refused")
+
+        assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isFailure)
+
+        assertEquals(before, settings.value)
+        assertEquals(listOf(SEGWIT), loaded)
+        assertFalse(sut.isChangingAddressType())
+    }
+
+    @Test
+    fun `a caller that leaves does not end a change half way`() = test {
+        startNode()
+        val saving = CompletableDeferred<Unit>()
+        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer {
+            step("node primary ${it.getArgument<AddressType>(0)}")
+            saving.await()
+        }
+
+        val change = launch { sut.updateAddressType("taproot", listOf("taproot")) }
+        runCurrent()
+        try {
+            assertTrue(sut.isChangingAddressType())
+            change.cancel()
+            runCurrent()
+            assertTrue(sut.isChangingAddressType())
+            assertTrue(sut.updateAddressType("legacy", listOf("legacy")).isFailure)
+        } finally {
+            saving.complete(Unit)
+            change.join()
+        }
+
+        assertEquals("taproot", settings.value.selectedAddressType)
+        assertEquals(listOf(TAPROOT, SEGWIT), loaded)
+        assertFalse(sut.isChangingAddressType())
+    }
+
+    @Test
+    fun `a monitored type is added in the same order, and taken back when the node refuses`() = test {
+        startNode()
+
+        assertTrue(sut.setMonitoring(TAPROOT, enabled = true).isSuccess)
+        assertEquals(listOf("wallet add P2TR", "save", "node add P2TR"), steps)
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+        verify(starter).scanSoon()
+
+        errors["node add P2PKH"] = IllegalStateException("refused")
+        assertTrue(sut.setMonitoring(LEGACY, enabled = true).isFailure)
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+        assertEquals(listOf(SEGWIT, TAPROOT), loaded)
+    }
+
+    @Test
+    fun `an empty type is taken from the setting and the node first and from the wallet last`() = test {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+
+        assertTrue(sut.setMonitoring(TAPROOT, enabled = false).isSuccess)
+
+        assertEquals(listOf("save", "node remove P2TR", "wallet remove P2TR"), steps.filterNot { "balance" in it })
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
+        assertEquals(listOf(SEGWIT), loaded)
+    }
+
+    @Test
+    fun `a type the node keeps stays in the setting and in the wallet`() = test {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        errors["node remove P2TR"] = IllegalStateException("refused")
+
+        assertTrue(sut.setMonitoring(TAPROOT, enabled = false).isFailure)
+
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+        assertEquals(listOf(SEGWIT, TAPROOT), loaded)
+    }
+
+    @Test
+    fun `a type that is needed, holds money or could hold some is not taken away`() = test {
+        startNode()
+        suspend fun refusal(type: AddressType) =
+            assertNotNull(sut.setMonitoring(type, enabled = false).exceptionOrNull()?.message)
+
+        monitor("nativeSegwit", "taproot", selected = "taproot")
+        assertTrue("currently selected" in refusal(TAPROOT))
+        assertTrue("Blocktank refunds" in refusal(SEGWIT))
+        monitor("taproot", selected = "legacy")
+        assertTrue("Native SegWit or Taproot" in refusal(TAPROOT))
+
+        monitor("nativeSegwit", "taproot")
+        balances[TAPROOT] = 1_000uL
+        assertTrue("has balance" in refusal(TAPROOT))
+        balances.clear()
+        errors["balance P2TR"] = IllegalStateException("unreadable")
+        assertTrue("verify" in refusal(TAPROOT))
+        errors.clear()
+        whenever(starter.isHistoryComplete()).thenReturn(false)
+        assertIs<OnchainHistoryNotCompleteError>(sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull())
+
+        assertTrue(steps.none { "remove" in it || it == "save" })
+    }
+
+    @Test
+    fun `taking a type away waits for a node that starts and changes nothing when that takes too long`() = test {
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        sut.setInitNodeLifecycleState()
+
+        val change = async { sut.setMonitoring(TAPROOT, enabled = false) }
+        testScheduler.advanceTimeBy(29.seconds)
+        runCurrent()
+        assertFalse(change.isCompleted)
+        testScheduler.advanceTimeBy(2.seconds)
+        runCurrent()
+
+        assertIs<NodeStillStartingError>(change.await().exceptionOrNull())
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+        assertEquals(listOf(SEGWIT, TAPROOT), loaded)
+    }
+
+    @Test
+    fun `taking a type away goes on once the node that starts runs`() = test {
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        whenever(lightningService.node).thenReturn(mock())
+        whenever(lightningService.start(anyOrNull(), any())).doSuspendableAnswer { delay(10.seconds) }
+        val start = async { sut.start(shouldRetry = false) }
+        runCurrent()
+
+        val change = async { sut.setMonitoring(TAPROOT, enabled = false) }
+        testScheduler.advanceTimeBy(9.seconds)
+        runCurrent()
+        assertFalse(change.isCompleted)
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+
+        assertTrue(change.await().isSuccess)
+        assertTrue(start.await().isSuccess)
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
+        assertEquals(listOf(SEGWIT), loaded)
+        assertEquals(listOf("node remove P2TR", "wallet remove P2TR"), steps.filter { "remove" in it })
+    }
+
+    @Test
+    fun `taking a type away that is cancelled while it waits changes nothing and blocks no later change`() = test {
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        sut.setInitNodeLifecycleState()
+
+        val change = async { sut.setMonitoring(TAPROOT, enabled = false) }
+        testScheduler.advanceTimeBy(5.seconds)
+        runCurrent()
+        change.cancelAndJoin()
+        testScheduler.advanceTimeBy(60.seconds)
+        runCurrent()
+
+        assertTrue(steps.none { "remove" in it || it == "save" })
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+        assertEquals(listOf(SEGWIT, TAPROOT), loaded)
+        assertIs<NodeStillStartingError>(sut.setMonitoring(TAPROOT, enabled = false).exceptionOrNull())
+    }
+
+    @Test
+    fun `a change made while the node is built is told to it before it counts as running`() = test {
+        var node: Node? = null
+        whenever(lightningService.node).thenAnswer { node }
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull())).doSuspendableAnswer { node = mock() }
+        whenever(lightningService.start(anyOrNull(), any())).doSuspendableAnswer {
+            // The node was built with the types of before
+            assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isSuccess)
+            steps.clear()
+        }
+        var stateWhenTold: NodeLifecycleState? = null
+        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer {
+            step("node primary ${it.getArgument<AddressType>(0)}")
+            stateWhenTold = sut.lightningState.value.nodeLifecycleState
+        }
+
+        assertTrue(sut.start(shouldRetry = false).isSuccess)
+
+        assertEquals(listOf("node primary P2TR"), steps)
+        assertEquals(NodeLifecycleState.Starting, stateWhenTold)
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `after a restore the empty types go, and the ones that are needed or hold money stay`() = test {
+        startNode()
+        monitor("nativeSegwit", "taproot", "legacy", "nestedSegwit")
+        loaded += listOf(TAPROOT, LEGACY, AddressType.P2SH)
+        balances[LEGACY] = 5_000uL
+
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
+
+        assertEquals(listOf("nativeSegwit", "legacy"), settings.value.addressTypesToMonitor)
+        assertEquals(listOf(SEGWIT, LEGACY), loaded)
+
+        monitor("nativeSegwit", "taproot", selected = "taproot")
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `no type is pruned before the history is complete, and the caller asks again`() = test {
+        monitor("nativeSegwit", "taproot")
+        whenever(starter.isHistoryComplete()).thenReturn(false)
+        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
+
+        // It was complete before the wait for the node and is not any more
+        whenever(starter.isHistoryComplete()).thenReturn(true, false)
+        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
+
+        assertEquals(emptyList(), steps)
+    }
+
+    @Test
+    fun `pruning keeps what the settings gained meanwhile, and nothing changes the types beside it`() = test {
+        monitor("nativeSegwit", "taproot", "legacy")
+        loaded += listOf(TAPROOT, LEGACY)
+        var change: Result<Unit>? = null
+        whenever(backend.balance(eq(OnchainAccount(LEGACY)))).doSuspendableAnswer {
+            change = sut.setMonitoring(AddressType.P2SH, enabled = true)
+            settings.value = settings.value.copy(selectedAddressType = "taproot")
+            OnchainBalance(0uL, 0uL)
+        }
+
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
+
+        assertTrue(assertNotNull(change).isFailure)
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+        assertEquals(listOf(SEGWIT, TAPROOT), loaded)
+    }
+
+    // endregion
+
+    // region start of the node, and what it still tells
+
+    @Test
+    fun `the wallet opens before the node starts, and a call of the node waits meanwhile`() = test {
+        whenever(lightningService.node).thenReturn(mock())
+        val opened = CompletableDeferred<Unit>()
+        whenever(starter.ensureOpen(any())).doSuspendableAnswer { opened.await() }
+
+        val start = async { sut.start(shouldRetry = false) }
+        runCurrent()
+        try {
+            assertEquals(emptyList(), steps)
+            assertEquals(NodeLifecycleState.Initializing, sut.lightningState.value.nodeLifecycleState)
+        } finally {
+            opened.complete(Unit)
+        }
+
+        assertTrue(start.await().isSuccess)
+        assertEquals(listOf("node start"), steps)
+        verify(starter).afterNodeStarted()
+    }
+
+    @Test
+    fun `a stop that comes while the wallet opens keeps the node off, one before the start does not`() = test {
+        sut.stop()
+        val opened = CompletableDeferred<Unit>()
+        whenever(starter.ensureOpen(any())).doSuspendableAnswer { opened.await() }
+        val start = async { sut.start(shouldRetry = false) }
+        runCurrent()
+        try {
+            sut.stop()
+        } finally {
+            opened.complete(Unit)
+        }
+
+        assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
+        assertFalse("node start" in steps)
+
+        assertTrue(sut.start(shouldRetry = false).isSuccess)
+        assertTrue("node start" in steps)
+    }
+
+    @Test
+    fun `a start that is cancelled while the wallet opens leaves the state it found`() = test {
+        whenever(starter.ensureOpen(any())).doSuspendableAnswer { awaitCancellation() }
+        val before = sut.lightningState.value.nodeLifecycleState
+
+        val start = launch(start = CoroutineStart.UNDISPATCHED) { sut.start(shouldRetry = false) }
+        runCurrent()
+        start.cancel()
+        start.join()
+
+        assertEquals(before, sut.lightningState.value.nodeLifecycleState)
+        assertEquals(emptyList(), steps)
+    }
+
+    @Test
+    fun `what the node tells of on-chain payments reaches nobody`() = test {
+        startNode()
+        val told = mutableListOf<Any>()
+        val updates = launch { sut.nodeEventUpdates.collect { told += it } }
+        runCurrent()
+        val handler = assertNotNull(ldkHandler)
+
+        handler(Event.OnchainTransactionReceived("aa", mock()))
+        handler(Event.OnchainTransactionConfirmed("aa", "hash", 1u, 0uL, mock()))
+        handler(Event.OnchainTransactionReplaced("aa", listOf("bb")))
+        handler(Event.OnchainTransactionReorged("aa"))
+        handler(Event.OnchainTransactionEvicted("aa"))
+        runCurrent()
+        assertEquals(emptyList(), told)
+
+        handler(Event.ProbeSuccessful("id", "hash", null))
+        runCurrent()
+        assertEquals(1, told.size)
+        updates.cancel()
+    }
+
+    @Test
+    fun `savings are read while the node is stopped, and the node's numbers only while it runs`() = test {
+        val node = mock<BalanceDetails>()
+        whenever(lightningService.balances).thenReturn(node)
+        whenever(backend.balance()).thenReturn(OnchainBalance(5_000uL, 4_000uL))
+        assertEquals(OnchainBalance(5_000uL, 4_000uL), sut.getSavingsReading())
+        assertNull(sut.getNodeBalances())
+
+        startNode()
+        assertEquals(node, sut.getNodeBalances())
+
+        whenever(backend.balance()).doSuspendableAnswer { throw OnchainWalletNotOpen() }
+        assertNull(sut.getSavingsReading())
+    }
+
+    @Test
+    fun `the sweeps the node told of are named by txid from memory`() = test {
+        startNode()
+        val sweep = PendingSweepBalance.BroadcastAwaitingConfirmation("channel", 7u, "ABCD", 9_000uL)
+        val balances = mock<BalanceDetails> { on { pendingBalancesFromChannelClosures } doReturn listOf(sweep) }
+        whenever(lightningService.balances).thenReturn(balances)
+
+        assertEquals(emptyMap(), sut.knownSweepChannels())
+        sut.getNodeBalances()
+        whenever(lightningService.balances).thenReturn(null)
+        assertEquals(mapOf("abcd" to "channel"), sut.knownSweepChannels())
+        verify(lightningService, times(1)).balances
+    }
+
+    @Test
+    fun `the watched indexes count only after a sync in this run that did not fail`() = test {
+        whenever(backend.watchedReceiveIndexes()).thenReturn(mapOf(SEGWIT to 7u))
+        readiness.update { it.copy(lastSyncAt = null) }
+        assertEquals(emptyMap(), sut.watchedReceiveIndexes())
+
+        readiness.update { it.copy(lastSyncAt = Instant.fromEpochSeconds(1)) }
+        assertEquals(mapOf(SEGWIT to 7u), sut.watchedReceiveIndexes())
+
+        readiness.update { it.copy(isLastSyncFailed = true) }
+        assertEquals(emptyMap(), sut.watchedReceiveIndexes())
+        readiness.update { it.copy(isLastSyncFailed = false) }
+        whenever(backend.watchedReceiveIndexes()).doSuspendableAnswer { throw OnchainWalletNotOpen() }
+        assertEquals(emptyMap(), sut.watchedReceiveIndexes())
+    }
+
+    @Test
+    fun `the node is left alone when the wallet cannot use a new server`() = test {
+        startNode()
+        val refusal = IllegalStateException("wrong network")
+        whenever(starter.changeServer(any(), any())).thenReturn(Result.failure(refusal))
+
+        assertEquals(refusal, sut.restartWithElectrumServer(SERVER).exceptionOrNull())
+
+        verify(starter).changeServer(eq(SERVER), any())
+        verifyBlocking(lightningService, never()) { stop() }
+        assertEquals(emptyList(), steps)
+    }
+
+    // endregion
+
+    // region the maximum
+
+    private fun quote(recipientSats: ULong, feeSats: ULong = 500uL) =
+        OnchainSendAllQuote(feeSats, recipientSats, leftOutInputs = 0u, leftOutSats = 0uL)
+
+    @Test
+    fun `the maximum is what the quote delivers, of the coins the user picked and never of others`() = test {
+        val picked = listOf(COIN)
+        whenever(backend.quoteSendAll(any(), any(), anyOrNull())).thenReturn(quote(79_000uL))
+        whenever(backend.quoteSendAll(ADDRESS, 20uL, picked.map { it.outpoint })).thenReturn(quote(59_000uL))
+        suspend fun maximum(picked: List<OnchainUtxo>?, isTransfer: Boolean = false) =
+            sut.quoteMaxSend(ADDRESS, TransactionSpeed.Fast, RATES, picked, isTransfer).getOrThrow().recipientAmountSats
+
+        settings.value = settings.value.copy(coinSelectAuto = false)
+        assertEquals(59_000uL, maximum(picked))
+        assertEquals(79_000uL, maximum(picked, isTransfer = true))
+        assertEquals(79_000uL, maximum(null))
+
+        settings.value = settings.value.copy(coinSelectAuto = true)
+        assertEquals(79_000uL, maximum(picked))
+    }
+
+    @Test
+    fun `the maximum is zero while nothing can be sent, and unknown when the quote fails`() = test {
+        suspend fun maximum() = sut.quoteMaxSend(ADDRESS, TransactionSpeed.Fast, RATES)
+        whenever(backend.quoteSendAll(any(), any(), anyOrNull())).thenReturn(quote(79_000uL))
+
+        assertEquals(79_000uL, maximum().getOrThrow().recipientAmountSats)
+
+        readiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
+        assertEquals(0uL, maximum().getOrThrow().recipientAmountSats)
+        readiness.update { it.copy(phase = OnchainWalletPhase.Ready) }
+
+        whenever(backend.quoteSendAll(any(), any(), anyOrNull()))
+            .doSuspendableAnswer { throw OnchainWalletException.InsufficientFunds() }
+        assertEquals(0uL, maximum().getOrThrow().recipientAmountSats)
+
+        whenever(backend.quoteSendAll(any(), any(), anyOrNull())).doSuspendableAnswer { error("store busy") }
+        assertTrue(maximum().isFailure)
+    }
+
+    /** Sends [sats] as a maximum and returns what the wallet was asked to prepare. */
+    private suspend fun sendMax(
+        sats: ULong,
+        preparedSats: ULong = sats,
+        picked: List<OnchainUtxo>? = null,
+        isTransfer: Boolean = false,
+        isMaxAmount: Boolean = true,
+    ): Pair<String?, Result<OnchainSendOutcome>> {
+        var asked: String? = null
+        val attempt = OnchainSendAttempt(
+            walletId = "wallet", attemptId = "attempt", requestId = null, orderId = null, address = ADDRESS,
+            amountSats = sats, isMaxAmount = isMaxAmount, feeRateSatsPerVByte = 20uL, isTransfer = isTransfer,
+            channelId = null, tags = emptyList(),
+        )
+        whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
+        whenever(
+            attemptStore.admit(
+                any(), anyOrNull(), anyOrNull(), any(), any(), any(), any(), any(),
+                anyOrNull(), any(), anyOrNull(), any(), anyOrNull(), contactPublicKey = anyOrNull(),
+            ),
+        ).thenReturn(attempt)
+        whenever(attemptStore.broadcastPreparedCandidate(any(), any(), any(), any()))
+            .doSuspendableAnswer { (it.getArgument<suspend (suspend () -> Unit) -> OnchainSendOutcome>(3))({}) }
+        whenever(attemptStore.recordOutcome(any(), any(), any()))
+            .thenReturn(attempt.copy(evidence = OnchainSendEvidence.Accepted, txid = "txid"))
+        val prepared = PreparedOnchainSend(
+            OnchainPreparedReceipt("txid", (picked ?: listOf(COIN)).map { it.outpoint }, ADDRESS, preparedSats, 500uL),
+        ) {
+            it()
+            OnchainSendOutcome.Accepted("txid")
+        }
+        whenever(backend.prepareSendAll(any(), any(), anyOrNull(), any(), anyOrNull())).doSuspendableAnswer {
+            asked = "all of ${it.getArgument<List<OnchainOutpoint>?>(2)?.size}"
+            prepared
+        }
+        whenever(backend.prepareSend(any(), any(), any(), anyOrNull(), any(), anyOrNull())).doSuspendableAnswer {
+            asked = "${it.arguments[1]}"
+            prepared
+        }
+        val result = sut.sendOnChain(
+            ADDRESS,
+            sats,
+            speed = TransactionSpeed.Fast,
+            feeRates = RATES,
+            utxosToSpend = picked,
+            isMaxAmount = isMaxAmount,
+            isTransfer = isTransfer,
+        )
+        return asked to result
+    }
+
+    @Test
+    fun `a confirmed maximum empties the wallet only while it is the maximum, and needs no node or sync`() = test {
+        settings.value = settings.value.copy(coinSelectAuto = false)
+        whenever(backend.quoteSendAll(any(), any(), anyOrNull())).thenReturn(quote(99_000uL))
+
+        val (asked, result) = sendMax(99_000uL)
+        assertTrue(result.isSuccess, "${result.exceptionOrNull()}")
+        assertEquals("all of null", asked)
+        verifyBlocking(starter) { ensureOpen() }
+        verify(starter).afterOwnTransaction()
+        verifyBlocking(lightningService, never()) { sync() }
+    }
+
+    @Test
+    fun `money that came in since is not swept, and a failed quote sends the fixed amount`() = test {
+        settings.value = settings.value.copy(coinSelectAuto = false)
+        whenever(backend.quoteSendAll(any(), any(), anyOrNull())).thenReturn(quote(149_000uL))
+        assertEquals("99000", sendMax(99_000uL).first)
+
+        whenever(backend.quoteSendAll(any(), any(), anyOrNull())).doSuspendableAnswer { error("no quote") }
+        assertEquals("99000", sendMax(99_000uL).first)
+    }
+
+    @Test
+    fun `a maximum that shrank sends nothing, names the new amount and looks at the wallet again`() = test {
+        settings.value = settings.value.copy(coinSelectAuto = false)
+        whenever(backend.quoteSendAll(any(), any(), anyOrNull())).thenReturn(quote(60_000uL))
+
+        val (asked, result) = sendMax(99_000uL)
+
+        assertNull(asked)
+        val error = assertIs<OnchainSendNotDispatchedError>(result.exceptionOrNull())
+        assertEquals(60_000uL, assertIs<OnchainSendChangedError>(error.cause).newAmountSats)
+        verify(starter).requestSync(OnchainSyncReason.SEND_REFUSED)
+        verify(starter, never()).afterOwnTransaction()
+    }
+
+    @Test
+    fun `a sweep that was prepared with another amount than the confirmed one is not sent`() = test {
+        settings.value = settings.value.copy(coinSelectAuto = false)
+        whenever(backend.quoteSendAll(any(), any(), anyOrNull())).thenReturn(quote(99_000uL))
+
+        for (preparedSats in listOf(98_000uL, 149_000uL)) {
+            val failure = sendMax(99_000uL, preparedSats).second.exceptionOrNull()
+            val error = assertIs<OnchainSendNotDispatchedError>(failure)
+            assertEquals(preparedSats, assertIs<OnchainSendChangedError>(error.cause).newAmountSats)
+        }
+        verifyBlocking(attemptStore, never()) { broadcastPreparedCandidate(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a maximum of picked coins spends those, and a transfer names none`() = test {
+        settings.value = settings.value.copy(coinSelectAuto = false)
+        whenever(backend.quoteSendAll(any(), any(), anyOrNull())).thenReturn(quote(99_000uL))
+
+        assertEquals("all of 1", sendMax(99_000uL, picked = listOf(COIN)).first)
+        assertEquals("all of null", sendMax(99_000uL, picked = listOf(COIN), isTransfer = true).first)
+
+        settings.value = settings.value.copy(coinSelectAuto = true)
+        assertEquals("all of null", sendMax(99_000uL, picked = listOf(COIN)).first)
+    }
+
+    @Test
+    fun `a fixed amount is priced and sent while the wallet is too large for a quote of everything`() = test {
+        settings.value = settings.value.copy(coinSelectAuto = false)
+        whenever(backend.quoteSendAll(any(), any(), anyOrNull()))
+            .doSuspendableAnswer { throw OnchainWalletException.TransactionTooLarge() }
+        // As the wallet answers when it is told to spend every coin
+        whenever(backend.totalFee(any(), any(), any(), any()))
+            .doSuspendableAnswer { throw OnchainWalletException.TransactionTooLarge() }
+        whenever(backend.totalFee(any(), any(), any(), isNull())).thenReturn(300uL)
+
+        val fee = sut.calculateTotalFee(99_000uL, ADDRESS, TransactionSpeed.Fast, null, RATES, allowFallback = false)
+        assertEquals(300uL, fee.getOrThrow())
+        // A typed amount, and what pays an order or a Spark deposit
+        for (isTransfer in listOf(false, true)) {
+            val (asked, result) = sendMax(99_000uL, isTransfer = isTransfer, isMaxAmount = false)
+            assertEquals("99000", asked)
+            assertTrue(result.isSuccess, "${result.exceptionOrNull()}")
+        }
+    }
+
+    @Test
+    fun `consolidating leaves the choice to the wallet when the coins do not fit one transaction`() = test {
+        settings.value = settings.value.copy(
+            coinSelectAuto = true,
+            coinSelectPreference = CoinSelectionPreference.Consolidate,
+        )
+        val coins = listOf(COIN, OTHER_COIN)
+        whenever(backend.spendableOutputs()).thenReturn(coins)
+        whenever(backend.totalFee(any(), any(), any(), anyOrNull())).thenReturn(300uL)
+        assertEquals(coins, sut.determineUtxosToSpend(1_000uL, 10uL, ADDRESS))
+
+        val refusals =
+            listOf(OnchainWalletException.TransactionTooLarge(), OnchainWalletException.TooManyUnconfirmedAncestors())
+        for (refusal in refusals) {
+            whenever(backend.totalFee(any(), any(), any(), anyOrNull())).doSuspendableAnswer { throw refusal }
+            assertNull(sut.determineUtxosToSpend(1_000uL, 10uL, ADDRESS))
+        }
+    }
+
+    // endregion
+}

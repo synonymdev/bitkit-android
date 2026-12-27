@@ -3,17 +3,23 @@ package to.bitkit.usecases
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.BalanceState
+import to.bitkit.onchain.OnchainCreatedMark
 import to.bitkit.onchain.OnchainToldReceipt
 import to.bitkit.onchain.OnchainWalletService
+import to.bitkit.repositories.SparkSentDeposit
 import to.bitkit.test.BaseUnitTest
+import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
@@ -31,6 +37,7 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
             bip21 = "bitcoin:old",
             bolt11 = "lnold",
             balance = BalanceState(totalOnchainSats = 5uL),
+            sparkSentDeposits = mapOf("old" to SparkSentDeposit(amountSats = 5uL, sentAt = 1L)),
         )
     }
 
@@ -39,12 +46,14 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
     private val keychain = mock<Keychain>()
     private val onchainWallet = mock<OnchainWalletService>()
     private val cacheStore = mock<CacheStore>()
+    private val createdMark = mock<OnchainCreatedMark>()
+    private var markError: Throwable? = null
     private val stored = mutableMapOf<String, String>()
     private val steps = mutableListOf<String>()
     private var cache = OF_ANOTHER_WALLET
     private var dieBefore: String? = null
     private var readError: Throwable? = null
-    private val sut = SaveWalletSeedUseCase(keychain, onchainWallet, cacheStore)
+    private val sut = SaveWalletSeedUseCase(keychain, onchainWallet, createdMark, testDispatcher, cacheStore)
 
     @Before
     fun setUp() {
@@ -64,6 +73,11 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
             Unit
         }
         whenever { onchainWallet.stop() }.doSuspendableAnswer { step("stop") }
+        whenever(createdMark.write(any(), any(), anyOrNull())).thenAnswer {
+            step("mark")
+            markError?.let { error -> throw error }
+            Unit
+        }
         whenever { onchainWallet.wipeForSeed(0) }.doSuspendableAnswer { step("wipe") }
         whenever { cacheStore.update(any()) }.doSuspendableAnswer {
             step("cache")
@@ -80,9 +94,28 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
     fun `a created wallet is stored with its seed last`() = test {
         sut.saveCreated("words", "secret")
 
-        assertEquals(listOf("stop", "cache", "delete $PASSPHRASE", "save $PASSPHRASE", "save $SEED"), steps)
+        assertEquals(listOf("stop", "mark", "cache", "delete $PASSPHRASE", "save $PASSPHRASE", "save $SEED"), steps)
+        verify(createdMark).write(0, "words", "secret")
         assertEquals(mapOf(SEED to "words", PASSPHRASE to "secret"), stored)
         assertEquals(FRESH, cache)
+    }
+
+    @Test
+    fun `a created wallet is stored although its mark cannot be written`() = test {
+        markError = IOException("disk full")
+
+        sut.saveCreated("words", null)
+
+        assertEquals(mapOf(SEED to "words"), stored)
+    }
+
+    @Test
+    fun `a creation that is cancelled at its mark stores no seed`() = test {
+        markError = CancellationException("left")
+
+        assertFailsWith<CancellationException> { sut.saveCreated("words", null) }
+
+        assertEquals(emptyMap(), stored)
     }
 
     @Test
@@ -123,7 +156,7 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
 
         assertEquals(emptyList(), steps)
         assertEquals(mapOf(SEED to "first", PASSPHRASE to "of the first"), stored)
-        verifyNoInteractions(onchainWallet, cacheStore)
+        verifyNoInteractions(onchainWallet, cacheStore, createdMark)
     }
 
     @Test

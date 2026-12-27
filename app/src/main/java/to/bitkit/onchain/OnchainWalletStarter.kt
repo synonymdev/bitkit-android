@@ -28,13 +28,18 @@ import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.WalletBackupRestorePendingError
 import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
+import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.WalletRepo
+import to.bitkit.repositories.WatchOnlyAccountRepo
+import to.bitkit.repositories.WatchOnlyAccountsWork
 import to.bitkit.services.AppForeground
 import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
@@ -58,7 +63,7 @@ import kotlin.time.TimeSource
 /** Who asked for a sync. For the log. */
 enum class OnchainSyncReason {
     OPEN, NODE_STARTED, TIMER, NETWORK_BACK, FOREGROUND, PULL_TO_REFRESH, ADDRESS_PAID, SYNC_OWED, SCAN_ENDED,
-    ACCOUNT_ADDED, RETRY, SEND_REFUSED,
+    ACCOUNT_ADDED, RETRY, SEND_REFUSED, SENT, SERVER_CHANGED,
 }
 
 /** A screen under which no scan starts, see [OnchainWalletStarter.holdScan]. */
@@ -86,6 +91,7 @@ class OnchainWalletStarter @Inject constructor(
     private val wallet: OnchainWalletService,
     private val readiness: OnchainReadiness,
     private val walletRepo: Provider<WalletRepo>,
+    private val lightningRepo: Provider<LightningRepo>,
     private val backupRepo: Provider<BackupRepo>,
     private val migrationService: Provider<MigrationService>,
     private val connectivityRepo: ConnectivityRepo,
@@ -94,6 +100,9 @@ class OnchainWalletStarter @Inject constructor(
     private val keychain: Keychain,
     private val settingsStore: SettingsStore,
     private val watchOnlyAccountStore: WatchOnlyAccountStore,
+    private val watchOnlyAccountRepo: Provider<WatchOnlyAccountRepo>,
+    private val watchOnlyAccountsWork: WatchOnlyAccountsWork,
+    private val sparkRepo: Provider<SparkRepo>,
     private val clock: Clock,
 ) {
     companion object {
@@ -118,6 +127,9 @@ class OnchainWalletStarter @Inject constructor(
 
         /** How long an open goes unmentioned on the screens. */
         val OPENING_LIMIT = 5.seconds
+
+        /** How long a send waits for its activity to be written. */
+        val OWN_DRAIN_WAIT = 5.seconds
 
         private val RETRY_DELAYS = listOf(1.seconds, 2.seconds, 4.seconds, 8.seconds, 16.seconds, 30.seconds)
         private val SCAN_RETRY_DELAYS = listOf(1.minutes, 2.minutes, 4.minutes, 8.minutes, 10.minutes)
@@ -148,8 +160,19 @@ class OnchainWalletStarter @Inject constructor(
     @Volatile
     private var isWiping = false
 
+    @Volatile
+    private var isRecoveryMode = false
+
+    // Counts the changes of the server the user makes now, see [changeServer]
+    private val serverChanges = AtomicInteger(0)
+
+    // A wipe, a missing wallet and the recovery mode end a session. What one that ended still brings, an error, a retry
+    // or a failed sync, says nothing about the next one and is dropped. Only on the lane.
+    private var session = 0
+
     // Opening. Only on the lane.
     private var opening: Job? = null
+    private var openingSession = 0
     private var retrying: Job? = null
     private var openFailures = 0
     private var isOpenHopeless = false
@@ -159,6 +182,7 @@ class OnchainWalletStarter @Inject constructor(
     private var isInFront = false
     private var isOnline = false
     private var syncing: Deferred<Result<Unit>>? = null
+    private var syncingSession = 0
     private var requestedReason: OnchainSyncReason? = null
     private var requestAt: ComparableTimeMark? = null
     private var owedSyncAt: ComparableTimeMark? = null
@@ -196,11 +220,13 @@ class OnchainWalletStarter @Inject constructor(
             }
         }
         scope.launch { observeWalletExists() }
+        scope.launch { observeRecoveryMode() }
         scope.launch { readiness.openRequests.collect { if (walletExists()) openOrJoin(walletIndex = 0) } }
         scope.launch { observeOpening() }
         scope.launch { observeForeground() }
         scope.launch { observeConnectivity() }
         scope.launch { nodeServiceFgState.isRunning.collect { wake() } }
+        scope.launch { observeSparkWithdrawals() }
         scope.launch { runDue() }
     }
 
@@ -215,19 +241,29 @@ class OnchainWalletStarter @Inject constructor(
     }
 
     private fun openOrJoin(walletIndex: Int): Job? {
-        if (isGateUp() || wallet.openWalletIndex == walletIndex) return null
-        opening?.takeIf { it.isActive }?.let { return it }
+        if (isGateUp()) return null
+        val running = opening?.takeIf { it.isActive }
+        if (running != null && openingSession == session) return running
+        if (running == null && wallet.openWalletIndex == walletIndex) return null
         retrying?.cancel()
         retrying = null
-        return scope.launch { open(walletIndex) }.also { opening = it }
+        openingSession = session
+        val current = session
+        return scope.launch {
+            running?.join()
+            open(walletIndex, current)
+        }.also { opening = it }
     }
 
-    private suspend fun open(walletIndex: Int) {
+    private suspend fun open(walletIndex: Int, openedIn: Int) {
         awaitRestore()
-        if (isGateUp()) return
-        runSuspendCatching { openMovingAside(walletIndex) }
-            .onSuccess { onOpened() }
-            .onFailure { onOpenFailed(walletIndex, it) }
+        if (isGateUp() || openedIn != session) return
+        // The open of a session that ended may have come through after all
+        val result = runSuspendCatching {
+            if (wallet.openWalletIndex != walletIndex) openMovingAside(walletIndex)
+        }
+        if (openedIn != session) return
+        result.onSuccess { onOpened() }.onFailure { onOpenFailed(walletIndex, it) }
     }
 
     /** A store of another seed is moved out of the way once. A fault in the comparison would find one every time. */
@@ -254,8 +290,13 @@ class OnchainWalletStarter @Inject constructor(
     private fun onOpenFailed(walletIndex: Int, error: Throwable) {
         // The wipe ended this open, and the end of the wipe asks for the next one
         if (isGateUp()) return
-        Logger.error("Failed to open on-chain wallet '$walletIndex': ${redacted(error)}", context = TAG)
-        readiness.update { it.copy(phase = OnchainWalletPhase.Unavailable(error.unavailableCause())) }
+        if (error is WalletBackupRestorePendingError) {
+            // Not a fault of the wallet: it opens once that restore ended
+            Logger.info("Waiting for a pending restore to open on-chain wallet '$walletIndex'", context = TAG)
+        } else {
+            Logger.error("Failed to open on-chain wallet '$walletIndex': ${redacted(error)}", context = TAG)
+            readiness.update { it.copy(phase = OnchainWalletPhase.Unavailable(error.unavailableCause())) }
+        }
         isOpenHopeless = error is OnchainWalletOpenError.AppUpdateRequired ||
             error is OnchainWalletOpenError.StoreOfAnotherWallet || error is ServiceError.MnemonicNotFound
         if (isOpenHopeless || !walletExists()) return
@@ -292,18 +333,62 @@ class OnchainWalletStarter @Inject constructor(
     private fun walletExists(): Boolean = walletRepo.get().walletState.value.walletExists
 
     // Nothing before the start either: its caller decides that the savings are in this wallet
-    private fun isGateUp(): Boolean = !isStarted.get() || isWiping || keychain.isWipePendingOrUnreadable()
+    private fun isGateUp(): Boolean =
+        !isStarted.get() || isWiping || isRecoveryMode || keychain.isWipePendingOrUnreadable()
 
-    /** Raised before a wipe begins and taken down when it ended. Behind it nothing opens, syncs or scans. */
+    private fun endSession() {
+        session++
+        retrying?.cancel()
+        retrying = null
+        openFailures = 0
+        isOpenHopeless = false
+        syncFailures = 0
+        owedSyncTries = 0
+        requestedReason = null
+        requestAt = null
+        owedSyncAt = null
+        lastEndedAt = null
+        syncedSinceFresh = false
+        isScanWanted = false
+        scanFailures = 0
+        scanAt = null
+    }
+
+    /**
+     * Raised before a wipe begins and taken down when it ended. Behind it nothing opens, syncs or scans. A wipe that
+     * gave up leaves the wallet open, and then nothing the screens show changes.
+     */
     fun setWiping(enabled: Boolean) {
         isWiping = enabled
         onLane {
             if (enabled) {
-                retrying?.cancel()
-                retrying = null
+                endSession()
                 // A wipe deletes the store that was moved, so there is room for another one
                 movedStoreAside = false
-            } else if (isStarted.get() && walletExists()) {
+            } else if (wallet.openWalletIndex != null) {
+                refreshFacts()
+                lookAgain(OnchainSyncReason.OPEN)
+            } else {
+                forgetReadiness()
+                if (walletExists()) openOrJoin(walletIndex = 0)
+            }
+        }
+    }
+
+    private fun forgetReadiness() =
+        readiness.update { OnchainReadinessState.NOT_OPENED.copy(isOffline = it.isOffline) }
+
+    // In recovery mode nothing uses the store, so that the user can look at it as it is
+    private suspend fun observeRecoveryMode() {
+        lightningRepo.get().isRecoveryMode.collect { enabled ->
+            if (enabled == isRecoveryMode) return@collect
+            isRecoveryMode = enabled
+            if (enabled) {
+                endSession()
+                runSuspendCatching { wallet.stop() }
+                    .onFailure { Logger.error("Failed to close the on-chain wallet: ${redacted(it)}", context = TAG) }
+                forgetReadiness()
+            } else if (walletExists()) {
                 openOrJoin(walletIndex = 0)
             }
         }
@@ -311,20 +396,20 @@ class OnchainWalletStarter @Inject constructor(
 
     private suspend fun observeWalletExists() =
         walletRepo.get().walletState.map { it.walletExists }.distinctUntilChanged().collect { exists ->
-            isOpenHopeless = false
-            openFailures = 0
             if (exists) {
+                isOpenHopeless = false
+                openFailures = 0
                 openOrJoin(walletIndex = 0)
             } else {
-                retrying?.cancel()
-                retrying = null
-                readiness.update { OnchainReadinessState(isOffline = it.isOffline) }
+                endSession()
+                forgetReadiness()
             }
         }
 
     /**
      * Loads what the settings and the records name and the open wallet lacks: an open that went ahead of a slow
-     * restore did not know of it. It removes nothing. To be called after each restore of a backup; each open does it.
+     * restore did not know of it. It removes nothing, and it compares the server too. To be called after each
+     * restore of a backup; each open does it.
      */
     suspend fun reconcileWithSettings() {
         if (!isStarted.get()) return
@@ -334,7 +419,11 @@ class OnchainWalletStarter @Inject constructor(
             .getOrDefault(true)
         runSuspendCatching { wallet.applyReservations() }
             .onFailure { Logger.error("Failed to apply the reservations: ${redacted(it)}", context = TAG) }
+        // What did not load is tried again, and what a restore replaced is unloaded
+        runSuspendCatching { if (watchOnlyAccountRepo.get().needsReconciliation()) watchOnlyAccountsWork.schedule() }
+            .onFailure { Logger.error("Failed to look at the watch-only accounts: ${redacted(it)}", context = TAG) }
         if (added) scanSoon()
+        compareServer()
     }
 
     private suspend fun addMissing(walletIndex: Int): Boolean {
@@ -365,6 +454,72 @@ class OnchainWalletStarter @Inject constructor(
 
     // endregion
 
+    // region server
+
+    /**
+     * Looks whether the wallet is on the server the settings name, and moves it there if not. To be called after each
+     * write of that setting. It waits for nothing: what it finds is owed until a sync brought it, see [runSync], and
+     * nothing syncs with the other server meanwhile.
+     */
+    fun compareServer() = onLane {
+        val server = owedServer() ?: return@onLane
+        if (readiness.state.value.isScanRunning) {
+            // A scan takes minutes, and the change ends it
+            runSuspendCatching { wallet.setElectrumServer(server) }
+                .onFailure { Logger.warn("Failed to change the server: ${redacted(it)}", context = TAG) }
+        }
+        lookAgain(OnchainSyncReason.SERVER_CHANGED)
+    }
+
+    /**
+     * The user chose the server [url]: the open wallet moves there and syncs, then [follow] moves the node and writes
+     * the setting last. When the wallet fails nothing else is done. A closed wallet does not hold the change up. The
+     * comparison is left alone until all of it ended, and then takes the wallet back when nothing was written.
+     */
+    suspend fun changeServer(url: String, follow: suspend () -> Result<Unit>): Result<Unit> {
+        serverChanges.incrementAndGet()
+        try {
+            moveToServer(url).onFailure { return Result.failure(it) }
+            return follow()
+        } finally {
+            serverChanges.decrementAndGet()
+            compareServer()
+        }
+    }
+
+    private suspend fun moveToServer(url: String): Result<Unit> = withContext(lane) {
+        if (isGateUp() || wallet.openWalletIndex == null) return@withContext Result.success(Unit)
+        val current = session
+        val moved = runSuspendCatching {
+            (wallet.electrumServer() != url).also { isOther -> if (isOther) wallet.setElectrumServer(url) }
+        }
+        val error = moved.exceptionOrNull()
+        if (error is OnchainWalletNotOpen || current != session) return@withContext Result.success(Unit)
+        if (error != null) return@withContext Result.failure(error)
+        if (moved.getOrDefault(false)) onServerSynced()
+        Result.success(Unit)
+    }
+
+    private suspend fun onServerSynced() {
+        lastEndedAt = timeSource.markNow()
+        syncFailures = 0
+        syncedSinceFresh = true
+        readiness.update { it.copy(isLastSyncFailed = false, lastSyncAt = clock.now()) }
+        refreshFacts()
+        _rounds.tryEmit(Unit)
+        wake()
+    }
+
+    /** The server the settings name when the wallet is on another one, else null. */
+    private suspend fun owedServer(): String? {
+        if (serverChanges.get() > 0) return null
+        return runSuspendCatching {
+            settingsStore.data.first().electrumServer.trim().takeIf { it != wallet.electrumServer() }
+        }.getOrNull()
+    }
+
+    // endregion
+
     // region sync
 
     /**
@@ -372,6 +527,32 @@ class OnchainWalletStarter @Inject constructor(
      * scan and with [OnchainWalletNotOpen] while the wallet is closed.
      */
     suspend fun sync(reason: OnchainSyncReason): Result<Unit> = withContext(lane) { syncOrJoin(reason) }.await()
+
+    /**
+     * To be called after the app sent a transaction of its own, once the send journal is free again. It applies what
+     * the wallet says about it to the activities, which needs no network, and asks for a sync. What fails here says
+     * nothing about the send, and a drain that takes longer goes on by itself.
+     */
+    suspend fun afterOwnTransaction() {
+        if (!isStarted.get()) return
+        val draining = scope.launch {
+            runSuspendCatching { wallet.drainEvents() }
+                .onFailure { Logger.warn("Failed to apply the wallet's events: ${redacted(it)}", context = TAG) }
+        }
+        requestSync(OnchainSyncReason.SENT)
+        withTimeoutOrNull(OWN_DRAIN_WAIT) { draining.join() }
+    }
+
+    /**
+     * Whether every address that was ever used is known, asked of the wallet itself: the state for the screens can be
+     * older. See [OnchainReadinessState.isHistoryComplete].
+     */
+    suspend fun isHistoryComplete(): Boolean {
+        if (isGateUp()) return false
+        val facts = runSuspendCatching { wallet.facts() }.getOrNull() ?: return false
+        readiness.set(facts)
+        return readiness.state.value.isHistoryComplete
+    }
 
     /** Asks for a sync and does not wait for it. It runs after the one that runs now, or after the scan. */
     fun requestSync(reason: OnchainSyncReason) = onLane { request(reason) }
@@ -426,8 +607,13 @@ class OnchainWalletStarter @Inject constructor(
     private fun syncOrJoin(reason: OnchainSyncReason): Deferred<Result<Unit>> {
         if (isGateUp()) return CompletableDeferred(Result.failure(OnchainWalletNotOpen()))
         if (readiness.state.value.isScanRunning) return CompletableDeferred(Result.failure(OnchainScanRunning()))
-        syncing?.takeIf { it.isActive }?.let { return it }
-        return scope.async { runSync(reason) }.also { syncing = it }
+        val running = syncing?.takeIf { it.isActive }
+        if (running != null && syncingSession == session) return running
+        syncingSession = session
+        return scope.async {
+            running?.join()
+            runSync(reason)
+        }.also { syncing = it }
     }
 
     private suspend fun runSync(reason: OnchainSyncReason): Result<Unit> {
@@ -437,7 +623,12 @@ class OnchainWalletStarter @Inject constructor(
         requestAt = null
         val raisesBefore = raises.get()
         val wasImportOwed = readiness.state.value.importOwed
-        val result = runSuspendCatching { wallet.sync() }
+        val current = session
+        // Every sync of the app comes through here, so none runs against a server the settings do not name. The change
+        // syncs by itself, and goes back when it fails.
+        val server = owedServer()
+        val result = runSuspendCatching { if (server == null) wallet.sync() else wallet.setElectrumServer(server) }
+        if (current != session) return result
         lastEndedAt = timeSource.markNow()
         val error = result.exceptionOrNull()
         if (error == null) {
@@ -532,8 +723,10 @@ class OnchainWalletStarter @Inject constructor(
         if (hasWaited) return
         isScanWanted = false
         readiness.update { it.copy(isScanRunning = true) }
+        val current = session
         val result = runSuspendCatching { wallet.runOwedScan() }
         readiness.update { it.copy(isScanRunning = false) }
+        if (current != session) return
         lastEndedAt = timeSource.markNow()
         refreshFacts()
         val error = result.exceptionOrNull()
@@ -637,6 +830,20 @@ class OnchainWalletStarter @Inject constructor(
             if (isOnline) lookAgain(OnchainSyncReason.NETWORK_BACK)
         }
     }
+
+    // The wallet can list a withdrawal before Spark tells of it, and then takes it for a payment
+    private suspend fun observeSparkWithdrawals() = sparkRepo.get().state
+        .map { state -> state.withdrawals.map { it.txid }.toSet() }
+        .distinctUntilChanged()
+        .collectLatest { listed ->
+            if (listed.isEmpty()) return@collectLatest
+            for (wait in RETRY_DELAYS) {
+                runSuspendCatching { wallet.markSparkWithdrawals(sparkRepo.get().knownWithdrawalTxids()) }
+                    .onFailure { Logger.warn("Failed to mark Spark withdrawals: ${redacted(it)}", context = TAG) }
+                    .onSuccess { return@collectLatest }
+                delay(wait)
+            }
+        }
 
     private suspend fun refreshFacts() {
         runSuspendCatching { wallet.facts() }.onSuccess { readiness.set(it) }

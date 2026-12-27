@@ -30,7 +30,9 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import to.bitkit.R
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.ui.LocalCurrencies
@@ -42,7 +44,6 @@ import to.bitkit.ui.components.NumberPad
 import to.bitkit.ui.components.NumberPadActionButton
 import to.bitkit.ui.components.NumberPadTextField
 import to.bitkit.ui.components.PrimaryButton
-import to.bitkit.ui.components.SyncNodeView
 import to.bitkit.ui.components.Text13Up
 import to.bitkit.ui.components.UnitButton
 import to.bitkit.ui.components.VerticalSpacer
@@ -95,6 +96,11 @@ fun SpendingAmountScreen(
 
     LaunchedEffect(amountUiState.sats) {
         viewModel.onAmountChange(amountUiState.sats)
+    }
+
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(viewModel, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.retryUnknownMax() }
     }
 
     // A pricing that lands after the screen starts leaving must not open confirm over the screen behind it.
@@ -158,22 +164,14 @@ internal fun Content(
             actions = { DrawerNavIcon() },
         )
 
-        if (uiState.isNodeRunning) {
-            SpendingAmountNodeRunning(
-                uiState = uiState,
-                amountInputViewModel = amountInputViewModel,
-                currencies = currencies,
-                onClickQuarter = onClickQuarter,
-                onClickMaxAmount = onClickMaxAmount,
-                onConfirmAmount = onConfirmAmount,
-            )
-        } else {
-            SyncNodeView(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            )
-        }
+        SpendingAmountNodeRunning(
+            uiState = uiState,
+            amountInputViewModel = amountInputViewModel,
+            currencies = currencies,
+            onClickQuarter = onClickQuarter,
+            onClickMaxAmount = onClickMaxAmount,
+            onConfirmAmount = onConfirmAmount,
+        )
     }
 }
 
@@ -272,7 +270,7 @@ private fun SpendingAmountNodeRunning(
                     NumberPadActionButton(
                         text = stringResource(R.string.common__max),
                         color = Colors.Purple,
-                        enabled = isReady && hasFunds,
+                        enabled = isReady && hasFunds && uiState.isMaxKnown,
                         onClick = onClickMaxAmount,
                         modifier = Modifier.testTag("${tag}Max")
                     )
@@ -337,7 +335,7 @@ private fun AvailableRowLayout(
 private fun Preview() {
     AppThemeSurface {
         Content(
-            uiState = UiState(isNodeRunning = true, isMaxLoading = false, maxSats = 158_234),
+            uiState = UiState(isMaxLoading = false, maxSats = 158_234),
             amountInputViewModel = previewAmountInputViewModel(),
             currencies = CurrencyState(),
             onBackClick = {},
@@ -353,7 +351,7 @@ private fun Preview() {
 private fun PreviewNoFunds() {
     AppThemeSurface {
         Content(
-            uiState = UiState(isNodeRunning = true, isMaxLoading = false, maxSats = 0),
+            uiState = UiState(isMaxLoading = false, maxSats = 0),
             amountInputViewModel = previewAmountInputViewModel(),
             currencies = CurrencyState(),
             onBackClick = {},

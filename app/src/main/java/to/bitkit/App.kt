@@ -23,6 +23,8 @@ import to.bitkit.async.appScope
 import to.bitkit.data.WatchLinkGate
 import to.bitkit.env.Env
 import to.bitkit.models.Network
+import to.bitkit.onchain.OnchainEffectsRouter
+import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.SparkExitWork
 import to.bitkit.repositories.WatchLinkRepo
@@ -57,6 +59,13 @@ internal open class App : Application(), Configuration.Provider {
     @Inject
     lateinit var wipeCoordinator: WipeCoordinator
 
+    /** Resolved at startup: it tells the rest of the app what the on-chain wallet finds. */
+    @Inject
+    lateinit var onchainEffects: OnchainEffectsRouter
+
+    @Inject
+    lateinit var onchainStarter: OnchainWalletStarter
+
     @Inject
     lateinit var sparkExitWork: SparkExitWork
 
@@ -90,6 +99,8 @@ internal open class App : Application(), Configuration.Provider {
         installUncaughtExceptionLogger()
         // Before anything can start the node or show the wallet, in every process including background ones
         wipeCoordinator.resumeAtLaunch()
+        // After the wipe raised its gate, and before anything can ask for the wallet to open
+        onchainStarter.start(onchainEffects.effects)
         SingletonImageLoader.setSafe { imageLoader }
         currentActivity = CurrentActivity(
             onForeground = {

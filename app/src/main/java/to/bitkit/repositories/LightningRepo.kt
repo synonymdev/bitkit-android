@@ -7,6 +7,7 @@ import com.synonym.bitkitcore.FeeRates
 import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlException
 import com.synonym.bitkitcore.LnurlPayData
+import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.Scanner
 import com.synonym.bitkitcore.createWithdrawCallbackUrl
@@ -77,7 +78,9 @@ import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.calculateRemoteBalance
+import to.bitkit.ext.channelId
 import to.bitkit.ext.getSatsPerVByteFor
+import to.bitkit.ext.latestSpendingTxid
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.totalNextOutboundHtlcLimitSats
@@ -107,17 +110,22 @@ import to.bitkit.onchain.OnchainBalance
 import to.bitkit.onchain.OnchainBalanceReading
 import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainCoinSelection
+import to.bitkit.onchain.OnchainError
 import to.bitkit.onchain.OnchainKeychain
-import to.bitkit.onchain.OnchainListedTransaction
+import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReader
 import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainSendAllQuote
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSendWallet
 import to.bitkit.onchain.OnchainSpender
+import to.bitkit.onchain.OnchainSyncReason
 import to.bitkit.onchain.OnchainUtxo
+import to.bitkit.onchain.OnchainWalletNotOpen
+import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.onchain.PreparedOnchainSend
-import to.bitkit.onchain.toListedTransaction
+import to.bitkit.onchain.redacted
 import to.bitkit.services.CoreService
 import to.bitkit.services.ElectrumProbeService
 import to.bitkit.services.LightningService
@@ -136,6 +144,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
@@ -167,7 +176,7 @@ class LightningRepo @Inject constructor(
     private val electrumProbeService: ElectrumProbeService,
     private val profileRemovalStore: ProfileRemovalStore,
     private val sparkRepo: SparkRepo,
-    private val watchOnlyAccountsWork: WatchOnlyAccountsWork,
+    private val onchainStarter: Provider<OnchainWalletStarter>,
     private val nodeStopWork: NodeStopWork,
 ) {
     private val _lightningState = MutableStateFlow(LightningState())
@@ -215,17 +224,15 @@ class LightningRepo @Inject constructor(
     private var lastKnownNodeId: String? = null
 
     private val channelCache = ConcurrentHashMap<String, ChannelDetails>()
+    private val sweepCache = ConcurrentHashMap<String, String>()
     private val probeOutcomeCache = ConcurrentHashMap<PaymentId, ProbeOutcome>()
     private val probeOutcomeSignal = MutableSharedFlow<ProbeOutcome>(extraBufferCapacity = 64)
 
     private val syncMutex = Mutex()
-    private val successfulSyncs = AtomicLong(0)
     private val syncPending = AtomicBoolean(false)
     private val syncRetryJob = AtomicReference<Job?>(null)
     private val ordinaryFollowupRetryJob = AtomicReference<Job?>(null)
 
-    // The prepared send held while its higher mining fee is reviewed, released before its node stops.
-    private val reviewedPreparedSend = AtomicReference<PreparedOnchainSend?>(null)
     private val pendingStopJob = AtomicReference<Job?>(null)
 
     /** Counts [stop] calls, so a start can tell a stop ran since its caller checked. */
@@ -261,6 +268,21 @@ class LightningRepo @Inject constructor(
      */
     private val configChangeMutex = Mutex()
     private val isChangingAddressType = AtomicBoolean(false)
+
+    /**
+     * Held while a change of the address types is saved and told to the node, and while a start becomes `Running`: a
+     * change is told either by the change itself or by the start, never by neither.
+     */
+    private val nodeAddressTypesTurn = Mutex()
+
+    /** The address types the node was built with or was told since. Null while no node was built. */
+    @Volatile
+    private var nodeAddressTypes: NodeAddressTypes? = null
+
+    /** The starts that wait for the on-chain wallet to open, and the state the first of them found. */
+    private val openingStartsLock = Any()
+    private var openingStarts = 0
+    private var stateBeforeOpening: NodeLifecycleState? = null
     private val refreshFailureLogged = AtomicBoolean(false)
 
     init {
@@ -413,6 +435,15 @@ class LightningRepo @Inject constructor(
         return@withContext executeOperation(operationName, operation)
     }
 
+    /** For a call of the on-chain wallet, which needs no node: it opens the wallet, or joins an open that runs. */
+    private suspend fun <T> withOnchainWallet(
+        operationName: String,
+        operation: suspend () -> Result<T>,
+    ): Result<T> = withContext(bgDispatcher) {
+        onchainStarter.get().ensureOpen()
+        executeOperation(operationName, operation)
+    }
+
     private fun requireWalletRestoreComplete() {
         keychain.requireWalletRestoreComplete()
     }
@@ -515,14 +546,76 @@ class LightningRepo @Inject constructor(
         shouldCancelPendingStop: Boolean = true,
         stopRequestsSeen: Long? = null,
         yieldsToPendingStop: Boolean = false,
-    ): Result<Unit> = vssClients.withWallet {
-        withContext(bgDispatcher) {
-            if (_isRecoveryMode.value) {
-                return@withContext Result.failure(RecoveryModeError())
-            }
+    ): Result<Unit> = withContext(bgDispatcher) {
+        if (_isRecoveryMode.value) return@withContext Result.failure(RecoveryModeError())
 
-            if (shouldCancelPendingStop) cancelPendingStop()
-            val stopRequestsAtStart = stopRequestsSeen ?: stopRequestCount.get()
+        if (shouldCancelPendingStop) cancelPendingStop()
+        val stopRequestsAtStart = stopRequestsSeen ?: stopRequestCount.get()
+        val owner = vssClients.captureOwner()
+        beginOpening()
+        try {
+            // Outside of the wallet turn: an open can wait for a restore, and a wipe takes that turn. The node starts
+            // whatever became of the open.
+            onchainStarter.get().ensureOpen(walletIndex)
+            // The open can take long, so a stop that came meanwhile counts, also for a start that is held back by none
+            val hasStopCome = stopRequestCount.get() != stopRequestsAtStart
+            startOpenedNode(
+                owner = owner,
+                walletIndex = walletIndex,
+                timeout = timeout,
+                shouldRetry = shouldRetry,
+                customServerUrl = customServerUrl,
+                eventHandler = eventHandler,
+                channelMigration = channelMigration,
+                shouldValidateGraph = shouldValidateGraph,
+                shouldCancelPendingStop = shouldCancelPendingStop,
+                stopRequestsSeen = stopRequestsSeen ?: stopRequestsAtStart.takeIf { hasStopCome },
+                stopRequestsAtStart = stopRequestsAtStart,
+                yieldsToPendingStop = yieldsToPendingStop,
+            )
+        } finally {
+            endOpening()
+        }
+    }
+
+    // With the state still at `Stopped` a call would fail at once instead of waiting for this start. A running node, or
+    // one that another start or a stop has in hand, keeps its state.
+    private fun beginOpening() = synchronized(openingStartsLock) {
+        openingStarts++
+        val state = _lightningState.value.nodeLifecycleState
+        if (state.isRunningOrStarting() || state is NodeLifecycleState.Stopping) return@synchronized
+        if (stateBeforeOpening == null) stateBeforeOpening = state
+        setInitNodeLifecycleState()
+    }
+
+    // A start that was refused or cancelled before the node's own setup leaves the state it found
+    private fun endOpening() = synchronized(openingStartsLock) {
+        openingStarts--
+        if (openingStarts > 0) return@synchronized
+        val before = stateBeforeOpening ?: return@synchronized
+        stateBeforeOpening = null
+        _lightningState.update {
+            if (it.nodeLifecycleState is NodeLifecycleState.Initializing) it.copy(nodeLifecycleState = before) else it
+        }
+    }
+
+    private suspend fun startOpenedNode(
+        owner: VssClientCoordinator.Owner,
+        walletIndex: Int,
+        timeout: Duration?,
+        shouldRetry: Boolean,
+        customServerUrl: String?,
+        eventHandler: NodeEventHandler?,
+        channelMigration: ChannelDataMigration?,
+        shouldValidateGraph: Boolean,
+        shouldCancelPendingStop: Boolean,
+        stopRequestsSeen: Long?,
+        stopRequestsAtStart: Long,
+        yieldsToPendingStop: Boolean,
+    ): Result<Unit> = vssClients.withWallet(owner) {
+        withContext(bgDispatcher) {
+            if (_isRecoveryMode.value) return@withContext Result.failure(RecoveryModeError())
+
             val isConfigChange = customServerUrl != null
 
             // Track retry state outside mutex to avoid deadlock (Mutex is non-reentrant)
@@ -567,6 +660,7 @@ class LightningRepo @Inject constructor(
                             // The graph this start emptied on purpose is not stale.
                             val hasClearedLegacyRoutingData = clearLegacyRoutingDataIfNeeded(walletIndex)
                             isGraphValidated = shouldValidateGraph && !hasClearedLegacyRoutingData
+                            nodeAddressTypes = settingsStore.data.first().nodeAddressTypes()
                             val setupResult =
                                 setup(walletIndex, customServerUrl, channelMigration)
                             if (setupResult.isFailure) {
@@ -615,10 +709,12 @@ class LightningRepo @Inject constructor(
                             _lightningState.update { it.copy(isConnectingChainSource = false) }
                         }
 
-                        _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
-                        // Queued as soon as the node runs, so no later step that fails or is cancelled leaves the
-                        // accounts unloaded.
-                        queueWatchOnlyAccountsLoad()
+                        nodeAddressTypesTurn.withLock {
+                            tellNodeOfMissedAddressTypes()
+                            _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+                        }
+                        // It reads what the node handed out, in its own time
+                        onchainStarter.get().afterNodeStarted()
                         listPaymentsKeepingSendHashes()
 
                         // Initial state sync
@@ -699,23 +795,28 @@ class LightningRepo @Inject constructor(
                     Logger.info("Skipped start retry because a stop was requested", context = TAG)
                     return@withContext Result.failure(NodeStartYieldedToStopError(result.exceptionOrNull()))
                 }
-                return@withContext startNode(
+                return@withContext startOpenedNode(
+                    owner = owner,
                     walletIndex = walletIndex,
                     timeout = timeout,
                     shouldRetry = false,
                     customServerUrl = customServerUrl,
+                    eventHandler = null,
                     channelMigration = channelMigration,
                     shouldValidateGraph = isGraphValidated,
                     shouldCancelPendingStop = false,
                     // A stop that ran during the wait wins too, also one that was not deferred.
                     stopRequestsSeen = stopRequestsAtStart,
+                    stopRequestsAtStart = stopRequestsAtStart,
                     yieldsToPendingStop = true,
                 )
             }
 
             // Restart after graph reset OUTSIDE the mutex to avoid deadlock
             if (shouldRestartForGraphReset) {
-                return@withContext startNode(
+                if (shouldCancelPendingStop) cancelPendingStop()
+                return@withContext startOpenedNode(
+                    owner = owner,
                     walletIndex = walletIndex,
                     timeout = timeout,
                     shouldRetry = shouldRetry,
@@ -725,6 +826,7 @@ class LightningRepo @Inject constructor(
                     shouldValidateGraph = false, // Prevent infinite loop
                     shouldCancelPendingStop = shouldCancelPendingStop,
                     stopRequestsSeen = stopRequestsAtStart,
+                    stopRequestsAtStart = stopRequestsAtStart,
                     yieldsToPendingStop = yieldsToPendingStop,
                 )
             }
@@ -778,23 +880,47 @@ class LightningRepo @Inject constructor(
 
     private suspend fun adoptRunningNode(chainSourceUrl: String? = null): Result<Unit> {
         chainSourceUrl?.let { reachedChainSourceUrl = it }
-        _lightningState.update {
-            it.copy(nodeLifecycleState = NodeLifecycleState.Running, hasChainSourceConnected = true)
+        nodeAddressTypesTurn.withLock {
+            tellNodeOfMissedAddressTypes()
+            _lightningState.update {
+                it.copy(nodeLifecycleState = NodeLifecycleState.Running, hasChainSourceConnected = true)
+            }
         }
-        queueWatchOnlyAccountsLoad()
+        onchainStarter.get().afterNodeStarted()
         scheduleOrdinaryFollowupRetry()
         return lightningService.startEventListener(::onEvent).onFailure {
             Logger.warn("Failed to start event listener", it, context = TAG)
         }
     }
 
-    /** Queues the load of the Paykit Server accounts, which the node is built without, when the wallet tracks any. */
-    private suspend fun queueWatchOnlyAccountsLoad() {
-        // On a failed read the worker is queued anyway; it does nothing when no account is tracked.
-        val hasTracked = runSuspendCatching { lightningService.hasTrackedWatchOnlyAccounts() }
-            .onFailure { Logger.warn("Failed to read tracked Paykit Server accounts", it, context = TAG) }
-            .getOrDefault(true)
-        if (hasTracked) watchOnlyAccountsWork.schedule()
+    /**
+     * What the user changed while this start was already under way: the node was built with the types of before. Only
+     * inside [nodeAddressTypesTurn]. A call that fails is logged, and the next build of the node reads the setting.
+     */
+    private suspend fun tellNodeOfMissedAddressTypes() {
+        val built = nodeAddressTypes ?: return
+        val wanted = runSuspendCatching { settingsStore.data.first().nodeAddressTypes() }.getOrNull() ?: return
+        if (wanted == built) return
+        suspend fun tell(change: suspend () -> Unit) = runSuspendCatching { change() }
+            .onFailure { Logger.warn("Failed to tell the node of a changed address type", it, context = TAG) }
+        (wanted.monitored - built.monitored).filter { it != wanted.primary }
+            .forEach { type -> tell { lightningService.addAddressTypeToMonitor(type) } }
+        if (wanted.primary != built.primary) tell { lightningService.setPrimaryAddressType(wanted.primary) }
+        (built.monitored - wanted.monitored).filter { it != wanted.primary }.forEach { type ->
+            // The wallet always has the types the node has, or a payment to the node's would be missed
+            tell { lightningService.removeAddressTypeFromMonitor(type) }.onFailure { keepAddressType(type) }
+        }
+        nodeAddressTypes = wanted
+    }
+
+    /** The node still has [type]: so do the setting and the wallet. */
+    private suspend fun keepAddressType(type: AddressType) {
+        runSuspendCatching {
+            settingsStore.update {
+                it.copy(addressTypesToMonitor = (it.addressTypesToMonitor + type.toSettingsString()).distinct())
+            }
+            addToWallet(type)
+        }.onFailure { Logger.error("Failed to keep an address type", it, context = TAG) }
     }
 
     private suspend fun releaseUnsavedConfigNode() {
@@ -850,16 +976,13 @@ class LightningRepo @Inject constructor(
             Logger.info("Skipped node failure of '${event.paymentHash}', its retry went over Spark", context = TAG)
             return
         }
-        val listed = event.toListedTransaction()
-        if (listed != null) settleAfterWalletChange()
+        // The savings are bitkit-core's: it tells of each payment itself, and the node would tell of it once more
+        if (event.isOnchainPayment()) return
         handleLdkEvent(event)
         recordProbeOutcome(event)
-        val settledReceiveInvoice: SettledReceiveInvoice?
-        val settledReceiveAddress: SettledReceiveAddress?
-        when (event) {
+        val settledReceiveInvoice = when (event) {
             is Event.PaymentReceived -> {
-                settledReceiveInvoice = invalidateSettledReceiveInvoice(event.paymentHash)
-                settledReceiveAddress = null
+                val invoice = invalidateSettledReceiveInvoice(event.paymentHash)
                 val paymentId = event.paymentId ?: event.paymentHash
                 runCatching { coreService.activity.handlePaymentEvent(paymentId) }
                     .onFailure {
@@ -868,28 +991,24 @@ class LightningRepo @Inject constructor(
                             currentCoroutineContext().ensureActive()
                             Logger.debug("Receipt admission ended for '$paymentId'", context = TAG)
                         } else {
-                            Logger.error("Failed to record received payment '$paymentId'", it, context = TAG)
+                            Logger.error("Failed to record received payment", it, context = TAG)
                         }
                     }
+                invoice
             }
 
-            else -> {
-                settledReceiveInvoice = null
-                settledReceiveAddress = listed?.takeIf { !it.isConfirmed }?.let { invalidateSettledReceiveAddress(it) }
-            }
+            else -> null
         }
         val nodeEvent = event.toNodeEvent()
         _eventHandlers.toList().forEach {
             runCatching { it.invoke(nodeEvent) }
         }
-        _nodeEventUpdates.emit(
-            NodeEventUpdate(
-                event = nodeEvent,
-                settledReceiveInvoice = settledReceiveInvoice,
-                settledReceiveAddress = settledReceiveAddress,
-            ),
-        )
+        _nodeEventUpdates.emit(NodeEventUpdate(event = nodeEvent, settledReceiveInvoice = settledReceiveInvoice))
     }
+
+    private fun Event.isOnchainPayment() = this is Event.OnchainTransactionReceived ||
+        this is Event.OnchainTransactionConfirmed || this is Event.OnchainTransactionReplaced ||
+        this is Event.OnchainTransactionReorged || this is Event.OnchainTransactionEvicted
 
     /**
      * For when the wallet's list of transactions changed: asks what became of the open attempt, and finishes an
@@ -904,8 +1023,7 @@ class LightningRepo @Inject constructor(
             if (attempt != null && attempt.hasPositiveEvidence && !attempt.localFollowupComplete &&
                 attempt.finishesAsOrdinarySend
             ) {
-                finishOnchainSendLocally(attempt)
-                onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
+                completeLocalFollowup(attempt)
             }
         }.onFailure {
             Logger.warn("Failed to record exact on-chain transaction observation", it, context = TAG)
@@ -957,12 +1075,6 @@ class LightningRepo @Inject constructor(
         } else {
             null
         }
-    }
-
-    private suspend fun invalidateSettledReceiveAddress(
-        transaction: OnchainListedTransaction,
-    ): SettledReceiveAddress? {
-        return invalidatePaidReceiveAddress(transaction.outputAddresses)?.let { SettledReceiveAddress(it) }
     }
 
     /** Forgets the saved receive address when it is one of [paidAddresses], and returns it then. */
@@ -1052,9 +1164,6 @@ class LightningRepo @Inject constructor(
 
         return runCatching {
             withContext(NonCancellable) {
-                // Its native handle cancels the unsent transaction through the wallet of the node about to stop,
-                // so it is dropped before the state change that ends its review.
-                reviewedPreparedSend.getAndSet(null)?.release()
                 _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopping) }
                 lightningService.stop()
                 clearProbeOutcomes()
@@ -1272,7 +1381,6 @@ class LightningRepo @Inject constructor(
                         lastSuccessfulSyncAt = System.currentTimeMillis(),
                     )
                 }
-                successfulSyncs.incrementAndGet()
                 if (syncPending.get()) delay(MS_SYNC_LOOP_DEBOUNCE)
             } while (syncPending.getAndSet(false))
             SyncRun.Synced
@@ -1296,29 +1404,6 @@ class LightningRepo @Inject constructor(
     fun syncAsync() = scope.launch {
         sync().onFailure {
             Logger.warn("Sync failed", it, context = TAG)
-        }
-    }
-
-    private suspend fun ensureSyncedBeforeSend(): Result<Unit> {
-        Logger.debug("Ensuring wallet is synced before send", context = TAG)
-        val syncsBefore = successfulSyncs.get()
-        while (true) {
-            // The send's node calls do not queue behind a sync, so the send waits here for the one in progress, without
-            // asking for another, and goes ahead once a sync that ended after its request succeeded, else syncs itself.
-            if (syncMutex.isLocked) {
-                syncMutex.withLock { }
-            } else {
-                val run = runSync().getOrElse { return Result.failure(SyncUnhealthyError()) }
-                if (run == SyncRun.Synced) return Result.success(Unit)
-                syncMutex.withLock { }
-            }
-            val state = _lightningState.value
-            val syncedSinceRequest = state.lastSyncError == null && successfulSyncs.get() > syncsBefore
-            if (state.nodeLifecycleState.isRunning() && syncedSinceRequest) {
-                // A sync requested while this send held the lock still runs
-                if (syncPending.getAndSet(false)) syncAsync()
-                return Result.success(Unit)
-            }
         }
     }
 
@@ -1362,6 +1447,23 @@ class LightningRepo @Inject constructor(
     private fun clearProbeOutcomes() {
         probeOutcomeCache.clear()
     }
+
+    /** The funding outputs of the channels the node had open in this run, with their channel ids. */
+    fun knownChannelFundings(): Map<OnchainOutpoint, String> = channelCache.values.mapNotNull { channel ->
+        channel.fundingTxo?.let { OnchainOutpoint(it.txid, it.vout) to channel.channelId }
+    }.toMap()
+
+    /**
+     * The sweeps of closed channels the node told of in this run, by txid, each with a channel it pays. From memory:
+     * the event pump asks while it holds its turn, so the node is not asked here. See [getNodeBalances].
+     */
+    fun knownSweepChannels(): Map<String, String> = sweepCache.toMap()
+
+    private fun rememberSweeps(balances: BalanceDetails) =
+        balances.pendingBalancesFromChannelClosures.forEach { sweep ->
+            val channelId = sweep.channelId() ?: return@forEach
+            sweep.latestSpendingTxid()?.let { sweepCache[it.lowercase()] = channelId }
+        }
 
     private suspend fun registerClosedChannel(channelId: String, reason: ClosureReason?) = withContext(bgDispatcher) {
         runCatching {
@@ -1444,35 +1546,39 @@ class LightningRepo @Inject constructor(
 
         configChangeMutex.withLock {
             waitForNodeToStop().onFailure { return@withContext Result.failure(it) }
+            // The on-chain wallet goes first: when it cannot use the server, the node is not touched
+            onchainStarter.get().changeServer(newServerUrl) { restartNodeWithElectrumServer(newServerUrl) }
+        }
+    }
 
-            var stopRequests: Long? = null
-            recoverOnCancellation(stopRequestsSeen = { stopRequests }) {
-                whileStartPending {
-                    stop().onFailure {
-                        Logger.error("Failed to stop node during electrum server change", it, context = TAG)
-                        return@withContext Result.failure(it)
-                    }
-                    // A stop requested from here on, during the change's first build included, wins over every start.
-                    stopRequests = stopRequestCount.get()
-
-                    Logger.debug("Starting node with new electrum server: '$newServerUrl'", context = TAG)
-
-                    startConfigChange(stopRequests = stopRequests, customServerUrl = newServerUrl)
+    private suspend fun restartNodeWithElectrumServer(newServerUrl: String): Result<Unit> {
+        var stopRequests: Long? = null
+        return recoverOnCancellation(stopRequestsSeen = { stopRequests }) {
+            whileStartPending {
+                stop().onFailure {
+                    Logger.error("Failed to stop node during electrum server change", it, context = TAG)
+                    return Result.failure(it)
                 }
-            }.onFailure {
-                // Recover in the background: a wedged node's release can gate the rebuild for tens of
-                // seconds, and the caller must surface this failure now rather than block on recovery.
-                Logger.warn("Failed ldk-node config change, recovering in background…", context = TAG)
-                scope.launch { restartWithPreviousConfig(stopRequests) }
-            }.onSuccess {
-                runSuspendCatching { settingsStore.update { it.copy(electrumServer = newServerUrl) } }
-                    .onFailure {
-                        Logger.error("Failed to persist electrum server '$newServerUrl'", it, context = TAG)
-                        return@withContext Result.failure(it)
-                    }
+                // A stop requested from here on, during the change's first build included, wins over every start.
+                stopRequests = stopRequestCount.get()
 
-                Logger.info("Successfully changed electrum server", context = TAG)
+                Logger.debug("Starting node with new electrum server: '$newServerUrl'", context = TAG)
+
+                startConfigChange(stopRequests = stopRequests, customServerUrl = newServerUrl)
             }
+        }.onFailure {
+            // Recover in the background: a wedged node's release can gate the rebuild for tens of
+            // seconds, and the caller must surface this failure now rather than block on recovery.
+            Logger.warn("Failed ldk-node config change, recovering in background…", context = TAG)
+            scope.launch { restartWithPreviousConfig(stopRequests) }
+        }.onSuccess {
+            runSuspendCatching { settingsStore.update { it.copy(electrumServer = newServerUrl) } }
+                .onFailure {
+                    Logger.error("Failed to persist electrum server '$newServerUrl'", it, context = TAG)
+                    return Result.failure(it)
+                }
+
+            Logger.info("Successfully changed electrum server", context = TAG)
         }
     }
 
@@ -1538,13 +1644,10 @@ class LightningRepo @Inject constructor(
             )
     }
 
-    suspend fun getBalanceForAddressType(addressType: AddressType): Result<ULong> = withContext(bgDispatcher) {
-        executeWhenNodeRunning("getBalanceForAddressType") {
-            runCatching {
-                onchainBackend.balance(OnchainAccount(addressType)).totalSats
-            }
+    suspend fun getBalanceForAddressType(addressType: AddressType): Result<ULong> =
+        withOnchainWallet("getBalanceForAddressType") {
+            runSuspendCatching { onchainBackend.balance(OnchainAccount(addressType)).totalSats }
         }
-    }
 
     suspend fun updateAddressType(
         selectedType: String,
@@ -1560,28 +1663,86 @@ class LightningRepo @Inject constructor(
         }
     }
 
+    /**
+     * The wallet goes first, then the setting, then the node, which is told while it runs and else reads the setting
+     * at its next start. It waits for no node. When the node refuses, setting and wallet go back. A caller that leaves
+     * ends nothing in between.
+     */
     private suspend fun changeAddressType(selectedType: String, monitoredTypes: List<String>): Result<Unit> {
         val previousSettings = settingsStore.data.first()
-        val oldSelected = previousSettings.selectedAddressType
-        val oldMonitored = previousSettings.addressTypesToMonitor
         val requiredMonitoredTypes = (monitoredTypes + DEFAULT_ADDRESS_TYPE_STRING).distinct()
         val addressType = selectedType.toAddressType() ?: AddressType.P2WPKH
+        val oldType = previousSettings.selectedAddressType.toAddressType() ?: AddressType.P2WPKH
+        var isAdded = false
 
-        suspend fun rollback() =
-            settingsStore.update { it.copy(selectedAddressType = oldSelected, addressTypesToMonitor = oldMonitored) }
-
-        return runCatching {
-            settingsStore.update {
-                it.copy(selectedAddressType = selectedType, addressTypesToMonitor = requiredMonitoredTypes)
-            }
+        return changeInWallet(
+            operationName = "updateAddressType",
+            previousSettings = previousSettings,
+            undoInWallet = {
+                onchainBackend.setPrimaryAddressType(oldType)
+                if (isAdded) onchainBackend.removeMonitoredAddressType(addressType)
+            },
+        ) {
+            isAdded = addressType !in onchainBackend.monitoredAddressTypes()
             onchainBackend.setPrimaryAddressType(addressType)
-            syncMonitoredTypesFromNode()
-            sync().onFailure { Logger.warn("Sync after address type change failed", it, context = TAG) }
-            Unit
-        }.onFailure {
-            rollback()
-            Logger.error("updateAddressType failed", it, context = TAG)
+            val loaded = onchainBackend.monitoredAddressTypes().map { it.toSettingsString() }
+            val newMonitored = (requiredMonitoredTypes + selectedType + loaded).toSet()
+            saveAndTellNode(
+                save = {
+                    it.copy(
+                        selectedAddressType = selectedType,
+                        addressTypesToMonitor = ALL_ADDRESS_TYPE_STRINGS.filter { type -> type in newMonitored },
+                    )
+                },
+                tell = { lightningService.setPrimaryAddressType(addressType) },
+            )
+            isAdded
         }
+    }
+
+    /** Runs [change], which says whether it added a type to the wallet, and takes everything back when it fails. */
+    private suspend fun changeInWallet(
+        operationName: String,
+        previousSettings: SettingsData,
+        undoInWallet: suspend () -> Unit,
+        change: suspend () -> Boolean,
+    ): Result<Unit> = withContext(NonCancellable) {
+        withOnchainWallet(operationName) { runSuspendCatching { change() } }.onSuccess { hasAdded ->
+            // An address of the new type is given out after its scan
+            if (hasAdded) onchainStarter.get().scanSoon()
+        }.onFailure {
+            restoreAddressTypes(previousSettings)
+            runSuspendCatching { undoInWallet() }.onFailure { e -> logAddressTypeLeft(e) }
+        }.map { }
+    }
+
+    /** Saves a change of the address types and tells the node, unless it does not run: then it reads the setting. */
+    private suspend fun saveAndTellNode(save: (SettingsData) -> SettingsData, tell: suspend () -> Unit) =
+        nodeAddressTypesTurn.withLock {
+            settingsStore.update(save)
+            if (!_lightningState.value.nodeLifecycleState.isRunning()) return@withLock
+            tell()
+            nodeAddressTypes = settingsStore.data.first().nodeAddressTypes()
+        }
+
+    private suspend fun restoreAddressTypes(previous: SettingsData) = runSuspendCatching {
+        settingsStore.update {
+            it.copy(
+                selectedAddressType = previous.selectedAddressType,
+                addressTypesToMonitor = previous.addressTypesToMonitor,
+            )
+        }
+    }.onFailure { Logger.error("Failed to restore the address types", it, context = TAG) }
+
+    // It costs sync time and hides nothing. The next open loads what the setting names.
+    private fun logAddressTypeLeft(error: Throwable) {
+        if (error !is OnchainWalletNotOpen) {
+            Logger.warn("Failed to set the on-chain wallet's address types back: ${redacted(error)}", context = TAG)
+        }
+    }
+
+    private suspend fun addToWallet(type: AddressType) {
+        if (type !in onchainBackend.monitoredAddressTypes()) onchainBackend.addMonitoredAddressType(type)
     }
 
     suspend fun setMonitoring(addressType: AddressType, enabled: Boolean): Result<Unit> = withContext(bgDispatcher) {
@@ -1595,34 +1756,73 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    private suspend fun changeMonitoring(addressType: AddressType, enabled: Boolean): Result<Unit> {
-        val previousSettings = settingsStore.data.first()
-        val oldMonitored = previousSettings.addressTypesToMonitor.toList()
+    private suspend fun changeMonitoring(addressType: AddressType, enabled: Boolean): Result<Unit> =
+        if (enabled) startMonitoring(addressType) else stopMonitoring(addressType)
 
-        if (!enabled) {
-            val validationError = validateDisableMonitoring(addressType, previousSettings, oldMonitored)
-            if (validationError != null) return Result.failure(validationError)
-        }
-
-        val typeStr = addressType.toSettingsString()
-        val newMonitored = if (enabled) (oldMonitored + typeStr).distinct() else oldMonitored.filter { it != typeStr }
-
-        suspend fun rollback() = settingsStore.update { it.copy(addressTypesToMonitor = oldMonitored) }
-
-        return runCatching {
-            settingsStore.update { it.copy(addressTypesToMonitor = newMonitored) }
-            if (enabled) {
-                onchainBackend.addMonitoredAddressType(addressType)
-            } else {
-                onchainBackend.removeMonitoredAddressType(addressType)
-            }
-            sync().onFailure { Logger.warn("Sync after monitoring change failed", it, context = TAG) }
-            Unit
-        }.onFailure {
-            rollback()
-            Logger.error("setMonitoring failed", it, context = TAG)
+    /** The order of [changeAddressType]. */
+    private suspend fun startMonitoring(addressType: AddressType): Result<Unit> {
+        var isAdded = false
+        return changeInWallet(
+            operationName = "setMonitoring",
+            previousSettings = settingsStore.data.first(),
+            undoInWallet = { if (isAdded) onchainBackend.removeMonitoredAddressType(addressType) },
+        ) {
+            isAdded = addressType !in onchainBackend.monitoredAddressTypes()
+            if (isAdded) onchainBackend.addMonitoredAddressType(addressType)
+            saveAndTellNode(
+                save = {
+                    val types = (it.addressTypesToMonitor + addressType.toSettingsString()).distinct()
+                    it.copy(addressTypesToMonitor = types)
+                },
+                tell = { lightningService.addAddressTypeToMonitor(addressType) },
+            )
+            isAdded
         }
     }
+
+    private suspend fun stopMonitoring(addressType: AddressType): Result<Unit> {
+        suspend fun refusal(): AppError? {
+            val settings = settingsStore.data.first()
+            return validateDisableMonitoring(addressType, settings, settings.addressTypesToMonitor)
+        }
+        refusal()?.let { return Result.failure(it) }
+        // Nothing is written yet, so there is nothing to take back
+        if (!awaitNodeNotStarting()) return Result.failure(NodeStillStartingError())
+        refusal()?.let { return Result.failure(it) }
+        return dropAddressType(addressType.toSettingsString())
+    }
+
+    /**
+     * Takes a type away: the setting, the node, the wallet last, so that the wallet always has the types the node has.
+     * What the node keeps stays everywhere.
+     */
+    private suspend fun dropAddressType(typeStr: String): Result<Unit> = withContext(NonCancellable) {
+        val type = typeStr.toAddressType() ?: return@withContext Result.failure(AppError("Unknown address type"))
+        val dropped = nodeAddressTypesTurn.withLock {
+            runSuspendCatching {
+                settingsStore.update { it.copy(addressTypesToMonitor = it.addressTypesToMonitor - typeStr) }
+                if (_lightningState.value.nodeLifecycleState.isRunning()) {
+                    lightningService.removeAddressTypeFromMonitor(type)
+                    nodeAddressTypes = settingsStore.data.first().nodeAddressTypes()
+                }
+            }
+        }
+        dropped.onFailure {
+            keepAddressType(type)
+            Logger.error("Failed to stop monitoring '$typeStr'", it, context = TAG)
+            return@withContext Result.failure(it)
+        }
+        runSuspendCatching { onchainBackend.removeMonitoredAddressType(type) }.onFailure { logAddressTypeLeft(it) }
+        Result.success(Unit)
+    }
+
+    /** False when the node still starts after [NODE_START_LIMIT]. With a stopped or failed node it ends at once. */
+    private suspend fun awaitNodeNotStarting(): Boolean = withTimeoutOrNull(NODE_START_LIMIT) {
+        _lightningState.first {
+            val state = it.nodeLifecycleState
+            !state.isStarting() && state !is NodeLifecycleState.Initializing
+        }
+    } != null
 
     private suspend fun validateDisableMonitoring(
         addressType: AddressType,
@@ -1641,45 +1841,31 @@ class LightningRepo @Inject constructor(
         }
         if (configurationError != null) return configurationError
 
+        // A payment to the type can still be missing in the balance
+        if (!onchainStarter.get().isHistoryComplete()) return OnchainHistoryNotCompleteError()
         val balance = getBalanceForAddressType(addressType).getOrElse {
             return AppError("Cannot disable monitoring: failed to verify balance")
         }
         return if (balance > 0uL) AppError("Cannot disable monitoring: address type has balance") else null
     }
 
-    private suspend fun syncMonitoredTypesFromNode() {
-        runCatching {
-            val nodeMonitored = onchainBackend.monitoredAddressTypes()
-            val settings = settingsStore.data.first()
-            val selectedType = settings.selectedAddressType.toAddressType() ?: AddressType.P2WPKH
-            val combined = (nodeMonitored + selectedType + AddressType.P2WPKH).distinct()
-            val allOrdered = ALL_ADDRESS_TYPE_STRINGS
-            val newMonitored = allOrdered.filter { typeStr ->
-                typeStr.toAddressType() in combined
-            }
-            settingsStore.update { it.copy(addressTypesToMonitor = newMonitored) }
-        }.onFailure {
-            Logger.warn("syncMonitoredTypesFromNode failed", it, context = TAG)
-        }
-    }
-
     fun isChangingAddressType(): Boolean = isChangingAddressType.get()
 
-    /** Whether the node tracks wallets besides the primary one, which sync in their own pass. */
-    suspend fun hasAdditionalWallets(): Result<Boolean> = runSuspendCatching {
-        onchainBackend.accounts().size > 1
-    }
-
-    suspend fun pruneEmptyAddressTypesAfterRestore(): Result<Unit> = withContext(bgDispatcher) {
+    /**
+     * Takes the address types without a balance away that a restore added. False when it could not look: while a type
+     * is being changed, the history of the wallet is not complete, or the node is still starting. The caller asks
+     * again later then.
+     */
+    suspend fun pruneEmptyAddressTypesAfterRestore(): Boolean = withContext(bgDispatcher) {
         // A change by the user has the list for itself, and so has this
-        if (!isChangingAddressType.compareAndSet(false, true)) return@withContext Result.success(Unit)
-        val hasRemoved = try {
-            removeEmptyAddressTypes()
+        if (!isChangingAddressType.compareAndSet(false, true)) return@withContext false
+        try {
+            onchainStarter.get().isHistoryComplete() && awaitNodeNotStarting() &&
+                // Asked again right before the balances are read: the wait can have been long
+                onchainStarter.get().isHistoryComplete() && removeEmptyAddressTypes()
         } finally {
             isChangingAddressType.set(false)
         }
-        if (hasRemoved) sync().onFailure { Logger.warn("Sync after prune failed", it, context = TAG) }
-        Result.success(Unit)
     }
 
     private suspend fun removeEmptyAddressTypes(): Boolean {
@@ -1697,21 +1883,14 @@ class LightningRepo @Inject constructor(
                 monitored.any { it != typeStr && it.toAddressType() in NATIVE_WITNESS_TYPES }
             wouldLeaveNativeWitness
         }
-        if (empty.isEmpty()) return false
-
-        // The settings can have changed while the balances were read, as by a restore
-        var removed = emptyList<String>()
-        settingsStore.update { current ->
-            removed = empty.filter { it in current.addressTypesToMonitor && it != current.selectedAddressType }
-            current.copy(addressTypesToMonitor = current.addressTypesToMonitor - removed.toSet())
-        }
-        for (typeStr in removed) {
-            val type = typeStr.toAddressType() ?: continue
-            runCatching { onchainBackend.removeMonitoredAddressType(type) }.onFailure {
-                Logger.error("Failed to remove address type $typeStr from monitor", it, context = TAG)
+        for (typeStr in empty) {
+            // The settings can have changed while the balances were read, as by a restore
+            val current = settingsStore.data.first()
+            if (typeStr in current.addressTypesToMonitor && typeStr != current.selectedAddressType) {
+                dropAddressType(typeStr)
             }
         }
-        return removed.isNotEmpty()
+        return true
     }
 
     private fun isLastRequiredNativeWitnessWallet(addressType: AddressType, monitoredTypes: List<String>): Boolean {
@@ -1804,19 +1983,19 @@ class LightningRepo @Inject constructor(
         runSuspendCatching { lightningService.sign(message) }
     }
 
-    suspend fun newAddress(): Result<String> = executeWhenNodeRunning("newAddress") {
+    suspend fun newAddress(): Result<String> = withOnchainWallet("newAddress") {
         requireWalletRestoreComplete()
         runCatching { onchainBackend.newAddress().address }
     }
 
     suspend fun newAddressInfoForType(addressType: AddressType): Result<OnchainAddress> =
-        executeWhenNodeRunning("newAddressInfoForType") {
+        withOnchainWallet("newAddressInfoForType") {
             requireWalletRestoreComplete()
             runSuspendCatching { onchainBackend.newAddress(OnchainAccount(addressType)) }
         }
 
     suspend fun addressInfoForType(addressType: AddressType, receiveIndex: Int): Result<OnchainAddress> =
-        executeWhenNodeRunning("addressInfoForType") {
+        withOnchainWallet("addressInfoForType") {
             runSuspendCatching {
                 onchainBackend.addressAt(OnchainAccount(addressType), OnchainKeychain.RECEIVE, receiveIndex.toUInt())
             }
@@ -1828,7 +2007,7 @@ class LightningRepo @Inject constructor(
         startIndex: Int,
         count: Int,
     ): Result<List<OnchainAddress>> =
-        executeWhenNodeRunning("addressInfosForType") {
+        withOnchainWallet("addressInfosForType") {
             runCatching {
                 onchainBackend.addresses(
                     account = OnchainAccount(addressType),
@@ -1840,7 +2019,7 @@ class LightningRepo @Inject constructor(
         }
 
     suspend fun revealReceiveAddresses(toReceiveIndex: Int, forType: AddressType): Result<Unit> =
-        executeWhenNodeRunning("revealReceiveAddresses") {
+        withOnchainWallet("revealReceiveAddresses") {
             runSuspendCatching {
                 onchainBackend.revealReceiveAddresses(OnchainAccount(forType), toReceiveIndex.toUInt())
             }
@@ -2482,7 +2661,7 @@ class LightningRepo @Inject constructor(
         if (!onchainReadiness.state.value.syncedOnce) return@withContext null
         val height = onchainReader.confirmationHeights(listOf(txid))?.get(txid) ?: return@withContext null
         if (height == 0u) return@withContext 0u
-        val tip = _lightningState.value.block()?.height ?: return@withContext null
+        val tip = onchainReader.tipHeight() ?: return@withContext null
         if (tip < height) 0u else tip - height + 1u
     }
 
@@ -2595,7 +2774,7 @@ class LightningRepo @Inject constructor(
         approvedMiningFeeSats: ULong? = null,
         reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)? = null,
         recheckBeforeSubmission: suspend () -> Unit = {},
-    ): Result<OnchainSendOutcome> = executeWhenNodeRunning("sendOnChain") {
+    ): Result<OnchainSendOutcome> = withOnchainWallet("sendOnChain") {
         val result = OnchainSendWork.run {
             sendOnChainLive(
                 address, sats, speed, utxosToSpend, feeRates, isTransfer, channelId, isMaxAmount, tags, onBroadcast,
@@ -2603,11 +2782,24 @@ class LightningRepo @Inject constructor(
                 contactPublicKey, approvedMiningFeeSats, reviewHigherFee, recheckBeforeSubmission,
             )
         }
+        tellWalletOfSend(result)
         // What the wallet told while the send ran was not written. After an outcome that is not known it is read.
         val isUnknown = result.getOrNull() is OnchainSendOutcome.Unknown ||
             result.exceptionOrNull() is OnchainSendPendingError
         if (isUnknown) runSuspendCatching { settleOnchainSend() }
         result
+    }
+
+    /** After a cancel, once its work on the attempt is over. */
+    suspend fun tellWalletOfCancel() = onchainStarter.get().afterOwnTransaction()
+
+    /** After a send or a retry, once the journal is free: the wallet knows more now, or its coins were not current. */
+    private suspend fun tellWalletOfSend(result: Result<OnchainSendOutcome>) {
+        if (result.isSuccess || result.exceptionOrNull() is OnchainSendPendingError) {
+            onchainStarter.get().afterOwnTransaction()
+        } else {
+            onchainStarter.get().requestSync(OnchainSyncReason.SEND_REFUSED)
+        }
     }
 
     @Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
@@ -2644,11 +2836,6 @@ class LightningRepo @Inject constructor(
             return Result.failure(OnchainSendBlockedError(retainedAttempt))
         }
 
-        // Ensure wallet is synced before sending to have up-to-date state
-        ensureSyncedBeforeSend().onFailure {
-            return Result.failure(it)
-        }
-
         val transactionSpeed = speed ?: settingsStore.data.first().defaultTransactionSpeed
         val satsPerVByte = getFeeRateForSpeed(transactionSpeed, feeRates).getOrThrow()
 
@@ -2657,17 +2844,23 @@ class LightningRepo @Inject constructor(
             context = TAG,
         )
 
-        // a drain spends everything spendable after the sync, so a send only drains while that still equals sats
-        val isDrain = isMaxAmount && (isTransfer || sats == maxSendOnchainAt(address, satsPerVByte))
+        // The coins of a maximum are those its quote was made of, see [quoteMaxSend]
+        val maximumCoins = if (isMaxAmount) coinsOfMaximum(utxosToSpend, isTransfer) else null
+        val maximumSats = if (isMaxAmount) maxSendOnchainAt(address, satsPerVByte, maximumCoins) else null
+        if (maximumSats != null && maximumSats < sats) {
+            val changed = OnchainSendChangedError(newAmountSats = maximumSats)
+            return Result.failure(OnchainSendNotDispatchedError(changed))
+        }
+        // A drain delivers whatever is there, so a send only drains while that is what was confirmed
+        val isDrain = maximumSats == sats
 
-        // transfer send-all: skip UTXO selection to avoid LDK buffer; else use passed or auto-selected
         val utxosForSend = when {
-            isTransfer && isMaxAmount -> null
-            utxosToSpend == null -> determineUtxosToSpend(sats, satsPerVByte)
-            // Coins picked automatically on a review before the sync may be spent by now, so they are picked again;
-            // coins the user picked stay as picked
+            isDrain || (isTransfer && isMaxAmount) -> null
+            utxosToSpend == null -> determineUtxosToSpend(sats, satsPerVByte, address)
+            // Coins picked automatically on a review may be spent by now, so they are picked again; coins the user
+            // picked stay as picked
             settingsStore.data.first().coinSelectAuto && !areStillSpendable(utxosToSpend) ->
-                determineUtxosToSpend(sats, satsPerVByte)
+                determineUtxosToSpend(sats, satsPerVByte, address)
             else -> utxosToSpend
         }
 
@@ -2702,11 +2895,19 @@ class LightningRepo @Inject constructor(
         val preparedResult = try {
             runSuspendCatching {
                 requireWalletRestoreComplete()
-                prepareInitialSend(address, sats, satsPerVByte, utxosForSend, isDrain, attempt, paymentDeadlineAt)
+                prepareInitialSend(
+                    address = address,
+                    sats = sats,
+                    satsPerVByte = satsPerVByte,
+                    coins = if (isDrain) maximumCoins else utxosForSend?.map { it.outpoint },
+                    isDrain = isDrain,
+                    attempt = attempt,
+                    paymentDeadlineAt = paymentDeadlineAt,
+                )
                     .also { prepared ->
                         var isKept = false
                         try {
-                            checkPreparedSpend(prepared.receipt, sats, isDrain, isTransfer, utxosForSend)
+                            checkPreparedSpend(prepared.receipt, sats, isDrain, utxosForSend)
                             if (approvedMiningFeeSats != null) {
                                 checkApprovedSpend(prepared, sats, satsPerVByte, approvedMiningFeeSats, reviewHigherFee)
                             }
@@ -2832,29 +3033,30 @@ class LightningRepo @Inject constructor(
         address: Address,
         sats: ULong,
         satsPerVByte: ULong,
-        utxosForSend: List<OnchainUtxo>?,
+        coins: List<OnchainOutpoint>?,
         isDrain: Boolean,
         attempt: OnchainSendAttempt,
         paymentDeadlineAt: Instant?,
     ): PreparedOnchainSend = if (isDrain) {
-        onchainBackend.prepareSendAll(address, satsPerVByte, null, attempt.walletIndex, paymentDeadlineAt)
+        onchainBackend.prepareSendAll(address, satsPerVByte, coins, attempt.walletIndex, paymentDeadlineAt)
     } else {
-        onchainBackend.prepareSend(
-            address,
-            sats,
-            satsPerVByte,
-            utxosForSend?.map { it.outpoint },
-            attempt.walletIndex,
-            paymentDeadlineAt,
-        )
+        onchainBackend.prepareSend(address, sats, satsPerVByte, coins, attempt.walletIndex, paymentDeadlineAt)
     }
 
-    private suspend fun maxSendOnchainAt(address: Address, satsPerVByte: ULong): ULong? = runSuspendCatching {
-        val spendableSats = getOnchainBalance().getOrThrow().spendableSats
-        if (spendableSats == 0uL) return@runSuspendCatching 0uL
+    /**
+     * The coins a maximum spends: those the user picked, else null for all of them. Coins an automatic selection put
+     * together are no choice, and a transfer names none.
+     */
+    private suspend fun coinsOfMaximum(picked: List<OnchainUtxo>?, isTransfer: Boolean): List<OnchainOutpoint>? =
+        if (isTransfer || settingsStore.data.first().coinSelectAuto) null else picked?.map { it.outpoint }
 
-        val fee = onchainBackend.quoteSendAll(address, satsPerVByte, null).feeSats
-        spendableSats.safe() - fee.safe()
+    /** What a send of everything delivers now. Null when it cannot be told: then the amount is sent as a fixed one. */
+    private suspend fun maxSendOnchainAt(
+        address: Address,
+        satsPerVByte: ULong,
+        coins: List<OnchainOutpoint>?,
+    ): ULong? = runSuspendCatching {
+        onchainBackend.quoteSendAll(address, satsPerVByte, coins).recipientAmountSats
     }.getOrNull()
 
     private suspend fun checkApprovedSpend(
@@ -2869,44 +3071,34 @@ class LightningRepo @Inject constructor(
         if (receipt.amountSats != sats || miningFee == null) throw OnchainSendChangedError(miningFee)
         if (miningFee <= approvedMiningFeeSats) return
         reviewHigherFee ?: throw OnchainSendChangedError(miningFee)
-        reviewedPreparedSend.set(prepared)
-        var isKept = false
-        try {
-            // Returns once this exact prepared send is approved again, throws to send nothing. A node that stops
-            // meanwhile can no longer submit it, so the review ends there.
-            val isApproved = coroutineScope {
-                val review = async { reviewHigherFee(receipt) }
-                val stop = async { _lightningState.first { !it.nodeLifecycleState.isRunning() } }
-                select {
-                    review.onAwait { true }
-                    stop.onAwait { false }
-                }.also {
-                    review.cancel()
-                    stop.cancel()
-                }
+        // Returns once this exact prepared send is approved again, throws to send nothing. A wallet that closes
+        // meanwhile, or a send that expired, can no longer submit it, so the review ends there. Whoever prepared the
+        // send frees it when this throws.
+        val isApproved = coroutineScope {
+            val review = async { reviewHigherFee(receipt) }
+            val end = async { while (prepared.isUsable) delay(REVIEW_POLL_DELAY) }
+            select {
+                review.onAwait { true }
+                end.onAwait { false }
+            }.also {
+                review.cancel()
+                end.cancel()
             }
-            // Nothing of a send its node cannot submit is persisted.
-            if (!isApproved || !prepared.isUsable) throw OnchainSendReviewInterruptedError()
-            isKept = true
-        } finally {
-            // An unapproved send frees its inputs and change now, not when its handle is collected.
-            if (reviewedPreparedSend.compareAndSet(prepared, null) && !isKept) prepared.release()
         }
+        // Nothing of a send that cannot be submitted is persisted.
+        if (!isApproved || !prepared.isUsable) throw OnchainSendReviewInterruptedError()
     }
 
     private fun checkPreparedSpend(
         receipt: OnchainPreparedReceipt,
         sats: ULong,
         isDrain: Boolean,
-        isTransfer: Boolean,
         utxosForSend: List<OnchainUtxo>?,
     ) {
         when {
-            // a drain also sweeps coins synced after the recheck, so it must still match sats
-            isDrain -> if (!isTransfer) {
-                check(receipt.amountSats == sats) {
-                    "Drain amount '${receipt.amountSats}' differs from confirmed '$sats'"
-                }
+            // Coins can come and go between the quote and this, and the recipient gets what was confirmed or nothing
+            isDrain -> if (receipt.amountSats != sats) {
+                throw OnchainSendChangedError(receipt.miningFeeSats, newAmountSats = receipt.amountSats)
             }
 
             utxosForSend != null -> check(
@@ -2941,7 +3133,7 @@ class LightningRepo @Inject constructor(
             OnchainPreparedSenderAdapter(onchainSendWallet),
             onchainSendWallet,
             bgDispatcher,
-            isCatchingUp = { onchainReadiness.state.value.isCatchingUp },
+            isCatchingUp = { !onchainReadiness.state.value.canSend },
         )
     }
 
@@ -2978,7 +3170,7 @@ class LightningRepo @Inject constructor(
         paymentDeadlineAt: Instant? = null,
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit = {},
         authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
-    ): Result<OnchainSendOutcome> = executeWhenNodeRunning("retryOriginalOnchainSend") {
+    ): Result<OnchainSendOutcome> = withOnchainWallet("retryOriginalOnchainSend") {
         requireWalletRestoreComplete()
         val result = recoveryCoordinator.retryOriginal(
             attemptId,
@@ -2988,6 +3180,7 @@ class LightningRepo @Inject constructor(
             approvePrepared,
             authorizeOriginal,
         )
+        tellWalletOfSend(result)
         val accepted = result.getOrNull() as? OnchainSendOutcome.Accepted
         if (accepted != null) {
             runSuspendCatching {
@@ -3006,7 +3199,7 @@ class LightningRepo @Inject constructor(
                     "Recovered on-chain outcome is not durable"
                 }
             }.getOrElse {
-                return@executeWhenNodeRunning Result.failure(OnchainSendPendingError(it, accepted.txid))
+                return@withOnchainWallet Result.failure(OnchainSendPendingError(it, accepted.txid))
             }
         }
         result
@@ -3126,7 +3319,6 @@ class LightningRepo @Inject constructor(
         val retry = scope.launch(start = CoroutineStart.LAZY) {
             repeat(3) {
                 delay(1.seconds)
-                if (!_lightningState.value.nodeLifecycleState.isRunning()) return@launch
                 val attempt = runSuspendCatching { onchainSendAttemptStore.current() }.getOrNull() ?: return@launch
                 val isOwed = attempt.hasPositiveEvidence && !attempt.localFollowupComplete &&
                     attempt.finishesAsOrdinarySend
@@ -3149,10 +3341,19 @@ class LightningRepo @Inject constructor(
                 Logger.warn("A request's payment pays less than was asked; finished as an ordinary send", context = TAG)
             }
             runSuspendCatching {
-                finishOnchainSendLocally(attempt)
-                onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
+                completeLocalFollowup(attempt)
             }.onFailure { Logger.warn("Failed to finish accepted ordinary send locally", it, context = TAG) }
         }
+    }
+
+    /**
+     * The end of every accepted send. A Spark funding is handed to Spark first, so that one whose app died in between
+     * is followed whichever path finishes it. A funding screen that follows it only decides the speed of the claim.
+     */
+    private suspend fun completeLocalFollowup(attempt: OnchainSendAttempt) {
+        finishOnchainSendLocally(attempt)
+        followRecoveredSparkFunding(attempt)
+        onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
     }
 
     /** Finishes an accepted transfer locally; [orderId] is null for a transfer that funds the Spark wallet. */
@@ -3161,8 +3362,7 @@ class LightningRepo @Inject constructor(
         if (attempt.isTransfer && attempt.orderId == orderId && attempt.txid.equals(txid, ignoreCase = true) &&
             attempt.hasPositiveEvidence
         ) {
-            finishOnchainSendLocally(attempt)
-            onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
+            completeLocalFollowup(attempt)
         }
     }
 
@@ -3177,12 +3377,11 @@ class LightningRepo @Inject constructor(
     fun isFundingFollowedOnScreen(attemptId: String): Boolean = attemptId in fundingsFollowedOnScreen
 
     /** Hands an accepted Spark funding recovered from Payment Pending to Spark, which claims it once it matures. */
-    fun followRecoveredSparkFunding(attempt: OnchainSendAttempt) {
+    suspend fun followRecoveredSparkFunding(attempt: OnchainSendAttempt) {
         if (!attempt.isSparkFunding || !attempt.hasPositiveEvidence) return
         val txid = attempt.txid ?: return
-        sparkRepo.onDepositBroadcast(txid, attempt.amountSats)
-        // The funding screen may already follow the claim at the speed the user chose.
-        if (sparkRepo.depositClaims.value[txid] == null) sparkRepo.waitForMatureClaim(txid)
+        runSuspendCatching { sparkRepo.handOverDeposit(txid, attempt.paidSats) }
+            .onFailure { Logger.warn("Failed to hand a funding to Spark", it, context = TAG) }
     }
 
     // A change signal only: consumers must reread and validate the original attempt.
@@ -3240,54 +3439,63 @@ class LightningRepo @Inject constructor(
         if (attempt?.requestId == requestId && attempt.txid.equals(txid, ignoreCase = true) &&
             attempt.hasPositiveEvidence
         ) {
-            finishOnchainSendLocally(attempt)
-            onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
+            completeLocalFollowup(attempt)
         }
     }
 
     private suspend fun areStillSpendable(utxos: List<OnchainUtxo>): Boolean {
         val spendable = runSuspendCatching { onchainBackend.spendableOutputs() }.getOrElse {
-            // Only a failed listing keeps the picked coins: without a node the send stops here, as before.
-            if (it is ServiceError.NodeNotSetup) throw it
+            // Only a failed listing keeps the picked coins: with a closed wallet the send stops here.
+            if (it is OnchainWalletNotOpen) throw it
             return true
         }.map { it.outpoint }.toSet()
         return (utxos.isNotEmpty() && utxos.all { it.outpoint in spendable }).also {
-            if (!it) Logger.info("Picked UTXOs were spent during the sync, picking again", context = TAG)
+            if (!it) Logger.info("Picked UTXOs were spent meanwhile, picking again", context = TAG)
         }
     }
 
     suspend fun determineUtxosToSpend(
         sats: ULong,
         satsPerVByte: ULong,
+        address: Address? = null,
     ): List<OnchainUtxo>? = withContext(bgDispatcher) {
         return@withContext runCatching {
             val settings = settingsStore.data.first()
             if (settings.coinSelectAuto) {
                 val coinSelectionPreference = settings.coinSelectPreference
-                val allSpendableUtxos = onchainBackend.spendableOutputs()
-
                 if (coinSelectionPreference == CoinSelectionPreference.Consolidate) {
-                    Logger.debug("Consolidating by spending all ${allSpendableUtxos.size} UTXOs", context = TAG)
-                    return@withContext allSpendableUtxos
+                    return@withContext coinsToConsolidate(sats, satsPerVByte, address)
                 }
 
                 val coinSelectionAlgorithm = coinSelectionPreference.toCoinSelectAlgorithm().getOrThrow()
 
                 Logger.debug("Selecting UTXOs with algorithm: $coinSelectionAlgorithm for sats: $sats", context = TAG)
-                Logger.verbose("All spendable UTXOs(${allSpendableUtxos.size}): $allSpendableUtxos", context = TAG)
-
                 onchainBackend.selectUtxos(
                     targetSats = sats,
                     satsPerVByte = satsPerVByte,
                     algorithm = coinSelectionAlgorithm,
-                    from = allSpendableUtxos.map { it.outpoint },
+                    // The wallet leaves out what it could not spend; coins that are named it has to spend
+                    from = null,
                 ).also {
                     Logger.debug("Selected ${it.size} UTXOs", context = TAG)
                 }
             } else {
-                null // let ldk-node handle utxos
+                null // let the wallet choose
             }
         }.getOrNull()
+    }
+
+    /** All coins, or null when they do not fit one transaction: the wallet then pays with those it can spend. */
+    private suspend fun coinsToConsolidate(sats: ULong, satsPerVByte: ULong, address: Address?): List<OnchainUtxo>? {
+        val all = onchainBackend.spendableOutputs()
+        val payTo = address ?: cacheStore.data.first().onchainAddress
+        val refusal = runSuspendCatching {
+            onchainBackend.totalFee(payTo, sats, satsPerVByte, all.map { it.outpoint })
+        }.exceptionOrNull()
+        val areTooMany = refusal is OnchainWalletException.TransactionTooLarge ||
+            refusal is OnchainWalletException.TooManyUnconfirmedAncestors
+        Logger.debug("Consolidating '${all.size}' UTXOs, too many for one transaction: '$areTooMany'", context = TAG)
+        return all.takeUnless { areTooMany }
     }
 
     suspend fun getPayments(): Result<List<PaymentDetails>> = executeWhenNodeRunning("getPayments") {
@@ -3296,13 +3504,25 @@ class LightningRepo @Inject constructor(
         Result.success(payments)
     }
 
-    suspend fun getAddressBalance(address: String): Result<ULong> = executeWhenNodeRunning("getAddressBalance") {
+    suspend fun getAddressBalance(address: String): Result<ULong> = withOnchainWallet("getAddressBalance") {
         runCatching {
             onchainBackend.addressBalanceSats(address)
         }
     }
 
-    suspend fun listSpendableOutputs(): Result<List<OnchainUtxo>> = executeWhenNodeRunning("listSpendableOutputs") {
+    /**
+     * Up to which receive index the wallet has seen each payment of an address type, as of its last sync in this run.
+     * An address up to it needs no question to the server. Empty while the wallet cannot tell.
+     */
+    suspend fun watchedReceiveIndexes(): Map<AddressType, UInt> = withContext(bgDispatcher) {
+        val state = onchainReadiness.state.value
+        if (state.lastSyncAt == null || state.isLastSyncFailed) return@withContext emptyMap()
+        runSuspendCatching { onchainBackend.watchedReceiveIndexes() }
+            .onFailure { Logger.warn("Failed to read the watched indexes: ${redacted(it)}", context = TAG) }
+            .getOrDefault(emptyMap())
+    }
+
+    suspend fun listSpendableOutputs(): Result<List<OnchainUtxo>> = withOnchainWallet("listSpendableOutputs") {
         Result.success(onchainBackend.spendableOutputs())
     }
 
@@ -3311,7 +3531,7 @@ class LightningRepo @Inject constructor(
         satsPerVByte: ULong,
         algorithm: OnchainCoinSelection = OnchainCoinSelection.LARGEST_FIRST,
         utxos: List<OnchainUtxo>? = null,
-    ): Result<List<OnchainUtxo>> = executeWhenNodeRunning("selectUtxosWithAlgorithm") {
+    ): Result<List<OnchainUtxo>> = withOnchainWallet("selectUtxosWithAlgorithm") {
         Result.success(
             onchainBackend.selectUtxos(
                 targetSats = targetAmountSats,
@@ -3351,33 +3571,33 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    /** Estimates the fee for a send-all (drain) transaction */
-    suspend fun estimateSendAllFee(
+    /**
+     * What a send of everything at [speed] would deliver and cost, from one quote: `recipientAmountSats` is the maximum
+     * and `feeSats` its fee. The balance less the fee is more than that when a coin costs more than it holds.
+     * [picked] are the coins on the send's screen; only those the user chose count, and never for a transfer. The send
+     * itself uses the same ones.
+     */
+    suspend fun quoteMaxSend(
         address: Address? = null,
         speed: TransactionSpeed? = null,
         feeRates: FeeRates? = null,
-    ): Result<ULong> = withContext(bgDispatcher) {
-        runCatching {
+        picked: List<OnchainUtxo>? = null,
+        isTransfer: Boolean = false,
+    ): Result<OnchainSendAllQuote> = withContext(bgDispatcher) {
+        runSuspendCatching {
             val transactionSpeed = speed ?: settingsStore.data.first().defaultTransactionSpeed
             val satsPerVByte = getFeeRateForSpeed(transactionSpeed, feeRates).getOrThrow()
-            val addressOrDefault = address ?: cacheStore.data.first().onchainAddress
-            onchainBackend.quoteSendAll(addressOrDefault, satsPerVByte, null).feeSats
+            val payTo = address ?: cacheStore.data.first().onchainAddress
+            // Nothing can be sent while the wallet refuses every send
+            if (!onchainReadiness.state.value.canSend) return@runSuspendCatching NOTHING_TO_SEND
+            runSuspendCatching { onchainBackend.quoteSendAll(payTo, satsPerVByte, coinsOfMaximum(picked, isTransfer)) }
+                .getOrElse { if (it.leavesNothingToSend()) NOTHING_TO_SEND else throw it }
         }
     }
 
-    /** Max onchain amount sendable at [speed], i.e. the spendable balance minus the send-all mining fee */
-    suspend fun estimateMaxSendOnchain(
-        address: Address? = null,
-        speed: TransactionSpeed? = null,
-        feeRates: FeeRates? = null,
-    ): Result<ULong> = withContext(bgDispatcher) {
-        runSuspendCatching {
-            val spendableSats = getOnchainBalance().getOrThrow().spendableSats
-            if (spendableSats == 0uL) return@runSuspendCatching 0uL
-
-            val fee = estimateSendAllFee(address = address, speed = speed, feeRates = feeRates).getOrThrow()
-            spendableSats.safe() - fee.safe()
-        }
+    private fun Throwable.leavesNothingToSend(): Boolean = when (OnchainError.of(this)) {
+        is OnchainError.InsufficientFunds, is OnchainError.CoinsNotWorthFee, is OnchainError.AmountBelowDust -> true
+        else -> false
     }
 
     suspend fun getFeeRates(): Result<FeeRates> = withContext(bgDispatcher) {
@@ -3401,7 +3621,7 @@ class LightningRepo @Inject constructor(
 
     suspend fun calculateCpfpFeeRate(
         parentTxId: Txid,
-    ): Result<ULong> = executeWhenNodeRunning("calculateCpfpFeeRate") {
+    ): Result<ULong> = withOnchainWallet("calculateCpfpFeeRate") {
         Result.success(onchainBackend.cpfpFeeRate(parentTxId))
     }
 
@@ -3576,25 +3796,24 @@ class LightningRepo @Inject constructor(
             runCatching { requireNotNull(lightningService.nodeId) { "Node id not available" } }
         }.getOrNull()?.also { lastKnownNodeId = it }
 
-    /** The balances for a support log. Null while the node does not run. */
+    /** The balances for a support log. Null when neither the node nor the wallet tells any. */
     suspend fun getSupportBalances(): OnchainBalanceReading? = withContext(bgDispatcher) {
-        if (!_lightningState.value.nodeLifecycleState.isRunning()) return@withContext null
         onchainReader.balanceReading().takeIf { it.node != null || it.onchain != null }
     }
 
-    /** The on-chain and the Lightning balances of one reading. The node's are always in it, the wallet's can miss. */
-    suspend fun getBalanceReading(): Result<OnchainBalanceReading> = executeWhenNodeRunning("getBalanceReading") {
-        val reading = onchainReader.balanceReading()
-        if (reading.node == null) return@executeWhenNodeRunning Result.failure(AppError("Balances not available"))
-        Result.success(reading.copy(onchain = reading.onchain?.sendable()))
+    /** The on-chain balance as the wallet has it now. It waits for no sync. Null while the wallet cannot be read. */
+    suspend fun getSavingsReading(): OnchainBalance? = withContext(bgDispatcher) {
+        runSuspendCatching { onchainBackend.balance().sendable() }.onFailure {
+            if (it !is OnchainWalletNotOpen) Logger.warn("Failed to read savings: ${redacted(it)}", context = TAG)
+        }.getOrNull()
     }
 
-    /** Whether [getSavingsReading] says something while the node does not run. */
-    val canReadSavingsWithoutNode: Boolean get() = !onchainReader.needsNode
-
-    /** The on-chain balance alone, whatever the node does. Null while the wallet cannot be read. */
-    suspend fun getSavingsReading(): OnchainBalance? = withContext(bgDispatcher) {
-        onchainReader.balanceReading().onchain?.sendable()
+    /** What the node tells of Lightning and of closed channels. Null while it does not run: it waits for no start. */
+    suspend fun getNodeBalances(): BalanceDetails? = withContext(bgDispatcher) {
+        if (!_lightningState.value.nodeLifecycleState.isRunning()) return@withContext null
+        runSuspendCatching { lightningService.balances?.also(::rememberSweeps) }
+            .onFailure { Logger.warn("Failed to read the node's balances", it, context = TAG) }
+            .getOrNull()
     }
 
     suspend fun getBalancesAsync(): Result<BalanceDetails> = executeWhenNodeRunning("getBalancesAsync") {
@@ -3602,7 +3821,7 @@ class LightningRepo @Inject constructor(
             ?: Result.failure(AppError("Balances not available"))
     }
 
-    suspend fun getOnchainBalance(): Result<OnchainBalance> = executeWhenNodeRunning("getOnchainBalance") {
+    suspend fun getOnchainBalance(): Result<OnchainBalance> = withOnchainWallet("getOnchainBalance") {
         Result.success(onchainBackend.balance().sendable())
     }
 
@@ -3699,10 +3918,10 @@ class LightningRepo @Inject constructor(
     suspend fun bumpFeeByRbf(
         originalTxId: Txid,
         satsPerVByte: ULong,
-    ): Result<OnchainSendOutcome> = executeWhenNodeRunning("bumpFeeByRbf") {
+    ): Result<OnchainSendOutcome> = withOnchainWallet("bumpFeeByRbf") {
         requireWalletRestoreComplete()
         runCatching {
-            require(!originalTxId.isBlank()) { "originalTxId is null or empty: $originalTxId" }
+            require(originalTxId.isNotBlank()) { "originalTxId is empty" }
             require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
             requireNoOpenSendCandidate(originalTxId)
 
@@ -3720,8 +3939,7 @@ class LightningRepo @Inject constructor(
             return@runCatching outcome
         }.onFailure {
             Logger.error(
-                "bumpFeeByRbf error originalTxId: $originalTxId, satsPerVByte: $satsPerVByte",
-                it,
+                "Failed to raise the fee to '$satsPerVByte': ${redacted(it)}",
                 context = TAG,
             )
         }
@@ -3731,10 +3949,10 @@ class LightningRepo @Inject constructor(
         originalTxId: Txid,
         satsPerVByte: ULong,
         destinationAddress: Address?,
-    ): Result<OnchainSendOutcome> = executeWhenNodeRunning("accelerateByCpfp") {
+    ): Result<OnchainSendOutcome> = withOnchainWallet("accelerateByCpfp") {
         requireWalletRestoreComplete()
         runCatching {
-            require(!originalTxId.isBlank()) { "originalTxId is null or empty: $originalTxId" }
+            require(originalTxId.isNotBlank()) { "originalTxId is empty" }
             require(destinationAddress?.isBlank() != true) { "destinationAddress is empty" }
             require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
             requireNoOpenSendCandidate(originalTxId)
@@ -3754,11 +3972,7 @@ class LightningRepo @Inject constructor(
             return@runCatching outcome
         }.onFailure {
             Logger.error(
-                "accelerateByCpfp error: " +
-                    "originalTxId: $originalTxId, " +
-                    "satsPerVByte: $satsPerVByte, " +
-                    "destinationAddress: $destinationAddress",
-                it,
+                "Failed to send a child at '$satsPerVByte': ${redacted(it)}",
                 context = TAG,
             )
         }
@@ -4131,8 +4345,17 @@ class LightningRepo @Inject constructor(
         }
     }
 
+    private fun SettingsData.nodeAddressTypes(): NodeAddressTypes {
+        val primary = selectedAddressType.toAddressType() ?: AddressType.P2WPKH
+        val monitored = addressTypesToMonitor.mapNotNull { it.toAddressType() }
+        return NodeAddressTypes(primary, (monitored + primary + AddressType.P2WPKH).toSet())
+    }
+
+    private data class NodeAddressTypes(val primary: AddressType, val monitored: Set<AddressType>)
+
     companion object {
         private const val TAG = "LightningRepo"
+        private val NOTHING_TO_SEND = OnchainSendAllQuote(0uL, 0uL, leftOutInputs = 0u, leftOutSats = 0uL)
         private const val LENGTH_CHANNEL_ID_PREVIEW = 10
         private const val VSS_KEY_NETWORK_GRAPH = "network_graph"
         private const val VSS_KEY_SCORER = "scorer"
@@ -4168,11 +4391,18 @@ class LightningRepo @Inject constructor(
         private const val LEGACY_ROUTING_DATA_CLEANUP_MAX_ATTEMPTS = 3
         private const val NO_WIPE_COUNT = -1L
         private val CHANNELS_USABLE_TIMEOUT = 15.seconds
+
         private val CHANNELS_USABLE_POLL_DELAY = 1.seconds
         private val NO_USABLE_CHANNELS_FEEDBACK_DELAY = 2_500.milliseconds
 
         /** Max time an operation waits for a starting node to run. */
         private val NODE_RUN_WAIT_TIMEOUT = 1.minutes
+
+        /** How long taking an address type away waits for a node that starts. */
+        private val NODE_START_LIMIT = 30.seconds
+
+        /** How often the review of a higher fee looks whether its send can still be submitted. */
+        private val REVIEW_POLL_DELAY = 500.milliseconds
         private val NODE_LISTING_POLL_DELAY = 500.milliseconds
 
         /** Max time to wait for a starting node before its id is treated as unavailable. */
@@ -4255,7 +4485,8 @@ class NodeRunTimeoutError(opName: String) : AppError("Timeout waiting for node t
 class NodeNotRunningError(opName: String, state: NodeLifecycleState) :
     AppError("Cannot execute '$opName': node is '$state' and not starting")
 class GetPaymentsError : AppError("It wasn't possible get the payments")
-class SyncUnhealthyError : AppError("Wallet sync failed before send")
+class NodeStillStartingError : AppError("The node is still starting, nothing was changed")
+class OnchainHistoryNotCompleteError : AppError("The wallet's history is not complete yet")
 class PaymentAbortedBeforeSend : AppError("Payment aborted before send")
 class LnurlPayInvoiceMismatchError : AppError("The invoice did not match the requested payment. Payment cancelled.")
 class PaymentRoutingRefreshTimeoutError : AppError("Timeout waiting for payment routing data refresh")
@@ -4265,15 +4496,10 @@ typealias NodeEventHandler = suspend (NodeEvent) -> Unit
 data class NodeEventUpdate(
     val event: NodeEvent,
     val settledReceiveInvoice: SettledReceiveInvoice? = null,
-    val settledReceiveAddress: SettledReceiveAddress? = null,
 )
 
 data class SettledReceiveInvoice(
     val bolt11: String,
-)
-
-data class SettledReceiveAddress(
-    val address: String,
 )
 
 sealed class ProbeError(message: String) : AppError(message) {
@@ -4320,18 +4546,6 @@ data class LightningState(
      */
     val isSyncHealthy: Boolean
         get() = lastSyncError == null && lastSuccessfulSyncAt != null
-
-    /** A node that has not synced since it started still publishes the Savings balance cached from the last run. */
-    val hasSyncedSavings: Boolean
-        get() = nodeLifecycleState.isRunning() && lastSuccessfulSyncAt != null
-
-    /**
-     * Whether the running node knows the wallet's coins, from a sync of this run or an earlier one: ldk-node keeps the
-     * time of its last on-chain sync across restarts. False for a new or restored wallet until its first sync ends.
-     */
-    val hasSavingsHistory: Boolean
-        get() = nodeLifecycleState.isRunning() &&
-            (lastSuccessfulSyncAt != null || nodeStatus?.latestOnchainWalletSyncTimestamp != null)
 }
 
 data class ProbeDispatch(

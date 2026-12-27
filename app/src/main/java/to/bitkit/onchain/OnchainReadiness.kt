@@ -84,13 +84,13 @@ data class OnchainReadinessState(
 }
 
 /**
- * How far the on-chain wallet is, for the screens. Only [OnchainWalletStarter] writes it. As long as
- * nothing starts that one, ldk-node holds the wallet and this says "ready".
+ * How far the on-chain wallet is, for the screens. Only [OnchainWalletStarter] writes it, and nothing
+ * is known before that one opened the wallet.
  */
 @OptIn(ExperimentalTime::class)
 @Singleton
 class OnchainReadiness @Inject constructor() {
-    private val _state = MutableStateFlow(OnchainReadinessState())
+    private val _state = MutableStateFlow(OnchainReadinessState.NOT_OPENED)
     val state: StateFlow<OnchainReadinessState> = _state.asStateFlow()
 
     private val _openRequests = Channel<Unit>(Channel.CONFLATED)

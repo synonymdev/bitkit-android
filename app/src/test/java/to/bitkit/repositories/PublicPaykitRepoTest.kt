@@ -43,6 +43,7 @@ import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.services.CoreService
 import to.bitkit.services.PaykitPublicContactPaymentResolution
 import to.bitkit.services.PaykitResolvedPaymentEndpoint
@@ -927,15 +928,41 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `syncPublishedEndpoints waits for the node for the onchain address while spark can receive`() = test {
-        stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(1, 2, 3))
-        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
+    fun `syncPublishedEndpoints publishes the savings address alone while the node is down`() = test {
+        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(false)
         val nodeError = AppError("node not running")
         whenever(lightningRepo.executeWhenNodeRunning<Unit>(any(), any(), any())).thenReturn(Result.failure(nodeError))
 
-        val result = sut.syncPublishedEndpoints(publish = true)
+        sut.syncPublishedEndpoints(publish = true).getOrThrow()
 
-        assertEquals(nodeError, result.exceptionOrNull())
+        val captor = argumentCaptor<List<Endpoint>>()
+        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(captor.capture(), any(), anyOrNull()) }
+        assertTrue(captor.firstValue.none { it.methodId == MethodId.Bolt11 })
+        assertEquals("bc1ptest", captor.firstValue.single().value)
+    }
+
+    @Test
+    fun `syncPublishedEndpoints publishes lightning alone while savings give no address`() = test {
+        stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(1, 2, 3))
+        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
+        whenever(addressReservationRepo.currentOrRotatedPublicAddress(any()))
+            .thenReturn(Result.failure(OnchainWalletNotOpen()))
+
+        sut.syncPublishedEndpoints(publish = true).getOrThrow()
+
+        val captor = argumentCaptor<List<Endpoint>>()
+        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(captor.capture(), any(), anyOrNull()) }
+        assertEquals(PUBLIC_BOLT11, captor.firstValue.single().value)
+    }
+
+    @Test
+    fun `syncPublishedEndpoints fails and publishes nothing when the address fails for another reason`() = test {
+        stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(1, 2, 3))
+        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
+        val error = AppError("ledger unreadable")
+        whenever(addressReservationRepo.currentOrRotatedPublicAddress(any())).thenReturn(Result.failure(error))
+
+        assertEquals(error, sut.syncPublishedEndpoints(publish = true).exceptionOrNull())
         verifyBlocking(paykitSdkService, never()) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
     }
 

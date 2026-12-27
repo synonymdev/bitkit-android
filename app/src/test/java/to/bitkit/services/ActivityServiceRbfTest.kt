@@ -20,7 +20,6 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
-import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -41,10 +40,13 @@ import to.bitkit.repositories.PrivatePaykitContactResolver
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.utils.RbfOriginalConfirmed
+import to.bitkit.utils.RbfReplacementNotListed
 import javax.inject.Provider
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class ActivityServiceRbfTest : BaseUnitTest() {
@@ -74,7 +76,7 @@ class ActivityServiceRbfTest : BaseUnitTest() {
 
     private val cache = mock<CacheStore>()
     private val lightning = mock<LightningService>()
-    private val sut by lazy { ActivityService(mock(), cache, lightning, mock(), mock(), mock(), Provider { resolver }) }
+    private val sut by lazy { ActivityService(mock(), cache, lightning, mock(), mock(), Provider { resolver }) }
     private val genericWrites = mutableListOf<String>()
 
     @Test
@@ -115,14 +117,12 @@ class ActivityServiceRbfTest : BaseUnitTest() {
     }
 
     @Test
-    fun `payment sync merges an existing transaction without overwriting its fee rate`() = test {
+    fun `the node's payment sync leaves an on-chain activity to the wallet`() = test {
         whenever(cache.data).thenReturn(flowOf(AppCacheData()))
         withActivities { saved, _ ->
-            saved["b"] = saved.getValue("b").copy(feeRate = 25uL)
+            val before = saved.toMap()
             sut.syncLdkNodePaymentsToActivities({ listOf(payment("b")) })
-            assertTrue(saved.getValue("b").confirmed)
-            assertEquals(25uL, saved.getValue("b").feeRate)
-            assertEquals(422uL, saved.getValue("b").fee)
+            assertEquals(before, saved.toMap())
             assertEquals(emptyList(), genericWrites)
         }
     }
@@ -228,64 +228,21 @@ class ActivityServiceRbfTest : BaseUnitTest() {
     }
 
     @Test
-    fun `publication waits for wallet sync to discover the broadcast replacement`() = test {
+    fun `a replacement without an activity yet changes nothing, asks no node and is published later`() = test {
         whenever(cache.data).thenReturn(flowOf(AppCacheData()))
-        whenever(lightning.listPayments()).thenReturn(emptyList())
-        val entered = CompletableDeferred<Unit>()
-        val resume = CompletableDeferred<Unit>()
-        withActivities { saved, tags ->
-            val replacement = saved.remove("b")!!
-            whenever(lightning.sync()).doSuspendableAnswer {
-                entered.complete(Unit)
-                resume.await()
-                saved["b"] = replacement
-            }
-            val publishing = async { sut.publishRbfBoost("a", "b") }
-            entered.await()
-            assertFalse(publishing.isCompleted)
-            assertTrue(saved.getValue("a").doesExist)
-            assertFalse("b" in saved)
-            saved["a"] = saved.getValue("a").copy(contact = "edited-during-sync")
-            val result = publishing.also { resume.complete(Unit) }.await().v1
-            assertEquals("b", result.txId)
-            assertEquals(422uL, result.fee)
-            assertEquals("edited-during-sync", result.contact)
-            assertEquals(listOf("a"), result.boostTxIds)
-            assertTrue(result.isBoosted)
-            assertFalse(saved.getValue("a").doesExist)
-            assertEquals(141uL, saved.getValue("a").fee)
-            assertEquals(setOf("original-tag", "replacement-tag"), tags.getValue("payment-b"))
-            verify(lightning).sync()
-        }
-    }
-
-    @Test
-    fun `wallet sync failure preserves original and can retry publication without a broadcast`() = test {
-        whenever(cache.data).thenReturn(flowOf(AppCacheData()))
-        whenever(lightning.listPayments()).thenReturn(emptyList())
         withActivities { saved, _ ->
             val replacement = saved.remove("b")!!
             val original = saved.getValue("a")
-            whenever(lightning.sync()).thenThrow(IllegalStateException("sync unavailable"))
-            assertFailsWith<Exception> { sut.publishRbfBoost("a", "b") }
+            // The queue of the store wraps what fails in it
+            assertIs<RbfReplacementNotListed>(assertFails { sut.publishRbfBoost("a", "b") }.cause)
             assertEquals(original, saved.getValue("a"))
+            assertFalse("b" in saved)
+            verify(lightning, never()).sync()
+            verify(lightning, never()).listPayments()
+
             saved["b"] = replacement
             assertEquals("b", sut.publishRbfBoost("a", "b").v1.txId)
-            verify(lightning).sync()
-        }
-    }
-
-    @Test
-    fun `cancellation while discovering the replacement does not publish it`() = test {
-        whenever(cache.data).thenReturn(flowOf(AppCacheData()))
-        whenever(lightning.listPayments()).thenReturn(emptyList())
-        whenever(lightning.sync()).thenThrow(CancellationException("cancelled sync"))
-        withActivities { saved, _ ->
-            saved.remove("b")
-            val original = saved.getValue("a")
-            assertFailsWith<CancellationException> { sut.publishRbfBoost("a", "b") }
-            assertEquals(original, saved.getValue("a"))
-            assertFalse("b" in saved)
+            assertFalse(saved.getValue("a").doesExist)
         }
     }
 

@@ -31,7 +31,6 @@ import to.bitkit.models.WalletScope
 import to.bitkit.onchain.FakeOnchainSendWallet
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
-import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.repositories.ActivityRepo
@@ -43,6 +42,7 @@ import to.bitkit.repositories.OnchainSendCoordinator
 import to.bitkit.repositories.PaykitPaymentProofRepo
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.services.LightningService
+import to.bitkit.test.readyOnchainReadiness
 import to.bitkit.ui.LocalSettingsViewModel
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.screens.wallets.send.RECOVERY_PIN_CHECK_RESULT_KEY
@@ -108,7 +108,7 @@ class SendPendingPinTest {
             activityRepo,
             lightningRepo,
             proofRepo,
-            OnchainReadiness(),
+            readyOnchainReadiness(),
             { mock() },
         )
     }

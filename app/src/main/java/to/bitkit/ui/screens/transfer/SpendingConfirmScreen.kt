@@ -224,12 +224,12 @@ internal fun SpendingFeeGrid(
         ) {
             FeeInfo(
                 label = stringResource(R.string.lightning__spending_confirm__network_fee),
-                amount = quote?.networkFeeSats ?: 0,
+                amount = quote?.networkFeeSats,
                 modifier = Modifier.testTag("SpendingConfirmNetworkFee")
             )
             FeeInfo(
                 label = stringResource(R.string.lightning__spending_confirm__lsp_fee),
-                amount = quote?.claimFeeSats(speed) ?: 0,
+                amount = quote?.claimFeeSats(speed),
                 modifier = Modifier.testTag("SpendingConfirmServiceFee")
             )
         }
@@ -239,13 +239,13 @@ internal fun SpendingFeeGrid(
         ) {
             FeeInfo(
                 label = stringResource(R.string.lightning__spending_confirm__amount),
-                amount = quote?.toSpendingSats(speed) ?: 0,
+                amount = quote?.toSpendingSats(speed),
                 topPadding = rowGap,
                 modifier = Modifier.testTag("SpendingConfirmAmount")
             )
             FeeInfo(
                 label = stringResource(R.string.lightning__spending_confirm__total),
-                amount = quote?.totalSats ?: 0,
+                amount = quote?.totalSats,
                 topPadding = rowGap,
                 modifier = Modifier.testTag("SpendingConfirmTotal")
             )

@@ -88,6 +88,7 @@ import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.services.PaykitSdkService
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.readyOnchainReadiness
 import to.bitkit.usecases.ProfileRemovalCoordinator
 import to.bitkit.usecases.ProfileRemovalFailure
 import to.bitkit.utils.AppError
@@ -138,6 +139,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     private val cacheData = MutableStateFlow(PrivatePaykitCacheData())
     private val settingsData = MutableStateFlow(SettingsData(publicPaykitUsdtEnabled = false))
+    private val onchainReadiness = readyOnchainReadiness()
     private val lightningState = MutableStateFlow(
         LightningState(nodeLifecycleState = NodeLifecycleState.Running),
     )
@@ -592,7 +594,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.prepareSavedContacts(listOf(CONTACT_KEY)).getOrThrow()
         clearInvocations(paykitSdkService, pubkyService)
 
-        for (unavailable in listOf("unused address", "background", "wallet", "node")) {
+        for (unavailable in listOf("unused address", "background", "wallet", "receive")) {
             whenever(addressReservationRepo.contactsWithUsedReservedAddresses())
                 .thenReturn(if (unavailable == "unused address") emptyList() else listOf(CONTACT_KEY))
             App.currentActivity = if (unavailable == "background") {
@@ -602,12 +604,14 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             }
             whenever(walletRepo.walletExists()).thenReturn(unavailable != "wallet")
             lightningState.value = LightningState(
-                nodeLifecycleState = if (unavailable == "node") {
+                nodeLifecycleState = if (unavailable == "receive") {
                     NodeLifecycleState.Stopped
                 } else {
                     NodeLifecycleState.Running
                 },
             )
+            // Neither the node nor savings: one of them is enough to go on
+            onchainReadiness.update { it.copy(scanOwed = unavailable == "receive") }
 
             sut.handleOnchainActivity().getOrThrow()
         }
@@ -5439,6 +5443,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         coreService = coreService,
         clock = clock,
         profileRemovalStore = profileRemovalStore,
+        onchainReadiness = onchainReadiness,
     ).also { it.setContactPreparationActive(true) }
 
     private fun resolution(

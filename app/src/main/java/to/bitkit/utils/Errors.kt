@@ -26,6 +26,7 @@ sealed class ServiceError(message: String) : AppError(message) {
 
 class HttpError(message: String, val code: Int = 500, cause: Throwable? = null) : AppError(message, cause)
 
+class RbfReplacementNotListed : AppError("The replacement is sent and has no activity yet")
 class RbfOriginalConfirmed : AppError("The original transaction confirmed before its replacement")
 
 // region ldk

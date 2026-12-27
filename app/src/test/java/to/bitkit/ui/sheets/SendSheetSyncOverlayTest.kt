@@ -2,11 +2,6 @@ package to.bitkit.ui.sheets
 
 import com.synonym.bitkitcore.LnurlWithdrawData
 import org.junit.Test
-import org.lightningdevkit.ldknode.NodeStatus
-import org.mockito.kotlin.doReturn
-import org.mockito.kotlin.mock
-import to.bitkit.models.NodeLifecycleState
-import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
 import to.bitkit.viewmodels.LnurlParams
 import to.bitkit.viewmodels.QuickPayData
@@ -43,17 +38,11 @@ class SendSheetSyncOverlayTest {
     }
 
     @Test
-    fun `a wallet synced on an earlier run has savings history before this run syncs`() {
-        val running = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
-
-        val synced = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1uL }
-
-        assertTrue(running.copy(nodeStatus = synced).hasSavingsHistory)
-        assertFalse(running.copy(nodeStatus = synced).hasSyncedSavings)
-        assertFalse(running.copy(nodeStatus = mock()).hasSavingsHistory)
-        assertFalse(running.hasSavingsHistory)
-        assertTrue(running.copy(lastSuccessfulSyncAt = 1L).hasSavingsHistory)
-        assertFalse(LightningState(nodeStatus = synced).hasSavingsHistory)
+    fun `a payment from savings never waits for the node`() {
+        for (hasUsableChannels in listOf(true, false)) {
+            assertFalse(waitsForNode(false, true, hasUsableChannels, sparkCanPay = false, paysFromSavings = true))
+        }
+        assertTrue(waitsForNode(false, true, hasUsableChannels = false, sparkCanPay = false))
     }
 
     @Test

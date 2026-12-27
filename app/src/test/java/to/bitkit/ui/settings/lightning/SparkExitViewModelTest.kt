@@ -16,9 +16,9 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.FeeRate
-import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.repositories.OnchainSendChangedError
 import to.bitkit.repositories.OnchainSendNotDispatchedError
+import to.bitkit.repositories.SavingsLimit
 import to.bitkit.repositories.SparkExitCancel
 import to.bitkit.repositories.SparkExitFeeBumpOption
 import to.bitkit.repositories.SparkExitFixtures
@@ -34,6 +34,7 @@ import to.bitkit.repositories.SparkExitState
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.readyOnchainReadiness
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -49,7 +50,7 @@ class SparkExitViewModelTest : BaseUnitTest() {
     @Test
     fun `entering the funding step again offers both choices while nothing was paid`() = test {
         whenever(repo.refreshFundingAddress()).thenReturn(Result.success(0uL))
-        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, OnchainReadiness())
+        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, readyOnchainReadiness())
         sut.onPayExternally()
 
         sut.onFundingShown()
@@ -62,7 +63,7 @@ class SparkExitViewModelTest : BaseUnitTest() {
     @Test
     fun `entering the funding step keeps the address once a payment reached it`() = test {
         whenever(repo.refreshFundingAddress()).thenReturn(Result.success(5_000uL))
-        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, OnchainReadiness())
+        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, readyOnchainReadiness())
 
         sut.onFundingShown()
 
@@ -79,7 +80,7 @@ class SparkExitViewModelTest : BaseUnitTest() {
             Result.success(null)
         }
         whenever(repo.tick()).thenReturn(Result.success(null))
-        sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, OnchainReadiness())
+        sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, readyOnchainReadiness())
 
         sut.refresh(showIndicator = false)
         sut.refresh()
@@ -92,7 +93,7 @@ class SparkExitViewModelTest : BaseUnitTest() {
     fun `a started exit stays started until a screen opens its progress`() = test {
         whenever(repo.start(any())).thenReturn(Result.success(Unit))
         exitState.value = SparkExitState(record = SparkExitFixtures.record())
-        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, OnchainReadiness())
+        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, readyOnchainReadiness())
 
         // No screen collects while the user went back from Confirm.
         sut.start()
@@ -106,7 +107,7 @@ class SparkExitViewModelTest : BaseUnitTest() {
     fun `a start no screen showed is forgotten once its exit ends`() = test {
         whenever(repo.start(any())).thenReturn(Result.success(Unit))
         exitState.value = SparkExitState(record = SparkExitFixtures.record(SparkExitRecord.Phase.Running))
-        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, OnchainReadiness())
+        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, readyOnchainReadiness())
 
         // The user left the exit screens while the start ran: nothing calls onStartShown.
         sut.start()
@@ -125,7 +126,7 @@ class SparkExitViewModelTest : BaseUnitTest() {
             exitState.value = SparkExitState()
             Result.success(Unit)
         }
-        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, OnchainReadiness())
+        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, readyOnchainReadiness())
 
         sut.start()
 
@@ -137,7 +138,7 @@ class SparkExitViewModelTest : BaseUnitTest() {
         // The exit started, but paying its fee funding failed before it was submitted.
         whenever(repo.start(any())).thenReturn(Result.failure(IllegalStateException("Savings payment failed")))
         exitState.value = SparkExitState(record = SparkExitFixtures.record())
-        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, OnchainReadiness())
+        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, readyOnchainReadiness())
 
         // Progress was opened directly, so no screen consumes the start.
         sut.start()
@@ -184,7 +185,7 @@ class SparkExitViewModelTest : BaseUnitTest() {
         whenever(repo.refreshFundingAddress()).thenReturn(Result.success(20_000uL))
         whenever(repo.start(any())).thenReturn(Result.failure(IllegalStateException("Start failed")))
         exitState.value = SparkExitState(fundingSeenSats = 20_000uL, fundingSeenCount = 1)
-        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, OnchainReadiness())
+        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, readyOnchainReadiness())
         sut.loadQuote()
 
         sut.watchFundingAddress()
@@ -206,7 +207,7 @@ class SparkExitViewModelTest : BaseUnitTest() {
     fun `pay to confirm waits for its first read before it starts`() = test {
         whenever(repo.loadQuote()).thenReturn(Result.success(SparkExitQuote(SparkExitFixtures.prepared())))
         whenever(repo.refreshFundingAddress()).thenReturn(Result.success(0uL))
-        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, OnchainReadiness())
+        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, readyOnchainReadiness())
         sut.loadQuote()
         exitState.value = SparkExitState(fundingSeenSats = 20_000uL, fundingSeenCount = 1)
 
@@ -244,13 +245,16 @@ class SparkExitViewModelTest : BaseUnitTest() {
 
         val fast = SparkExitFeeBumpOption(FeeRate.FAST, 9uL, 4_200uL, 4_620uL)
         val onChain = SparkExitFeeBumpUiState(sharesNodeChain = true)
-        assertTrue(onChain.copy(spendableSats = 4_620uL).canPay(fast))
-        assertFalse(onChain.copy(spendableSats = 4_619uL).canPay(fast))
-        assertTrue(onChain.copy(spendableSats = 0uL).canPay(fast.copy(extraSats = 0uL, totalSats = 0uL)))
-        assertTrue(onChain.copy(options = persistentListOf(fast), spendableSats = 1_000uL).isSavingsShort)
-        assertFalse(onChain.copy(options = persistentListOf(fast), spendableSats = 5_000uL).isSavingsShort)
+        assertTrue(onChain.copy(savings = SavingsLimit(4_620uL)).canPay(fast))
+        assertFalse(onChain.copy(savings = SavingsLimit(4_619uL)).canPay(fast))
+        assertTrue(onChain.copy(savings = SavingsLimit(0uL)).canPay(fast.copy(extraSats = 0uL, totalSats = 0uL)))
+        assertTrue(onChain.copy(options = persistentListOf(fast), savings = SavingsLimit(1_000uL)).isSavingsShort)
+        assertFalse(onChain.copy(options = persistentListOf(fast), savings = SavingsLimit(5_000uL)).isSavingsShort)
+        // The price can lack its fee, so the 4,200 alone must fit a maximum that is known
+        assertTrue(onChain.copy(savings = SavingsLimit(5_000uL, maxAmountSats = 4_200uL)).canPay(fast))
+        assertFalse(onChain.copy(savings = SavingsLimit(5_000uL, maxAmountSats = 4_199uL)).canPay(fast))
         // Savings pays on the node's chain: while Spark reads another, only a rate with nothing to pay is offered.
-        val offChain = SparkExitFeeBumpUiState(spendableSats = 5_000uL, sharesNodeChain = false)
+        val offChain = SparkExitFeeBumpUiState(savings = SavingsLimit(5_000uL), sharesNodeChain = false)
         assertFalse(offChain.canPay(fast))
         assertTrue(offChain.canPay(fast.copy(extraSats = 0uL, totalSats = 0uL)))
     }
@@ -258,12 +262,13 @@ class SparkExitViewModelTest : BaseUnitTest() {
     @Test
     fun `a higher fee whose savings payment now costs more is priced again for another confirm`() = test {
         val fast = SparkExitFeeBumpOption(FeeRate.FAST, 9uL, 4_200uL, 4_620uL)
-        whenever(repo.spendableSavingsSats()).thenReturn(Result.success(10_000uL))
+        whenever(repo.savingsLimit()).thenReturn(Result.success(SavingsLimit(10_000uL)))
         whenever(repo.feeBumpOptions()).thenReturn(Result.success(listOf(fast)))
         whenever(repo.payHigherFee(fast))
             .thenReturn(Result.failure(OnchainSendNotDispatchedError(OnchainSendChangedError(preparedFeeSats = 600uL))))
         val context = mock<Context> { on { getString(any()) } doReturn "Fees changed" }
-        val sut = SparkExitViewModel(context, repo, sparkRepo, OnchainReadiness()).apply { sharesNodeChain = { true } }
+        val sut = SparkExitViewModel(context, repo, sparkRepo, readyOnchainReadiness())
+            .apply { sharesNodeChain = { true } }
         sut.loadFeeBump()
 
         sut.payHigherFee()
@@ -277,13 +282,14 @@ class SparkExitViewModelTest : BaseUnitTest() {
         val fast = SparkExitFeeBumpOption(FeeRate.FAST, 9uL, 4_200uL, 4_620uL)
         // Savings' coin selection needs 600 sats where the estimate says 420.
         val floored = fast.copy(totalSats = 4_800uL)
-        whenever(repo.spendableSavingsSats()).thenReturn(Result.success(10_000uL))
+        whenever(repo.savingsLimit()).thenReturn(Result.success(SavingsLimit(10_000uL)))
         whenever(repo.feeBumpOptions()).thenReturn(Result.success(listOf(fast)))
         whenever(repo.payHigherFee(fast))
             .thenReturn(Result.failure(OnchainSendNotDispatchedError(OnchainSendChangedError(preparedFeeSats = 600uL))))
         whenever(repo.payHigherFee(floored)).thenReturn(Result.success(Unit))
         val context = mock<Context> { on { getString(any()) } doReturn "Fees changed" }
-        val sut = SparkExitViewModel(context, repo, sparkRepo, OnchainReadiness()).apply { sharesNodeChain = { true } }
+        val sut = SparkExitViewModel(context, repo, sparkRepo, readyOnchainReadiness())
+            .apply { sharesNodeChain = { true } }
         sut.loadFeeBump()
 
         sut.payHigherFee()
@@ -299,7 +305,7 @@ class SparkExitViewModelTest : BaseUnitTest() {
         whenever(repo.start(true))
             .thenReturn(Result.failure(OnchainSendNotDispatchedError(OnchainSendChangedError(preparedFeeSats = 600uL))))
         val context = mock<Context> { on { getString(any()) } doReturn "Fees changed" }
-        val sut = SparkExitViewModel(context, repo, sparkRepo, OnchainReadiness())
+        val sut = SparkExitViewModel(context, repo, sparkRepo, readyOnchainReadiness())
         sut.loadSavingsFunding()
         sut.onFundFromSavings()
 
@@ -320,7 +326,7 @@ class SparkExitViewModelTest : BaseUnitTest() {
         whenever(repo.paySavingsRefusal(retry))
             .thenReturn(Result.failure(OnchainSendNotDispatchedError(OnchainSendChangedError(preparedFeeSats = 800uL))))
         val context = mock<Context> { on { getString(any()) } doReturn "Fees changed" }
-        val sut = SparkExitViewModel(context, repo, sparkRepo, OnchainReadiness())
+        val sut = SparkExitViewModel(context, repo, sparkRepo, readyOnchainReadiness())
         sut.startSavingsRetryPricing()
         sut.loadSavingsRetry()
         assertEquals(20_650uL, sut.uiState.value.savingsRetryOffer?.totalSats)
@@ -348,7 +354,7 @@ class SparkExitViewModelTest : BaseUnitTest() {
         exitState.value = SparkExitState(record = SparkExitFixtures.record().copy(savingsRefusal = refusal))
         // No price yet, as before the node runs: pricing goes on every 15 seconds.
         whenever(repo.priceSavingsRefusal()).thenReturn(Result.failure(IllegalStateException("Node not running")))
-        val sut = SparkExitViewModel(mock(), repo, sparkRepo, OnchainReadiness())
+        val sut = SparkExitViewModel(mock(), repo, sparkRepo, readyOnchainReadiness())
 
         sut.loadSavingsRetry()
         verify(repo, never()).priceSavingsRefusal()
@@ -466,7 +472,7 @@ class SparkExitViewModelTest : BaseUnitTest() {
             lostLeaves = listOf(SparkExitRecord.LostLeaf("leaf-1", 32_768uL)),
         )
         exitState.value = SparkExitState(record = stopped)
-        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, OnchainReadiness())
+        val sut = SparkExitViewModel(mock<Context>(), repo, sparkRepo, readyOnchainReadiness())
 
         sparkState.value = SparkState(balanceSats = 34_464uL)
 

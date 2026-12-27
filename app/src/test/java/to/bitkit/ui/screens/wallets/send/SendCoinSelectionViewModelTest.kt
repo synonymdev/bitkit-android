@@ -79,8 +79,25 @@ class SendCoinSelectionViewModelTest : BaseUnitTest() {
             speed = anyOrNull(),
             utxosToSpend = eq(expected),
             feeRates = anyOrNull(),
-            allowFallback = any(),
+            allowFallback = eq(false),
         )
+    }
+
+    @Test
+    fun `coins whose fee has no price have to cover the amount alone`() = test {
+        // The guess for a caller that allows one, and the failure for one that does not
+        whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), eq(true)))
+            .thenReturn(Result.success(1_000uL))
+        whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), eq(false)))
+            .thenReturn(Result.failure(AppError("too many unconfirmed ancestors")))
+        whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(listOf(MEDIUM_UTXO)))
+
+        sut.loadUtxos(MEDIUM_UTXO.valueSats, ADDRESS)
+        advanceUntilIdle()
+
+        assertEquals(MEDIUM_UTXO.valueSats, sut.uiState.value.totalRequiredSat)
+        assertTrue(sut.uiState.value.isSelectionValid)
+        assertNull(sut.uiState.value.loadError)
     }
 
     @Test
@@ -228,7 +245,9 @@ class SendCoinSelectionViewModelTest : BaseUnitTest() {
             anyOrNull(),
             any(),
         )
-        assertEquals(error, sut.uiState.value.loadError)
+        // The coins stay to pick from, and the send prices them itself
+        assertNull(sut.uiState.value.loadError)
+        assertEquals(REQUIRED_AMOUNT, sut.uiState.value.totalRequiredSat)
         assertFalse(sut.uiState.value.isLoading)
     }
 

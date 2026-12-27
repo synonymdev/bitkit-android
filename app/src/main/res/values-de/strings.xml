@@ -1081,6 +1081,8 @@
     <string name="wallet__min_possible_fee_rate_msg">Erhöhe die benutzerdefinierte Gebühr und versuche es erneut.</string>
     <string name="wallet__send_fee_error_min">Gebühr kann nicht weiter reduziert werden.</string>
     <string name="wallet__send_fee_changed_not_sent">Die Netzwerkgebühr ist höher als die von dir bestätigte, daher wurde die Zahlung nicht gesendet. Bitte versuche es erneut.</string>
+    <string name="wallet__send_amount_changed">Vom Sparguthaben können jetzt {amount} gesendet werden, nicht der zuerst angezeigte Betrag. Es wurde nichts gesendet. Wische erneut, um zu bestätigen.</string>
+    <string name="wallet__send_amount_changed_title">Betrag geändert</string>
     <string name="wallet__send_fee_custom">Benutzerdefinierte Gebühr festlegen</string>
     <string name="wallet__send_fee_total">₿ {feeSats} für diese Transaktion</string>
     <string name="wallet__send_fee_total_fiat">₿ {feeSats} für diese Transaktion ({fiatSymbol}{fiatFormatted})</string>
@@ -1619,6 +1621,7 @@
     <string name="settings__addr_type__settings_updated">Einstellungen aktualisiert</string>
     <string name="settings__addr_type__title">Adresstyp</string>
     <string name="settings__adv__addr_type_currently_selected">Derzeit ausgewählt</string>
+    <string name="settings__adv__addr_type_node_starting">Der Lightning-Node startet gerade. Bitte versuche es gleich noch einmal.</string>
     <string name="settings__bg__intro_button">Aktivieren</string>
     <string name="settings__bg__keep_active_desc">Wenn Bitkit aktiv bleibt, sind Zahlungen zuverlässiger. Android zeigt möglicherweise eine dauerhafte Benachrichtigung an, solange dies aktiviert ist.</string>
     <string name="settings__bg__keep_active_title">Bitkit im Hintergrund aktiv halten</string>

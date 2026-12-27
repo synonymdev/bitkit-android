@@ -1,12 +1,12 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.AddressType
+import com.synonym.bitkitcore.OnchainWalletException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import org.lightningdevkit.ldknode.AddressType
-import to.bitkit.async.ServiceQueue
 import to.bitkit.data.WatchOnlyAccountAllocationState
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.WatchOnlyAccountXpubSerializer
@@ -21,6 +21,12 @@ import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_SERIALIZED_XPUB_LENGTH
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.onchain.OnchainAccount
+import to.bitkit.onchain.OnchainWalletNotOpen
+import to.bitkit.onchain.OnchainWalletService
+import to.bitkit.onchain.OnchainWalletStarter
+import to.bitkit.onchain.redacted
+import to.bitkit.onchain.trackedWatchOnlyAccounts
 import to.bitkit.services.LightningService
 import to.bitkit.services.WatchOnlyAccountLifecycleCoordinator
 import to.bitkit.services.WatchOnlyAccountXpubDeriver
@@ -34,6 +40,7 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.time.ExperimentalTime
 
@@ -57,6 +64,8 @@ class WatchOnlyAccountRepo @Inject constructor(
     private val lifecycleCoordinator: WatchOnlyAccountLifecycleCoordinator,
     private val xpubSerializer: WatchOnlyAccountXpubSerializer,
     private val xpubDeriver: WatchOnlyAccountXpubDeriver,
+    private val onchainWallet: OnchainWalletService,
+    private val onchainStarter: Provider<OnchainWalletStarter>,
 ) {
     val accounts: Flow<List<WatchOnlyAccountRecord>> = store.data.map { it.accounts }
     val currentWalletAccounts: Flow<List<WatchOnlyAccountRecord>> = accounts.map { accounts ->
@@ -271,64 +280,79 @@ class WatchOnlyAccountRepo @Inject constructor(
     private suspend fun exportAccountXpub(accountIndex: Int): String = xpubDeriver.derive(accountIndex)
 
     /**
-     * Applies [enabled] to the running node. Without a node (stopped, or being rebuilt after the app returned to the
-     * foreground) only the store changes: [WatchOnlyAccountsWorker] loads the tracked accounts after the next start.
-     *
-     * The node is checked before queueing because a rebuild holds the LDK queue for the whole build while the node is
-     * still null; checking only inside the queue would make the approval wait for the build.
+     * Applies [enabled] to the open on-chain wallet. While it is closed only the store changes: the next open loads the
+     * tracked accounts.
      */
-    private suspend fun setAccountTracking(
-        account: WatchOnlyAccountRecord,
-        enabled: Boolean,
-    ) {
-        if (lightningService.node == null) return logTrackingWithoutNode(account)
-        applyAccountTracking(account, enabled)
+    private suspend fun setAccountTracking(account: WatchOnlyAccountRecord, enabled: Boolean) {
+        if (onchainWallet.openWalletIndex == null) {
+            Logger.info(
+                "Paykit Server account '${account.accountIndex}' tracking stored without the on-chain wallet; " +
+                    "it loads when the wallet opens",
+                context = TAG,
+            )
+            return
+        }
+        val onchainAccount = account.toOnchainAccount()
+        val isLoaded = onchainAccount in onchainWallet.accounts()
+        when {
+            enabled && !isLoaded -> load(onchainAccount, account)
+            !enabled && isLoaded -> onchainWallet.removeAccount(onchainAccount)
+        }
     }
 
-    // Journeys read this line to prove an approval finished before the node was built.
-    private fun logTrackingWithoutNode(account: WatchOnlyAccountRecord) = Logger.info(
-        "Paykit Server account ${account.accountIndex} tracking stored without a node; it loads when the node starts",
-        context = TAG,
-    )
-
-    private suspend fun applyAccountTracking(
-        account: WatchOnlyAccountRecord,
-        enabled: Boolean,
-    ) = ServiceQueue.LDK.background {
-        val node = lightningService.node ?: return@background logTrackingWithoutNode(account)
-        val addressType = when (account.addressType) {
-            WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE -> AddressType.NATIVE_SEGWIT
-            else -> throw WatchOnlyAccountError.InvalidExtendedPublicKey()
+    // The server hands these addresses out, so they count as given from the start
+    private suspend fun load(account: OnchainAccount, record: WatchOnlyAccountRecord) {
+        val preRevealed = WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt()
+        runSuspendCatching { onchainWallet.addAccount(account, record.xpub, revealToIndex = preRevealed) }.onFailure {
+            // It can be loaded although its addresses were not revealed
+            runSuspendCatching { if (account in onchainWallet.accounts()) onchainWallet.removeAccount(account) }
+                .onFailure { e -> Logger.warn("Failed to unload an account: ${redacted(e)}", context = TAG) }
+            throw it
         }
-        val accountIndex = account.accountIndex.toUInt()
-        val isTracked = node.listOnchainWalletAccounts().any {
-            it.addressType == addressType && it.accountIndex == accountIndex
-        }
+        onchainStarter.get().scanSoon()
+    }
 
-        when {
-            enabled -> {
-                val wasAdded = !isTracked
-                if (wasAdded) {
-                    node.addOnchainWalletAccount(addressType, accountIndex, account.xpub)
-                }
-                val trackingResult = runSuspendCatching {
-                    node.onchainPayment().revealReceiveAddressesToAccount(
-                        addressType,
-                        accountIndex,
-                        WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
+    private fun WatchOnlyAccountRecord.toOnchainAccount(): OnchainAccount {
+        if (addressType != WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE) {
+            throw WatchOnlyAccountError.InvalidExtendedPublicKey()
+        }
+        return OnchainAccount(AddressType.P2WPKH, accountIndex.toUInt())
+    }
+
+    /**
+     * Loads the accounts the open on-chain wallet lacks and unloads the ones the store no longer wants, such as those a
+     * restore replaced. One that fails does not keep the others from loading. Throws when one can be tried again.
+     */
+    suspend fun reconcileWithWallet() = withContext(bgDispatcher) {
+        lifecycleCoordinator.withLock {
+            val walletIndex = onchainWallet.openWalletIndex ?: throw OnchainWalletNotOpen()
+            val state = store.loadReconciliationState()
+            val desired = trackedWatchOnlyAccounts(state.accounts, walletIndex)
+            val pendingRemoval = state.accountsPendingRemoval.filter { it.walletIndex == walletIndex }
+            val managed = (state.accounts.filter { it.walletIndex == walletIndex } + pendingRemoval)
+                .filter { it.addressType == WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE }
+                .map { it.toOnchainAccount() }
+            val loaded = onchainWallet.accounts()
+            loaded.filter { it in managed && it !in desired }.forEach { onchainWallet.removeAccount(it) }
+            if (pendingRemoval.isNotEmpty()) store.completeReconciliation(walletIndex)
+            desired.filterKeys { it !in loaded }.mapNotNull { (account, record) ->
+                runSuspendCatching { load(account, record) }.onFailure {
+                    Logger.error(
+                        "Failed to load Paykit Server account '${record.accountIndex}': ${redacted(it)}",
+                        context = TAG,
                     )
-                }
-                trackingResult.onFailure {
-                    if (wasAdded) {
-                        runSuspendCatching {
-                            node.removeOnchainWalletAccount(addressType, accountIndex)
-                        }
-                    }
-                }
-                trackingResult.getOrThrow()
-            }
-            !enabled && isTracked -> node.removeOnchainWalletAccount(addressType, accountIndex)
+                }.exceptionOrNull()
+            }.firstOrNull { it !is OnchainWalletException.AccountXpubMismatch }?.let { throw it }
         }
+    }
+
+    /** Whether [reconcileWithWallet] has something to do for the open wallet. */
+    suspend fun needsReconciliation(): Boolean = withContext(bgDispatcher) {
+        val walletIndex = onchainWallet.openWalletIndex ?: return@withContext false
+        val state = store.loadReconciliationState()
+        val loaded = onchainWallet.accounts()
+        state.accountsPendingRemoval.any { it.walletIndex == walletIndex } ||
+            trackedWatchOnlyAccounts(state.accounts, walletIndex).keys.any { it !in loaded }
     }
 
     private suspend fun updateAccount(id: String, transform: (WatchOnlyAccountRecord) -> WatchOnlyAccountRecord) {

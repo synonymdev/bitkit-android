@@ -217,6 +217,7 @@ fun SendAmountScreen(
             amountInputViewModel.setSats(maxSats, currencies)
             onEvent(SendEvent.AmountMax(maxSats.toULong()))
         },
+        onAskMax = { onEvent(SendEvent.AmountMaxAskAgain) },
         onClickPayMethod = { onEvent(SendEvent.PaymentMethodSelect(it)) },
         onContinue = { onEvent(SendEvent.AmountContinue) },
     )
@@ -234,6 +235,7 @@ fun SendAmountContent(
     currencies: CurrencyState = LocalCurrencies.current,
     onBack: (() -> Unit)? = {},
     onClickMax: (Long) -> Unit = {},
+    onAskMax: () -> Unit = {},
     onClickPayMethod: (SendFundingSource) -> Unit = {},
     onContinue: () -> Unit = {},
 ) {
@@ -265,6 +267,7 @@ fun SendAmountContent(
                     currencies = currencies,
                     onClickPayMethod = onClickPayMethod,
                     onClickMax = onClickMax,
+                    onAskMax = onAskMax,
                     onContinue = onContinue,
                 )
             }
@@ -291,6 +294,7 @@ private fun SendAmountNodeRunning(
     currencies: CurrencyState,
     onClickPayMethod: (SendFundingSource) -> Unit,
     onClickMax: (Long) -> Unit,
+    onAskMax: () -> Unit,
     onContinue: () -> Unit,
 ) {
     val app = appViewModel
@@ -303,13 +307,17 @@ private fun SendAmountNodeRunning(
         val availableAmount = when {
             isLnurlWithdraw -> uiState.lnurl.data.maxWithdrawableSat().toLong()
             uiState.hardwareWalletId != null -> uiState.hardwareAvailableSats.toLong()
-            uiState.payMethod == SendMethod.ONCHAIN -> balances.maxSendOnchainSats.toLong()
+            uiState.payMethod == SendMethod.ONCHAIN -> balances.onchainAmountCapSats.toLong()
             else -> {
                 val maxLightning = balances.maxSendLightningSats
                 val routingFee = uiState.estimatedRoutingFee
                 (maxLightning.safe() - routingFee.safe()).toLong()
             }
         }
+
+        // Without a quote of the savings' maximum there is no send of everything, only an entered amount
+        val isMaxKnown = isLnurlWithdraw || uiState.hardwareWalletId != null ||
+            uiState.payMethod != SendMethod.ONCHAIN || balances.isMaxOnchainKnown
 
         val maxAllowed = when (val lnurl = uiState.lnurl) {
             is LnurlParams.LnurlPay -> minOf(lnurl.data.maxSendableSat().toLong(), availableAmount)
@@ -374,7 +382,7 @@ private fun SendAmountNodeRunning(
                         .clickableAlpha(
                             enabled = uiState.isAmountEditable && !uiState.paykitUsesUsdt &&
                                 !uiState.isFundingSourceLoading
-                        ) { onClickMax(availableAmount) }
+                        ) { if (isMaxKnown) onClickMax(availableAmount) else onAskMax() }
                         .testTag("AvailableAmount")
                 ) {
                     if (uiState.paykitUsesUsdt) {

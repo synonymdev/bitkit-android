@@ -51,8 +51,8 @@ sealed interface NotifyPaymentReceived {
                         includeNotification = includeNotification,
                     )
 
-                    is LdkNodeEvent -> fromOnchain(event.event, includeNotification)
-                    is PaymentEvent.Successful, is PaymentEvent.Failed -> null
+                    // An on-chain payment is announced by the on-chain wallet alone, see OnchainReceived
+                    is LdkNodeEvent, is PaymentEvent.Successful, is PaymentEvent.Failed -> null
                 }
 
             fun fromOnchain(event: Event, includeNotification: Boolean = false): Onchain? =

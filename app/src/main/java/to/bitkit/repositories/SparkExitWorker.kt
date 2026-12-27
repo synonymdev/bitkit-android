@@ -44,6 +44,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.BITCOIN_SYMBOL
 import to.bitkit.models.Network
 import to.bitkit.models.formatToModernDisplay
+import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.ui.EXTRA_SPARK_EXIT
 import to.bitkit.ui.areNotificationsEnabled
 import to.bitkit.ui.pushNotification
@@ -482,6 +483,7 @@ class SparkExitWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted workerParams: WorkerParameters,
     private val sparkExitRepo: SparkExitRepo,
+    private val onchainStarter: OnchainWalletStarter,
 ) : CoroutineWorker(appContext, workerParams) {
     companion object {
         private const val TAG = "SparkExitWorker"
@@ -489,6 +491,8 @@ class SparkExitWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         Logger.debug("Driving the Spark exit in background (${applicationContext.logBatterySettings()})", context = TAG)
+        // The exit pays into savings and takes its fees from there
+        onchainStarter.ensureOpen()
         sparkExitRepo.runInBackground().onFailure {
             Logger.warn("Failed to drive the Spark exit in background", it, context = TAG)
             return Result.retry()

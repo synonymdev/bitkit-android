@@ -1,5 +1,7 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.AddressType
+import com.synonym.bitkitcore.OnchainWalletException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -12,21 +14,18 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Test
-import org.lightningdevkit.ldknode.AddressType
-import org.lightningdevkit.ldknode.Node
-import org.lightningdevkit.ldknode.OnchainPayment
-import org.lightningdevkit.ldknode.OnchainWalletAccount
 import org.mockito.kotlin.any
-import org.mockito.kotlin.doAnswer
-import org.mockito.kotlin.doThrow
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.WatchOnlyAccountAllocationState
 import to.bitkit.data.WatchOnlyAccountData
+import to.bitkit.data.WatchOnlyAccountReconciliationState
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.WatchOnlyAccountXpubSerializer
 import to.bitkit.data.reserveAccountIndex
@@ -35,10 +34,14 @@ import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.onchain.OnchainAccount
+import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.services.LightningService
 import to.bitkit.services.WatchOnlyAccountLifecycleCoordinator
 import to.bitkit.services.WatchOnlyAccountXpubDeriver
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.LoadedAccounts
+import to.bitkit.test.idleOnchainStarter
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -49,17 +52,17 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class WatchOnlyAccountRepoTest : BaseUnitTest() {
     private val xpubDeriver = mock<WatchOnlyAccountXpubDeriver>()
+    private val accounts = LoadedAccounts()
+    private val onchainStarter = idleOnchainStarter()
 
     @Test
     fun `explicit watch-only request allocates a new account instead of reusing an active account`() = test {
         val active = account()
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        val node = mock<Node>()
         whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = listOf(active))))
         whenever(store.load()).thenReturn(listOf(active))
         whenever(store.reserveAccountIndex(any(), any())).thenReturn(2)
-        whenever(lightningService.node).thenReturn(node)
         whenever(xpubDeriver.derive(2)).thenReturn(TEST_XPUB_ALTERNATE)
 
         val prepared = repository(store, lightningService).prepareUnsignedClaim(
@@ -73,7 +76,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         assertEquals(WatchOnlyAccountSetupState.PendingDelivery, prepared.account.setupState)
         assertFalse(prepared.account.isTrackingEnabled)
         verify(store).save(listOf(active, prepared.account))
-        verify(node, never()).addOnchainWalletAccount(any(), any(), any())
+        assertEquals(emptyList(), accounts.calls)
     }
 
     @Test
@@ -145,7 +148,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         assertFailsWith<WatchOnlyAccountError.AuthorizationAccountMissing> {
             repository(store, lightningService).beginAuthorization(active.id)
         }
-        verify(lightningService, never()).node
+        assertEquals(emptyList(), accounts.calls)
         verify(store, never()).update(any())
     }
 
@@ -162,48 +165,45 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         listOf(authorizing.id, otherWallet.id, "missing").forEach { id ->
             assertFailsWith<WatchOnlyAccountError.AuthorizationAccountMissing> { sut.trackReusedAccount(id) }
         }
-        verify(lightningService, never()).node
+        assertEquals(emptyList(), accounts.calls)
         verify(store, never()).save(any())
     }
 
     @Test
-    fun `tracking a reused account adds it to the node and saves it`() = test {
+    fun `tracking a reused account loads it and saves it`() = test {
         val untracked = account().copy(isTrackingEnabled = false)
         var storedAccounts = listOf(untracked)
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        val node = mock<Node>()
         whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = storedAccounts)))
         whenever(store.load()).thenAnswer { storedAccounts }
         whenever(store.save(any())).thenAnswer {
             storedAccounts = it.getArgument(0)
             Unit
         }
-        whenever(lightningService.node).thenReturn(node)
-        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
-        whenever(node.onchainPayment()).thenReturn(mock<OnchainPayment>())
 
         repository(store, lightningService).trackReusedAccount(untracked.id)
 
         assertTrue(storedAccounts.single().isTrackingEnabled)
-        verify(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, untracked.xpub)
+        assertEquals(untracked.xpub, accounts.xpubs[ACCOUNT])
+        verifyBlocking(accounts.wallet) {
+            addAccount(ACCOUNT, untracked.xpub, WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt())
+        }
+        // Its addresses were not looked at yet
+        verify(onchainStarter).scanSoon()
     }
 
     @Test
-    fun `tracking an already tracked reused account adds it back to the node`() = test {
+    fun `tracking an already tracked reused account loads it again`() = test {
         val tracked = account()
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        val node = mock<Node>()
         whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = listOf(tracked))))
         whenever(store.load()).thenReturn(listOf(tracked))
-        whenever(lightningService.node).thenReturn(node)
-        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
-        whenever(node.onchainPayment()).thenReturn(mock<OnchainPayment>())
 
         repository(store, lightningService).trackReusedAccount(tracked.id)
 
-        verify(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, tracked.xpub)
+        assertEquals(tracked.xpub, accounts.xpubs[ACCOUNT])
         verify(store, never()).save(any())
     }
 
@@ -235,7 +235,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             sut.beginAuthorization("missing")
         }
 
-        verify(lightningService, never()).node
+        assertEquals(emptyList(), accounts.calls)
         verify(store, never()).update(any())
     }
 
@@ -291,7 +291,6 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         var storedAccounts = emptyList<WatchOnlyAccountRecord>()
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        val node = mock<Node>()
         whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = storedAccounts)))
         whenever(store.load()).thenAnswer { storedAccounts }
         whenever(store.save(any())).thenAnswer {
@@ -299,7 +298,6 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             Unit
         }
         whenever(store.reserveAccountIndex(any(), any())).thenReturn(1)
-        whenever(lightningService.node).thenReturn(node)
         whenever(xpubDeriver.derive(1)).thenReturn(TEST_XPUB)
         val sut = repository(store, lightningService)
 
@@ -321,7 +319,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         assertEquals("Renamed account", retry.account.name)
         assertFalse(retry.account.isTrackingEnabled)
         verify(xpubDeriver, times(1)).derive(1)
-        verify(node, never()).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, TEST_XPUB)
+        assertEquals(emptyList(), accounts.calls)
     }
 
     @Test
@@ -350,7 +348,6 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         assertFalse(restoredRequestKey in storedData.pendingAccountIndexByRequest)
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        val node = mock<Node>()
         whenever(store.data).thenReturn(flowOf(storedData))
         whenever(store.load()).thenAnswer { storedData.accounts }
         whenever(store.reserveAccountIndex(any(), any())).thenAnswer {
@@ -366,7 +363,6 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             Unit
         }
         whenever(lightningService.currentWalletIndex).thenReturn(0)
-        whenever(lightningService.node).thenReturn(node)
         whenever(xpubDeriver.derive(6)).thenReturn(TEST_XPUB)
         val sut = repository(store, lightningService)
 
@@ -406,7 +402,6 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         assertFalse(restoredRequestKey in storedData.pendingAccountIndexByRequest)
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        val node = mock<Node>()
         whenever(store.data).thenReturn(flowOf(storedData))
         whenever(store.load()).thenAnswer { storedData.accounts }
         whenever(store.reserveAccountIndex(any(), any())).thenAnswer {
@@ -422,7 +417,6 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             Unit
         }
         whenever(lightningService.currentWalletIndex).thenReturn(0)
-        whenever(lightningService.node).thenReturn(node)
         whenever(xpubDeriver.derive(6)).thenReturn(TEST_XPUB)
         val sut = repository(store, lightningService)
 
@@ -442,39 +436,21 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     fun `failed authorization unloads the pending account`() = test {
         val account = account().copy(isTrackingEnabled = false, setupState = WatchOnlyAccountSetupState.PendingDelivery)
         var storedAccounts = listOf(account)
-        var isTracked = false
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        val node = mock<Node>()
-        val onchainPayment = mock<OnchainPayment>()
         whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = storedAccounts)))
         whenever(store.load()).thenAnswer { storedAccounts }
         whenever(store.save(any())).thenAnswer {
             storedAccounts = it.getArgument(0)
             Unit
         }
-        whenever(lightningService.node).thenReturn(node)
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        whenever(node.listOnchainWalletAccounts()).thenAnswer {
-            if (isTracked) listOf(OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)) else emptyList()
-        }
-        doAnswer { isTracked = true }.whenever(
-            node
-        ).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, account.xpub)
-        doAnswer { isTracked = false }.whenever(node).removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
         val sut = repository(store, lightningService)
 
         sut.beginAuthorization(account.id)
         sut.cancelAuthorization(account.id)
 
         assertFalse(storedAccounts.single().isTrackingEnabled)
-        verify(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, account.xpub)
-        verify(onchainPayment).revealReceiveAddressesToAccount(
-            AddressType.NATIVE_SEGWIT,
-            1u,
-            WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
-        )
-        verify(node).removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
+        assertEquals(listOf("add 1", "remove 1"), accounts.calls)
     }
 
     @Test
@@ -486,8 +462,6 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         var storedAccounts = listOf(account)
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        val node = mock<Node>()
-        val onchainPayment = mock<OnchainPayment>()
         whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = storedAccounts)))
         whenever(store.load()).thenAnswer { storedAccounts }
         whenever(store.update(any())).thenAnswer {
@@ -499,11 +473,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             storedAccounts = it.getArgument(0)
             Unit
         }
-        whenever(lightningService.node).thenReturn(node)
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        whenever(node.listOnchainWalletAccounts()).thenReturn(
-            listOf(OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)),
-        )
+        accounts.loaded += ACCOUNT
         val sut = repository(store, lightningService)
 
         val preserveAuthorizingState = sut.beginAuthorization(account.id)
@@ -512,7 +482,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         assertTrue(preserveAuthorizingState)
         assertEquals(WatchOnlyAccountSetupState.Authorizing, storedAccounts.single().setupState)
         assertTrue(storedAccounts.single().isTrackingEnabled)
-        verify(node, never()).removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
+        assertEquals(emptyList(), accounts.calls)
     }
 
     @Test
@@ -522,14 +492,10 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         val unloadError = IllegalStateException("unload failed")
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        val node = mock<Node>()
         whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = storedAccounts)))
         whenever(store.load()).thenAnswer { storedAccounts }
-        whenever(lightningService.node).thenReturn(node)
-        whenever(node.listOnchainWalletAccounts()).thenReturn(
-            listOf(OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)),
-        )
-        doThrow(unloadError).whenever(node).removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
+        accounts.loaded += ACCOUNT
+        accounts.errors["remove 1"] = unloadError
         val sut = repository(store, lightningService)
 
         val error = runCatching { sut.cancelAuthorization(account.id) }.exceptionOrNull()
@@ -543,48 +509,29 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     fun `failed authorization reloads the account when persistence fails`() = test {
         val account = account().copy(setupState = WatchOnlyAccountSetupState.Authorizing)
         var storedAccounts = listOf(account)
-        var isTracked = true
+        accounts.loaded += ACCOUNT
         val persistenceError = IllegalStateException("persistence failed")
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        val node = mock<Node>()
-        val onchainPayment = mock<OnchainPayment>()
         whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = storedAccounts)))
         whenever(store.load()).thenAnswer { storedAccounts }
         whenever(store.save(any())).thenThrow(persistenceError)
-        whenever(lightningService.node).thenReturn(node)
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        whenever(node.listOnchainWalletAccounts()).thenAnswer {
-            if (isTracked) listOf(OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)) else emptyList()
-        }
-        doAnswer { isTracked = false }.whenever(node).removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
-        doAnswer { isTracked = true }.whenever(node)
-            .addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, account.xpub)
         val sut = repository(store, lightningService)
 
         val error = runCatching { sut.cancelAuthorization(account.id) }.exceptionOrNull()
 
         assertEquals(persistenceError.message, error?.message)
-        assertTrue(isTracked)
+        assertTrue(ACCOUNT in accounts.loaded)
         assertEquals(account, storedAccounts.single())
-        verify(node).removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
-        verify(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, account.xpub)
-        verify(onchainPayment).revealReceiveAddressesToAccount(
-            AddressType.NATIVE_SEGWIT,
-            1u,
-            WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
-        )
-        verify(node, never()).syncWallets()
+        assertEquals(listOf("remove 1", "add 1"), accounts.calls)
     }
 
     @Test
-    fun `already tracked account still pre-reveals addresses without syncing`() = test {
+    fun `an account that is loaded already is tracked without another load`() = test {
         val account = account().copy(isTrackingEnabled = false, setupState = WatchOnlyAccountSetupState.PendingDelivery)
         var storedAccounts = listOf(account)
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        val node = mock<Node>()
-        val onchainPayment = mock<OnchainPayment>()
         whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = storedAccounts)))
         whenever(store.load()).thenAnswer { storedAccounts }
         whenever(store.update(any())).thenAnswer {
@@ -592,34 +539,22 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             storedAccounts = transform(storedAccounts)
             Unit
         }
-        whenever(lightningService.node).thenReturn(node)
-        whenever(node.listOnchainWalletAccounts()).thenReturn(
-            listOf(OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u))
-        )
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
+        accounts.loaded += ACCOUNT
         val sut = repository(store, lightningService)
 
         sut.beginAuthorization(account.id)
 
         assertTrue(storedAccounts.single().isTrackingEnabled)
         assertEquals(WatchOnlyAccountSetupState.Authorizing, storedAccounts.single().setupState)
-        verify(node, never()).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, account.xpub)
-        verify(onchainPayment).revealReceiveAddressesToAccount(
-            AddressType.NATIVE_SEGWIT,
-            1u,
-            WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
-        )
-        verify(node, never()).syncWallets()
+        assertEquals(emptyList(), accounts.calls)
     }
 
     @Test
-    fun `new account can begin authorization while wallet sync is unavailable`() = test {
+    fun `beginning an authorization loads the account and waits for no scan`() = test {
         val account = account().copy(isTrackingEnabled = false, setupState = WatchOnlyAccountSetupState.PendingDelivery)
         var storedAccounts = listOf(account)
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        val node = mock<Node>()
-        val onchainPayment = mock<OnchainPayment>()
         whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = storedAccounts)))
         whenever(store.load()).thenAnswer { storedAccounts }
         whenever(store.update(any())).thenAnswer {
@@ -627,28 +562,17 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             storedAccounts = transform(storedAccounts)
             Unit
         }
-        whenever(lightningService.node).thenReturn(node)
-        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        whenever(node.syncWallets()).thenThrow(IllegalStateException("wallet sync timed out"))
         val sut = repository(store, lightningService)
 
         sut.beginAuthorization(account.id)
 
         assertTrue(storedAccounts.single().isTrackingEnabled)
         assertEquals(WatchOnlyAccountSetupState.Authorizing, storedAccounts.single().setupState)
-        verify(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, account.xpub)
-        verify(onchainPayment).revealReceiveAddressesToAccount(
-            AddressType.NATIVE_SEGWIT,
-            1u,
-            WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
-        )
-        verify(node, never()).syncWallets()
-        verify(node, never()).removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
+        assertEquals(listOf("add 1"), accounts.calls)
     }
 
     @Test
-    fun `prepare and begin authorization complete without a node`() = test {
+    fun `prepare and begin authorization complete while the on-chain wallet is closed`() = test {
         var storedAccounts = emptyList<WatchOnlyAccountRecord>()
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
@@ -664,7 +588,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             Unit
         }
         whenever(store.reserveAccountIndex(any(), any())).thenReturn(1)
-        whenever(lightningService.node).thenReturn(null)
+        accounts.openIndex = null
         whenever(xpubDeriver.derive(1)).thenReturn(TEST_XPUB)
         val sut = repository(store, lightningService)
 
@@ -678,7 +602,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `begin authorization without a node does not wait for the busy LDK queue`() = test {
+    fun `beginning an authorization does not wait for the busy LDK queue`() = test {
         val account = account().copy(isTrackingEnabled = false, setupState = WatchOnlyAccountSetupState.PendingDelivery)
         var storedAccounts = listOf(account)
         val store = mock<WatchOnlyAccountStore>()
@@ -690,7 +614,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             storedAccounts = transform(storedAccounts)
             Unit
         }
-        whenever(lightningService.node).thenReturn(null)
+        accounts.openIndex = null
         val sut = repository(store, lightningService)
         val buildRunning = CompletableDeferred<Unit>()
         val releaseBuild = CompletableDeferred<Unit>()
@@ -717,7 +641,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `cancel without a node resets the store for the next node start`() = test {
+    fun `a cancel while the wallet is closed resets the store for the next open`() = test {
         val account = account().copy(setupState = WatchOnlyAccountSetupState.Authorizing)
         var storedAccounts = listOf(account)
         val store = mock<WatchOnlyAccountStore>()
@@ -728,7 +652,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
             storedAccounts = it.getArgument(0)
             Unit
         }
-        whenever(lightningService.node).thenReturn(null)
+        accounts.openIndex = null
 
         repository(store, lightningService).cancelAuthorization(account.id)
 
@@ -740,85 +664,111 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     fun `new account is removed when address revelation fails and original error is preserved`() = test {
         val account = account().copy(isTrackingEnabled = false, setupState = WatchOnlyAccountSetupState.PendingDelivery)
         var storedAccounts = listOf(account)
-        var isTracked = false
         val trackingError = IllegalStateException("address revelation failed")
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        val node = mock<Node>()
-        val onchainPayment = mock<OnchainPayment>()
         whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = storedAccounts)))
         whenever(store.load()).thenAnswer { storedAccounts }
-        whenever(lightningService.node).thenReturn(node)
-        whenever(node.listOnchainWalletAccounts()).thenAnswer {
-            if (isTracked) listOf(OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)) else emptyList()
-        }
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        doAnswer { isTracked = true }.whenever(node)
-            .addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, account.xpub)
-        doAnswer { isTracked = false }.whenever(node)
-            .removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
-        doThrow(trackingError).whenever(onchainPayment).revealReceiveAddressesToAccount(
-            AddressType.NATIVE_SEGWIT,
-            1u,
-            WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
-        )
+        accounts.errors["add 1"] = trackingError
         val sut = repository(store, lightningService)
 
         val error = runCatching { sut.beginAuthorization(account.id) }.exceptionOrNull()
 
-        assertFalse(isTracked)
+        assertFalse(ACCOUNT in accounts.loaded)
         assertFalse(storedAccounts.single().isTrackingEnabled)
         assertEquals(WatchOnlyAccountSetupState.PendingDelivery, storedAccounts.single().setupState)
         assertSame(trackingError, error?.cause)
-        verify(onchainPayment).revealReceiveAddressesToAccount(
-            AddressType.NATIVE_SEGWIT,
-            1u,
-            WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
-        )
-        verify(node).removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
+        assertEquals(listOf("add 1", "remove 1"), accounts.calls)
     }
 
     @Test
     fun `disable and re-enable unloads and restores the same account`() = test {
         val account = account()
         var storedAccounts = listOf(account)
-        var isTracked = true
+        accounts.loaded += ACCOUNT
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        val node = mock<Node>()
-        val onchainPayment = mock<OnchainPayment>()
         whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = storedAccounts)))
         whenever(store.load()).thenAnswer { storedAccounts }
         whenever(store.save(any())).thenAnswer {
             storedAccounts = it.getArgument(0)
             Unit
         }
-        whenever(lightningService.node).thenReturn(node)
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        whenever(node.listOnchainWalletAccounts()).thenAnswer {
-            if (isTracked) listOf(OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)) else emptyList()
-        }
-        doAnswer { isTracked = false }.whenever(node).removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
-        doAnswer { isTracked = true }.whenever(
-            node
-        ).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, account.xpub)
         val sut = repository(store, lightningService)
 
         sut.setTrackingEnabled(account.id, enabled = false)
 
         assertFalse(storedAccounts.single().isTrackingEnabled)
-        verify(node).removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
+        assertEquals(listOf("remove 1"), accounts.calls)
 
         sut.setTrackingEnabled(account.id, enabled = true)
 
         assertTrue(storedAccounts.single().isTrackingEnabled)
-        verify(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, account.xpub)
-        verify(onchainPayment).revealReceiveAddressesToAccount(
-            AddressType.NATIVE_SEGWIT,
-            1u,
-            WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
-        )
-        verify(node, never()).syncWallets()
+        assertEquals(listOf("remove 1", "add 1"), accounts.calls)
+    }
+
+    private fun storeOf(
+        vararg records: WatchOnlyAccountRecord,
+        pendingRemoval: List<WatchOnlyAccountRecord> = emptyList(),
+    ): WatchOnlyAccountStore = mock {
+        on { data } doReturn flowOf(WatchOnlyAccountData(accounts = records.toList()))
+        onBlocking { loadReconciliationState() } doReturn
+            WatchOnlyAccountReconciliationState(records.toList(), pendingRemoval)
+    }
+
+    @Test
+    fun `the reconciliation loads what is missing and unloads what a restore replaced, and nothing else`() = test {
+        val missing = account().copy(id = "missing", accountIndex = 2)
+        val untracked = account().copy(id = "untracked", accountIndex = 3, isTrackingEnabled = false)
+        val otherWallet = account().copy(id = "other", accountIndex = 4, walletIndex = 1)
+        val replaced = account().copy(id = "replaced", accountIndex = 5)
+        val unknown = OnchainAccount(AddressType.P2WPKH, 9u)
+        val main = OnchainAccount(AddressType.P2WPKH)
+        accounts.loaded += listOf(main, ACCOUNT, OnchainAccount(AddressType.P2WPKH, 3u), unknown)
+        accounts.loaded += OnchainAccount(AddressType.P2WPKH, 5u)
+        val store = storeOf(account(), missing, untracked, otherWallet, pendingRemoval = listOf(replaced))
+        val sut = repository(store, mock())
+
+        assertTrue(sut.needsReconciliation())
+        sut.reconcileWithWallet()
+
+        assertEquals(listOf("remove 3", "remove 5", "add 2"), accounts.calls)
+        assertEquals(setOf(main, ACCOUNT, unknown, OnchainAccount(AddressType.P2WPKH, 2u)), accounts.loaded)
+        verifyBlocking(store) { completeReconciliation(0) }
+    }
+
+    @Test
+    fun `nothing is owed when every tracked account is loaded, and nothing is known while the wallet is closed`() =
+        test {
+            accounts.loaded += ACCOUNT
+            val sut = repository(storeOf(account()), mock())
+
+            assertFalse(sut.needsReconciliation())
+
+            accounts.loaded.clear()
+            assertTrue(sut.needsReconciliation())
+
+            accounts.openIndex = null
+            assertFalse(sut.needsReconciliation())
+            assertFailsWith<OnchainWalletNotOpen> { sut.reconcileWithWallet() }
+            assertEquals(emptyList(), accounts.calls)
+        }
+
+    @Test
+    fun `an account that fails does not keep the next from loading, and a wrong key is not tried again`() = test {
+        val second = account().copy(id = "second", accountIndex = 2)
+        val sut = repository(storeOf(account(), second), mock())
+
+        accounts.errors["add 1"] = OnchainWalletException.AccountXpubMismatch()
+        sut.reconcileWithWallet()
+        assertEquals(setOf(OnchainAccount(AddressType.P2WPKH, 2u)), accounts.loaded)
+
+        accounts.loaded.clear()
+        val error = IllegalStateException("store busy")
+        accounts.errors["add 1"] = error
+        val thrown = assertFailsWith<IllegalStateException> { sut.reconcileWithWallet() }
+        assertEquals(error.message, thrown.message)
+        assertEquals(setOf(OnchainAccount(AddressType.P2WPKH, 2u)), accounts.loaded)
     }
 
     private fun repository(
@@ -828,7 +778,16 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     ): WatchOnlyAccountRepo {
         val xpubSerializer = mock<WatchOnlyAccountXpubSerializer>()
         whenever(xpubSerializer.serialize(any())).thenReturn(ByteArray(78))
-        return WatchOnlyAccountRepo(testDispatcher, store, lightningService, coordinator, xpubSerializer, xpubDeriver)
+        return WatchOnlyAccountRepo(
+            testDispatcher,
+            store,
+            lightningService,
+            coordinator,
+            xpubSerializer,
+            xpubDeriver,
+            accounts.wallet,
+            { onchainStarter },
+        )
     }
 
     private fun account() = WatchOnlyAccountRecord(
@@ -845,6 +804,7 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     )
 
     private companion object {
+        val ACCOUNT = OnchainAccount(AddressType.P2WPKH, 1u)
         const val LDK_QUEUE_WAIT_BOUND_MS = 2_000L
         const val RESTORED_AUTH_URL =
             "pubkyauth://signin?relay=https%3A%2F%2Frelay.example&secret=backup&" +

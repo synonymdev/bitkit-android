@@ -21,7 +21,6 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.onchain.OnchainAddressWait
 import to.bitkit.onchain.OnchainEventPump
-import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainScanHold
 import to.bitkit.onchain.OnchainShownAddresses
 import to.bitkit.onchain.OnchainWalletScanOwed
@@ -29,11 +28,12 @@ import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WalletState
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.readyOnchainReadiness
 import kotlin.test.assertEquals
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class OnchainReceiveViewModelTest : BaseUnitTest() {
-    private val readiness = OnchainReadiness()
+    private val readiness = readyOnchainReadiness()
     private val walletState = MutableStateFlow(WalletState())
     private val atAddress = MutableSharedFlow<ULong>(replay = 1)
     private val hold = mock<AutoCloseable>()

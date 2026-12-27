@@ -84,6 +84,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
             cacheData.update(transform)
         }
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
+        whenever { lightningRepo.watchedReceiveIndexes() }.thenReturn(emptyMap())
         whenever(keychain.exists(any())).thenAnswer { it.getArgument<String>(0) in keychainValues }
         whenever(keychain.loadString(any())).thenAnswer { keychainValues[it.getArgument<String>(0)] }
         whenever { keychain.upsertString(any(), any()) }.thenAnswer {
@@ -167,6 +168,9 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         whenever(coreService.isAddressUsed("bcrt1qpublic")).thenReturn(false)
         whenever(lightningRepo.getAddressBalance("bcrt1qpublic")).thenReturn(Result.success(1u))
         assertTrue(sut.needsPublicAddressRotation(CONTACT_KEY).getOrThrow())
+        // The server did not answer: not known is not unused
+        whenever(lightningRepo.getAddressBalance("bcrt1qpublic")).thenReturn(Result.failure(Exception("offline")))
+        assertTrue(sut.needsPublicAddressRotation(CONTACT_KEY).isFailure)
         whenever(coreService.isAddressUsed("bcrt1qpublic"))
             .doSuspendableAnswer { throw PrivatePaykitAddressReservationError.AddressReservationFailed }
         assertTrue(sut.needsPublicAddressRotation(CONTACT_KEY).isFailure)
@@ -520,6 +524,24 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         val result = sut.contactsWithUsedReservedAddresses()
 
         assertEquals(listOf(CONTACT_KEY), result)
+    }
+
+    @Test
+    fun `the server is asked only for contact addresses the wallet does not watch`() = test {
+        val watched = PrivatePaykitStoredAssignmentData("nativeSegwit", 3, "watched")
+        val above = PrivatePaykitStoredAssignmentData("nativeSegwit", 4, "above")
+        val otherType = PrivatePaykitStoredAssignmentData("legacy", 0, "other-type")
+        reservationData.value = PrivatePaykitReservationData(
+            contactAssignments = mapOf("a" to watched, "b" to above, "c" to otherType),
+        )
+        whenever(lightningRepo.watchedReceiveIndexes()).thenReturn(mapOf(AddressType.P2WPKH to 3u))
+        whenever(coreService.getAddressUsage(any())).thenAnswer {
+            it.getArgument<Collection<String>>(0).associateWith { Result.success(false) }
+        }
+        whenever(lightningRepo.getAddressBalance(any())).thenReturn(Result.success(1uL))
+
+        assertEquals(listOf("b", "c"), sut.contactsWithUsedReservedAddresses())
+        verify(lightningRepo, never()).getAddressBalance("watched")
     }
 
     @Test

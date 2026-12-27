@@ -3688,6 +3688,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(0, wallet.broadcasts)
         assertEquals(1, wallet.released)
         assertEquals(1, storedProofs.size)
+        verify(lightningRepo, never()).tellWalletOfCancel()
     }
 
     @Test
@@ -4061,6 +4062,8 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
             assertTrue(paymentProofRepo().abandonUnbroadcastOnchainPayment(attempt, wallet) {}.isFailure)
             assertEquals(listOf(proof), storedProofs)
+            val isUnknown = outcome("") is OnchainSendOutcome.Unknown
+            verify(lightningRepo, times(if (isUnknown) 1 else 0)).tellWalletOfCancel()
             verify(lightningRepo, never()).abandonUnbroadcastOnchainSend(any(), any())
             verify(allowanceExecutor, never()).onchainSendReleased(any(), any())
 
@@ -4088,6 +4091,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(0, wallet.prepared)
         assertTrue(storedProofs.isEmpty())
         verify(allowanceExecutor).onchainSendReleased(LOCAL_IDENTITY, requireNotNull(attempt.requestId))
+        verify(lightningRepo).tellWalletOfCancel()
     }
 
     @Test

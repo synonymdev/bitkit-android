@@ -21,6 +21,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.collections.immutable.persistentListOf
 import to.bitkit.R
 import to.bitkit.models.FeeRate
+import to.bitkit.repositories.SavingsLimit
 import to.bitkit.repositories.SparkExitFeeBumpOption
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.Caption
@@ -181,7 +182,7 @@ private fun Preview() {
                         SparkExitFeeBumpOption(FeeRate.NORMAL, 8uL, 2_400uL, 2_820uL),
                     ),
                     selected = FeeRate.FAST,
-                    spendableSats = 100_000uL,
+                    savings = SavingsLimit(100_000uL),
                 ),
             ),
         )

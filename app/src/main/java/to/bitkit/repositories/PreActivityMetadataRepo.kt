@@ -127,7 +127,7 @@ class PreActivityMetadataRepo @Inject constructor(
             notifyChanged()
             Logger.debug("Added tags to pre-activity metadata: paymentId=$paymentId, tags=$tags", context = TAG)
         }.onFailure { e ->
-            Logger.error("addPreActivityMetadataTags error for paymentId: $paymentId", e, context = TAG)
+            Logger.error("addPreActivityMetadataTags error", e, context = TAG)
         }
     }
 
@@ -140,7 +140,7 @@ class PreActivityMetadataRepo @Inject constructor(
             notifyChanged()
             Logger.debug("Removed tags from pre-activity metadata: paymentId=$paymentId, tags=$tags", context = TAG)
         }.onFailure { e ->
-            Logger.error("removePreActivityMetadataTags error for paymentId: $paymentId", e, context = TAG)
+            Logger.error("removePreActivityMetadataTags error", e, context = TAG)
         }
     }
 
@@ -150,7 +150,7 @@ class PreActivityMetadataRepo @Inject constructor(
             notifyChanged()
             Logger.debug("Reset tags for pre-activity metadata: paymentId=$paymentId", context = TAG)
         }.onFailure { e ->
-            Logger.error("resetPreActivityMetadataTags error for paymentId: $paymentId", e, context = TAG)
+            Logger.error("resetPreActivityMetadataTags error", e, context = TAG)
         }
     }
 
@@ -162,7 +162,7 @@ class PreActivityMetadataRepo @Inject constructor(
             coreService.activity.getPreActivityMetadata(searchKey, searchByAddress)
         }.onFailure { e ->
             Logger.error(
-                "getPreActivityMetadata error for searchKey: $searchKey, searchByAddress: $searchByAddress",
+                "getPreActivityMetadata error, searchByAddress: $searchByAddress",
                 e,
                 context = TAG
             )
@@ -190,7 +190,7 @@ class PreActivityMetadataRepo @Inject constructor(
             notifyChanged()
             Logger.debug("Deleted pre-activity metadata: paymentId=$paymentId", context = TAG)
         }.onFailure { e ->
-            Logger.error("deletePreActivityMetadata error for paymentId: $paymentId", e, context = TAG)
+            Logger.error("deletePreActivityMetadata error", e, context = TAG)
         }
     }
 

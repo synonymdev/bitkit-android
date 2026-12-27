@@ -1080,6 +1080,8 @@
     <string name="wallet__send_fee_error_min">Nie ma możliwości dalszego obniżenia opłaty transakcyjnej.</string>
     <string name="wallet__send_fee_error_max">Nie można dalej zwiększyć opłaty. W przeciwnym razie przekroczy połowę obecnego salda wejściowego.</string>
     <string name="wallet__send_fee_changed_not_sent">Opłata sieciowa jest wyższa niż potwierdzona, dlatego płatność nie została wysłana. Spróbuj ponownie.</string>
+    <string name="wallet__send_amount_changed">Z oszczędności można teraz wysłać {amount}, a nie kwotę pokazaną na początku. Nic nie zostało wysłane. Przesuń ponownie, aby potwierdzić.</string>
+    <string name="wallet__send_amount_changed_title">Kwota się zmieniła</string>
     <string name="wallet__send_fee_custom">Ustaw opłatę niestandardową</string>
     <string name="wallet__send_fee_total">₿ {feeSats} dla tej transakcji</string>
     <string name="wallet__send_fee_total_fiat">₿ {feeSats} dla tej transakcji ({fiatSymbol}{fiatFormatted} )</string>
@@ -1621,6 +1623,7 @@
     <string name="settings__addr_type__settings_updated">Ustawienia zaktualizowane</string>
     <string name="settings__addr_type__title">Typ adresu</string>
     <string name="settings__adv__addr_type_currently_selected">Obecnie wybrany</string>
+    <string name="settings__adv__addr_type_node_starting">Węzeł Lightning się uruchamia. Spróbuj ponownie za chwilę.</string>
     <string name="settings__bg__intro_button">Włącz</string>
     <string name="settings__bg__keep_active_desc">Utrzymywanie aktywności Bitkit zapewnia bardziej niezawodne płatności. Gdy ta opcja jest włączona, Android może wyświetlać stałe powiadomienie.</string>
     <string name="settings__bg__keep_active_title">Utrzymuj Bitkit aktywny w tle</string>

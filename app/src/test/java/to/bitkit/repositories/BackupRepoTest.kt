@@ -134,8 +134,6 @@ import to.bitkit.models.WidgetsBackupV1
 import to.bitkit.models.tagRowIds
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
-import to.bitkit.onchain.OnchainWalletNotOpen
-import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.services.ActivityBackupSnapshot
 import to.bitkit.services.LightningService
 import to.bitkit.services.PaykitSdkOperationLock
@@ -145,6 +143,7 @@ import to.bitkit.services.SparkError
 import to.bitkit.services.UsdtService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
+import to.bitkit.test.idleOnchainStarter
 import to.bitkit.usecases.WipeStep
 import to.bitkit.usecases.WipeStepFailed
 import to.bitkit.usecases.WipeWalletUseCase
@@ -179,6 +178,8 @@ import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
 class BackupRepoTest : BaseUnitTest() {
+    private val onchainStarter = idleOnchainStarter()
+
     @get:Rule
     val tempFolder = TemporaryFolder()
 
@@ -1887,15 +1888,28 @@ class BackupRepoTest : BaseUnitTest() {
         )
         val wire = to.bitkit.models.ActiveOnchainAttemptBackup.from(ordinary, "regtest", originalWire.wallet.binding)
         whenever(onchainSendAttemptStore.current()).thenReturn(ordinary)
+        val restoringWhenFollowed = mutableListOf<Boolean>()
+        whenever(lightningRepo.completeAcceptedOrdinaryFollowup(any())).thenAnswer {
+            restoringWhenFollowed += sut.isRestoreInProgress()
+            Unit
+        }
         whenever(vssStoreIdProvider.getBackupWalletBinding(0)).thenReturn(originalWire.wallet.binding)
         stubWalletBackup(paykitPaymentState = state.copy(pendingProofs = emptyList(), activeOnchainAttempt = wire))
         sut.performFullRestoreFromLatestBackup().getOrThrow()
-        val ordered = org.mockito.kotlin.inOrder(onchainSendAttemptStore, privatePaykitRepo, lightningRepo)
+        val ordered = inOrder(onchainSendAttemptStore, privatePaykitRepo, onchainStarter, lightningRepo)
         ordered.verify(
             onchainSendAttemptStore
         ).restoreActive(wire.restored("regtest", wire.wallet.binding, WalletScope.default, 0))
         ordered.verify(privatePaykitRepo).restoreBackup(anyOrNull())
+        ordered.verify(onchainStarter).ensureOpen(0)
         ordered.verify(lightningRepo).completeAcceptedOrdinaryFollowup(requireNotNull(ordinary.txid))
+
+        // An announced restore ends after the call, and the on-chain wallet opens only then
+        sut.setRestorePending(true)
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+        assertEquals(1, restoringWhenFollowed.size)
+        sut.setRestorePending(false)
+        assertEquals(listOf(false, false), restoringWhenFollowed)
         whenever(onchainSendAttemptStore.current()).thenReturn(ordinary.copy(evidence = OnchainSendEvidence.Unknown))
         stubWalletBackup(
             paykitPaymentState = state.copy(
@@ -1904,7 +1918,7 @@ class BackupRepoTest : BaseUnitTest() {
             )
         )
         sut.performFullRestoreFromLatestBackup().getOrThrow()
-        verify(lightningRepo, times(1)).completeAcceptedOrdinaryFollowup(any())
+        verify(lightningRepo, times(2)).completeAcceptedOrdinaryFollowup(any())
     }
 
     @Test
@@ -6124,45 +6138,39 @@ class BackupRepoTest : BaseUnitTest() {
             accountsWereRestored = true
             Unit
         }
-        whenever { lightningService.reconcileWatchOnlyAccounts() }.thenAnswer {
-            assertTrue(accountsWereRestored)
-            true
-        }
+        whenever(onchainStarter.reconcileWithSettings()).thenAnswer { assertTrue(accountsWereRestored) }
 
         val result = sut.performFullRestoreFromLatestBackup()
 
         assertTrue(result.isSuccess)
         verifyBlocking(watchOnlyAccountRepo) { restore(listOf(account), allocationState) }
-        verifyBlocking(lightningService) { reconcileWatchOnlyAccounts() }
+        verify(onchainStarter).reconcileWithSettings()
     }
 
     @Test
-    fun `full restore should fail when private Paykit reserved indexes fail to reconcile`() = test {
-        stubWalletBackup()
-        whenever { privatePaykitAddressReservationRepo.reconcileReservedIndexesWithLdk() }
-            .thenReturn(Result.failure(BackupRepoTestError("reconcile failed")))
-
-        val result = sut.performFullRestoreFromLatestBackup()
-
-        assertTrue(result.isFailure)
-        verify(settingsStore, never()).update(any())
-    }
-
-    @Test
-    fun `full restore ends without the on-chain wallet, which is closed or owes a scan until it has ended`() = test {
-        listOf(OnchainWalletNotOpen(), OnchainWalletScanOwed()).forEach { refusal ->
-            clearInvocations(keychain, privatePaykitAddressReservationRepo)
+    fun `whatever way a restore ends, nothing inside of it asks the on-chain wallet, which is told after it`() = test {
+        val ends = mapOf(
+            "success" to null,
+            "failure" to BackupRepoTestError("unreadable"),
+            "cancelled" to CancellationException("cancelled"),
+        )
+        ends.forEach { (name, error) ->
+            clearInvocations(privatePaykitAddressReservationRepo, onchainStarter)
             stubWalletBackup()
-            whenever { privatePaykitAddressReservationRepo.reconcileReservedIndexesWithLdk() }
-                .thenReturn(Result.failure(refusal))
-
-            val result = sut.performFullRestoreFromLatestBackup()
-
-            assertTrue(result.isSuccess, "$refusal")
-            verifyBlocking(privatePaykitAddressReservationRepo) {
-                restoreBackup(mapOf("nativeSegwit" to 5), emptySet())
+            whenever { transferDao.upsert(any<List<TransferEntity>>()) }.thenAnswer { error?.let { e -> throw e } }
+            val restoringWhenTold = mutableListOf<Boolean>()
+            whenever(onchainStarter.reconcileWithSettings()).thenAnswer {
+                restoringWhenTold += sut.isRestoring.value
+                Unit
             }
-            verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name) }
+
+            val result = runCatching { sut.performFullRestoreFromLatestBackup().getOrThrow() }
+
+            assertEquals(error == null, result.isSuccess, name)
+            assertFalse(sut.isRestoring.value, name)
+            assertFalse(sut.restoreInProgress.first(), name)
+            assertEquals(listOf(false), restoringWhenTold, name)
+            verifyBlocking(privatePaykitAddressReservationRepo, never()) { reconcileReservedIndexesWithLdk() }
         }
     }
 
@@ -8589,5 +8597,6 @@ class BackupRepoTest : BaseUnitTest() {
         connectionRecovery = connectionRecoveryFixture(settingsStore, keychain, vssClients),
         vssClients = vssClients,
         walletRepo = Provider { walletRepo },
+        onchainStarter = { onchainStarter },
     )
 }

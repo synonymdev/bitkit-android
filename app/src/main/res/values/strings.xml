@@ -968,6 +968,7 @@
     <string name="settings__addr_type__settings_updated">Settings updated</string>
     <string name="settings__addr_type__title">Address Type</string>
     <string name="settings__adv__addr_type_currently_selected">Currently selected</string>
+    <string name="settings__adv__addr_type_node_starting">The Lightning node is starting. Please try again in a moment.</string>
     <string name="settings__adv__address_viewer">Address Viewer</string>
     <string name="settings__adv__coin_selection">Coin Selection</string>
     <string name="settings__adv__cs_auto">Autopilot</string>
@@ -1747,6 +1748,8 @@
     <string name="wallet__send_error_tx_failed">Transaction Failed</string>
     <string name="wallet__send_fee_and_speed">Speed and fee</string>
     <string name="wallet__send_fee_changed_not_sent">The network fee is higher than the one you confirmed, so the payment was not sent. Please try again.</string>
+    <string name="wallet__send_amount_changed">Savings can now send {amount}, not what was first shown. Nothing was sent. Swipe again to confirm.</string>
+    <string name="wallet__send_amount_changed_title">Amount changed</string>
     <string name="wallet__send_fee_custom">Set Custom Fee</string>
     <string name="wallet__send_fee_error">Fee Invalid</string>
     <string name="wallet__send_fee_error_max">Unable to increase the fee any further. Otherwise, it will exceed half the current input balance.</string>

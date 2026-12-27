@@ -108,7 +108,7 @@ class ActivityAssignContactViewModel @Inject constructor(
             ).onSuccess {
                 _effects.emit(ActivityAssignContactEffect.Close)
             }.onFailure {
-                Logger.error("Failed to assign contact for activity '$activityId'", it, context = TAG)
+                Logger.error("Failed to assign contact for activity", it, context = TAG)
                 _uiState.update { state -> state.copy(selectedContactKey = null) }
                 ToastEventBus.send(
                     type = Toast.ToastType.ERROR,

@@ -11,7 +11,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -30,7 +29,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.PeerDetails
@@ -43,12 +41,13 @@ import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WalletResetRecovery
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
-import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.of
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.Toast
+import to.bitkit.onchain.OnchainSyncReason
+import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.ConnectivityRepo
@@ -98,6 +97,7 @@ class WalletViewModel @Inject constructor(
     private val wipeCoordinator: WipeCoordinator,
     private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
     private val nodeServiceFgState: NodeServiceFgState,
+    private val onchainStarter: OnchainWalletStarter,
     sparkRepo: SparkRepo,
 ) : ViewModel() {
     companion object {
@@ -193,6 +193,7 @@ class WalletViewModel @Inject constructor(
             val owner = connectionRecovery.captureOwner()
             connectionRecovery.withOperation(owner) { session ->
                 session.replay()
+                onchainStarter.compareServer()
                 val settings = settingsStore.data.first()
                 session.commitCurrentState {
                     updateConnectionEditor(id) {
@@ -254,7 +255,7 @@ class WalletViewModel @Inject constructor(
                 val settings = if (electrum) {
                     val url = state.electrum.trim()
                     lightningRepo.validateElectrumServer(url).getOrThrow()
-                    session.save(electrum = url)
+                    session.save(electrum = url).also { onchainStarter.compareServer() }
                 } else {
                     val input = state.rgs.trim()
                     val url = when {
@@ -573,6 +574,8 @@ class WalletViewModel @Inject constructor(
         if (!backupRestoreMutex.tryLock()) return
         val retryCount = _restoreState.value.backupRetryCount()
         _restoreState.update { RestoreState.InProgress.Metadata }
+        // An earlier try can have left it, and this one can be from VSS. A remote restore sets it again.
+        migrationService.setRestoringFromRNRemoteBackup(false)
         try {
             runSuspendCatching {
                 if (resumePendingWalletBackup) {
@@ -706,6 +709,7 @@ class WalletViewModel @Inject constructor(
     private suspend fun retryRecovery(owner: WalletConnectionRecovery.Owner, backupOnly: Boolean, attempt: Long) {
         connectionRecovery.withOperation(owner) { session ->
             val revision = session.replay()
+            onchainStarter.compareServer()
             connectionRecovery.withStartup(owner) { startupSession ->
                 val connection = appliedConnection(owner, revision)
                 if (!backupOnly || (revision != null && appliedConnection != connection)) {
@@ -840,6 +844,10 @@ class WalletViewModel @Inject constructor(
         }
         pendingWalletStart = false
 
+        // On its own: savings show and work without the network and before the node, whose start joins the same open
+        viewModelScope.launch(bgDispatcher) {
+            if (walletRepo.checkWalletAvailable().isSuccess) onchainStarter.ensureOpen(walletIndex)
+        }
         viewModelScope.launch(bgDispatcher) {
             var result: Result<Unit>? = null
             try {
@@ -930,6 +938,7 @@ class WalletViewModel @Inject constructor(
                     if (startupAttempt.get() == attempt) _connectionStartupError.update { null }
                 }
                 val revision = session.replay()
+                onchainStarter.compareServer()
                 val connection = appliedConnection(admittedOwner, revision)
                 migrationService.lockChannelMigration()
                 try {
@@ -1039,6 +1048,8 @@ class WalletViewModel @Inject constructor(
     }
 
     fun refreshState() = viewModelScope.launch {
+        onchainStarter.requestSync(OnchainSyncReason.PULL_TO_REFRESH)
+        if (!lightningState.value.nodeLifecycleState.isRunning()) return@launch
         walletRepo.syncNodeAndWallet()
             .onFailure {
                 Logger.error("Failed to refresh state: ${it.message}", it)
@@ -1079,9 +1090,14 @@ class WalletViewModel @Inject constructor(
         lightningRepo.clearPendingSync()
 
         syncJob = viewModelScope.launch {
+            // Beside it: a node that is slow, starting or stopped does not hold the refresh of savings up
+            if (lightningState.value.nodeLifecycleState.isRunning()) {
+                launch { walletRepo.syncNodeAndWallet(source = SyncSource.MANUAL) }
+            }
             _isRefreshing.update { true }
             try {
-                walletRepo.syncNodeAndWallet(source = SyncSource.MANUAL)
+                // A failure shows where savings do, with the time of the last sync
+                onchainStarter.sync(OnchainSyncReason.PULL_TO_REFRESH)
             } finally {
                 _isRefreshing.update { false }
             }
@@ -1228,11 +1244,6 @@ class WalletViewModel @Inject constructor(
         // The node starts and syncs long before the backup is read, so ordinary uploads are held from
         // here rather than from the restore itself, which would upload over the backup it has not read.
         backupRepo.setRestorePending(true)
-        // Same reason for the received-sheet hold: by the time the user taps continue the node has
-        // already been replaying historical transactions for a while.
-        settingsStore.update {
-            it.copy(pendingRestoreActivitySeenSince = nowTimestamp().epochSecond, restoreSyncedBlockHeight = 0)
-        }
 
         var isRestored = false
         try {
@@ -1241,15 +1252,13 @@ class WalletViewModel @Inject constructor(
             result.onFailure { toastIdentityFailure(it) }
         } finally {
             // Also when a wipe ended the restore
-            if (!isRestored) withContext(NonCancellable) { releaseRestoreHolds() }
+            if (!isRestored) releaseRestoreHolds()
         }
     }
 
-    private suspend fun releaseRestoreHolds() {
+    private fun releaseRestoreHolds() {
         // Nothing reaches restoreFromBackup when the wallet was never created, so release here.
         backupRepo.setRestorePending(false)
-        // No node starts, so no sync would ever lift the received-sheet hold.
-        settingsStore.update { it.copy(pendingRestoreActivitySeenSince = 0) }
     }
 
     // region debug methods

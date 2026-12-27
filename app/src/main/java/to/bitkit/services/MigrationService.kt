@@ -1204,6 +1204,8 @@ class MigrationService internal constructor(
         }.onSuccess {
             settingsStore.update { it.copy(backupVerified = true) }
         }.onFailure { e ->
+            // Also when it was cancelled. What comes next, a restore from VSS or none, has no end this flag waits for.
+            setRestoringFromRNRemoteBackup(false)
             Logger.error("RN remote backup restore failed", e, context = TAG)
             throw e
         }
@@ -1604,7 +1606,7 @@ class MigrationService internal constructor(
                     applied++
                 }.onFailure { e ->
                     Logger.error(
-                        "Failed to apply CPFP boost for parent $oldTxId / child $newTxId: $e",
+                        "Failed to apply CPFP boost for a parent and its child: $e",
                         e,
                         context = TAG
                     )
@@ -1625,7 +1627,7 @@ class MigrationService internal constructor(
                     remaining.remove(oldTxId)
                     applied++
                 }.onFailure { e ->
-                    Logger.error("Failed to apply RBF boost for tx $newTxId: $e", e, context = TAG)
+                    Logger.error("Failed to apply an RBF boost: $e", e, context = TAG)
                 }
             }
         }
@@ -1651,7 +1653,7 @@ class MigrationService internal constructor(
                 runCatching {
                     activityRepo.updateActivity(updatedParent.id, Activity.Onchain(updatedParent))
                 }.onFailure { e ->
-                    Logger.error("Failed to mark parent $parentTxId as boosted for CPFP: $e", e, context = TAG)
+                    Logger.error("Failed to mark a parent as boosted for CPFP: $e", e, context = TAG)
                 }
             }
         }
@@ -1750,7 +1752,7 @@ class MigrationService internal constructor(
                         .onSuccess { updatedCount++ }
                         .onFailure { e ->
                             Logger.error(
-                                "Failed to update onchain activity metadata for $txId: $e",
+                                "Failed to update onchain activity metadata: $e",
                                 e,
                                 context = TAG
                             )
@@ -1796,7 +1798,7 @@ class MigrationService internal constructor(
                     }
                     .onFailure { e ->
                         Logger.error(
-                            "Failed to create onchain activity for unsupported address $txId: $e",
+                            "Failed to create onchain activity for an unsupported address: $e",
                             e,
                             context = TAG
                         )

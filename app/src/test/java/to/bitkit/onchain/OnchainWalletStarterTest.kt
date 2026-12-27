@@ -2,6 +2,7 @@ package to.bitkit.onchain
 
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.OnchainWalletException
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -18,17 +19,25 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.WalletBackupRestorePendingError
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.ConnectivityRepo
 import to.bitkit.repositories.ConnectivityState
+import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.SparkRepo
+import to.bitkit.repositories.SparkState
+import to.bitkit.repositories.SparkWithdrawal
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WalletState
+import to.bitkit.repositories.WatchOnlyAccountRepo
+import to.bitkit.repositories.WatchOnlyAccountsWork
 import to.bitkit.services.AppForeground
 import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
@@ -37,7 +46,6 @@ import to.bitkit.utils.ServiceError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration
@@ -96,6 +104,17 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     private val settings = MutableStateFlow(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
     private val settingsStore = mock<SettingsStore> { on { data } doReturn settings }
     private val watchOnlyAccountStore = mock<WatchOnlyAccountStore>()
+    private val watchOnlyAccountRepo = mock<WatchOnlyAccountRepo>()
+    private val watchOnlyAccountsWork = mock<WatchOnlyAccountsWork>()
+    private val recoveryMode = MutableStateFlow(false)
+    private val lightningRepo = mock<LightningRepo> { on { isRecoveryMode } doReturn recoveryMode }
+    private val spark = MutableStateFlow(SparkState())
+    private val sparkRepo = mock<SparkRepo> { on { state } doReturn spark }
+
+    /** The server the wallet is on, and what the next changes of it do. */
+    private var server = settings.value.electrumServer
+    private val serverErrors = ArrayDeque<Throwable>()
+    private var serverHold: Hold? = null
     private val readiness = OnchainReadiness()
     private lateinit var sut: OnchainWalletStarter
 
@@ -108,6 +127,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
             wallet = wallet,
             readiness = readiness,
             walletRepo = { walletRepo },
+            lightningRepo = { lightningRepo },
             backupRepo = { backupRepo },
             migrationService = { migrationService },
             connectivityRepo = connectivityRepo,
@@ -116,6 +136,9 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
             keychain = keychain,
             settingsStore = settingsStore,
             watchOnlyAccountStore = watchOnlyAccountStore,
+            watchOnlyAccountRepo = { watchOnlyAccountRepo },
+            watchOnlyAccountsWork = watchOnlyAccountsWork,
+            sparkRepo = { sparkRepo },
             clock = Clock.System,
         )
         sut.timeSource = testDispatcher.scheduler.timeSource
@@ -142,6 +165,18 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
             syncHold?.pass()
             syncError?.let { error -> throw error }
             facts = facts.copy(syncedOnce = true, completeOnce = !facts.importOwed, syncOwed = false)
+        }
+        whenever { wallet.stop() }.doSuspendableAnswer {
+            calls += "stop"
+            openIndex = null
+        }
+        whenever { wallet.electrumServer() }.thenAnswer { server }
+        whenever { wallet.setElectrumServer(any()) }.doSuspendableAnswer {
+            calls += "server"
+            serverHold?.pass()
+            serverErrors.removeFirstOrNull()?.let { error -> throw error }
+            server = it.getArgument(0)
+            facts = facts.copy(syncedOnce = true, syncOwed = false)
         }
         whenever { wallet.runOwedScan() }.doSuspendableAnswer {
             calls += "scan"
@@ -349,7 +384,8 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         advance(5.minutes)
 
         assertEquals(listOf("open", "moveAside"), calls)
-        assertEquals(OnchainWalletPhase.Ready, state().phase, "a wipe is no fault of the wallet")
+        // What a wallet that takes long to open shows
+        assertEquals(OnchainWalletPhase.CatchingUp, state().phase, "a wipe is no fault of the wallet")
 
         // A wipe that failed leaves the wallet there
         sut.setWiping(false)
@@ -921,8 +957,297 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
 
     // endregion
 
+    // region server
+
     @Test
-    fun `nothing is opened and the wallet reads as ready as long as nobody starts it`() = starterTest {
+    fun `an open wallet on another server moves to the one the settings name, instead of a sync`() = starterTest {
+        server = "tcp://old:50001"
+        givenStarted()
+
+        assertEquals(settings.value.electrumServer, server)
+        assertEquals(1, count("server"))
+        assertEquals(0, count("sync"))
+        advance(10.seconds)
+        assertEquals(1, count("sync"))
+    }
+
+    @Test
+    fun `while a server change is owed nothing syncs with the other one, whoever asks`() = starterTest {
+        givenStarted()
+        calls.clear()
+        repeat(20) { serverErrors += IllegalStateException("offline") }
+        settings.update { it.copy(electrumServer = "tcp://new:50001") }
+        sut.compareServer()
+        settle()
+        assertEquals(1, count("server"))
+
+        assertTrue(sut.sync(OnchainSyncReason.PULL_TO_REFRESH).isFailure)
+        assertTrue(sut.retry().isFailure)
+        foreground.set(false)
+        advance(5.seconds)
+        foreground.set(true)
+        settle()
+        network.value = ConnectivityState.DISCONNECTED
+        settle()
+        network.value = ConnectivityState.CONNECTED
+        settle()
+        assertEquals(0, count("sync"))
+        assertTrue(count("server") >= 5)
+        assertTrue(state().isLastSyncFailed)
+
+        serverErrors.clear()
+        assertTrue(sut.sync(OnchainSyncReason.PULL_TO_REFRESH).isSuccess)
+        assertEquals("tcp://new:50001", server)
+        assertFalse(state().isLastSyncFailed)
+    }
+
+    @Test
+    fun `a change of the server by the user moves the wallet, then the node, and nothing sets it back`() = starterTest {
+        givenStarted()
+        calls.clear()
+        val hold = Hold()
+        val change = async {
+            sut.changeServer("tcp://new:50001") {
+                calls += "node"
+                hold.pass()
+                settings.update { it.copy(electrumServer = "tcp://new:50001") }
+                Result.success(Unit)
+            }
+        }
+        settle()
+        sut.compareServer()
+        advance(30.seconds)
+        assertEquals(listOf("server", "node"), calls.filter { it != "sync" })
+        assertEquals("tcp://new:50001", server)
+
+        hold.release()
+        assertTrue(change.await().isSuccess)
+        settle()
+        assertEquals(1, count("server"))
+    }
+
+    @Test
+    fun `a wallet that cannot reach the new server leaves the node alone`() = starterTest {
+        givenStarted()
+        val before = server
+        serverErrors += IllegalStateException("unreachable")
+        val result = sut.changeServer("tcp://new:50001") { error("the node must not change") }
+        settle()
+        assertTrue(result.isFailure)
+        assertEquals(before, server)
+    }
+
+    @Test
+    fun `a change the node refuses or the user leaves takes the wallet back`() = starterTest {
+        givenStarted()
+        val before = server
+        assertTrue(sut.changeServer("tcp://new:50001") { Result.failure(IllegalStateException("node")) }.isFailure)
+        settle()
+        assertEquals(before, server)
+
+        val hold = Hold()
+        val left = launch {
+            sut.changeServer("tcp://new:50001") {
+                hold.pass()
+                Result.success(Unit)
+            }
+        }
+        settle()
+        assertEquals("tcp://new:50001", server)
+        left.cancelAndJoin()
+        settle()
+        assertEquals(before, server)
+    }
+
+    @Test
+    fun `a closed wallet does not hold a change of the server up`() = starterTest {
+        openErrors += OnchainWalletOpenError.AppUpdateRequired(IllegalStateException("newer"))
+        givenStarted()
+        var hasFollowed = false
+        assertTrue(sut.changeServer("tcp://new:50001") { Result.success(Unit).also { hasFollowed = true } }.isSuccess)
+        assertTrue(hasFollowed)
+        assertEquals(0, count("server"))
+    }
+
+    @Test
+    fun `a server the settings name during a scan is set at once`() = starterTest {
+        val hold = Hold().also { scanHold = it }
+        givenStarted(OWING)
+        assertTrue(state().isScanRunning)
+        settings.update { it.copy(electrumServer = "tcp://new:50001") }
+        sut.compareServer()
+        settle()
+        assertEquals("tcp://new:50001", server)
+        hold.release()
+    }
+
+    // endregion
+
+    // region sessions
+
+    @Test
+    fun `the recovery mode closes the wallet, and nothing opens it before the mode ends`() = starterTest {
+        givenStarted()
+        calls.clear()
+        recoveryMode.value = true
+        settle()
+        assertEquals(listOf("stop"), calls)
+        assertEquals(OnchainReadinessState.NOT_OPENED, state())
+
+        sut.ensureOpen()
+        readiness.requestOpen()
+        assertTrue(sut.retry().isFailure)
+        assertTrue(sut.sync(OnchainSyncReason.PULL_TO_REFRESH).isFailure)
+        foreground.set(false)
+        advance(5.seconds)
+        foreground.set(true)
+        advance(5.minutes)
+        assertEquals(listOf("stop"), calls)
+
+        recoveryMode.value = false
+        settle()
+        assertEquals(1, count("open"))
+        assertTrue(state().canSend)
+    }
+
+    @Test
+    fun `an open that fails after its wallet was wiped is not told and not tried again`() = starterTest {
+        val hold = Hold().also { openHold = it }
+        openErrors += IllegalStateException("late")
+        givenStarted()
+        sut.setWiping(true)
+        setWalletExists(false)
+        settle()
+        hold.release()
+        settle()
+        sut.setWiping(false)
+        advance(4.seconds)
+        assertEquals(1, count("open"))
+        assertEquals(OnchainReadinessState.NOT_OPENED, state())
+
+        openHold = null
+        setWalletExists(true)
+        settle()
+        assertEquals(2, count("open"))
+        assertTrue(state().canSend)
+    }
+
+    @Test
+    fun `a wipe that gives up leaves sends possible`() = starterTest {
+        givenStarted()
+        sut.setWiping(true)
+        settle()
+        assertTrue(state().canSend)
+        sut.setWiping(false)
+        settle()
+        assertTrue(state().canSend)
+        assertEquals(1, count("open"))
+    }
+
+    @Test
+    fun `a restore that is still pending is no fault of the wallet`() = starterTest {
+        openErrors += WalletBackupRestorePendingError()
+        givenStarted()
+        assertFalse(state().phase is OnchainWalletPhase.Unavailable)
+        advance(1.seconds)
+        assertEquals(2, count("open"))
+        assertTrue(state().canSend)
+    }
+
+    // endregion
+
+    // region own transactions and what is loaded late
+
+    @Test
+    fun `after an own transaction its events are applied and a sync is asked for, also when they fail`() = starterTest {
+        givenStarted()
+        val syncs = count("sync")
+        sut.afterOwnTransaction()
+        verify(wallet).drainEvents()
+        settle()
+        assertEquals(syncs + 1, count("sync"))
+
+        whenever { wallet.drainEvents() }.thenThrow(IllegalStateException("store"))
+        sut.afterOwnTransaction()
+        settle()
+        assertEquals(syncs + 2, count("sync"))
+    }
+
+    @Test
+    fun `a send waits 5 seconds at most for its events`() = starterTest {
+        givenStarted()
+        val hold = Hold()
+        whenever { wallet.drainEvents() }.doSuspendableAnswer {
+            hold.pass()
+            OnchainEventDrainResult()
+        }
+        val waiting = async { sut.afterOwnTransaction() }
+        advance(4.seconds)
+        assertTrue(waiting.isActive)
+        advance(1.seconds)
+        assertFalse(waiting.isActive)
+        hold.release()
+    }
+
+    @Test
+    fun `withdrawals Spark tells of are marked, and an empty list asks nothing`() = starterTest {
+        whenever { sparkRepo.knownWithdrawalTxids() }.thenReturn(setOf("known", "listed"))
+        givenStarted()
+        verify(wallet, never()).markSparkWithdrawals(any())
+        val withdrawal = mock<SparkWithdrawal> { on { txid } doReturn "listed" }
+        spark.update { it.copy(withdrawals = persistentListOf(withdrawal)) }
+        settle()
+        verify(wallet).markSparkWithdrawals(setOf("known", "listed"))
+    }
+
+    @Test
+    fun `a mark of Spark withdrawals that failed is tried again, and not for ever`() = starterTest {
+        whenever { sparkRepo.knownWithdrawalTxids() }.thenReturn(setOf("listed"))
+        givenStarted()
+        var marks = 0
+        var failures = 2
+        whenever { wallet.markSparkWithdrawals(any()) }.thenAnswer {
+            marks++
+            if (failures-- > 0) error("busy")
+            Unit
+        }
+        val withdrawal = mock<SparkWithdrawal> { on { txid } doReturn "listed" }
+        spark.update { it.copy(withdrawals = persistentListOf(withdrawal)) }
+        advance(5.minutes)
+        assertEquals(3, marks)
+
+        failures = Int.MAX_VALUE
+        val another = mock<SparkWithdrawal> { on { txid } doReturn "another" }
+        spark.update { it.copy(withdrawals = persistentListOf(another)) }
+        advance(5.minutes)
+        assertEquals(9, marks)
+    }
+
+    @Test
+    fun `the watch-only work is asked for only when something is owed`() = starterTest {
+        whenever { watchOnlyAccountRepo.needsReconciliation() }.thenReturn(false)
+        givenStarted()
+        verify(watchOnlyAccountsWork, never()).schedule()
+        whenever { watchOnlyAccountRepo.needsReconciliation() }.thenReturn(true)
+        sut.reconcileWithSettings()
+        verify(watchOnlyAccountsWork).schedule()
+    }
+
+    @Test
+    fun `the history is complete only when the wallet itself says so now`() = starterTest {
+        givenStarted()
+        assertTrue(sut.isHistoryComplete())
+        facts = DONE.copy(scanOwed = true)
+        assertTrue(state().isHistoryComplete)
+        assertFalse(sut.isHistoryComplete())
+        openIndex = null
+        assertFalse(sut.isHistoryComplete())
+    }
+
+    // endregion
+
+    @Test
+    fun `nothing is opened and nothing is known of the wallet as long as nobody starts it`() = starterTest {
         setWalletExists(true)
         foreground.set(true)
         sut.setWiping(true)
@@ -931,8 +1256,6 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.setWiping(false)
         advance(5.minutes)
         assertEquals(emptyList(), calls)
-        assertEquals(OnchainWalletPhase.Ready, state().phase)
-        assertFalse(state().isSyncing)
-        assertNull(state().lastSyncAt)
+        assertEquals(OnchainReadinessState.NOT_OPENED, state())
     }
 }

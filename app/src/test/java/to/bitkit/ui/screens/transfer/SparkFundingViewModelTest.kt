@@ -12,6 +12,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
@@ -34,7 +35,7 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.WalletScope
 import to.bitkit.models.formatToModernDisplay
 import to.bitkit.onchain.OnchainBalance
-import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainSendAllQuote
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainWalletPhase
 import to.bitkit.repositories.CurrencyRepo
@@ -58,6 +59,7 @@ import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.readyOnchainReadiness
 import to.bitkit.ui.screens.transfer.SparkFundingContract.SideEffect
 import to.bitkit.ui.shared.toast.ToastEventBus
 import java.math.BigDecimal
@@ -65,6 +67,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SparkFundingViewModelTest : BaseUnitTest() {
@@ -75,7 +79,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
     private val currencyRepo = mock<CurrencyRepo>()
     private val hwWalletRepo = mock<HwWalletRepo>()
     private val hwRetainedSendRepo = mock<HwRetainedSendRepo>()
-    private val onchainReadiness = OnchainReadiness()
+    private val onchainReadiness = readyOnchainReadiness()
     private val feeRates = FeeRates(fast = 5u, mid = 3u, slow = 1u)
     private val attemptUpdates = MutableStateFlow(0L)
     private val sparkState = MutableStateFlow(SparkState())
@@ -111,11 +115,19 @@ class SparkFundingViewModelTest : BaseUnitTest() {
         whenever { sparkRepo.estimateMatureClaimFeeSats() }.thenReturn(Result.success(198uL))
         whenever { lightningRepo.getFeeRates() }.thenReturn(Result.success(feeRates))
         whenever { lightningRepo.getOnchainBalance() }.thenReturn(Result.success(balances(100_000uL)))
-        whenever { lightningRepo.estimateSendAllFee(any(), any(), any()) }.thenReturn(Result.success(500uL))
+        whenever { lightningRepo.quoteMaxSend(any(), any(), any(), anyOrNull(), eq(true)) }.doSuspendableAnswer {
+            // Like the repo: nothing while savings cannot send
+            val savings = lightningRepo.getOnchainBalance().getOrThrow().spendableSats
+                .takeIf { onchainReadiness.state.value.canSend && it > 0uL }
+            Result.success(savings?.let { sendAll(it, feeSats = 500uL) } ?: OnchainSendAllQuote(0uL, 0uL, 0u, 0uL))
+        }
         whenever { lightningRepo.calculateTotalFee(any(), any(), any(), anyOrNull(), any(), any()) }
             .thenReturn(Result.success(500uL))
         whenever { hwRetainedSendRepo.record(any()) }.thenReturn(Result.success(null))
     }
+
+    private fun sendAll(savingsSats: ULong, feeSats: ULong) =
+        OnchainSendAllQuote(feeSats, savingsSats - feeSats, leftOutInputs = 0u, leftOutSats = 0uL)
 
     @Test
     fun `max is the savings balance less the network fee and 25 percent is a quarter of it`() = test {
@@ -124,6 +136,108 @@ class SparkFundingViewModelTest : BaseUnitTest() {
 
         assertEquals(99_500L, sut.uiState.value.maxSats)
         assertEquals(24_875L, sut.quarterSats())
+    }
+
+    @Test
+    fun `a maximum that has no quote is off, and an entered amount still goes on to confirm`() = test {
+        whenever { lightningRepo.quoteMaxSend(any(), any(), any(), anyOrNull(), eq(true)) }
+            .thenReturn(Result.failure(IllegalStateException("too many unconfirmed ancestors")))
+        val sut = createSut()
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isMaxKnown)
+        assertTrue(sut.uiState.value.acceptsAmount(100_000))
+        assertFalse(sut.uiState.value.acceptsAmount(100_001))
+        // All that is spendable is an entered amount, never a send of everything
+        sut.onAmountChange(100_000)
+        assertFalse(sut.uiState.value.isMax)
+
+        sut.onAmountChange(50_000)
+        sut.onAmountContinue()
+        advanceUntilIdle()
+
+        assertEquals(50_500L, requireNotNull(sut.uiState.value.quote).totalSats)
+    }
+
+    @Test
+    fun `a fee that is not known refuses no amount, and the prepared one is approved by a new swipe`() = test {
+        // Without the parameter the repo answers with a guess of 1,000, which these savings do not cover
+        whenever { lightningRepo.calculateTotalFee(any(), any(), any(), anyOrNull(), any(), eq(false)) }
+            .thenReturn(Result.failure(IllegalStateException("too many unconfirmed ancestors")))
+        whenever { lightningRepo.calculateTotalFee(any(), any(), any(), anyOrNull(), any(), eq(true)) }
+            .thenReturn(Result.success(1_000uL))
+        whenever {
+            lightningRepo.sendOnChain(
+                any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
+                any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                paymentDeadlineAt = anyOrNull(),
+                contactPublicKey = anyOrNull(),
+                approvedMiningFeeSats = eq(0uL),
+                reviewHigherFee = anyOrNull(),
+                recheckBeforeSubmission = any(),
+            )
+        }.thenReturn(Result.failure(OnchainSendNotDispatchedError(OnchainSendChangedError(preparedFeeSats = 700uL))))
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.onAmountChange(99_300)
+        sut.onAmountContinue()
+        advanceUntilIdle()
+        // It is shown as not known, never as 0
+        assertNull(requireNotNull(sut.uiState.value.quote).networkFeeSats)
+        assertNull(sut.uiState.value.quote?.totalSats)
+
+        val toasts = collectToasts { sut.onConfirm() }
+
+        assertEquals("Changed", toasts.single().title)
+        assertEquals(700L, sut.uiState.value.quote?.networkFeeSats)
+        assertFalse(sut.uiState.value.isSending)
+    }
+
+    @Test
+    fun `a maximum without a quote is asked for again until it has one, while the amount screen shows`() = test {
+        var hasQuote = false
+        var quotes = 0
+        whenever { lightningRepo.quoteMaxSend(any(), any(), any(), anyOrNull(), eq(true)) }.doSuspendableAnswer {
+            quotes++
+            if (hasQuote) Result.success(sendAll(100_000uL, 500uL)) else Result.failure(IllegalStateException("none"))
+        }
+        val sut = createSut()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isMaxKnown)
+
+        // Nothing asks while the screen is away
+        val before = quotes
+        advanceTimeBy(1.minutes)
+        assertEquals(before, quotes)
+
+        val screen = launch { sut.retryUnknownMax() }
+        advanceTimeBy(16.seconds)
+        assertEquals(before + 1, quotes)
+        hasQuote = true
+        advanceTimeBy(16.seconds)
+        assertTrue(sut.uiState.value.isMaxKnown)
+        assertEquals(99_500L, sut.uiState.value.maxSats)
+        advanceTimeBy(1.minutes)
+        assertEquals(before + 2, quotes)
+        screen.cancel()
+    }
+
+    @Test
+    fun `a maximum that lost its quote before continue is paid as the entered amount`() = test {
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.onAmountChange(sut.uiState.value.maxSats)
+        assertTrue(sut.uiState.value.isMax)
+        whenever { lightningRepo.quoteMaxSend(any(), any(), any(), anyOrNull(), eq(true)) }
+            .thenReturn(Result.failure(IllegalStateException("too many unconfirmed ancestors")))
+        sut.refreshMax()
+        advanceUntilIdle()
+
+        sut.onAmountContinue()
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isMax)
+        assertEquals(99_500L, requireNotNull(sut.uiState.value.quote).amountSats)
     }
 
     @Test
@@ -313,7 +427,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
         sut.onAmountChange(sut.uiState.value.maxSats)
         sut.onAmountContinue()
         advanceUntilIdle()
-        whenever { lightningRepo.estimateSendAllFee(any(), any(), any()) }.thenReturn(Result.success(800uL))
+        whenever { lightningRepo.quoteMaxSend(any(), any(), any(), anyOrNull(), eq(true)) }
+            .thenReturn(Result.success(sendAll(100_000uL, feeSats = 800uL)))
 
         val toasts = collectToasts { sut.onConfirm() }
 
@@ -356,7 +471,8 @@ class SparkFundingViewModelTest : BaseUnitTest() {
         sut.onAmountContinue()
         advanceUntilIdle()
         // The network fee fell more than the claim fee rose, so more reaches spending and the swipe sends.
-        whenever { lightningRepo.estimateSendAllFee(any(), any(), any()) }.thenReturn(Result.success(300uL))
+        whenever { lightningRepo.quoteMaxSend(any(), any(), any(), anyOrNull(), eq(true)) }
+            .thenReturn(Result.success(sendAll(100_000uL, feeSats = 300uL)))
         whenever { sparkRepo.estimateDepositClaimFeeSats(any()) }.thenReturn(Result.success(1_400uL))
 
         sut.onConfirm()
@@ -432,6 +548,38 @@ class SparkFundingViewModelTest : BaseUnitTest() {
             reviewHigherFee = anyOrNull(),
             recheckBeforeSubmission = any(),
         )
+    }
+
+    @Test
+    fun `continue refuses an amount that lacks only its fee`() = test {
+        // Its quote is not known, so the spendable balance decides
+        whenever { lightningRepo.quoteMaxSend(any(), any(), any(), anyOrNull(), eq(true)) }
+            .thenReturn(Result.failure(IllegalStateException("too many unconfirmed ancestors")))
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.onAmountChange(99_501)
+
+        val toasts = collectToasts { sut.onAmountContinue() }
+
+        assertEquals("Short", toasts.single().title)
+        assertNull(sut.uiState.value.quote)
+    }
+
+    @Test
+    fun `continue refuses an amount above a maximum that fell since it was entered`() = test {
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.onAmountChange(90_000)
+        // Coins that cost more than they hold still count in the balance of 100,000
+        whenever { lightningRepo.quoteMaxSend(any(), any(), any(), anyOrNull(), eq(true)) }
+            .thenReturn(Result.success(sendAll(90_499uL, feeSats = 500uL)))
+        whenever { lightningRepo.calculateTotalFee(any(), any(), any(), anyOrNull(), any(), any()) }
+            .thenReturn(Result.success(400uL))
+
+        val toasts = collectToasts { sut.onAmountContinue() }
+
+        assertEquals("Short", toasts.single().title)
+        assertNull(sut.uiState.value.quote)
     }
 
     @Test
@@ -637,14 +785,18 @@ class SparkFundingViewModelTest : BaseUnitTest() {
         sut.onConfirm()
         advanceUntilIdle()
 
-        val confirmed = retained.copy(evidence = OnchainSendEvidence.Observed, localFollowupComplete = true)
+        val confirmed = retained.copy(
+            evidence = OnchainSendEvidence.Observed,
+            localFollowupComplete = true,
+            paidAmountSats = 49_000uL,
+        )
         whenever { lightningRepo.currentOnchainSendAttempt() }.thenReturn(confirmed)
         attemptUpdates.value++
         advanceUntilIdle()
 
         assertEquals(SideEffect.Sent, effects.last())
         assertEquals("txid", sut.uiState.value.txid)
-        verify(sparkRepo).onDepositBroadcast("txid", 50_000uL)
+        verify(sparkRepo).onDepositBroadcast("txid", 49_000uL)
         verify(sparkRepo).followDepositClaim("txid", SparkClaimSpeed.Instant, 1_350uL)
         verify(lightningRepo).followFundingOnScreen("attempt", true)
         verify(lightningRepo, never()).followFundingOnScreen("attempt", false)

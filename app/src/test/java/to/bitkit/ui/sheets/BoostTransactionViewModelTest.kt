@@ -12,7 +12,6 @@ import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -27,6 +26,7 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -40,6 +40,7 @@ import to.bitkit.models.WalletScope
 import to.bitkit.onchain.FakeOnchainSendWallet
 import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainSyncReason
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.BlocktankState
@@ -47,12 +48,13 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.RbfBoostRepo
-import to.bitkit.repositories.WalletRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
+import to.bitkit.test.idleOnchainStarter
 import to.bitkit.ui.screens.wallets.activity.shouldEnableBoostButton
 import to.bitkit.ui.sheets.BoostTransactionViewModel.Companion.MAX_FEE_RATE
 import to.bitkit.utils.AppError
+import to.bitkit.utils.RbfReplacementNotListed
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -60,13 +62,13 @@ import kotlin.time.TimeSource
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BoostTransactionViewModelTest : BaseUnitTest() {
+    private val onchainStarter = idleOnchainStarter()
     private lateinit var sut: BoostTransactionViewModel
     private lateinit var rbfBoostRepo: RbfBoostRepo
     private val connectionRecovery = connectionRecoveryFixture(mock<SettingsStore>())
 
     private val context = mock<Context>()
     private val lightningRepo = mock<LightningRepo>()
-    private val walletRepo = mock<WalletRepo>()
     private val activityRepo = mock<ActivityRepo>()
     private val blocktankRepo = mock<BlocktankRepo>()
 
@@ -112,7 +114,6 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         whenever(mockBtInfo.onchain).thenReturn(onchain)
         whenever(blocktankRepo.blocktankState).thenReturn(blocktankState)
         whenever(lightningRepo.listSpendableOutputs()).thenReturn(Result.success(emptyList()))
-        whenever(lightningRepo.syncAsync()).thenReturn(Job())
 
         rbfBoostRepo = RbfBoostRepo(
             dispatcher = testDispatcher,
@@ -120,6 +121,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             activityRepo = activityRepo,
             connectionRecovery = connectionRecovery,
             timeSource = TimeSource.Monotonic,
+            onchainStarter = onchainStarter,
         )
         sut = createViewModel()
     }
@@ -127,10 +129,10 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
     private fun createViewModel() = BoostTransactionViewModel(
         context = context,
         lightningRepo = lightningRepo,
-        walletRepo = walletRepo,
         activityRepo = activityRepo,
         blocktankRepo = blocktankRepo,
         rbfBoostRepo = rbfBoostRepo,
+        onchainStarter = onchainStarter,
     )
 
     @Test
@@ -172,7 +174,8 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         sut.setupActivity(activitySent)
 
         verify(lightningRepo).getFeeRateForSpeed(eq(TransactionSpeed.Fast), anyOrNull())
-        verify(lightningRepo).calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+        // No coins are named, so a wallet too large for one transaction can still boost
+        verify(lightningRepo).calculateTotalFee(any(), anyOrNull(), anyOrNull(), isNull(), anyOrNull(), any())
     }
 
     @Test
@@ -246,14 +249,26 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a boost whose fee estimate fails reports the failure and shows no fee`() = runTest {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(feeRate))
+        whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.failure(Exception("no estimate")))
+
+        sut.boostTransactionEffect.map { it.effect }.test {
+            sut.setupActivity(activitySent)
+            assertEquals(BoostTransactionEffects.OnBoostFailed, awaitItem())
+        }
+        assertEquals(0uL, sut.uiState.value.totalFeeSats)
+    }
+
+    @Test
     fun `successful CPFP boost should call correct repository methods`() = runTest {
         val receivedActivity = Activity.Onchain(onchainActivity.copy(txType = PaymentType.RECEIVED))
 
         whenever(lightningRepo.calculateCpfpFeeRate(any())).thenReturn(Result.success(feeRate))
         whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(totalFee))
-        whenever(walletRepo.getOnchainAddress()).thenReturn(address)
-        whenever(lightningRepo.accelerateByCpfp(any(), any(), any()))
+        whenever(lightningRepo.accelerateByCpfp(any(), any(), isNull()))
             .thenReturn(Result.success(OnchainSendOutcome.Accepted(newTxId)))
 
         val newActivity = onchainActivity.copy(txType = PaymentType.SENT, txId = newTxId, isBoosted = true)
@@ -270,8 +285,8 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             assertEquals(BoostTransactionEffects.OnBoostSuccess, awaitItem())
         }
 
-        verify(lightningRepo).accelerateByCpfp(any(), any(), any())
-        verify(lightningRepo).syncAsync()
+        verify(lightningRepo).accelerateByCpfp(any(), any(), isNull())
+        verify(onchainStarter).afterOwnTransaction()
         verify(activityRepo).updateActivity(any(), any(), any())
         verify(activityRepo, never()).deleteActivity(any(), any())
     }
@@ -315,8 +330,25 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
             expectNoEvents()
         }
         verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any())
-        verify(lightningRepo).syncAsync()
+        verify(onchainStarter).requestSync(OnchainSyncReason.SENT)
         assertFalse(sut.uiState.value.boosting)
+    }
+
+    @Test
+    fun `an RBF whose events are late is looked for once more and then left pending`() = runTest {
+        prepareRbf()
+        val late = Result.failure<Unit>(RbfReplacementNotListed())
+        whenever(activityRepo.publishRbfBoost(mockTxId, newTxId)).thenReturn(late, late, late, Result.success(Unit))
+        sut.boostTransactionEffect.map { it.effect }.test {
+            sut.onConfirmBoost()
+            assertEquals(BoostTransactionEffects.OnBoostPending, awaitItem())
+            verify(onchainStarter, times(2)).afterOwnTransaction()
+
+            sut.onConfirmBoost()
+            assertEquals(BoostTransactionEffects.OnBoostSuccess, awaitItem())
+        }
+        verify(lightningRepo, times(1)).bumpFeeByRbf(any(), any())
+        verify(onchainStarter, times(4)).afterOwnTransaction()
     }
 
     @Test
@@ -394,8 +426,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.calculateCpfpFeeRate(any())).thenReturn(Result.success(feeRate))
         whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(totalFee))
-        whenever(walletRepo.getOnchainAddress()).thenReturn(address)
-        whenever(lightningRepo.accelerateByCpfp(any(), any(), any()))
+        whenever(lightningRepo.accelerateByCpfp(any(), any(), isNull()))
             .thenReturn(Result.success(OnchainSendOutcome.Accepted(newTxId)))
         whenever(activityRepo.updateActivity(any(), any(), any())).thenReturn(Result.failure(Exception("busy")))
         sut.setupActivity(receivedActivity)
@@ -412,8 +443,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.calculateCpfpFeeRate(any())).thenReturn(Result.success(feeRate))
         whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(totalFee))
-        whenever(walletRepo.getOnchainAddress()).thenReturn(address)
-        whenever(lightningRepo.accelerateByCpfp(any(), any(), any()))
+        whenever(lightningRepo.accelerateByCpfp(any(), any(), isNull()))
             .thenReturn(Result.success(OnchainSendOutcome.Unknown(newTxId)))
         whenever(activityRepo.updateActivity(any(), any(), any())).thenReturn(Result.success(Unit))
         sut.setupActivity(receivedActivity)
@@ -431,8 +461,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.calculateCpfpFeeRate(any())).thenReturn(Result.success(feeRate))
         whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success(totalFee))
-        whenever(walletRepo.getOnchainAddress()).thenReturn(address)
-        whenever(lightningRepo.accelerateByCpfp(any(), any(), any()))
+        whenever(lightningRepo.accelerateByCpfp(any(), any(), isNull()))
             .thenReturn(Result.success(OnchainSendOutcome.Rejected(newTxId, "refused")))
         sut.setupActivity(receivedActivity)
 

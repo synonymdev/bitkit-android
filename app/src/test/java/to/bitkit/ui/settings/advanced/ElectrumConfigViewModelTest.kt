@@ -26,11 +26,11 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.models.ElectrumProtocol
 import to.bitkit.models.ElectrumServer
 import to.bitkit.models.Toast
-import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.services.ElectrumProbeError
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.readyOnchainReadiness
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
@@ -39,6 +39,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -47,7 +48,7 @@ class ElectrumConfigViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val settingsStore: SettingsStore = mock()
     private val lightningRepo: LightningRepo = mock()
-    private val onchainReadiness = OnchainReadiness()
+    private val onchainReadiness = readyOnchainReadiness()
 
     private lateinit var sut: ElectrumConfigViewModel
 
@@ -105,6 +106,19 @@ class ElectrumConfigViewModelTest : BaseUnitTest() {
 
         onchainReadiness.update { it.copy(isLastSyncFailed = true) }
 
+        assertFalse(sut.uiState.value.isConnected)
+    }
+
+    @Test
+    fun `while the node is stopped the server is connected once savings synced with it in this run`() = test {
+        onchainReadiness.update { it.copy(lastSyncAt = null) }
+        sut = createSut()
+        assertFalse(sut.uiState.value.isConnected)
+
+        onchainReadiness.update { it.copy(lastSyncAt = Instant.fromEpochSeconds(1)) }
+        assertTrue(sut.uiState.value.isConnected)
+
+        onchainReadiness.update { it.copy(isLastSyncFailed = true) }
         assertFalse(sut.uiState.value.isConnected)
     }
 

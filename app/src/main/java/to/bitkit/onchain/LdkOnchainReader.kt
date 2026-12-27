@@ -17,8 +17,6 @@ import com.synonym.bitkitcore.TxOutput as BitkitCoreTxOutput
 class LdkOnchainReader @Inject constructor(
     private val lightningService: LightningService,
 ) : OnchainReader {
-    override val needsNode: Boolean = true
-
     override suspend fun balanceReading(): OnchainBalanceReading =
         lightningService.balances?.toReading() ?: OnchainBalanceReading()
 
@@ -34,6 +32,8 @@ class LdkOnchainReader @Inject constructor(
             }
         }
     }
+
+    override suspend fun tipHeight(): UInt? = lightningService.status?.currentBestBlock?.height
 
     override suspend fun transactionDetails(txid: String, walletIndex: Int): BitkitCoreTransactionDetails? =
         lightningService.getTransactionDetails(txid, walletIndex)?.toCoreDetails(txid)

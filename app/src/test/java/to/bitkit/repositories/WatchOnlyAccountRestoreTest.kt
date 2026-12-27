@@ -1,33 +1,31 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.AddressType
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Test
-import org.lightningdevkit.ldknode.AddressType
-import org.lightningdevkit.ldknode.Node
-import org.lightningdevkit.ldknode.OnchainPayment
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
-import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchOnlyAccountAllocationState
 import to.bitkit.data.WatchOnlyAccountData
 import to.bitkit.data.WatchOnlyAccountReconciliationState
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.WatchOnlyAccountXpubSerializer
-import to.bitkit.data.backup.VssStoreIdProvider
-import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.restoreAccounts
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.onchain.OnchainAccount
 import to.bitkit.services.LightningService
 import to.bitkit.services.WatchOnlyAccountLifecycleCoordinator
 import to.bitkit.services.WatchOnlyAccountXpubDeriver
 import to.bitkit.test.BaseUnitTest
-import to.bitkit.utils.LoggerLdk
+import to.bitkit.test.LoadedAccounts
+import to.bitkit.test.idleOnchainStarter
 import kotlin.test.assertEquals
 
 class WatchOnlyAccountRestoreTest : BaseUnitTest() {
@@ -46,59 +44,42 @@ class WatchOnlyAccountRestoreTest : BaseUnitTest() {
             serializeXpub = { ByteArray(78) },
         )
         val store = mock<WatchOnlyAccountStore>()
-        val node = mock<Node>()
-        val onchainPayment = mock<OnchainPayment>()
+        val accounts = LoadedAccounts()
         val coordinator = WatchOnlyAccountLifecycleCoordinator()
         whenever(store.data).thenReturn(flowOf(storedData))
         whenever(store.load()).thenReturn(storedData.accounts)
         whenever(store.loadReconciliationState()).thenReturn(
             WatchOnlyAccountReconciliationState(storedData.accounts, storedData.accountsPendingRemoval),
         )
-        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        val lightningService = lightningService(store, node, coordinator)
         val xpubSerializer = mock<WatchOnlyAccountXpubSerializer>()
         whenever(xpubSerializer.serialize(TEST_XPUB)).thenReturn(ByteArray(78))
         val sut = WatchOnlyAccountRepo(
             testDispatcher,
             store,
-            lightningService,
+            mock<LightningService>(),
             coordinator,
             xpubSerializer,
             xpubDeriver,
+            accounts.wallet,
+            { idleOnchainStarter() },
         )
 
         val prepared = sut.prepareUnsignedClaim(AUTH_URL, restoredAccount.name)
-        lightningService.reconcileWatchOnlyAccounts(syncAfterReconcile = false)
+        sut.reconcileWithWallet()
 
         assertEquals(listOf(restoredAccount), storedData.accounts)
         assertEquals(restoredAccount.id, prepared.account.id)
         assertEquals(restoredAccount.accountIndex, prepared.account.accountIndex)
         verify(store, never()).reserveAccountIndex(any(), any())
         verify(xpubDeriver, never()).derive(any())
-        verify(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 5u, TEST_XPUB)
-        verify(onchainPayment).revealReceiveAddressesToAccount(
-            AddressType.NATIVE_SEGWIT,
-            5u,
-            WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
-        )
+        verifyBlocking(accounts.wallet) {
+            addAccount(
+                OnchainAccount(AddressType.P2WPKH, 5u),
+                TEST_XPUB,
+                WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
+            )
+        }
     }
-
-    private fun lightningService(
-        store: WatchOnlyAccountStore,
-        node: Node,
-        coordinator: WatchOnlyAccountLifecycleCoordinator,
-    ) = LightningService(
-        bgDispatcher = testDispatcher,
-        ioDispatcher = testDispatcher,
-        keychain = mock<Keychain>(),
-        vssStoreIdProvider = mock<VssStoreIdProvider>(),
-        settingsStore = mock<SettingsStore>(),
-        watchOnlyAccountStore = store,
-        loggerLdk = mock<LoggerLdk>(),
-        watchOnlyAccountLifecycleCoordinator = coordinator,
-        nodeStopWork = mock<NodeStopWork>(),
-    ).apply { this.node = node }
 
     private fun account(id: String, accountIndex: Int, createdAt: Long) = WatchOnlyAccountRecord(
         id = id,

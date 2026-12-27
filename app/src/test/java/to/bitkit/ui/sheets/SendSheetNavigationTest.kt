@@ -50,6 +50,7 @@ class SendSheetNavigationTest {
         val app = mock<AppViewModel> {
             on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
             on { sendUiState } doReturn MutableStateFlow(SendUiState())
+            on { hasSavingsHistory } doReturn MutableStateFlow(true)
             on { isSendWaitingForNode } doReturn MutableStateFlow(false)
             on { isSendSwipeRunning } doReturn MutableStateFlow(false)
             on { pubkyContacts } doReturn MutableStateFlow(emptyList())

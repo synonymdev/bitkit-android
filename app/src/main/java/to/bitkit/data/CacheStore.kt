@@ -119,10 +119,6 @@ class CacheStore internal constructor(
         return invalidated
     }
 
-    suspend fun cacheBalance(balanceState: BalanceState) {
-        store.updateData { it.copy(balance = balanceState) }
-    }
-
     suspend fun updateBackupStatus(category: BackupCategory, transform: (BackupItemStatus) -> BackupItemStatus) {
         store.updateData { currentData ->
             val currentStatus = currentData.backupStatuses[category] ?: BackupItemStatus()
@@ -404,8 +400,9 @@ class CacheStore internal constructor(
         }
     }
 
+    /** Keeps a payment until its sheet can show. One that already waits stays: this one is in the activity list. */
     suspend fun setBackgroundReceive(details: NewTransactionSheetDetails) = store.updateData {
-        it.copy(backgroundReceive = details)
+        it.copy(backgroundReceive = it.backgroundReceive ?: details)
     }
 
     suspend fun clearBackgroundReceive() {

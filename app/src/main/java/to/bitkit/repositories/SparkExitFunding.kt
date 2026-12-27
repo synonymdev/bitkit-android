@@ -621,14 +621,14 @@ object SparkExitMath {
 
     /**
      * Savings can pay the fee funding when Spark reads the node's chain, which the payment goes out on
-     * ([sharesNodeChain]), and its spendable balance covers the funding and the payment's own fee.
+     * ([sharesNodeChain]), and what it can pay covers the funding and the payment's own fee.
      */
     fun canFundFromSavings(
-        spendableSats: ULong,
+        savings: SavingsLimit,
         fundingSats: ULong,
         paymentFeeSats: ULong,
         sharesNodeChain: Boolean,
-    ): Boolean = sharesNodeChain && fundingSats > 0uL && spendableSats >= fundingSats.safe() + paymentFeeSats.safe()
+    ): Boolean = sharesNodeChain && fundingSats > 0uL && savings.covers(fundingSats, paymentFeeSats)
 }
 
 /** The fee funding an exit still needs, as progress shows it. */

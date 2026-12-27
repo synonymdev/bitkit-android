@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.flowOf
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
@@ -16,6 +17,8 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.models.BalanceState
 import to.bitkit.models.FeeRate
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.WalletRepo
@@ -89,6 +92,31 @@ class SendFeeViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `coins the user picked limit the fee to what they leave`() = test {
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
+
+        // The coins leave 3,000 sats, the balance 90,000
+        sut.init(createSendUiState().copy(selectedUtxos = persistentListOf(coin(13_000uL))))
+
+        assertEquals(setOf(FeeRate.FAST), sut.uiState.value.disabledRates)
+        sut.onKeyPress("4")
+        sut.validateCustomFee()
+        assertFalse(sut.uiState.value.shouldContinue == true, "4 sat/vB cost 4,000")
+    }
+
+    @Test
+    fun `coins picked automatically limit no fee`() = test {
+        sut.init(createSendUiState().copy(selectedUtxos = persistentListOf(coin(13_000uL))))
+
+        assertEquals(emptySet(), sut.uiState.value.disabledRates)
+        sut.onKeyPress("4")
+        sut.validateCustomFee()
+        assertTrue(sut.uiState.value.shouldContinue == true)
+    }
+
+    private fun coin(sats: ULong) = OnchainUtxo(OnchainOutpoint(txid = "coin", vout = 0u), valueSats = sats)
+
+    @Test
     fun `first key replaces the preset fee and later keys append`() = test {
         sut.init(createSendUiState())
         assertTrue(sut.uiState.value.isPresetSelected)
@@ -148,6 +176,20 @@ class SendFeeViewModelTest : BaseUnitTest() {
 
         sut.validateCustomFee()
 
+        assertTrue(sut.uiState.value.shouldContinue == true)
+    }
+
+    @Test
+    fun `a fee that is not known refuses no custom rate and is not shown`() = test {
+        whenever { lightningRepo.calculateTotalFee(any(), any(), any(), any(), any(), eq(false)) }
+            .thenReturn(Result.failure(IllegalStateException("too many unconfirmed ancestors")))
+        // The balance leaves 500 sats, less than the 1,000 a guess would ask for
+        sut.init(createSendUiState(amount = 99_500uL))
+        sut.onKeyPress("9")
+
+        sut.validateCustomFee()
+
+        assertEquals("", sut.uiState.value.totalFeeText)
         assertTrue(sut.uiState.value.shouldContinue == true)
     }
 

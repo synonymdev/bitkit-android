@@ -1161,6 +1161,8 @@
     <string name="wallet__send_error_tx_failed">Transacció fallida</string>
     <string name="wallet__send_fee_and_speed">Velocitat i comissió</string>
     <string name="wallet__send_fee_changed_not_sent">La comissió de xarxa és més alta que la que has confirmat, així que el pagament no s\'ha enviat. Si us plau, torna-ho a provar.</string>
+    <string name="wallet__send_amount_changed">Els estalvis ara poden enviar {amount}, no el que es va mostrar inicialment. No s\'ha enviat res. Torna a desplaçar per confirmar.</string>
+    <string name="wallet__send_amount_changed_title">L\'import ha canviat</string>
     <string name="wallet__send_fee_custom">Estableix una tarifa personalitzada</string>
     <string name="wallet__send_fee_error">Comissió no vàlida</string>
     <string name="wallet__send_fee_error_max">No es pot augmentar més la tarifa. Altrament, superarà la meitat del saldo d\'entrada actual.</string>
@@ -1620,6 +1622,7 @@
     <string name="settings__addr_type__settings_updated">Configuració actualitzada</string>
     <string name="settings__addr_type__title">Tipus d\'adreça</string>
     <string name="settings__adv__addr_type_currently_selected">Seleccionat actualment</string>
+    <string name="settings__adv__addr_type_node_starting">El node Lightning s\'està iniciant. Torna-ho a provar d\'aquí a un moment.</string>
     <string name="settings__bg__intro_button">Activar</string>
     <string name="settings__bg__keep_active_desc">Mantenir Bitkit actiu fa que els pagaments siguin més fiables. Android pot mostrar una notificació persistent mentre això estigui activat.</string>
     <string name="settings__bg__keep_active_title">Mantenir Bitkit actiu en segon pla</string>

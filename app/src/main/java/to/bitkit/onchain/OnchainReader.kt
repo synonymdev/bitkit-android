@@ -8,9 +8,6 @@ import org.lightningdevkit.ldknode.BalanceDetails
  * names where it comes from.
  */
 interface OnchainReader {
-    /** Whether the wallet is inside ldk-node, so that nothing of it is read while the node does not run. */
-    val needsNode: Boolean
-
     /** What the balance is derived from, read at once. A part that cannot be read now is missing in it. */
     suspend fun balanceReading(): OnchainBalanceReading
 
@@ -22,6 +19,9 @@ interface OnchainReader {
      * wallet does not list is left out. Null when it has no list.
      */
     suspend fun confirmationHeights(txids: Collection<String>): Map<String, UInt>?
+
+    /** The height of the last block the wallet knows. Null before its first sync and while it cannot be read. */
+    suspend fun tipHeight(): UInt?
 
     /**
      * The inputs and outputs of a transaction of the wallet [walletIndex], without asking the network. Null when the

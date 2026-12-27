@@ -9,6 +9,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import to.bitkit.models.BalanceState
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.SendMethod
@@ -30,7 +31,9 @@ class SendAmountAvailableTest {
         hardwareAvailableSats = 46_400uL,
     )
 
-    private fun clicksOnAvailable(uiState: SendUiState): List<Long> {
+    private var maximumAsks = 0
+
+    private fun clicksOnAvailable(uiState: SendUiState, balances: BalanceState = BalanceState()): List<Long> {
         val clicks = mutableListOf<Long>()
         composeRule.setContent {
             AppThemeSurface {
@@ -38,7 +41,9 @@ class SendAmountAvailableTest {
                     nodeLifecycleState = NodeLifecycleState.Running,
                     uiState = uiState,
                     amountInputViewModel = previewAmountInputViewModel(),
+                    balances = balances,
                     onClickMax = { clicks += it },
+                    onAskMax = { maximumAsks++ },
                 )
             }
         }
@@ -54,7 +59,23 @@ class SendAmountAvailableTest {
     }
 
     @Test
+    fun `available picks the savings maximum`() {
+        val savings = SendUiState(payMethod = SendMethod.ONCHAIN)
+        assertEquals(listOf(9_000L), clicksOnAvailable(savings, BalanceState(maxSendOnchainSats = 9_000uL)))
+        assertEquals(0, maximumAsks)
+    }
+
+    @Test
+    fun `available asks again while the savings maximum has no quote`() {
+        val savings = SendUiState(payMethod = SendMethod.ONCHAIN)
+        val balances = BalanceState(maxSendOnchainSats = 9_000uL, unquotedOnchainSats = 10_000uL)
+        assertEquals(emptyList(), clicksOnAvailable(savings, balances))
+        assertEquals(1, maximumAsks)
+    }
+
+    @Test
     fun `available does nothing while a hardware source loads`() {
         assertEquals(emptyList(), clicksOnAvailable(hardwareState.copy(isFundingSourceLoading = true)))
+        assertEquals(0, maximumAsks)
     }
 }

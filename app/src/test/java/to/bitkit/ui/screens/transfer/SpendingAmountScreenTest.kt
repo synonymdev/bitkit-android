@@ -8,6 +8,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -107,7 +109,7 @@ class SpendingAmountScreenTest {
             CompositionLocalProvider(LocalInspectionMode provides true) {
                 AppThemeSurface {
                     Content(
-                        uiState = UiState(isNodeRunning = true, isMaxLoading = false, maxSats = 158_234),
+                        uiState = UiState(isMaxLoading = false, maxSats = 158_234),
                         amountInputViewModel = viewModel,
                         currencies = currencies,
                         onBackClick = {},
@@ -144,7 +146,7 @@ class SpendingAmountScreenTest {
                 AppThemeSurface {
                     if (isShown) {
                         Content(
-                            uiState = UiState(isNodeRunning = true, isMaxLoading = false, maxSats = 158_234),
+                            uiState = UiState(isMaxLoading = false, maxSats = 158_234),
                             amountInputViewModel = viewModel,
                             currencies = fiat,
                             onBackClick = {},
@@ -167,6 +169,33 @@ class SpendingAmountScreenTest {
         assertEquals(reference.uiState.value.text, viewModel.uiState.value.text)
     }
 
+    @Config(sdk = [34])
+    @Test
+    fun `max is off while the maximum has no quote`() {
+        var isKnown by mutableStateOf(false)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalInspectionMode provides true) {
+                AppThemeSurface {
+                    Content(
+                        uiState = UiState(isMaxLoading = false, maxSats = 158_234, isMaxKnown = isKnown),
+                        amountInputViewModel = previewAmountInputViewModel(currencies = CurrencyState()),
+                        currencies = CurrencyState(),
+                        onBackClick = {},
+                        onClickQuarter = {},
+                        onClickMaxAmount = {},
+                        onConfirmAmount = {},
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("SpendingAmountMax").assertHasNoClickAction()
+        composeRule.onNodeWithTag("SpendingAmountQuarter").assertHasClickAction()
+
+        isKnown = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("SpendingAmountMax").assertHasClickAction()
+    }
+
     /** Pads the screen as the system bars do on a device, since Robolectric reports no insets. */
     private fun setContent(statusBar: Dp = 0.dp, navigationBar: Dp = 0.dp) {
         composeRule.setContent {
@@ -175,7 +204,7 @@ class SpendingAmountScreenTest {
                 AppThemeSurface {
                     Box(Modifier.padding(top = statusBar, bottom = navigationBar)) {
                         Content(
-                            uiState = UiState(isNodeRunning = true, isMaxLoading = false, maxSats = 158_234),
+                            uiState = UiState(isMaxLoading = false, maxSats = 158_234),
                             amountInputViewModel = previewAmountInputViewModel(currencies = CurrencyState()),
                             currencies = CurrencyState(),
                             onBackClick = {},

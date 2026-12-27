@@ -110,7 +110,7 @@ class ActivityDetailViewModel @Inject constructor(
                     }
                 }
                 .onFailure {
-                    Logger.warn("Failed to load activity '$activityId'", it, context = TAG)
+                    Logger.warn("Failed to load activity", it, context = TAG)
                     loadHwWalletActivity(activityId, resolvedWalletId, it)
                 }
         }
@@ -178,7 +178,7 @@ class ActivityDetailViewModel @Inject constructor(
                 }
             }
             .onFailure {
-                Logger.warn("Failed to reload activity '$activityId'", it, context = TAG)
+                Logger.warn("Failed to reload activity", it, context = TAG)
                 // Keep showing the last known state on reload failure
             }
     }
@@ -192,7 +192,7 @@ class ActivityDetailViewModel @Inject constructor(
                     _tags.update { activityTags.toImmutableList() }
                 }
                 .onFailure {
-                    Logger.error("Failed to load tags for activity $id", it, TAG)
+                    Logger.error("Failed to load tags for activity", it, TAG)
                     _tags.update { persistentListOf() }
                 }
         }
@@ -207,7 +207,7 @@ class ActivityDetailViewModel @Inject constructor(
                     loadTags()
                 }
                 .onFailure {
-                    Logger.error("Failed to remove tag $tag from activity $id", it, TAG)
+                    Logger.error("Failed to remove tag $tag from activity", it, TAG)
                 }
         }
     }
@@ -222,7 +222,7 @@ class ActivityDetailViewModel @Inject constructor(
                     loadTags()
                 }
                 .onFailure {
-                    Logger.error("Failed to add tag $tag to activity $id", it, TAG)
+                    Logger.error("Failed to add tag $tag to activity", it, TAG)
                 }
         }
     }
@@ -238,7 +238,7 @@ class ActivityDetailViewModel @Inject constructor(
             ).onSuccess {
                 reloadActivity(id, currentActivity.walletId())
             }.onFailure {
-                Logger.error("Failed to detach contact for activity '$id'", it, context = TAG)
+                Logger.error("Failed to detach contact for activity", it, context = TAG)
             }
         }
     }
@@ -357,7 +357,7 @@ class ActivityDetailViewModel @Inject constructor(
 
             null
         }.onFailure {
-            Logger.warn("Failed to find order for transfer: channelId='$channelId', txId='$txId'", it, context = TAG)
+            Logger.warn("Failed to find order for transfer: channelId='$channelId'", it, context = TAG)
         }.getOrNull()
     }
 

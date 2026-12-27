@@ -209,7 +209,7 @@ class OnchainEffectsRouter @Inject constructor(
         runSuspendCatching {
             cacheStore.setBackgroundReceive(notification.sheet)
             receivedNotifier.show(notification.notification)
-        }.onFailure { Logger.error("Failed to show the received payment '${notice.txid}'", it, context = TAG) }
+        }.onFailure { Logger.error("Failed to show the received payment", it, context = TAG) }
     }
 
     /** One thing to do, in a task of its own. A request while it runs makes it run once more, however many come. */

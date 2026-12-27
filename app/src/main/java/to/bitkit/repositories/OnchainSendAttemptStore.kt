@@ -250,17 +250,17 @@ class OnchainSendNotDispatchedError(cause: Throwable) : AppError("On-chain send 
 /**
  * A send refused before broadcast because it would send another amount, or pay more mining fee, than approved, a
  * fixed amount as well as a max one. [preparedFeeSats] is the mining fee of the refused prepared send, null when it
- * was unknown.
+ * was unknown. [newAmountSats] is what a send of everything would deliver now, null when the amount did not change.
  */
-class OnchainSendChangedError(val preparedFeeSats: ULong? = null) :
+class OnchainSendChangedError(val preparedFeeSats: ULong? = null, val newAmountSats: ULong? = null) :
     AppError("On-chain send changed after it was approved")
 
 /** A prepared send that ended unsent at the review of its higher mining fee, which is an expected outcome. */
 open class OnchainSendReviewEndedError(message: String) : AppError(message)
 
-/** A prepared send whose node stopped or changed while its higher mining fee waited for approval. */
+/** A prepared send whose wallet closed, or that expired, while its higher mining fee waited for approval. */
 class OnchainSendReviewInterruptedError :
-    OnchainSendReviewEndedError("The node stopped before the on-chain send was approved")
+    OnchainSendReviewEndedError("The on-chain wallet closed before the send was approved")
 
 class OnchainSendPendingError(cause: Throwable, val txid: String? = null) :
     AppError("On-chain send outcome is unknown; do not send again", cause)

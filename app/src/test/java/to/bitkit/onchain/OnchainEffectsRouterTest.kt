@@ -319,6 +319,29 @@ class OnchainEffectsRouterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a payment first seen in a block with the app off the screen is one notification`() = test {
+        foreground.set(false)
+        val seen = received(1uL, "tx1")
+        val transaction = (seen.kind as OnchainWalletEventKind.Received).transaction
+        val blockTime = (Clock.System.now() - 60.seconds).epochSeconds.toULong()
+        val confirmed = OnchainWalletEventKind.Confirmed(transaction, "block", 100u, blockTime)
+        val store = FakeEventStore()
+        val activities = FakeEventActivities()
+        // The block is read again by a later start of the app
+        repeat(2) {
+            val failures = OnchainEventFailureStore(testDispatcher) { File(folder.root, "failures.json") }
+            val pump = OnchainEventPump(activities, failures, FakeShownAddresses(), Clock.System, TestTimeSource())
+            pump.setEffects(sut.effects)
+            store.pending += seen.copy(id = it.toULong() + 1uL, kind = confirmed)
+            pump.drain(store, 0)
+            finish()
+        }
+
+        verify(notifier).show(NOTIFICATION)
+        verify(cacheStore).setBackgroundReceive(any())
+    }
+
+    @Test
     fun `a received payment waits for the screen that shows it and is lost by no failure`() = test {
         whenever { content.build(any()) }.thenThrow(IllegalStateException("no currency"))
         sut.effects.notice(OnchainEventNotice.Received("tx1", 700uL))

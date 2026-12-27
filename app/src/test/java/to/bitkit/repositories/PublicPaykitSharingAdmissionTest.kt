@@ -146,6 +146,9 @@ class PublicPaykitSharingAdmissionTest : BaseUnitTest() {
                 val publicationError = AppError("publication unavailable")
                 whenever(lightningRepo.executeWhenNodeRunning<Unit>(any(), any(), any()))
                     .thenReturn(Result.failure(publicationError))
+                // Savings are published without the node, so a failed enable needs them to fail too
+                whenever(addressReservationRepo.currentOrRotatedPublicAddress(any()))
+                    .thenReturn(Result.failure(publicationError))
                 val entered = CompletableDeferred<Unit>()
                 val release = CompletableDeferred<Unit>()
                 var endpointWrites = 0

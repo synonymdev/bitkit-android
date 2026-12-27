@@ -1163,6 +1163,8 @@
     <string name="wallet__send_error_tx_failed">Transazione Fallita</string>
     <string name="wallet__send_fee_and_speed">Velocità e commissioni</string>
     <string name="wallet__send_fee_changed_not_sent">La commissione di rete è più alta di quella che hai confermato, quindi il pagamento non è stato inviato. Per favore riprova.</string>
+    <string name="wallet__send_amount_changed">I risparmi ora possono inviare {amount}, non l\'importo mostrato all\'inizio. Non è stato inviato nulla. Scorri di nuovo per confermare.</string>
+    <string name="wallet__send_amount_changed_title">Importo cambiato</string>
     <string name="wallet__send_fee_custom">Imposta commissione personalizzata</string>
     <string name="wallet__send_fee_error">Commissione non valida</string>
     <string name="wallet__send_fee_error_max">Impossibile aumentare ulteriormente la commissione. Altrimenti supererebbe meta\' del saldo corrente.</string>
@@ -1622,6 +1624,7 @@
     <string name="settings__addr_type__settings_updated">Impostazioni aggiornate</string>
     <string name="settings__addr_type__title">Tipo di Indirizzo</string>
     <string name="settings__adv__addr_type_currently_selected">Attualmente selezionato</string>
+    <string name="settings__adv__addr_type_node_starting">Il nodo Lightning si sta avviando. Riprova tra un momento.</string>
     <string name="settings__bg__intro_button">Abilita</string>
     <string name="settings__bg__keep_active_desc">Mantenere Bitkit attivo rende i pagamenti più affidabili. Android potrebbe mostrare una notifica persistente mentre questa opzione è attiva.</string>
     <string name="settings__bg__keep_active_title">Mantieni Bitkit attivo in background</string>

@@ -187,6 +187,25 @@ class OnchainReservedIndexesTest : BaseUnitTest() {
         }
 
     @Test
+    fun `the watched indexes are told once a sync and the scan asked for every address up to them`() = test {
+        givenWallet()
+        reserve(SEGWIT_KEY to 12)
+        sut.open(0)
+        assertEquals(emptyMap(), sut.watchedReceiveIndexes())
+        sut.sync()
+        assertEquals(emptyMap(), sut.watchedReceiveIndexes())
+        sut.runOwedScan()
+        assertEquals(mapOf(AddressType.P2WPKH to 12u), sut.watchedReceiveIndexes())
+
+        // A floor that rose since is not covered by the last sync
+        reserve(SEGWIT_KEY to 30)
+        sut.applyReservations()
+        assertEquals(emptyMap(), sut.watchedReceiveIndexes())
+        sut.sync()
+        assertEquals(mapOf(AddressType.P2WPKH to 30u), sut.watchedReceiveIndexes())
+    }
+
+    @Test
     fun `the import comes before or after the reserved indexes and one scan covers both`() = test {
         givenWallet()
         ldkIndex = 30u

@@ -1167,6 +1167,8 @@
     <string name="wallet__send_error_tx_failed">Falha na Transação</string>
     <string name="wallet__send_fee_and_speed">Taxa e velocidade</string>
     <string name="wallet__send_fee_changed_not_sent">A taxa de rede é maior do que a que você confirmou, então o pagamento não foi enviado. Por favor, tente novamente.</string>
+    <string name="wallet__send_amount_changed">A poupança agora pode enviar {amount}, e não o valor exibido inicialmente. Nada foi enviado. Deslize novamente para confirmar.</string>
+    <string name="wallet__send_amount_changed_title">Valor alterado</string>
     <string name="wallet__send_fee_custom">Definir Taxa Personalizada</string>
     <string name="wallet__send_fee_error">Taxa Inválida</string>
     <string name="wallet__send_fee_error_max">Não é possível aumentar mais a taxa. Caso contrário, excederá metade do saldo de entrada atual.</string>
@@ -1622,6 +1624,7 @@
     <string name="settings__addr_type__settings_updated">Configurações atualizadas</string>
     <string name="settings__addr_type__title">Tipo de Endereço</string>
     <string name="settings__adv__addr_type_currently_selected">Selecionado no momento</string>
+    <string name="settings__adv__addr_type_node_starting">O nó Lightning está iniciando. Tente novamente em instantes.</string>
     <string name="settings__bg__intro_button">Ativar</string>
     <string name="settings__bg__keep_active_desc">Manter a Bitkit ativa resulta em pagamentos mais confiáveis. O Android pode exibir uma notificação persistente enquanto isso estiver ativado.</string>
     <string name="settings__bg__keep_active_title">Manter a Bitkit ativa em segundo plano</string>

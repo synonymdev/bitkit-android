@@ -51,6 +51,10 @@ import to.bitkit.ext.isPaykitRecoveryRequired
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.onchain.OnchainAddressWait
+import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.addressWait
+import to.bitkit.onchain.isOnchainWalletWaiting
 import to.bitkit.services.CoreService
 import to.bitkit.services.ObsoletePaykitContactSync
 import to.bitkit.services.PaykitPreparedPrivateContactPayment
@@ -92,6 +96,7 @@ class PrivatePaykitRepo @Inject constructor(
     private val coreService: CoreService,
     private val clock: Clock,
     private val profileRemovalStore: ProfileRemovalStore,
+    private val onchainReadiness: OnchainReadiness,
 ) {
     companion object {
         private const val TAG = "PrivatePaykitRepo"
@@ -2065,13 +2070,18 @@ class PrivatePaykitRepo @Inject constructor(
             if (PublicPaykitRepo.isOnchainPaymentOptionEnabled(settings)) {
                 val reservedAddress = addressReservationRepo.currentOrRotatedAddress(
                     publicKey,
-                ).getOrThrow()
-                walletRepo.refreshReusableReceiveAddressIfReserved().getOrThrow()
-                endpoints += Endpoint(
-                    methodId = PublicPaykitRepo.onchainMethodId(reservedAddress),
-                    value = reservedAddress,
-                    rawPayload = PublicPaykitRepo.serializePayload(reservedAddress),
-                )
+                ).getOrElse {
+                    // Lightning is published without savings that cannot give an address yet; a later refresh adds it
+                    if (it.isOnchainWalletWaiting() && lightningRepo.canReceive()) null else throw it
+                }
+                if (reservedAddress != null) {
+                    walletRepo.refreshReusableReceiveAddressIfReserved().getOrThrow()
+                    endpoints += Endpoint(
+                        methodId = PublicPaykitRepo.onchainMethodId(reservedAddress),
+                        value = reservedAddress,
+                        rawPayload = PublicPaykitRepo.serializePayload(reservedAddress),
+                    )
+                }
             }
 
             if (PublicPaykitRepo.isLightningPaymentOptionEnabled(settings) && lightningRepo.canReceive()) {
@@ -2085,7 +2095,10 @@ class PrivatePaykitRepo @Inject constructor(
                         rawPayload = PublicPaykitRepo.serializePayload(invoice.bolt11),
                     )
                 }.onFailure {
-                    if (it !is PrivatePaykitError.RouteHintsUnavailable) throw it
+                    val isNodeMissing = !lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
+                    val isLeftOut = it is PrivatePaykitError.RouteHintsUnavailable ||
+                        isNodeMissing && endpoints.isNotEmpty()
+                    if (!isLeftOut) throw it
                     Logger.warn(
                         "Failed to prepare private Paykit invoice for '${redacted(publicKey)}'",
                         it,
@@ -2589,7 +2602,7 @@ class PrivatePaykitRepo @Inject constructor(
             !isContactSharingCleanupPending() &&
             App.currentActivity?.value != null &&
             walletRepo.walletExists() &&
-            lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
+            canReceiveNow()
         if (!locallyEligible || isDeletingProfile()) return false
         val hasAccess = if (status?.publicKey != null) {
             status.capability == PubkyIdentityCapability.PRIVATE_LINK_CAPABLE
@@ -2598,6 +2611,10 @@ class PrivatePaykitRepo @Inject constructor(
         }
         return hasAccess && !isDeletingProfile()
     }
+
+    // Savings give an address and Spark an invoice without the node
+    private suspend fun canReceiveNow(): Boolean = lightningRepo.lightningState.value.nodeLifecycleState.isRunning() ||
+        onchainReadiness.state.value.addressWait() == OnchainAddressWait.NONE || lightningRepo.canReceiveWithSpark()
 
     private suspend fun hasPrivatePaymentAccessForCurrentProfile(priority: Priority): Boolean = runSuspendCatching {
         paykitSdkService.hasPrivatePaymentAccess(priority)

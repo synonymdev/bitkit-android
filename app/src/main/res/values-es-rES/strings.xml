@@ -626,6 +626,7 @@
     <string name="settings__addr__no_addrs_str">No se encontraron direcciones al buscar \"{searchTxt}\"</string>
     <string name="settings__addr__path">Ruta: {path}</string>
     <string name="settings__addr__spend_number">{count, plural, one {Gastar ₿ {fundsToSpend} desde # dirección} other {Gastar ₿ {fundsToSpend} desde # direcciones}}</string>
+    <string name="settings__adv__addr_type_node_starting">El nodo Lightning se está iniciando. Inténtalo de nuevo en un momento.</string>
     <string name="settings__adv__address_viewer">Visualizador de direcciones</string>
     <string name="settings__adv__coin_selection">Selección de monedas</string>
     <string name="settings__adv__cs_auto">Piloto automático</string>
@@ -1144,6 +1145,8 @@
     <string name="wallet__send">Enviar</string>
     <string name="wallet__send_address_placeholder">Introduce una factura, dirección o clave de perfil</string>
     <string name="wallet__send_amount">Cantidad de Bitcoin</string>
+    <string name="wallet__send_amount_changed">Los ahorros ahora pueden enviar {amount}, no lo que se mostró al principio. No se ha enviado nada. Desliza de nuevo para confirmar.</string>
+    <string name="wallet__send_amount_changed_title">El importe ha cambiado</string>
     <string name="wallet__send_available">Disponible</string>
     <string name="wallet__send_available_spending">Disponible (para gasto)</string>
     <string name="wallet__send_bitcoin">Enviar Bitcoin</string>

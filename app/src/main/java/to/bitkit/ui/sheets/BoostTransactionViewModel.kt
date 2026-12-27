@@ -24,11 +24,11 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.FeeRate
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.RbfBoostRepo
-import to.bitkit.repositories.WalletRepo
 import to.bitkit.utils.Logger
 import java.math.BigDecimal
 import javax.inject.Inject
@@ -37,10 +37,10 @@ import javax.inject.Inject
 class BoostTransactionViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val lightningRepo: LightningRepo,
-    private val walletRepo: WalletRepo,
     private val activityRepo: ActivityRepo,
     private val blocktankRepo: BlocktankRepo,
     private val rbfBoostRepo: RbfBoostRepo,
+    private val onchainStarter: OnchainWalletStarter,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(BoostTransactionUiState())
@@ -193,13 +193,8 @@ class BoostTransactionViewModel @Inject constructor(
                     PaymentType.RECEIVED -> lightningRepo.calculateCpfpFeeRate(activityContent.txId)
                 }
 
-                val sortedUtxos = lightningRepo.listSpendableOutputs()
-                    .getOrDefault(emptyList())
-                    .sortedByDescending { it.valueSats }
-
                 val totalFeeResult = lightningRepo.calculateTotalFee(
                     amountSats = activityContent.value,
-                    utxosToSpend = sortedUtxos,
                     speed = TransactionSpeed.Custom(
                         feeRateResult
                             .getOrDefault(minFeeRate)
@@ -308,7 +303,8 @@ class BoostTransactionViewModel @Inject constructor(
         lightningRepo.accelerateByCpfp(
             satsPerVByte = _uiState.value.feeRate,
             originalTxId = activity.v1.txId,
-            destinationAddress = walletRepo.getOnchainAddress(),
+            // The wallet takes an address of its own, also while no new one is handed out
+            destinationAddress = null,
         ).fold(
             onSuccess = { outcome ->
                 when (outcome) {
@@ -340,8 +336,8 @@ class BoostTransactionViewModel @Inject constructor(
             )
         }
 
-        // Fire-and-forget sync to keep UI responsive even if LDK sync hangs.
-        lightningRepo.syncAsync()
+        // Last: it reads the wallet's events of the child, which nothing here waits for
+        onchainStarter.afterOwnTransaction()
     }
 
     fun onChangeAmount(increase: Boolean) {

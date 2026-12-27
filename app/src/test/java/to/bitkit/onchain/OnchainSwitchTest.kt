@@ -26,7 +26,6 @@ import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
-import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
@@ -64,6 +63,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.idleOnchainEventPump
+import to.bitkit.test.readyOnchainReadiness
 import to.bitkit.usecases.SaveWalletSeedUseCase
 import to.bitkit.usecases.WipeWalletUseCase
 import java.io.File
@@ -76,11 +76,11 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.ExperimentalTime
 
 /**
- * While ldk-node still runs the savings, no flow of the app opens the wallet of bitkit-core or notes a wallet as
- * created: such a note would later pass for the proof that ldk-node never had this seed.
+ * Every way to get a wallet opens the one of bitkit-core. Only a create notes it as created before that: the note is
+ * the proof that nothing ever used this seed, and spares the wallet its scan.
  */
 @OptIn(ExperimentalTime::class)
-class OnchainBeforeSwitchTest : BaseUnitTest() {
+class OnchainSwitchTest : BaseUnitTest() {
     @get:Rule(order = 1)
     val folder = TemporaryFolder()
 
@@ -101,6 +101,10 @@ class OnchainBeforeSwitchTest : BaseUnitTest() {
     private lateinit var saveWalletSeed: SaveWalletSeedUseCase
     private lateinit var wipeWallet: WipeWalletUseCase
     private lateinit var walletRepo: WalletRepo
+
+    /** Whether the wallet was noted as created, at each open. */
+    private val opens = mutableListOf<Boolean>()
+    private val starter = mock<OnchainWalletStarter>()
 
     @Before
     fun setUp() {
@@ -136,39 +140,42 @@ class OnchainBeforeSwitchTest : BaseUnitTest() {
             pump = idleOnchainEventPump(),
             clock = Clock.System,
         )
-        saveWalletSeed = SaveWalletSeedUseCase(keychain, onchainWallet, cacheStore)
+        whenever { starter.ensureOpen(any()) }.doSuspendableAnswer {
+            opens += createdMarkFile(folder, 0).exists()
+            runCatching { onchainWallet.open(it.getArgument(0)) }
+            Unit
+        }
+        saveWalletSeed = SaveWalletSeedUseCase(
+            keychain, onchainWallet, createdMarkIn(folder), testDispatcher, cacheStore,
+        )
         wipeWallet = wipeUseCase(onchainWallet)
         walletRepo = walletRepo()
     }
 
     @Test
-    fun `create, wipe, restore, wipe and import open no store and note no wallet as created`() = test {
+    fun `a create notes the wallet as created and opens it`() = test {
         assertTrue(walletRepo.createWallet("passphrase").isSuccess)
-        assertStored("new words")
 
-        wipe()
-
-        assertTrue(walletRepo.restoreWallet("old words", null).isSuccess)
-        assertStored("old words")
-
-        wipe()
-
-        importOldWallet()
-        assertStored("words of the old app")
-
-        // All of them went through the service, whose files these are
-        verify(core, atLeastOnce()).deleteStore(any())
+        assertEquals("new words", secrets[Keychain.Key.BIP39_MNEMONIC.name])
+        assertEquals(listOf(true), opens)
+        verify(core, atLeastOnce()).open(any(), anyOrNull(), any(), any(), any())
     }
 
     @Test
-    fun `an open after a create would be seen here`() = test {
+    fun `a wipe takes the note away, and a restore or an import makes none`() = test {
         assertTrue(walletRepo.createWallet("passphrase").isSuccess)
-        assertUntouched()
+        wipe()
 
-        runCatching { onchainWallet.open(0) }
+        assertTrue(walletRepo.restoreWallet("old words", null).isSuccess)
+        starter.ensureOpen()
+        assertEquals("old words", secrets[Keychain.Key.BIP39_MNEMONIC.name])
+        wipe()
 
-        verify(core, atLeastOnce()).storeExists(any())
-        verify(core, atLeastOnce()).open(any(), anyOrNull(), any(), any(), any())
+        importOldWallet()
+        starter.ensureOpen()
+        assertEquals("words of the old app", secrets[Keychain.Key.BIP39_MNEMONIC.name])
+
+        assertEquals(listOf(true, false, false), opens)
     }
 
     @Test
@@ -194,6 +201,14 @@ class OnchainBeforeSwitchTest : BaseUnitTest() {
         ask("reconcileWithSettings") { starter.reconcileWithSettings() }
         ask("holdScan") { starter.holdScan(OnchainScanHold.RECEIVE_ADDRESS).close() }
         ask("watchAddress") { withTimeoutOrNull(1.minutes) { starter.watchAddress("address").collect {} } }
+        ask("compareServer") { starter.compareServer() }
+        ask("afterOwnTransaction") { starter.afterOwnTransaction() }
+        ask("isHistoryComplete") { assertFalse(starter.isHistoryComplete()) }
+        ask("changeServer") {
+            var hasFollowed = false
+            starter.changeServer("tcp://new:50001") { Result.success(Unit).also { hasFollowed = true } }
+            assertTrue(hasFollowed, "the node changes without the wallet")
+        }
         ask("setWiping") {
             starter.setWiping(true)
             starter.setWiping(false)
@@ -217,6 +232,7 @@ class OnchainBeforeSwitchTest : BaseUnitTest() {
         wallet = wallet,
         readiness = readiness,
         walletRepo = { walletRepo },
+        lightningRepo = { lightningRepo },
         backupRepo = { backupRepo },
         migrationService = { mock() },
         connectivityRepo = mock(),
@@ -225,43 +241,26 @@ class OnchainBeforeSwitchTest : BaseUnitTest() {
         keychain = keychain,
         settingsStore = settingsStore,
         watchOnlyAccountStore = mock(),
+        watchOnlyAccountRepo = { mock() },
+        watchOnlyAccountsWork = mock(),
+        sparkRepo = { mock() },
         clock = Clock.System,
     )
 
     @Test
-    fun `nothing that starts the app or the node knows the wallet of bitkit-core`() {
-        val main = File("src/main/java/to/bitkit")
-        val names = Regex("OnchainWalletService|OnchainWalletStarter|OnchainCreatedMark|OnchainWalletCore\\b")
-        val users = main.walkTopDown().filter { it.extension == "kt" && !it.startsWith(File(main, "onchain")) }
-            .filter { names.containsMatchIn(it.readText()) }.map { it.nameWithoutExtension }.toSet()
+    fun `the app starts the on-chain wallet in one place`() {
+        val starts = Regex("""[sS]tarter\.start\(""")
+        val starting = File("src/main/java/to/bitkit").walkTopDown().filter { it.extension == "kt" }
+            .flatMap { file -> starts.findAll(file.readText()).map { file.nameWithoutExtension } }
 
-        assertEquals(
-            // Stores and deletes files, holds a scan back, and asks a starter that nothing starts
-            setOf("SaveWalletSeedUseCase", "WipeWalletUseCase", "SendPendingViewModel", "OnchainReceiveViewModel"),
-            users,
-        )
-        val opens = Regex("""(onchainWallet|[sS]tarter(\.get\(\))?)\s*\.(open|ensureOpen|start|markCreated)\(""")
-        val opening = main.walkTopDown().filter { it.nameWithoutExtension in users }
-            .filter { opens.containsMatchIn(it.readText()) }
-        assertEquals(emptyList(), opening.toList())
+        assertEquals(listOf("App"), starting.toList())
     }
 
     private suspend fun wipe() {
         assertTrue(wipeWallet(resetWalletState = {}, onSuccess = {}).isSuccess)
         assertTrue(secrets.isEmpty())
-        assertUntouched()
-    }
-
-    private suspend fun assertStored(mnemonic: String) {
-        assertEquals(mnemonic, secrets[Keychain.Key.BIP39_MNEMONIC.name])
-        assertUntouched()
-    }
-
-    private suspend fun assertUntouched() {
         assertFalse(createdMarkFile(folder, 0).exists())
-        // The first look of an open at the store, also of one that fails later
-        verify(core, never()).storeExists(any())
-        verify(core, never()).open(any(), anyOrNull(), any(), any(), any())
+        verify(core, atLeastOnce()).deleteStore(any())
     }
 
     private suspend fun importOldWallet() {
@@ -322,7 +321,8 @@ class OnchainBeforeSwitchTest : BaseUnitTest() {
         vssClients = vssClients,
         invoiceParser = { it },
         saveWalletSeed = saveWalletSeed,
-        onchainReadiness = OnchainReadiness(),
+        onchainReadiness = readyOnchainReadiness(),
+        onchainStarter = { starter },
     )
 
     private fun wipeUseCase(onchainWallet: OnchainWalletService): WipeWalletUseCase {

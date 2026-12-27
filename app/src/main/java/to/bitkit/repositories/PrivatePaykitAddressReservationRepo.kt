@@ -232,7 +232,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 val current = locked { it.contactAssignments[assignmentKey] }
                 if (current != null && isAddressTypeMonitored(current.addressType)) {
                     val address = resolvedAddress(current).getOrThrow()
-                    if (!isQuarantinedPublicAddress(address) && !isReservedAddressUsed(address)) {
+                    if (!isQuarantinedPublicAddress(address) && !isReservedAddressUsed(address, current)) {
                         return@runSuspendCatching address
                     }
                 } else if (current != null) {
@@ -259,7 +259,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 val current = locked { it.publicAssignments[assignmentKey] }
                 if (current != null && isAddressTypeMonitored(current.addressType)) {
                     val address = resolvedAddress(current).getOrThrow()
-                    if (!isReservedAddressUsed(address)) return@runSuspendCatching address
+                    if (!isReservedAddressUsed(address, current)) return@runSuspendCatching address
                 }
                 allocateAddress(assignmentKey, isPublic = true).getOrThrow()
             }
@@ -271,7 +271,8 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             ensurePublicAddressRestoreComplete()
             val current = locked { it.publicAssignments[normalizedPublicKey(publicKey)] }
                 ?: return@runSuspendCatching false
-            !isAddressTypeMonitored(current.addressType) || isReservedAddressUsed(resolvedAddress(current).getOrThrow())
+            !isAddressTypeMonitored(current.addressType) ||
+                isReservedAddressUsed(resolvedAddress(current).getOrThrow(), current)
         }
     }
 
@@ -411,13 +412,14 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         val assignments = locked { it.contactAssignments.map { entry -> entry.key to entry.value } }
         val addresses = assignments.mapNotNull { (publicKey, assignment) ->
             val address = resolvedAddress(assignment).getOrNull() ?: return@mapNotNull null
-            publicKey to address
+            Triple(publicKey, address, assignment)
         }
         if (addresses.isEmpty()) return@withContext emptyList()
+        val watched = lightningRepo.watchedReceiveIndexes()
         val coreUsage = coreService.getAddressUsage(addresses.map { it.second })
-        addresses.mapNotNull { (publicKey, address) ->
+        addresses.mapNotNull { (publicKey, address, assignment) ->
             val isUsed = runSuspendCatching {
-                coreUsage.getValue(address).getOrThrow() || hasAddressBalance(address)
+                coreUsage.getValue(address).getOrThrow() || hasUnseenPayment(address, assignment, watched)
             }
                 .onFailure {
                     Logger.warn(
@@ -432,14 +434,26 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         }.distinct()
     }
 
-    private suspend fun isReservedAddressUsed(address: String): Boolean {
+    private suspend fun isReservedAddressUsed(address: String, assignment: PrivatePaykitStoredAssignmentData): Boolean {
+        // Read before the stored transactions, so that they hold all that the wallet saw by then
+        val watched = lightningRepo.watchedReceiveIndexes()
         if (coreService.isAddressUsed(address)) return true
-        return hasAddressBalance(address)
+        return hasUnseenPayment(address, assignment, watched)
     }
 
-    private suspend fun hasAddressBalance(address: String): Boolean {
-        if (!lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return false
-        return lightningRepo.getAddressBalance(address).getOrDefault(0u) > 0u
+    /**
+     * Whether an address without a stored payment was paid. For one the wallet watches the stored payments are all
+     * there are. The server is asked only for the others: bitkit-core has no call for several addresses at once.
+     * Without an answer it is not known, and the address is not given out again on a guess.
+     */
+    private suspend fun hasUnseenPayment(
+        address: String,
+        assignment: PrivatePaykitStoredAssignmentData,
+        watched: Map<AddressType, UInt>,
+    ): Boolean {
+        val watchedTo = assignment.addressType.toAddressType()?.let { watched[it] }
+        if (watchedTo != null && assignment.receiveIndex.toUInt() <= watchedTo) return false
+        return lightningRepo.getAddressBalance(address).getOrThrow() > 0u
     }
 
     suspend fun clearContactAssignments(

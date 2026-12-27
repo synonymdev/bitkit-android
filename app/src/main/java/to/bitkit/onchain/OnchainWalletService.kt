@@ -578,6 +578,17 @@ class OnchainWalletService @Inject constructor(
         }
     }
 
+    /** The server the open wallet asks. */
+    suspend fun electrumServer(): String = wallet().status().electrumUrl
+
+    /** The height of the last block the open wallet knows, null before its first sync. */
+    suspend fun tipHeight(): UInt? = wallet().status().tipHeight.takeIf { it > 0u }
+
+    /** The transactions the open wallet lists, by txid, with the height of their block, 0 while unconfirmed. */
+    suspend fun listedHeights(): Map<String, UInt> = wallet().listTransactions().associate {
+        it.txid.lowercase() to (it.confirmationHeight ?: 0u)
+    }
+
     // bitkit-core's events carry what a transaction replaced, and it writes the link to the activities.
     override val linksReplacements = true
 
@@ -591,6 +602,18 @@ class OnchainWalletService @Inject constructor(
 
     override suspend fun addressBalanceSats(address: String): ULong =
         core.addressBalanceSats(address, wallet().status().electrumUrl)
+
+    override suspend fun watchedReceiveIndexes(): Map<AddressType, UInt> {
+        val open = requireOpen()
+        val facts = facts()
+        if (!facts.syncedOnce || facts.scanOwed || facts.syncOwed) return emptyMap()
+        val floors = record(open)
+        return open.wallet.listMonitoredAddressTypes().map { it.toBitkitAddressType() }.mapNotNull { type ->
+            val account = OnchainAccount(type)
+            // One whose reveal failed has addresses below its floor that no sync asks for
+            floors.floorOf(account)?.takeIf { account !in open.belowFloor }?.let { type to it }
+        }.toMap()
+    }
 
     /**
      * Fails with [OnchainWalletScanOwed] while the account may hand out none, see [OnchainWalletFloors.mayHandOut],
@@ -1673,6 +1696,9 @@ class OnchainWalletService @Inject constructor(
         listMonitoredAddressTypes().map { OnchainAccount(it.toBitkitAddressType()) } +
             listOnchainWalletAccounts().map { OnchainAccount(it.addressType.toBitkitAddressType(), it.accountIndex) }
 }
+
+/** The on-chain wallet is closed, or owes a look before it hands out an address: it can later. */
+internal fun Throwable.isOnchainWalletWaiting(): Boolean = this is OnchainWalletNotOpen || this is OnchainWalletScanOwed
 
 private val KEY_SHAPED = Regex("[A-Za-z]p(ub|rv)[1-9A-HJ-NP-Za-km-z]{20,}")
 
