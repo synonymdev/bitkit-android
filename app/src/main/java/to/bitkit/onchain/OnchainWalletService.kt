@@ -770,14 +770,22 @@ class OnchainWalletService @Inject constructor(
         paid: Set<String>,
     ): UInt? {
         if (paid.isEmpty()) return null
-        return open.wallet.addressInfosForAccount(
+        // The floor moves only with the highest paid index, so the 1,500 addresses are derived once for each move
+        val key = LookAheadKey(floor, open.changes[account] ?: 0)
+        val searched = open.lookAheadAddresses[account]?.takeIf { it.key == key }
+            ?: LookAheadAddresses(key, deriveLookAhead(open, account, floor))
+        open.lookAheadAddresses[account] = searched
+        return searched.addresses.filter { it.address in paid }.maxOfOrNull { it.index }
+    }
+
+    private suspend fun deriveLookAhead(open: OpenedWallet, account: OnchainAccount, floor: UInt?) =
+        open.wallet.addressInfosForAccount(
             addressType = account.addressType.toOnchainAddressType(),
             accountIndex = account.accountIndex,
             keychain = OnchainKeychainKind.EXTERNAL,
             startIndex = floor?.let { it - minOf(it, WATCH_ONLY_LOOK_AHEAD_LEFT) } ?: 0u,
             count = WATCH_ONLY_LOOK_AHEAD_LEFT + WATCH_ONLY_PRE_REVEAL,
-        ).filter { it.address in paid }.maxOfOrNull { it.index }
-    }
+        )
 
     suspend fun facts(): OnchainWalletFacts {
         val open = requireOpen()
@@ -1676,6 +1684,10 @@ internal fun redacted(error: Throwable): String = redacted(error.toString())
 
 internal fun redacted(text: String): String = text.replace(KEY_SHAPED, "<key>")
 
+private data class LookAheadKey(val floor: UInt?, val change: Int)
+
+private class LookAheadAddresses(val key: LookAheadKey, val addresses: List<OnchainAddressInfo>)
+
 private class OpenedWallet(
     val wallet: OnchainWalletInterface,
     val walletIndex: Int,
@@ -1704,6 +1716,9 @@ private class OpenedWallet(
      * Guarded by the service's store turn.
      */
     val changes = mutableMapOf<OnchainAccount, Int>()
+
+    /** The addresses the last look ahead searched for payments. Guarded by the service's store turn. */
+    val lookAheadAddresses = mutableMapOf<OnchainAccount, LookAheadAddresses>()
 
     fun changed(account: OnchainAccount) {
         changes[account] = (changes[account] ?: 0) + 1

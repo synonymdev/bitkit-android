@@ -9,6 +9,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.Mockito.mockingDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.mock
@@ -105,6 +106,9 @@ class OnchainWatchOnlyLookAheadTest : BaseUnitTest() {
         syncsAsked = 0
     }
 
+    private fun derivations() = mockingDetails(wallet.mock).invocations
+        .count { it.method.name.startsWith("addressInfosForAccount") }
+
     private suspend fun pay(index: UInt) {
         wallet.payments["tx$index"] = index
         sut.sync()
@@ -135,6 +139,27 @@ class OnchainWatchOnlyLookAheadTest : BaseUnitTest() {
         (501u..510u).forEach { pay(it) }
         assertEquals(1499u, floor())
         assertEquals(1, syncsAsked)
+    }
+
+    @Test
+    fun `addresses are derived again only when a payment moved the look ahead`() = test {
+        givenAccount(floor = 999u)
+        pay(400u)
+        val derived = derivations()
+
+        pay(401u)
+        repeat(3) { sut.extendWatchOnlyLookAhead() }
+        assertEquals(derived, derivations())
+
+        pay(600u)
+        assertEquals(1599u, floor())
+        pay(601u)
+        val afterMove = derivations()
+        assertEquals(derived + 1, afterMove)
+
+        // A payment seen in the kept addresses still moves it
+        pay(1_200u)
+        assertEquals(2199u, floor())
     }
 
     @Test
