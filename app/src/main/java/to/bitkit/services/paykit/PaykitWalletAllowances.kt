@@ -647,9 +647,10 @@ class PaykitWalletAllowances internal constructor(
     suspend fun accept(id: String): Result<Unit> = act { wallet ->
         val allowance = entry(id, wallet) { it.isAnswerable }
         if (allowance.isAllower) {
-            // What is open stays the user's or another Allowance's, also what Paykit can't list as this one starts.
+            // What is open stays the user's or another Allowance's, also what Paykit can't list as this one starts. The
+            // Allowances are read after it, as one can have come with what it covers since they were last read.
             val earlier = requestsOf(allowance.counterparty)
-            val listed = current()
+            val listed = read(wallet)
             journal.update({ this.wallet() === wallet }) { it.withStored(earlier, listed) }
             accepting { wallet.acceptExecutableAllowance(id.fromHex(), true) }
         } else {
