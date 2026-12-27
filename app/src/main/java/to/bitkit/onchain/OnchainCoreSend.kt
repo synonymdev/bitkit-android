@@ -223,8 +223,11 @@ internal class OnchainCoreSend(
         cancelAddresses.keys.retainAll(setOf(attempt.attemptId))
         // Two cancels at once may each take an address; both use the one that was stored first.
         val address = cancelAddresses[attempt.attemptId]
-            ?: ownAddress(open.wallet, original, newAddress)
-                .let { cancelAddresses.putIfAbsent(attempt.attemptId, it) ?: it }
+            ?: ownAddress(open.wallet, original, newAddress).let {
+                // The new address is asked of the wallet that is open by then: one of another wallet is never kept.
+                if (!open.isOpen()) throw OnchainWalletNotOpen()
+                cancelAddresses.putIfAbsent(attempt.attemptId, it) ?: it
+            }
         val highestRate = maxOf(attempt.feeRateSatsPerVByte, attempt.candidateFeeRates.values.maxOrNull() ?: 0uL)
         // The lowest rate still worth asking: above every transaction of the attempt, then what the wallet names.
         var floor = highestRate.toFeeRate().satPerKwu + 1uL

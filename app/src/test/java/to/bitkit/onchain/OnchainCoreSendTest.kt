@@ -330,6 +330,21 @@ class OnchainCoreSendTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a cancel keeps no address that another wallet handed out while it was replaced`() = test {
+        wallet.sendAll = { _, kwu, _ -> cancelAt(kwu) }
+
+        // The service asks whatever wallet is open by then, which is another one here.
+        assertFailsWith<OnchainWalletNotOpen> {
+            sut.prepareCancel(open, attempt()) { "bcrt1qother".also { isOpen = false } }
+        }
+        assertEquals(emptyList(), wallet.built)
+
+        isOpen = true
+        assertEquals(OWN, sut.prepareCancel(open, attempt()) { OWN }.receipt.address)
+        assertEquals(listOf("all $OWN 1250 1"), wallet.built)
+    }
+
+    @Test
     fun `a cancel while no address is handed out goes to one of its own coins, a change coin first`() = test {
         wallet.sendAll = { _, kwu, inputs ->
             cancelAt(kwu, inputs = inputs.orEmpty().map { OnchainOutpoint(it.txid, it.vout) })

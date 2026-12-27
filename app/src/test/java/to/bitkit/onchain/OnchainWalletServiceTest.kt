@@ -2596,6 +2596,24 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertFailsWith<OnchainSendAbandonSyncError> { sut.candidatesNeverReachedNetwork(sendAttempt()) }
     }
 
+    @Test
+    fun `a cancel is not checked by a wallet that was stopped while it was read`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        openImported()
+        syncAndScan()
+        val parent = coreTx("11".repeat(32), height = 1u)
+        whenever(wallet.listPendingBroadcasts()).thenReturn(emptyList())
+        whenever(wallet.listTransactions()).thenReturn(listOf(parent))
+        assertTrue(sut.candidatesNeverReachedNetwork(sendAttempt()))
+
+        whenever(wallet.listTransactions()).doSuspendableAnswer {
+            sut.stop()
+            listOf(parent)
+        }
+        assertFailsWith<OnchainWalletNotOpen> { sut.candidatesNeverReachedNetwork(sendAttempt()) }
+    }
+
     @Test(timeout = 30_000)
     fun `during a scan a cancel is refused as such, and sends, boosts and retries sync nothing`() = test {
         val both = listOf(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
