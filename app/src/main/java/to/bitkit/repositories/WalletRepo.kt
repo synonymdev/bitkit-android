@@ -891,13 +891,14 @@ class WalletRepo @Inject constructor(
                 lightningRepo.setRecoveryMode(enabled = false)
                 resetState()
                 val mnemonic = coreService.onchain.generateMnemonic()
-                saveWalletSeed.saveCreated(mnemonic, bip39Passphrase)
+                // Before the seed: with it the wallet exists, and an app that dies then does not come back here
                 settingsStore.update {
                     it.copy(
                         selectedAddressType = DEFAULT_ADDRESS_TYPE_STRING,
                         addressTypesToMonitor = listOf(DEFAULT_ADDRESS_TYPE_STRING),
                     )
                 }
+                saveWalletSeed.saveCreated(mnemonic, bip39Passphrase)
             }
             setWalletExistsState()
             lightningRepo.markLegacyRoutingDataCleared()
@@ -917,13 +918,14 @@ class WalletRepo @Inject constructor(
                 profileRemovalStore.requireWalletAvailable()
                 lightningRepo.setRecoveryMode(enabled = false)
                 resetState()
-                saveWalletSeed.saveExisting(mnemonic, bip39Passphrase)
+                // Before the seed: else an app that dies between the two never looks at the other address types
                 settingsStore.update {
                     it.copy(
                         selectedAddressType = DEFAULT_ADDRESS_TYPE_STRING,
                         addressTypesToMonitor = ALL_ADDRESS_TYPE_STRINGS,
                     )
                 }
+                saveWalletSeed.saveExisting(mnemonic, bip39Passphrase)
             }
             setWalletExistsState()
         }.onFailure {

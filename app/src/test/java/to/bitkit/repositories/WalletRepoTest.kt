@@ -66,6 +66,7 @@ import to.bitkit.data.keychain.KeychainError
 import to.bitkit.di.json
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.totalNextOutboundHtlcLimitSats
+import to.bitkit.models.ALL_ADDRESS_TYPE_STRINGS
 import to.bitkit.models.BalanceState
 import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.Network
@@ -1911,6 +1912,36 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         verify(keychain).saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
+    }
+
+    @Test
+    fun `an app that dies around the seed of a restore never has the seed without its address types`() = test {
+        val seedKey = Keychain.Key.BIP39_MNEMONIC.name
+        var settings = SettingsData()
+        var seed: String? = null
+        var diesBefore = "settings"
+        whenever(keychain.exists(seedKey)).thenAnswer { seed != null }
+        whenever { settingsStore.update(any()) }.thenAnswer {
+            if (diesBefore == "settings") error("died")
+            settings = it.getArgument<(SettingsData) -> SettingsData>(0)(settings)
+        }
+        whenever { keychain.saveString(eq(seedKey), any()) }.thenAnswer {
+            if (diesBefore == "seed") error("died")
+            seed = it.getArgument(1)
+            Unit
+        }
+
+        listOf("settings", "seed").forEach {
+            diesBefore = it
+            assertTrue(sut.restoreWallet("words", null).isFailure)
+            assertEquals(null, seed, it)
+        }
+        assertEquals(ALL_ADDRESS_TYPE_STRINGS, settings.addressTypesToMonitor)
+
+        // The next try is not refused
+        diesBefore = "nothing"
+        assertTrue(sut.restoreWallet("words", null).isSuccess)
+        assertEquals("words", seed)
     }
 
     @Test
