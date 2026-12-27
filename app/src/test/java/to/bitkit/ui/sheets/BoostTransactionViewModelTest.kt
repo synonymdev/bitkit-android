@@ -389,6 +389,24 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an accepted CPFP stays a success when what follows it fails`() = runTest {
+        val receivedActivity = Activity.Onchain(onchainActivity.copy(txType = PaymentType.RECEIVED))
+        whenever(lightningRepo.calculateCpfpFeeRate(any())).thenReturn(Result.success(feeRate))
+        whenever(lightningRepo.calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.success(totalFee))
+        whenever(walletRepo.getOnchainAddress()).thenReturn(address)
+        whenever(lightningRepo.accelerateByCpfp(any(), any(), any()))
+            .thenReturn(Result.success(OnchainSendOutcome.Accepted(newTxId)))
+        whenever(activityRepo.updateActivity(any(), any(), any())).thenReturn(Result.failure(Exception("busy")))
+        sut.setupActivity(receivedActivity)
+
+        sut.boostTransactionEffect.map { it.effect }.test {
+            sut.onConfirmBoost()
+            assertEquals(BoostTransactionEffects.OnBoostSuccess, awaitItem())
+        }
+    }
+
+    @Test
     fun `CPFP whose outcome is not known marks the parent and is pending`() = runTest {
         val receivedActivity = Activity.Onchain(onchainActivity.copy(txType = PaymentType.RECEIVED))
         whenever(lightningRepo.calculateCpfpFeeRate(any())).thenReturn(Result.success(feeRate))
