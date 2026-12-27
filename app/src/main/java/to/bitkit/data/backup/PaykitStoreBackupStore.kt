@@ -47,7 +47,8 @@ class PaykitStoreBackupStore @Inject constructor(
     /**
      * Uploads [copy] as [identity]'s, over the stored backup it has just read. It is left as it is when that one is
      * of a later version or from later in the app's feed: trying again changes none of that, so it is no failure. A
-     * [copy] too large for the server is one, as nothing holds what this one adds. Returns whether it is stored.
+     * [copy] that is too large for the server, or no text, is one, as nothing holds what it adds. Returns whether it is
+     * stored.
      */
     suspend fun save(identity: ByteArray, copy: PaykitStoreCopy): Boolean {
         client.ensureSetupForUpload()
@@ -92,7 +93,7 @@ class PaykitStoreBackupStore @Inject constructor(
     }
 
     private fun build(stored: ByteArray?, identity: ByteArray, copy: PaykitStoreCopy): ByteArray {
-        val backup = PaykitStoreBackup.decode(stored)
+        val backup = PaykitStoreBackup.decode(stored).current()
         if (backup.isFromLaterVersion) throw PaykitStoreNotReplaced("A later version stored it")
         if (backup.isAheadOf(identity, copy)) throw PaykitStoreNotReplaced("It is from later in the app's feed")
         val bytes = backup.with(identity, copy).encode(clock.now().toEpochMilliseconds())
