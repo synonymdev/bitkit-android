@@ -2701,10 +2701,8 @@ class PaykitWalletRequests internal constructor(
             onReading(wallet) { begun.underWay == 1 && reads.get() == begun }
             val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
             val start = underWay.feedReadBegins()
-            wallet.receive().also { report ->
+            readOnce(wallet).also { report ->
                 onAnswered(report)
-                // The next read can begin before [onRead], and looks at what is stored by now.
-                expireReads()
                 // Paykit pays nothing before its records are listed.
                 if (report.recordsUnlisted == null) onReadAnswered()
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
@@ -2720,6 +2718,14 @@ class PaykitWalletRequests internal constructor(
         } finally {
             reads.updateAndGet { it.copy(underWay = it.underWay - 1) }
         }
+    }
+
+    // The next read can begin before [onRead], and looks at what is stored by now. One that failed can have stored
+    // something too.
+    private suspend fun readOnce(wallet: NativeWallet): WalletReceiveReport = try {
+        wallet.receive()
+    } finally {
+        expireReads()
     }
 
     // What Paykit kept was sent or refused for good, so the records say how the requests stand. An answer of the payer

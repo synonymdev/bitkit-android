@@ -2978,6 +2978,27 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `what a read stored before it failed stays the user's`() = runTest {
+        requests.onSynced()
+        nowMs = 60 * MINUTE
+        entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+        var earlier: String? = null
+        onReceive = {
+            // As far ahead as a clock may be.
+            earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE, isTold = false)
+            throw WalletException.Storage(StorageException.Unavailable())
+        }
+        assertFailsWith<WalletException> { requests.receive(nativeWallet) }
+        onReceive = {
+            entries.value = listOf(allowance(acceptedAtMs = nowMs))
+            report()
+        }
+        requests.receive(nativeWallet)
+
+        assertPaysOnlyLater(checkNotNull(earlier), later = 2)
+    }
+
+    @Test
     fun `what came on a page before the contact's acceptance stays the user's`() = runTest {
         val news = WalletEventData.Inbox(InboxEvent.ProtocolDeferred(1uL, null, "paykit", "allowance"))
         for ((index, wasSynced) in listOf(false, true).withIndex()) {
@@ -3863,6 +3884,7 @@ class PaykitAutomaticPaymentsTest {
         manualOnly: Boolean = false,
         status: OneTimeRequestStatus = OneTimeRequestStatus.OPEN,
         createdAtMs: Long = nowMs,
+        isTold: Boolean = true,
     ): String {
         val id = RequestId(payee, ByteArray(32) { seed.toByte() })
         received += OneTimeRequest(
@@ -3888,7 +3910,7 @@ class PaykitAutomaticPaymentsTest {
             proofJson = null,
         )
         // What the feed brings expires what the lists last read.
-        requests.notifyChanged()
+        if (isTold) requests.notifyChanged()
         return PaykitIncomingRequest.key(id)
     }
 
