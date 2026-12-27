@@ -1224,6 +1224,8 @@ fun SendSheet(
                     val isRetryingInitialSubscriptionPayment by
                         appViewModel.isRetryingInitialSubscriptionPayment.collectAsStateWithLifecycle()
                     val scope = rememberCoroutineScope()
+                    // The one that failed here, as another can be the current one once it is tried again.
+                    val quickPayId = rememberSaveable { appViewModel.quickPayData.value?.id.orEmpty() }
                     SendErrorScreen(
                         title = if (sendUiState.isInitialSubscriptionPayment) {
                             stringResource(R.string.subscriptions__first_payment_failed)
@@ -1265,10 +1267,9 @@ fun SendSheet(
                                         if (sendUiState.isPaymentRequest && requestId != null) {
                                             appViewModel.retryIncomingPaymentRequest(requestId)
                                         } else {
+                                            val isQuickPay = route.retryRoute == SendRetryRoute.QuickPay
+                                            if (isQuickPay && !appViewModel.retryQuickPay(quickPayId)) return@onSuccess
                                             appViewModel.setSendEvent(SendEvent.ClearPayConfirmation)
-                                            if (route.retryRoute == SendRetryRoute.QuickPay) {
-                                                appViewModel.retryQuickPay()
-                                            }
                                             navController.navigateTo(route.retryRoute.sendRoute) {
                                                 popUpTo(navController.graph.id) { inclusive = true }
                                             }
