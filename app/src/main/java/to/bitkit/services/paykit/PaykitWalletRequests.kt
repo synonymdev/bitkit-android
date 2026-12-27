@@ -1590,7 +1590,7 @@ class PaykitWalletRequests internal constructor(
     private fun leavesOpen(error: WalletException) =
         error is WalletException.OutcomeUnknown || error is WalletException.Storage || refusalCode(error) == IN_PROGRESS
 
-    // The wallet may not list it right now, so its reference is the one of the [request] that is paid.
+    // The wallet may not list it right now, so what it lacks then is that of the [request] that is paid.
     private suspend fun reviewed(
         request: PaykitIncomingRequest,
         wallet: NativeWallet,
@@ -1600,9 +1600,9 @@ class PaykitWalletRequests internal constructor(
         val listed = oneTimeRead.of(wallet).entries.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
         return PaykitReviewedRequest(
             key = key,
-            expiresAtMs = listed?.payableUntilMs,
+            expiresAtMs = if (listed != null) listed.payableUntilMs else request.expiresAtMs,
             clock = clock,
-            note = listed?.note.orEmpty(),
+            note = listed?.note ?: request.note,
             allowance = allowance,
             paymentReference = request.paymentReference,
         )

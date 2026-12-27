@@ -1092,6 +1092,28 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request the wallet doesn't list right now is paid by its own time and note`() = runTest {
+        whenever(wallet.requests()).thenReturn(requestList())
+        val request = shown(RequestId(PAYER_BYTES, HASH)).copy(expiresAtMs = 90_000L, note = "Lunch")
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val staged = mutableListOf<PaykitReviewedRequest?>()
+        whenever(wallet.payRequest(any(), any())).thenAnswer {
+            staged += stage.current?.request
+            pending("by hand")
+        }
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).thenAnswer {
+            staged += stage.current?.request
+            pending("automatic")
+        }
+
+        createSut().pay(request, plan, reviewed) { true }
+        createSut().payUnderAllowance(request, "0303", 5uL) { true }
+
+        val own = Instant.fromEpochMilliseconds(90_000L) to "Lunch"
+        assertEquals(listOf(own, own), staged.map { it?.expiresAt to it?.note })
+    }
+
+    @Test
     fun `nothing is paid under an allowance while more of the feed waits or it is stopped`() = runTest {
         whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
             .thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
