@@ -3,6 +3,8 @@ package to.bitkit.viewmodels
 import org.junit.Test
 import to.bitkit.R
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class PaykitRefusalTest {
     @Test
@@ -25,6 +27,17 @@ class PaykitRefusalTest {
 
                 assertEquals(R.string.wallet__payment_request_needs_check, refusal.description(isRequest), code)
             }
+        }
+    }
+
+    @Test
+    fun `a payment the app stopped waiting for says that nothing was sent and can be swiped again`() {
+        for (isRequest in listOf(true, false)) {
+            val refusal = PaykitRefusal.of("wait_ended", isRequest)
+
+            assertEquals(R.string.wallet__payment_request_identity_unconfirmed, refusal.description(isRequest))
+            assertTrue(refusal.keepsReview)
+            assertFalse(refusal.endsUsdtReview(isRequest))
         }
     }
 
