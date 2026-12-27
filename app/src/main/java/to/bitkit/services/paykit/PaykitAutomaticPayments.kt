@@ -444,7 +444,7 @@ class PaykitAutomaticPayments internal constructor(
         journal.update { kept ->
             val accepted = listed.filter { it.wasAccepted }.ids
             kept.withStopped(if (active == null) accepted + kept.startedAtMs.keys else accepted - active.ids)
-                .copy(goneAtMs = kept.goneAtMs + unnoted)
+                .copy(goneAtMs = kept.goneAtMs.withLater(unnoted))
         }
         unnoted.forEach { (contact, goneAt) -> unnotedRemovals.remove(contact, goneAt) }
         if (active == null || !requests().isSynced) return emptyList()
@@ -782,6 +782,10 @@ class PaykitAutomaticPayments internal constructor(
         requests().notifyChanged()
     }
 
+    // A removal that could be noted can have come after one that couldn't.
+    private fun Map<String, Long>.withLater(others: Map<String, Long>): Map<String, Long> =
+        this + others.mapValues { (contact, atMs) -> maxOf(atMs, this[contact] ?: atMs) }
+
     /**
      * Notes that the [contacts] are deleted or blocked: every Allowance with them starts anew once they are back. It
      * reads none of these, and throws when that can't be kept, as they mustn't come back then. Another app of the
@@ -793,7 +797,10 @@ class PaykitAutomaticPayments internal constructor(
         val nowMs = clock.nowMs()
         val gone = contacts.associateWith { nowMs }
         runCatching { journal.update(canWrite) { it.copy(goneAtMs = it.goneAtMs + gone) } }
-            .onFailure { if (it !is PaykitWalletClosedError) unnotedRemovals += gone }
+            .onFailure { error ->
+                if (error is PaykitWalletClosedError) return@onFailure
+                gone.forEach { (contact, atMs) -> unnotedRemovals.merge(contact, atMs, ::maxOf) }
+            }
             .getOrThrow()
     }
 

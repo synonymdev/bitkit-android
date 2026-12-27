@@ -1000,6 +1000,30 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a removal that couldn't be noted never takes the place of a later one`() = runTest {
+        startPaying()
+        nowMs = 60 * MINUTE
+        // Each file is first written beside itself.
+        val inTheWay = File(folder.root, "allowances.json.tmp").also { it.mkdir() }
+        assertFailsWith<IOException> { sut.noteGone(listOf(PAYEE)) { true } }
+        inTheWay.delete()
+        nowMs = 70 * MINUTE
+        sut.noteGone(listOf(PAYEE)) { true }
+        sut.afterReceive()
+        assertEquals(mapOf(PAYEE to 70 * MINUTE), journal.read().goneAtMs)
+
+        // The clock can be set back too.
+        inTheWay.mkdir()
+        for (minutes in listOf(90, 80)) {
+            nowMs = minutes * MINUTE
+            assertFailsWith<IOException> { sut.noteGone(listOf(PAYEE)) { true } }
+        }
+        inTheWay.delete()
+        sut.afterReceive()
+        assertEquals(mapOf(PAYEE to 90 * MINUTE), journal.read().goneAtMs)
+    }
+
+    @Test
     fun `a removal that couldn't be noted counts at once, also between two payments`() = runTest {
         entries.value = listOf(allowance(), allowance().copy(id = "0404", counterparty = OTHER_PAYEE))
         startPaying()
