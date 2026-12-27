@@ -121,7 +121,12 @@ class PaykitAutomaticPayments internal constructor(
         )
 
         /** How an Allowance stands that pays nothing, unless its contact still accepts it. */
-        private val UNPAID = setOf(AllowanceStatus.PROPOSED, AllowanceStatus.REJECTED, AllowanceStatus.ENDED)
+        private val UNPAID = setOf(
+            AllowanceStatus.PROPOSED,
+            AllowanceStatus.REJECTED,
+            AllowanceStatus.ENDED,
+            AllowanceStatus.CONFLICTED,
+        )
     }
 
     /** What the Lightning wallet can pay. */
@@ -434,7 +439,7 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     private fun List<PaykitAllowance>.anyMayPay(request: PaykitIncomingRequest): Boolean =
-        any { it.isAllower && it.lifecycle !in UNPAID && it.isFrom(request) }
+        any { it.isAllower && !it.needsNewOne && it.lifecycle !in UNPAID && it.isFrom(request) }
 
     private suspend fun findUnstarted(): List<PaykitAllowance> {
         val kept = journal.read()

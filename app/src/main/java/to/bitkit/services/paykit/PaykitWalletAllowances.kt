@@ -281,7 +281,12 @@ class PaykitWalletAllowances internal constructor(
         val appId = ownAppId(list.entries, wallet)
         val kept = journal.load()
         val listed = list.entries.mapNotNull {
-            PaykitAllowance.from(it, isPaidByOtherApp = it.isPaidByOtherApp(appId))?.let(kept::asLeft)
+            PaykitAllowance.from(
+                view = it,
+                isPaused = isPaused(it),
+                canPayHere = it.canPayHere(appId),
+                isPaidByOtherApp = it.isPaidByOtherApp(appId),
+            )?.let(kept::asLeft)
         }
         return PaykitListedAllowances(
             entries = listed,
@@ -296,6 +301,9 @@ class PaykitWalletAllowances internal constructor(
 
     private fun AllowanceView.isExecutor(appId: ByteArray?): Boolean =
         executorAppId == null || executorAppId.contentEquals(appId)
+
+    private fun AllowanceView.canPayHere(appId: ByteArray?): Boolean =
+        isExecutor(appId) && synchronized(lock) { record.toHex() !in notResumed }
 
     // With the contact as the payer, it is the contact's app.
     private fun AllowanceView.isPaidByOtherApp(appId: ByteArray?): Boolean =
@@ -354,7 +362,7 @@ class PaykitWalletAllowances internal constructor(
                 view = it,
                 limits = limits[id],
                 isPaused = isPaused(it),
-                canPayHere = it.isExecutor(appId) && id !in notResumed,
+                canPayHere = it.canPayHere(appId),
                 isPaidByOtherApp = it.isPaidByOtherApp(appId),
             )
         }

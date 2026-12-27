@@ -2845,7 +2845,14 @@ class PaykitAutomaticPaymentsTest {
     fun `what was there before its contact had an allowance stays the user's, also with a clock ahead`() = runTest {
         requests.onSynced()
         val proposed = allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED)
-        val before = listOf(emptyList(), listOf(proposed), listOf(allowance().copy(lifecycle = AllowanceStatus.ENDED)))
+        val before = listOf(
+            emptyList(),
+            listOf(proposed),
+            listOf(allowance().copy(lifecycle = AllowanceStatus.ENDED)),
+            // Both stay as they are, and only another one pays.
+            listOf(allowance().copy(lifecycle = AllowanceStatus.CONFLICTED)),
+            listOf(allowance().copy(canPayHere = false)),
+        )
         // A message of another contact that waits, and leaves the read incomplete, changes nothing.
         unjudged += OTHER_PAYEE
         for ((index, listed) in before.withIndex()) {
@@ -2858,7 +2865,7 @@ class PaykitAutomaticPaymentsTest {
             sut.onReceived(isAtEnd = true, mayStart = false)
             restart()
 
-            entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "0$index"))
+            entries.value = listed + allowance(acceptedAtMs = nowMs).copy(id = "0$index")
             assertPaysOnlyLater(earlier, later = 2 * index + 2)
         }
     }

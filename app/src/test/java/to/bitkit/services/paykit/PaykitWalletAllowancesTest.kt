@@ -1841,6 +1841,7 @@ class PaykitWalletAllowancesTest {
             sut.afterReceive(wallet)
 
             assertEquals(false, sut.entries.value?.single()?.canPayHere, "$it")
+            assertEquals(true, sut.listed(wallet).entries.single().needsNewOne, "$it")
         }
     }
 
