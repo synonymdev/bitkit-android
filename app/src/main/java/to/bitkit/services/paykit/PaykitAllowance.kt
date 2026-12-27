@@ -138,11 +138,14 @@ data class PaykitAllowance(
                 ?.amountLimit?.let(PaykitBitcoin::sats)
             val hasBothLimits = perPaymentMaxSats != null && monthlyLimitSats != null
             if (role == Role.ALLOWER && (!hasBothLimits || hasOtherLimits(terms))) return null
+            // Paykit goes on recording the end, and the other app can pay until then.
+            val isOpen = isPaidByOtherApp && view.endNotRecorded && view.status == AllowanceStatus.ENDED &&
+                view.acceptanceCreatedAtMs != null
             return PaykitAllowance(
                 id = view.record.toHex(),
                 counterparty = counterparty,
                 role = role,
-                lifecycle = view.status,
+                lifecycle = if (isOpen) AllowanceStatus.ACCEPTED else view.status,
                 isProposedByMe = view.proposedHere,
                 acceptedAtMs = view.acceptanceCreatedAtMs?.toLong(),
                 perPaymentMaxSats = perPaymentMaxSats,
@@ -227,9 +230,12 @@ data class PaykitAllowanceState(
     /** Whether [allowance] neither started nor stopped yet, so it starts with its acceptance. */
     fun isNew(allowance: PaykitAllowance): Boolean = allowance.id !in startedAtMs && startOf(allowance) != null
 
-    /** [allowance] as the user left it: one they ended is over, also while Paykit still has it open. */
+    /**
+     * [allowance] as the user left it: one they ended is over, also while Paykit still has it open. One that another
+     * app pays under is only once Paykit says so.
+     */
     fun asLeft(allowance: PaykitAllowance): PaykitAllowance =
-        if (allowance.id in endingAllowances && allowance.canEnd) {
+        if (allowance.id in endingAllowances && allowance.canEnd && !allowance.isPaidByOtherApp) {
             allowance.copy(lifecycle = AllowanceStatus.ENDED)
         } else {
             allowance

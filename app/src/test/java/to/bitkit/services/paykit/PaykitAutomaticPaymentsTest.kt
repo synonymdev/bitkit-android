@@ -1925,6 +1925,27 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `an allowance whose end failed never pays what came before, also when that couldn't be kept first`() = runTest {
+        startPayingUnder(view())
+        payingWallet.isReady = false
+        val earlier = receive(1)
+        sut.afterReceive()
+        val kept = file("allowances").readBytes()
+        file("allowances").writeText("not a state")
+        val error = WalletException.RetryLater(failure("dispatch_unavailable"))
+        onEnd = {
+            file("allowances").writeBytes(kept)
+            throw error
+        }
+
+        assertEquals<Throwable?>(error, allowances.end(ALLOWANCE).exceptionOrNull())
+        payingWallet.isReady = true
+
+        assertEquals(emptySet(), journal.read().endingAllowances)
+        assertPaysOnlyLater(earlier, later = 2)
+    }
+
+    @Test
     fun `an allowance whose end failed goes on with what comes after that`() = runTest {
         startPayingUnder(view())
         payingWallet.isReady = false
