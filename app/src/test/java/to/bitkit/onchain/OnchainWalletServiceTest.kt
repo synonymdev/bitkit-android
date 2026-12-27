@@ -140,6 +140,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         createdMark = createdMark,
         core = core,
         ldkIndexReader = reader,
+        reservedIndexes = { emptyMap() },
         pump = pump,
         clock = Clock.System,
     )

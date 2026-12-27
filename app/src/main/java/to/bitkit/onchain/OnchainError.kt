@@ -41,7 +41,11 @@ sealed interface OnchainError {
             is LdkError -> error.nodeException?.let(::ofNode)
             is OnchainSendRefusedByServer -> Refused(error.reason)
             is OnchainCancelCannotOutbid -> CoinsNotWorthFee
-            is OnchainWalletNotOpen, is OnchainWalletScanOwed, is ServiceError.NodeNotSetup -> NotReady
+            is OnchainWalletNotOpen,
+            is OnchainWalletScanOwed,
+            is OnchainReservedIndexesUnknown,
+            is ServiceError.NodeNotSetup -> NotReady
+
             else -> of(error.cause.takeIf { it !== error })
         }
 

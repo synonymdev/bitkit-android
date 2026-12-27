@@ -123,6 +123,7 @@ class OnchainGapRuleTest : BaseUnitTest() {
             createdMark = mark,
             core = core,
             ldkIndexReader = reader,
+            reservedIndexes = { emptyMap() },
             pump = idleOnchainEventPump(),
             clock = Clock.System,
         )

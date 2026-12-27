@@ -107,6 +107,7 @@ class OnchainWalletServiceLogTest {
             createdMark = createdMarkIn(tempFolder),
             core = core,
             ldkIndexReader = mock(),
+            reservedIndexes = { emptyMap() },
             pump = idleOnchainEventPump(),
             clock = Clock.System,
         )
@@ -163,6 +164,7 @@ class OnchainWalletServiceLogTest {
             createdMark = createdMarkIn(tempFolder),
             core = core,
             ldkIndexReader = reader,
+            reservedIndexes = { emptyMap() },
             pump = idleOnchainEventPump(),
             clock = Clock.System,
         )

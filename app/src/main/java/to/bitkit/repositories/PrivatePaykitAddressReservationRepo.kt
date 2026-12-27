@@ -138,7 +138,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             requireReadableLedger()
             ensurePublicAddressRestoreComplete()
             quarantineLegacyPublicAddress()
-            val snapshot = locked { reservationCeilings(it) }
+            val snapshot = locked { it.receiveIndexCeilings() }
             snapshot.takeIf { it.isNotEmpty() }
         }
     }
@@ -163,7 +163,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                         val restored = highestReservedReceiveIndexByAddressType
                             ?.filterValues { it >= 0 }
                             .orEmpty()
-                        val previous = reservationCeilings(current)
+                        val previous = current.receiveIndexCeilings()
                         val ceilings = (restored.keys + previous.keys).associateWith {
                             maxOf(restored[it] ?: -1, previous[it] ?: -1)
                         }
@@ -318,7 +318,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     suspend fun reconcileReservedIndexesWithLdk(): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
-            locked { reservationCeilings(it) }.forEach { (addressTypeKey, highestReserved) ->
+            locked { it.receiveIndexCeilings() }.forEach { (addressTypeKey, highestReserved) ->
                 val addressType = addressTypeKey.toAddressType() ?: return@forEach
                 if (!isAddressTypeMonitored(addressTypeKey)) return@forEach
                 reconcileAddressTypeWithLdk(addressType, highestReserved).getOrThrow()
@@ -650,7 +650,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     private suspend fun prepareReusableReceive(addressType: AddressType): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
             val addressTypeKey = addressType.toSettingsString()
-            val highestReserved = locked { reservationCeilings(it)[addressTypeKey] }
+            val highestReserved = locked { it.receiveIndexCeilings()[addressTypeKey] }
                 ?: return@runCatching
             reconcileAddressTypeWithLdk(addressType, highestReserved).getOrThrow()
         }
@@ -709,22 +709,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     private suspend fun persist(data: PrivatePaykitReservationData) {
         reservationStore.update { data }
-    }
-
-    private fun reservationCeilings(
-        ledger: PrivatePaykitReservationData,
-    ): Map<String, Int> {
-        val reserved = ledger.reservedReceiveIndexesByAddressType
-            .mapValues { (_, indexes) -> indexes.maxOrNull() ?: -1 }
-            .filterValues { it >= 0 }
-        return (reserved.keys + ledger.restoredReservedReceiveIndexCeilingsByAddressType.keys)
-            .associateWith {
-                maxOf(
-                    reserved[it] ?: -1,
-                    ledger.restoredReservedReceiveIndexCeilingsByAddressType[it] ?: -1,
-                )
-            }
-            .filterValues { it >= 0 }
     }
 
     private fun notifyBackupStateChanged() {

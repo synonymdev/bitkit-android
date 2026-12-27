@@ -177,7 +177,22 @@ data class PrivatePaykitReservationData(
     /** The latest reusable receive address issued, so one at or below a ceiling raised later is not reused. */
     val lastReusableReceive: PrivatePaykitStoredAssignmentData? = null,
     @Transient internal val receiptSourceReadable: Boolean = true,
-)
+) {
+    /** The highest reserved receive index per address type, of this device and of the backups it took over. */
+    internal fun receiveIndexCeilings(): Map<String, Int> {
+        val reserved = reservedReceiveIndexesByAddressType
+            .mapValues { (_, indexes) -> indexes.maxOrNull() ?: -1 }
+            .filterValues { it >= 0 }
+        return (reserved.keys + restoredReservedReceiveIndexCeilingsByAddressType.keys)
+            .associateWith {
+                maxOf(
+                    reserved[it] ?: -1,
+                    restoredReservedReceiveIndexCeilingsByAddressType[it] ?: -1,
+                )
+            }
+            .filterValues { it >= 0 }
+    }
+}
 
 @Serializable
 data class PrivatePaykitStoredAssignmentData(

@@ -343,12 +343,17 @@ class OnchainCoreSendTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a cancel whose coins are not listed is refused, and only an owed scan stands for a new address`() = test {
+    fun `a cancel whose coins are not listed is refused, and only a withheld address is replaced`() = test {
         wallet.spendable = listOf(OnchainOutpoint("a3".repeat(32), 0u))
         assertFailsWith<OnchainWalletException.UtxoNotSpendable> {
             sut.prepareCancel(open, attempt()) { throw OnchainWalletScanOwed() }
         }
         wallet.spendable = listOf(COIN)
+        val cancel = sut.prepareCancel(open, attempt().copy(attemptId = "no ledger")) {
+            throw OnchainReservedIndexesUnknown(OnchainWalletException.Persistence("disk full"))
+        }
+        assertTrue(cancel.receipt.address.startsWith("address of "))
+        wallet.built.clear()
         assertFailsWith<OnchainWalletException.Persistence> {
             sut.prepareCancel(open, attempt()) { throw OnchainWalletException.Persistence("disk full") }
         }

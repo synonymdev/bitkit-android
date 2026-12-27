@@ -181,6 +181,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         createdMark = createdMark,
         core = core,
         ldkIndexReader = reader,
+        reservedIndexes = { emptyMap() },
         pump = idleOnchainEventPump(),
         clock = clock,
     )

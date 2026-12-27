@@ -284,7 +284,7 @@ internal class OnchainCoreSend(
         coins: Set<OnchainOutpoint>,
         newAddress: suspend () -> String,
     ): String = runSuspendCatching { newAddress() }.getOrElse { error ->
-        if (error !is OnchainWalletScanOwed) throw error
+        if (error !is OnchainWalletScanOwed && error !is OnchainReservedIndexesUnknown) throw error
         wallet.listSpendableOutputs()
             .filter { OnchainOutpoint(it.txid, it.vout) in coins }
             .minByOrNull { if (it.keychain == OnchainKeychainKind.INTERNAL) 0 else 1 }
