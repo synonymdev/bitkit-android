@@ -29,6 +29,8 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.ext.toHex
@@ -199,6 +201,37 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         changes.emit(Unit)
         advanceUntilIdle()
         assertTrue(sut.uiState.value.isLoadingScreen)
+    }
+
+    @Test
+    fun `payments of 3_2 that can't be read stay as they were, and are read again after a while`() = test {
+        val changes = MutableSharedFlow<Unit>()
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        val payment = LegacyPaykitPayment("pubkypayee", "5", "usd", 1L, LegacyPaykitPayment.Kind.PAID)
+        suspend fun fail() =
+            whenever(pubkyRepo.legacyPayments()).thenAnswer { throw WalletException.RetryLater(mock<WalletFailure>()) }
+        fail()
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoadingScreen, "Nothing says that there are none")
+        verify(requests).reloadLater()
+
+        for (payments in listOf(mapOf("old" to payment), emptyMap())) {
+            doReturn(payments).whenever(pubkyRepo).legacyPayments()
+            changes.emit(Unit)
+            advanceUntilIdle()
+            assertEquals(payments.keys.toList(), sut.uiState.value.items.map { it.key })
+
+            fail()
+            changes.emit(Unit)
+            advanceUntilIdle()
+            assertEquals(payments.keys.toList(), sut.uiState.value.items.map { it.key })
+            assertFalse(sut.uiState.value.isLoadingScreen)
+        }
+        verify(requests, times(3)).reloadLater()
     }
 
     @Test

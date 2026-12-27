@@ -127,6 +127,7 @@ class PaymentRequestsViewModel @Inject constructor(
         ListPart(
             // What keeps the requests from being read says nothing about the payments of 3.2. Those too are shown only
             // while a wallet is open or opens, which the checks tell.
+            isLegacy = true,
             read = { pubkyRepo.legacyPayments().also { openChecks() } },
             change = {
                 copy(legacyPayments = it.orEmpty().toImmutableMap(), awaitsLegacyPayments = it == null)
@@ -171,6 +172,8 @@ class PaymentRequestsViewModel @Inject constructor(
     private inner class ListPart<T>(
         /** Whether the part reads what was sent, which counts as expired only by the time that was read. */
         private val hasSent: Boolean = false,
+        /** Whether the part is the payments of 3.2, which an empty list waits for until they were read once. */
+        private val isLegacy: Boolean = false,
         /** Reads the part, or while its list isn't complete what that has so far. */
         private val read: suspend (isSoFar: Boolean) -> T,
         private val change: PaymentRequestsUiState.(T) -> PaymentRequestsUiState,
@@ -203,6 +206,8 @@ class PaymentRequestsViewModel @Inject constructor(
                     Logger.warn("Failed to load payment requests", error, context = TAG)
                     // Any other failure ends the loading.
                     if (!error.isRecordsNotListed()) store = current
+                    // The reads of the requests see to that themselves.
+                    if (isLegacy) requests.reloadLater()
                 } else if (!requests.isWalletExpected()) {
                     store = null
                     wholeStore = null
@@ -212,10 +217,11 @@ class PaymentRequestsViewModel @Inject constructor(
                 // wallet stays closed, so nothing waits for its lists or older payments either.
                 val lacksSignIn = pubkyRepo.lacksSignIn
                 val staysClosed = lacksSignIn && error is PaykitWalletClosedError
+                val isLegacyUnread = isLegacy && wholeStore != current
                 show(current) {
                     it.copy(
                         hasLoaded = hasLists(current) || staysClosed,
-                        awaitsLegacyPayments = it.awaitsLegacyPayments && !lacksSignIn,
+                        awaitsLegacyPayments = (it.awaitsLegacyPayments || isLegacyUnread) && !lacksSignIn,
                         isHistoryLoading = it.isHistoryLoading && !staysClosed,
                     )
                 }

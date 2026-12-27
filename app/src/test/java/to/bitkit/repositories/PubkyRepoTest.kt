@@ -5396,6 +5396,21 @@ class PubkyRepoTest : BaseUnitTest() {
         assertNull(sut.legacyPayments(), "Some can't be shown yet")
     }
 
+    @Test
+    fun `payments of 3_2 that can't be read are neither none nor unreached`() = test {
+        stubSavedSessionRestore().answer = { throw PubkyException.ConcurrentUpdate("Locked") }
+        whenever(paykitLegacyImport.isUnreached).thenReturn(MutableStateFlow(false))
+        whenever { paykitWalletService.openIdentity() }.thenReturn(VALID_SELF_KEY)
+        whenever { paykitLegacyImport.payments(any(), any()) }.thenReturn(null)
+        sut = createSut()
+        walletOpenToken.value = 1L
+        assertTrue(sut.areLegacyPaymentsUnreached.first())
+
+        whenever { paykitLegacyImport.payments(any(), any()) }.thenAnswer { throw TestAppError("Unavailable") }
+        assertFailsWith<TestAppError> { sut.legacyPayments() }
+        assertFalse(sut.areLegacyPaymentsUnreached.first())
+    }
+
     /** Without a connection the wallet opens before its sign-in, which the import needs. */
     @Test
     fun `payments of 3_2 still to come are unreached while the import or its sign-in is`() = test {

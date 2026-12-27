@@ -3400,6 +3400,18 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `the lists are told once after a while of what couldn't be read beside them`() = runTest {
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val changes = changesSeen()
+
+        repeat(2) { sut.reloadLater() }
+        advanceTimeBy(29.seconds)
+        assertEquals(0, changes.size)
+        advanceTimeBy(5.minutes)
+        assertEquals(1, changes.size)
+    }
+
+    @Test
     fun `a paid request says which way it was paid, never the way of a failed attempt`() = runTest {
         val paid = request(1, OneTimeRequestStatus.PAID)
         val other = request(2, OneTimeRequestStatus.PAID)

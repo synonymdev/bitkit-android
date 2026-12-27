@@ -2761,17 +2761,14 @@ class PubkyRepo @Inject constructor(
     /** Whether nobody is signed in and no sign-in is to come, so the import from Bitkit 3.2 never runs. */
     val lacksSignIn: Boolean get() = currentSignIn() == null && !_awaitsSession.value
 
-    /** The payments of Bitkit 3.2 by their IDs, for the requests' history. Null while some can't be shown yet. */
+    /**
+     * The payments of Bitkit 3.2 by their IDs, for the requests' history. Null while some can't be shown yet. Fails
+     * when they can't be read, which doesn't say that there are none.
+     */
     suspend fun legacyPayments(): Map<String, LegacyPaykitPayment>? {
-        return runSuspendCatching {
-            // A wallet that opened before the sign-in shows what it has.
-            val signIn = currentSignIn()
-            val publicKey = signIn?.publicKey ?: paykitWalletService.openIdentity()
-                ?: return@runSuspendCatching emptyMap<String, LegacyPaykitPayment>()
-            withContext(ioDispatcher) { paykitLegacyImport.payments(ringKey(publicKey), isLeftOut = lacksSignIn) }
-        }.onFailure {
-            Logger.warn("Failed to read the payments of 3.2: '${PaykitWalletService.describe(it)}'", context = TAG)
-        }.getOrDefault(emptyMap())
+        // A wallet that opened before the sign-in shows what it has.
+        val publicKey = currentSignIn()?.publicKey ?: paykitWalletService.openIdentity() ?: return emptyMap()
+        return withContext(ioDispatcher) { paykitLegacyImport.payments(ringKey(publicKey), isLeftOut = lacksSignIn) }
     }
 
     /** Whether [legacyPayments] waits for something that can't be reached. Also while it is tried again. */
@@ -2783,8 +2780,10 @@ class PubkyRepo @Inject constructor(
             _isRestoringSession,
         ) { isUnreached, open, isAwaited, isRestoring ->
             // Without a sign-in there is no import.
-            isUnreached || open != 0L && isAwaited && !isRestoring && legacyPayments() == null
+            isUnreached || open != 0L && isAwaited && !isRestoring && awaitsLegacyPayments()
         }
+
+    private suspend fun awaitsLegacyPayments() = runSuspendCatching { legacyPayments() == null }.getOrDefault(false)
 
     suspend fun importShopContacts(): Result<Unit> = runSuspendCatching {
         withContext<Unit>(ioDispatcher) {

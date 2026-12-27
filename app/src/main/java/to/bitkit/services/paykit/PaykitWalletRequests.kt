@@ -3353,6 +3353,11 @@ class PaykitWalletRequests internal constructor(
     /** Tells the request lists to reload at [atMs], as nothing arrives when what they show besides changes then. */
     fun reloadAt(atMs: Long) = askedReload.schedule(listOf(atMs), clock.nowMs())
 
+    /** Tells the request lists to reload after a while, as what they show besides couldn't be read. */
+    fun reloadLater() {
+        readRetry.start(isOwed = true)
+    }
+
     /** Whether the open wallet has read its feed since it opened, so its requests include what that read brought. */
     @Volatile
     var isSynced = false
