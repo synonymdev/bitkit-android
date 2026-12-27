@@ -8,6 +8,7 @@ import com.synonym.paykit.DeliveryEvent
 import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
+import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PayeeActivityList
 import com.synonym.paykit.PayeeRequest
@@ -1845,6 +1846,39 @@ class PaykitWalletSubscriptionsTest {
             assertEquals("Box", note)
         }
     }
+
+    @Test
+    fun `a period gets the payment that carries its subscription's reference and no other one`() = runTest {
+        withDays {
+            nowMs = 1
+            val generated = PaykitPaymentReference.of(note = "", orderId = "0a1b2c3d")
+            for (reference in listOf(generated, PaykitPaymentReference.of(generated, "1"), "x".repeat(256))) {
+                whenever(wallet.recurringRequests())
+                    .thenReturn(recurringRequestList(subscription().copy(paymentReference = reference)))
+                val sut = createSut()
+                val isFor = mutableListOf<Boolean?>()
+                whenever(wallet.payPeriod(any(), any(), any())).thenAnswer {
+                    isFor += listOf(reference, "Gym").map { stage.current?.isFor(payment(it)) }
+                    PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")), emptyList())
+                }
+
+                sut.payPeriod(sut.duePayments().single(), plan, reviewed) { true }
+
+                assertEquals(listOf<Boolean?>(true, false), isFor, reference)
+            }
+        }
+    }
+
+    private fun payment(reference: String) = MethodPayment(
+        payer = ByteArray(32),
+        payee = PAYER_BYTES,
+        endpoint = reviewed.endpoint,
+        payload = reviewed.payload,
+        amount = reviewed.amount,
+        attemptId = "attempt",
+        paymentReference = reference,
+        userStarted = true,
+    )
 
     @Test
     fun `a period whose payment may have gone out is pending and never offered again`() = runTest {

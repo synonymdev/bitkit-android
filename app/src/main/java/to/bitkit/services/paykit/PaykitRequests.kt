@@ -118,6 +118,8 @@ data class PaykitIncomingRequest(
     val isContradictory: Boolean = false,
     /** What a request being paid was until then, which it is again when Paykit was never told to pay it. */
     val statusBeforePayment: Status? = null,
+    /** Its payment reference as Paykit has it, which [note] doesn't always say; null where that isn't known. */
+    val paymentReference: String? = null,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -193,6 +195,7 @@ data class PaykitIncomingRequest(
             stopReason = PaykitStopReason.of(request.stopReason),
             isAutoPaid = request.allowance != null,
             isContradictory = isContradictory(request),
+            paymentReference = request.paymentReference,
         )
 
         @Suppress("CyclomaticComplexMethod")
@@ -296,6 +299,7 @@ data class PaykitIncomingRequest(
                 sharedEndpoints = (request.destination as? RequestDestination.Endpoints)
                     ?.takeUnless { request.perPeriodEndpoints }?.endpoints?.map { it.identifier },
                 isContradictory = isContradictory(request),
+                paymentReference = request.paymentReference,
             )
         }
 

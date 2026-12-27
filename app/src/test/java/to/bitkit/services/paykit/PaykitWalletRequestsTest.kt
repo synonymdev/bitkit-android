@@ -305,10 +305,11 @@ class PaykitWalletRequestsTest {
         deadlineMs: ULong? = null,
         label: String? = null,
         metadata: String? = null,
+        reference: String = "Dinner",
     ) = mock<OneTimeRequest> {
         on { id } doReturn RequestId(PAYER_BYTES, ByteArray(32) { seed })
         on { amount } doReturn PaykitBitcoin.amount(1uL)
-        on { paymentReference } doReturn "Dinner"
+        on { paymentReference } doReturn reference
         on { this.status } doReturn status
         on { this.held } doReturn held
         on { proposalExpiresAtMs } doReturn expiresAtMs
@@ -989,42 +990,101 @@ class PaykitWalletRequestsTest {
     @Test
     fun `a payment the method gets only after its call ended never takes the place of the next one`() = runTest {
         val paid = mutableListOf<String>()
+        val sut = createSut()
+        val method = payingMethod(sut, paid)
+        var pay: suspend () -> PaymentResult = { pending("") }
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer { pay() }
+        // Either the first call names its attempt, or only the references tell the two requests apart.
+        for ((reference, isNamed) in listOf("Dinner" to true, "Lunch" to false)) {
+            val (lateId, nextId) = "late $reference" to "next $reference"
+            val first = request(1, OneTimeRequestStatus.OPEN, reference = reference)
+            val second = request(2, OneTimeRequestStatus.OPEN, reference = "Dinner")
+            whenever(wallet.requests()).thenReturn(requestList(first, second))
+            sut.notifyChanged()
+            pay = {
+                if (!isNamed) throw WalletException.OutcomeUnknown(failure("transport_no_answer"))
+                pending(lateId)
+            }
+            sut.payUnderAllowance(first.id, "0303", 5uL) { true }
+            var late: Result<MethodOutcome>? = null
+            pay = {
+                late = runCatching { method.pay(automatic(lateId, reference)) }
+                method.pay(automatic(nextId, "Dinner"))
+                pending(nextId)
+            }
+            sut.payUnderAllowance(second.id, "0303", 5uL) { true }
+
+            assertIs<MethodException.NotSubmitted>(late?.exceptionOrNull(), reference)
+            assertEquals("invoice $nextId", paid.single(), reference)
+            assertNull(sut.journal.attempt(lateId), reference)
+            paid.clear()
+        }
+    }
+
+    private suspend fun payingMethod(
+        sut: PaykitWalletRequests,
+        paid: MutableList<String>,
+    ): PaykitWalletPaymentMethod {
         whenever(rails.isNodeRunning()).thenReturn(true)
         whenever(rails.stagedPlan()).thenAnswer { stage.current }
         whenever(rails.began(any(), any())).thenAnswer { stage.began(it.getArgument(0), it.getArgument<String>(1)) }
         whenever(rails.paymentHash(any())).thenAnswer { it.getArgument<String>(0) }
         whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any()))
             .thenAnswer { paid += it.getArgument<String>(0) }
-        val sut = createSut()
         val scope = appScope(Dispatchers.Unconfined, "PaykitWalletRequestsTest")
-        val method = PaykitWalletPaymentMethod(rails, usdt = null, sut.journal, scope, lightningWait = Duration.ZERO)
-        fun payment(id: String) = MethodPayment(
-            payer = ByteArray(32),
-            payee = PAYER_BYTES,
-            endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
-            payload = "invoice $id",
-            amount = PaykitBitcoin.amount(5uL),
-            attemptId = id,
-            paymentReference = null,
-            userStarted = false,
-            allowanceRecordKey = byteArrayOf(0x03, 0x03),
+        return PaykitWalletPaymentMethod(rails, usdt = null, sut.journal, scope, lightningWait = Duration.ZERO)
+    }
+
+    /** What Paykit hands over for a request it pays under the Allowance "0303". */
+    private fun automatic(id: String, reference: String) = MethodPayment(
+        payer = ByteArray(32),
+        payee = PAYER_BYTES,
+        endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+        payload = "invoice $id",
+        amount = PaykitBitcoin.amount(5uL),
+        attemptId = id,
+        paymentReference = reference,
+        userStarted = false,
+        allowanceRecordKey = byteArrayOf(0x03, 0x03),
+    )
+
+    private fun pending(id: String) = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending(id)), emptyList())
+
+    @Test
+    fun `a request gets its payment whatever its reference says, also while the wallet doesn't list it`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val generated = PaykitPaymentReference.of(note = "", orderId = "0a1b2c3d")
+        val references = listOf(
+            generated,
+            PaykitPaymentReference.of(note = generated, orderId = "1"),
+            "  Lunch  with\u00A0Ana ",
+            "\uD83C\uDF5C e\u0301 ".repeat(51) + "!",
+            "x".repeat(256),
         )
-        fun pending(id: String) = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending(id)), emptyList())
-        var late: Result<MethodOutcome>? = null
-        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).thenReturn(pending("late"))
-            .doSuspendableAnswer {
-                late = runCatching { method.pay(payment("late")) }
-                method.pay(payment("next"))
-                pending("next")
+        val payments = references.flatMapIndexed { index, reference ->
+            val request = request((index + 1).toByte(), OneTimeRequestStatus.OPEN, reference = reference)
+            listOf(requestList(request), requestList()).map { Triple(it, request.id, automatic("$index", reference)) }
+        }
+        var isPaid: Boolean? = null
+        for ((listed, id, automatic) in payments) {
+            whenever(wallet.requests()).thenReturn(listed)
+            val byHand = automatic.copy(payload = reviewed.payload, userStarted = true, allowanceRecordKey = null)
+            whenever(wallet.payRequest(any(), any())).thenAnswer {
+                isPaid = stage.current?.isFor(byHand)
+                pending("by hand")
+            }
+            whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).thenAnswer {
+                isPaid = stage.current?.isFor(automatic)
+                pending("automatic")
             }
 
-        for (hash in listOf(HASH, OTHER_HASH)) {
-            sut.payUnderAllowance(RequestId(PAYER_BYTES, hash), "0303", 5uL) { true }
+            createSut().pay(id, plan)
+            assertEquals(true, isPaid, "By hand: '${automatic.paymentReference}'")
+            isPaid = null
+            createSut().payUnderAllowance(id, "0303", 5uL) { true }
+            assertEquals(true, isPaid, "Under an allowance: '${automatic.paymentReference}'")
+            isPaid = null
         }
-
-        assertIs<MethodException.NotSubmitted>(late?.exceptionOrNull())
-        assertEquals(listOf("invoice next"), paid)
-        assertNull(sut.journal.attempt("late"))
     }
 
     @Test

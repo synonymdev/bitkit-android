@@ -2031,7 +2031,7 @@ class PaykitLivePaymentRailsTest {
             ADDRESS,
             PaykitBitcoin.amount(1_000uL),
             attemptId,
-            "",
+            null,
             userStarted = true,
         )
 

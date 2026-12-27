@@ -146,7 +146,7 @@ class PaykitWalletPaymentMethodTest {
         payload: String,
         sats: ULong = 1_000uL,
         attemptId: String = "attempt",
-        reference: String = "",
+        reference: String? = null,
     ) = methodPayment(endpoint, payload, PaykitBitcoin.amount(sats), attemptId, reference)
 
     private fun methodPayment(
@@ -154,7 +154,7 @@ class PaykitWalletPaymentMethodTest {
         payload: String,
         amount: Amount,
         attemptId: String,
-        reference: String = "",
+        reference: String? = null,
     ) = MethodPayment(PAYER, PAYEE, endpoint, payload, amount, attemptId, reference, userStarted = true).also {
         rails.reviewed = destination(it)
     }
@@ -370,6 +370,7 @@ class PaykitWalletPaymentMethodTest {
         val spending = checkNotNull(rails.plan)
         val reviewed = spending.copy(destination = destination(byHand))
         val underAllowance = spending.copy(request = PaykitReviewedRequest("key", null, allowance = "01"))
+        val lunch = reviewed.copy(request = PaykitReviewedRequest("key", null, paymentReference = "Lunch"))
         val others = listOf(
             reviewed to byHand.copy(payload = "another invoice"),
             reviewed to byHand.copy(endpoint = PaykitBitcoin.LIGHTNING_LNURL),
@@ -380,6 +381,9 @@ class PaykitWalletPaymentMethodTest {
             underAllowance to byHand,
             underAllowance to automatic.copy(payee = PAYER),
             underAllowance to automatic.copy(allowanceRecordKey = byteArrayOf(0x02)),
+            reviewed to byHand.copy(paymentReference = "Lunch"),
+            lunch to byHand.copy(paymentReference = "Dinner"),
+            lunch to byHand,
         )
         rails.reviewed = null
 
@@ -1442,7 +1446,7 @@ class PaykitWalletPaymentMethodTest {
             val (request, note) = case
             rails.plan = savingsPlan().copy(request = request)
 
-            sut.pay(payment(onchain, ADDRESS, attemptId = "$index", reference = "0a1b2c3d"))
+            sut.pay(payment(onchain, ADDRESS, attemptId = "$index", reference = request?.let { "0a1b2c3d" }))
 
             assertEquals(note, rails.onchainNote)
         }

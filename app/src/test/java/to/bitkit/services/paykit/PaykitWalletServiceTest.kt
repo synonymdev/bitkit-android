@@ -1292,7 +1292,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         "bolt11",
         PaykitBitcoin.amount(1_000uL),
         attemptId,
-        "",
+        null,
         userStarted = true,
     )
 
@@ -1303,7 +1303,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         ADDRESS,
         PaykitBitcoin.amount(1_000uL),
         attemptId,
-        "",
+        null,
         userStarted = true,
     )
 
@@ -9977,7 +9977,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 "bolt11",
                 PaykitBitcoin.amount(1_000uL),
                 "first",
-                "",
+                null,
                 userStarted = true,
             )
             val host = mock<WalletHost>()

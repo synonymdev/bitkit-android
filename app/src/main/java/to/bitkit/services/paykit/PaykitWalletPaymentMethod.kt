@@ -268,6 +268,8 @@ class PaykitReviewedRequest(
     val note: String = "",
     /** The ID of the Allowance it is paid under, null when the user pays it. */
     val allowance: String? = null,
+    /** Its payment reference as Paykit has it, null where that isn't known. */
+    val paymentReference: String? = null,
 ) {
     @Volatile
     private var isClosed = false
@@ -385,8 +387,8 @@ data class PaykitPaymentPlan(
     }
 
     /**
-     * Whether [payment] is the one the user reviewed, or one that Paykit makes under the plan's Allowance. It doesn't
-     * say for which request, see [PaykitRunningPays.refuse].
+     * Whether [payment] is the one the user reviewed, or one that Paykit makes under the plan's Allowance. Two requests
+     * with the same reference look the same, see [PaykitRunningPays.refuse].
      */
     fun isFor(payment: MethodPayment): Boolean {
         val allowance = request?.allowance
@@ -394,8 +396,14 @@ data class PaykitPaymentPlan(
             payment.allowanceRecordKey?.toHex() == allowance
         val isSentThere = destination?.let { it.endpoint == payment.endpoint && it.payload == payment.payload }
             ?: (allowance != null)
-        return isStartedAlike && isSentThere && isFor(payment.amount) &&
+        return isStartedAlike && isSentThere && isOfRequest(payment.paymentReference) && isFor(payment.amount) &&
             payee == PubkyPublicKeyFormat.fromBytes(payment.payee)
+    }
+
+    // Paykit hands over the reference of the request a payment is for, and none for a payment without a request.
+    private fun isOfRequest(paymentReference: String?): Boolean {
+        val reviewed = request ?: return paymentReference == null
+        return reviewed.paymentReference == null || reviewed.paymentReference == paymentReference
     }
 
     /** Whether the user picked something only a payment from savings or from a hardware wallet can honor. */

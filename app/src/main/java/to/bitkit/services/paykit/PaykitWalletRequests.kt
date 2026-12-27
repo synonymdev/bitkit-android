@@ -1247,7 +1247,13 @@ class PaykitWalletRequests internal constructor(
             paying(request.key, plan) { wallet ->
                 val invoiced = invoiced(plan, destination)
                 if (!isAnsweredBeforePayment(wallet)) return@paying unanswered(request.key)
-                val reviewed = PaykitReviewedRequest(request.key, request.expiresAtMs, clock, request.note)
+                val reviewed = PaykitReviewedRequest(
+                    key = request.key,
+                    expiresAtMs = request.expiresAtMs,
+                    clock = clock,
+                    note = request.note,
+                    paymentReference = request.paymentReference,
+                )
                 val staged = invoiced.copy(request = reviewed, payee = request.payee, destination = destination)
                 payReviewed(staged, PaidObligation(request.id.requestHash, period), wallet, watched) {
                     wallet.payPeriod(request.id, period, destination.paymentOptions)
@@ -1587,7 +1593,14 @@ class PaykitWalletRequests internal constructor(
     ): PaykitReviewedRequest {
         val key = PaykitIncomingRequest.key(id)
         val request = oneTimeRead.of(wallet).entries.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
-        return PaykitReviewedRequest(key, request?.payableUntilMs, clock, request?.note.orEmpty(), allowance)
+        return PaykitReviewedRequest(
+            key = key,
+            expiresAtMs = request?.payableUntilMs,
+            clock = clock,
+            note = request?.note.orEmpty(),
+            allowance = allowance,
+            paymentReference = request?.paymentReference,
+        )
     }
 
     /**
