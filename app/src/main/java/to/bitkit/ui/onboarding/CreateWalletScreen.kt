@@ -37,6 +37,7 @@ fun CreateWalletScreen(
     onCreateClick: () -> Unit,
     onRestoreClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isCreating: Boolean = false,
 ) {
     Column(
         modifier = modifier
@@ -78,6 +79,7 @@ fun CreateWalletScreen(
             PrimaryButton(
                 text = stringResource(R.string.onboarding__new_wallet),
                 onClick = onCreateClick,
+                isLoading = isCreating,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("NewWallet")
@@ -85,6 +87,7 @@ fun CreateWalletScreen(
             SecondaryButton(
                 text = stringResource(R.string.onboarding__restore),
                 onClick = onRestoreClick,
+                enabled = !isCreating,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("RestoreWallet")

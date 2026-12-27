@@ -67,6 +67,7 @@ import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.CoreService
 import to.bitkit.usecases.DeriveBalanceStateUseCase
+import to.bitkit.usecases.SaveWalletSeedUseCase
 import to.bitkit.usecases.WipeWalletUseCase
 import to.bitkit.utils.Bip21Utils
 import to.bitkit.utils.Logger
@@ -104,6 +105,7 @@ class WalletRepo @Inject constructor(
     private val backupRepo: BackupRepo,
     private val vssClients: VssClientCoordinator,
     private val invoiceParser: QuickPayInvoiceParser,
+    private val saveWalletSeed: SaveWalletSeedUseCase,
 ) {
     private val repoScope = appScope(bgDispatcher, TAG)
 
@@ -866,15 +868,15 @@ class WalletRepo @Inject constructor(
         runSuspendCatching {
             connectionRecovery.withIdentityChange(isStillNeeded = {
                 profileRemovalStore.requireWalletAvailable()
+                // Thrown here, before anything is stopped or deleted
+                saveWalletSeed.requireNoSeed()
                 true
             }) {
                 profileRemovalStore.requireWalletAvailable()
                 lightningRepo.setRecoveryMode(enabled = false)
+                resetState()
                 val mnemonic = coreService.onchain.generateMnemonic()
-                keychain.saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
-                if (bip39Passphrase != null) {
-                    keychain.saveString(Keychain.Key.BIP39_PASSPHRASE.name, bip39Passphrase)
-                }
+                saveWalletSeed.saveCreated(mnemonic, bip39Passphrase)
                 settingsStore.update {
                     it.copy(
                         selectedAddressType = DEFAULT_ADDRESS_TYPE_STRING,
@@ -893,14 +895,14 @@ class WalletRepo @Inject constructor(
         runSuspendCatching {
             connectionRecovery.withIdentityChange(isStillNeeded = {
                 profileRemovalStore.requireWalletAvailable()
+                // Thrown here, before anything is stopped or deleted
+                saveWalletSeed.requireNoSeed()
                 true
             }) {
                 profileRemovalStore.requireWalletAvailable()
                 lightningRepo.setRecoveryMode(enabled = false)
-                keychain.saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
-                if (bip39Passphrase != null) {
-                    keychain.saveString(Keychain.Key.BIP39_PASSPHRASE.name, bip39Passphrase)
-                }
+                resetState()
+                saveWalletSeed.saveExisting(mnemonic, bip39Passphrase)
                 settingsStore.update {
                     it.copy(
                         selectedAddressType = DEFAULT_ADDRESS_TYPE_STRING,
@@ -916,6 +918,11 @@ class WalletRepo @Inject constructor(
 
     suspend fun checkWalletAvailable(): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching { profileRemovalStore.requireWalletAvailable() }
+    }
+
+    /** Fails with [to.bitkit.usecases.WalletAlreadyExists] when a seed is stored, and when that cannot be read. */
+    suspend fun checkNoWalletStored(): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching { saveWalletSeed.requireNoSeed() }
     }
 
     fun refreshWalletResetRecovery() = profileRemovalStore.refreshWalletResetRecovery()

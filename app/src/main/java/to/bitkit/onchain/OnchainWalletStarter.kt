@@ -259,7 +259,7 @@ class OnchainWalletStarter @Inject constructor(
                 retrying = null
                 // A wipe deletes the store that was moved, so there is room for another one
                 movedStoreAside = false
-            } else if (walletExists()) {
+            } else if (isStarted.get() && walletExists()) {
                 openOrJoin(walletIndex = 0)
             }
         }

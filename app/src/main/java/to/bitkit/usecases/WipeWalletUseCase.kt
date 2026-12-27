@@ -23,6 +23,8 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.awaitWipeDrain
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.onchain.OnchainWalletService
+import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
@@ -82,6 +84,8 @@ class WipeWalletUseCase @Inject constructor(
     private val connectionRecovery: WalletConnectionRecovery,
     private val wakeRepo: WakeRepo,
     private val watchLinkRepo: Provider<WatchLinkRepo>,
+    private val onchainWallet: OnchainWalletService,
+    private val onchainStarter: OnchainWalletStarter,
 ) {
     private val wipeMutex = Mutex()
     private val remoteScope = appScope(bgDispatcher, TAG)
@@ -104,6 +108,7 @@ class WipeWalletUseCase @Inject constructor(
                 expectedPendingAttemptId?.let { profileRemovalStore.requirePendingWalletReset(it) }
                 backupRepo.setWiping(true)
                 lightningRepo.setWiping(true)
+                onchainStarter.setWiping(true)
                 hwWalletRepo.setWiping(true)
                 wipeAdmitted = true
                 // Drain profile removal first: backup reset must follow it and still precede VSS client suspension.
@@ -148,6 +153,7 @@ class WipeWalletUseCase @Inject constructor(
             if (wipeAdmitted) {
                 hwWalletRepo.setWiping(false)
                 lightningRepo.setWiping(false)
+                onchainStarter.setWiping(false)
                 backupRepo.setWiping(false)
                 if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) {
                     backupRepo.startObservingBackups()
@@ -183,6 +189,8 @@ class WipeWalletUseCase @Inject constructor(
         pause: PrivatePaykitRepo.ProfileDeletionPause,
         onCredentialWipe: () -> Unit,
     ): Result<Unit> {
+        // Before the activities, into which a drain that still ran would write
+        requiredStep(WipeStep.ONCHAIN_WALLET) { onchainWallet.wipe(walletIndex) }
         requiredStep(WipeStep.LDK_STORAGE) { lightningRepo.wipeStorage(walletIndex).getOrThrow() }
         pubkySwapsRouteRepo.resetForWipe()
         migrationService.setNeedsPostMigrationSync(false)
@@ -270,6 +278,7 @@ class WipeIncomplete(cause: Throwable? = null) : AppError("Wallet wipe did not c
 enum class WipeStep {
     BEGIN,
     STOP_NODE,
+    ONCHAIN_WALLET,
     LDK_STORAGE,
     KEYCHAIN,
     SETTINGS,

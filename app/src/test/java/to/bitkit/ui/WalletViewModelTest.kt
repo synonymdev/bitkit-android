@@ -72,6 +72,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.idleSparkRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.usecases.WalletAlreadyExists
 import to.bitkit.utils.AppError
 import to.bitkit.viewmodels.RestoreState
 import to.bitkit.viewmodels.WalletViewModel
@@ -502,6 +503,41 @@ class WalletViewModelTest : BaseUnitTest() {
         sut.createWallet(null)
 
         verify(walletRepo).createWallet(anyOrNull())
+    }
+
+    @Test
+    fun `a second tap while a wallet is set up does nothing`() = test {
+        val release = CompletableDeferred<Unit>()
+        whenever(walletRepo.createWallet(anyOrNull())).doSuspendableAnswer {
+            release.await()
+            Result.success(Unit)
+        }
+        val first = launch { sut.createWallet(null) }
+        runCurrent()
+        assertTrue(sut.isSettingUpWallet.value)
+
+        sut.createWallet("other")
+        sut.restoreWallet("words", null)
+
+        release.complete(Unit)
+        first.join()
+        assertFalse(sut.isSettingUpWallet.value)
+        verify(walletRepo).createWallet(null)
+        verify(walletRepo, never()).createWallet("other")
+        verify(walletRepo, never()).restoreWallet(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a refusal because a wallet is stored leaves the state of that wallet alone`() = test {
+        whenever(walletRepo.checkNoWalletStored()).thenReturn(Result.failure(WalletAlreadyExists()))
+
+        sut.createWallet(null)
+        sut.restoreWallet("words", null)
+
+        verify(lightningRepo, never()).setInitNodeLifecycleState()
+        verify(backupRepo, never()).setRestorePending(any())
+        verify(walletRepo, never()).createWallet(anyOrNull())
+        verify(walletRepo, never()).restoreWallet(any(), anyOrNull())
     }
 
     @Test

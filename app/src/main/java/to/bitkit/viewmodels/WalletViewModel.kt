@@ -61,6 +61,7 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WipeInProgressError
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.security.WipeReason
+import to.bitkit.services.LegacyPassphraseUnreadable
 import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.ui.onboarding.LOADING_MS
@@ -138,6 +139,11 @@ class WalletViewModel @Inject constructor(
     private val rnMigrationMutex = Mutex()
     private val _isCheckingRNMigration = MutableStateFlow(true)
     val isCheckingRNMigration = _isCheckingRNMigration.asStateFlow()
+
+    private val _isSettingUpWallet = MutableStateFlow(false)
+
+    /** A wallet is being created or restored: the buttons for it wait. */
+    val isSettingUpWallet = _isSettingUpWallet.asStateFlow()
     private val _isRNMigrationUnavailable = MutableStateFlow(false)
     val isRNMigrationUnavailable = _isRNMigrationUnavailable.asStateFlow()
 
@@ -489,7 +495,11 @@ class WalletViewModel @Inject constructor(
         ToastEventBus.send(
             type = Toast.ToastType.ERROR,
             title = "Migration Failed",
-            description = "Please restore your wallet manually using your recovery phrase"
+            description = if (error is LegacyPassphraseUnreadable) {
+                context.getString(R.string.migration__passphrase_unreadable)
+            } else {
+                "Please restore your wallet manually using your recovery phrase"
+            },
         )
     }
 
@@ -1148,9 +1158,23 @@ class WalletViewModel @Inject constructor(
         }
     }
 
-    suspend fun createWallet(bip39Passphrase: String?) {
-        if (_isCheckingRNMigration.value) return
-        walletRepo.checkWalletAvailable().getOrElse {
+    suspend fun createWallet(bip39Passphrase: String?) = whileSettingUp { createNewWallet(bip39Passphrase) }
+
+    suspend fun restoreWallet(mnemonic: String, bip39Passphrase: String?) =
+        whileSettingUp { restoreExistingWallet(mnemonic, bip39Passphrase) }
+
+    /** A second tap does nothing while the first one is worked on. */
+    private suspend fun whileSettingUp(block: suspend () -> Unit) {
+        if (_isCheckingRNMigration.value || !_isSettingUpWallet.compareAndSet(expect = false, update = true)) return
+        try {
+            block()
+        } finally {
+            _isSettingUpWallet.update { false }
+        }
+    }
+
+    private suspend fun createNewWallet(bip39Passphrase: String?) {
+        checkCanSetUpWallet().getOrElse {
             ToastEventBus.send(it)
             return
         }
@@ -1168,9 +1192,12 @@ class WalletViewModel @Inject constructor(
             }
     }
 
-    suspend fun restoreWallet(mnemonic: String, bip39Passphrase: String?) {
-        if (_isCheckingRNMigration.value) return
-        walletRepo.checkWalletAvailable().getOrElse {
+    // Before the state of a wallet that is there already is touched
+    private suspend fun checkCanSetUpWallet(): Result<Unit> =
+        walletRepo.checkWalletAvailable().fold({ walletRepo.checkNoWalletStored() }, { Result.failure(it) })
+
+    private suspend fun restoreExistingWallet(mnemonic: String, bip39Passphrase: String?) {
+        checkCanSetUpWallet().getOrElse {
             ToastEventBus.send(it)
             return
         }

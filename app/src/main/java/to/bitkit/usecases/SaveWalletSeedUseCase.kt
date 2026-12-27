@@ -1,0 +1,55 @@
+package to.bitkit.usecases
+
+import to.bitkit.data.CacheStore
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.onchain.OnchainWalletService
+import to.bitkit.utils.AppError
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Stores the seed of a wallet that is created, restored or imported. The caller holds the turn of
+ * [to.bitkit.data.WalletConnectionRecovery.withIdentityChange].
+ *
+ * A stored seed is what makes a wallet exist, so it is written last: an app that dies on the way has no wallet, and
+ * the next try starts over. Everything before it touches only files of bitkit-core's on-chain wallet, the passphrase
+ * and the cache. Nothing here deletes ldk-node's files, the remote backup or a file of the old app.
+ */
+@Singleton
+class SaveWalletSeedUseCase @Inject constructor(
+    private val keychain: Keychain,
+    private val onchainWallet: OnchainWalletService,
+    private val cacheStore: CacheStore,
+) {
+    /** Throws [WalletAlreadyExists] when a seed is stored, and the keychain's own error when that cannot be read. */
+    fun requireNoSeed() {
+        if (keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)) throw WalletAlreadyExists()
+    }
+
+    /** For words that were just made up, which no other phone can have used. */
+    suspend fun saveCreated(mnemonic: String, passphrase: String?) {
+        requireNoSeed()
+        onchainWallet.stop()
+        save(mnemonic, passphrase)
+    }
+
+    /** For words the user had before. An on-chain store that is still here could be out of date for them. */
+    suspend fun saveExisting(mnemonic: String, passphrase: String?, walletIndex: Int = 0) {
+        requireNoSeed()
+        onchainWallet.wipeForSeed(walletIndex)
+        save(mnemonic, passphrase)
+    }
+
+    private suspend fun save(mnemonic: String, passphrase: String?) {
+        // On a phone set up from a backup they are of another wallet
+        cacheStore.update {
+            it.resetBip21().copy(balance = null, lastShownOnchainAddress = "", toldOnchainReceipt = null)
+        }
+        // Nobody asks for a passphrase that is there without a seed, and the words alone would not restore the wallet
+        keychain.delete(Keychain.Key.BIP39_PASSPHRASE.name)
+        if (!passphrase.isNullOrEmpty()) keychain.saveString(Keychain.Key.BIP39_PASSPHRASE.name, passphrase)
+        keychain.saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
+    }
+}
+
+class WalletAlreadyExists : AppError("There is already a wallet on this phone.")

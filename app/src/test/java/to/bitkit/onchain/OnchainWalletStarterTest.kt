@@ -15,7 +15,6 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
-import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -790,6 +789,10 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `nothing is opened and the wallet reads as ready as long as nobody starts it`() = starterTest {
         setWalletExists(true)
         foreground.set(true)
+        sut.setWiping(true)
+        advance(1.minutes)
+        // A wipe that failed leaves the wallet there
+        sut.setWiping(false)
         advance(5.minutes)
         assertEquals(emptyList(), calls)
         assertEquals(OnchainWalletPhase.Ready, state().phase)

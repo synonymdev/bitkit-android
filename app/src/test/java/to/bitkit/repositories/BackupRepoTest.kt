@@ -599,6 +599,8 @@ class BackupRepoTest : BaseUnitTest() {
         connectionRecovery = connectionRecoveryFixture(settingsStore, keychain, vssClients),
         wakeRepo = mock(),
         watchLinkRepo = Provider { mock() },
+        onchainWallet = mock(),
+        onchainStarter = mock(),
     )
 
     @Test

@@ -373,7 +373,15 @@ class OnchainWalletService @Inject constructor(
     }
 
     /** Stops the wallet of [walletIndex] if it is open, then deletes its created mark, its stores and its floors. */
-    suspend fun wipe(walletIndex: Int) = withContext(NonCancellable) {
+    suspend fun wipe(walletIndex: Int) = wipe(walletIndex, recordAfter = null)
+
+    /**
+     * [wipe] before the seed of a wallet the user had elsewhere is stored. The empty record it leaves keeps that wallet
+     * from passing for one of this app that was only updated.
+     */
+    suspend fun wipeForSeed(walletIndex: Int) = wipe(walletIndex, recordAfter = OnchainWalletFloors())
+
+    private suspend fun wipe(walletIndex: Int, recordAfter: OnchainWalletFloors?) = withContext(NonCancellable) {
         storeTurn.withLock {
             // Before anything is deleted: with floors that cannot be read now, the store would go and its record stay
             floorStore.load(walletIndex)
@@ -387,7 +395,7 @@ class OnchainWalletService @Inject constructor(
             // A new store numbers its events from the start, so a failure counted for the old one could be taken for
             // an event of the new one. Before the record goes: a wipe that dies here is run again in full.
             pump.forgetFailures(walletIndex)
-            floorStore.update(walletIndex) { null }
+            floorStore.update(walletIndex) { recordAfter }
         }
         Logger.info("Wiped on-chain wallet '$walletIndex'", context = TAG)
     }

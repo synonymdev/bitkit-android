@@ -71,6 +71,8 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.OnchainWalletService
+import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
@@ -160,6 +162,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val wakeRepo = mock<WakeRepo>()
     private val privatePaykitRepoProvider = Provider { privatePaykitRepo }
     private val watchLinkRepo = mock<WatchLinkRepo>()
+    private val onchainWallet = mock<OnchainWalletService>()
+    private val onchainStarter = mock<OnchainWalletStarter>()
 
     private lateinit var sut: WipeWalletUseCase
 
@@ -239,6 +243,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         connectionRecovery = connectionRecovery,
         wakeRepo = wakeRepo,
         watchLinkRepo = Provider { watchLinkRepo },
+        onchainWallet = onchainWallet,
+        onchainStarter = onchainStarter,
     )
 
     private fun realPubkyRepo(service: PubkyService, shared: SharedPubkyClient = mock()): PubkyRepo {
@@ -622,9 +628,12 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             watchLinkRepo,
             firebaseMessaging,
             firebaseInstallations,
+            onchainWallet,
+            onchainStarter,
         )
         inOrder.verify(backupRepo).setWiping(true)
         inOrder.verify(lightningRepo).setWiping(true)
+        inOrder.verify(onchainStarter).setWiping(true)
         inOrder.verify(backupRepo).reset()
         inOrder.verify(lightningRepo).stop()
         inOrder.verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
@@ -632,6 +641,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(wakeRepo).unregister()
         inOrder.verify(firebaseMessaging).unregister()
         inOrder.verify(firebaseInstallations).delete()
+        inOrder.verify(onchainWallet).wipe(0)
         inOrder.verify(lightningRepo).wipeStorage(0)
         inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
         inOrder.verify(migrationService).setNeedsPostMigrationSync(false)
@@ -661,7 +671,25 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         assertTrue(onWipeCalled)
         assertTrue(onSetWalletExistsStateCalled)
         inOrder.verify(lightningRepo).setWiping(false)
+        inOrder.verify(onchainStarter).setWiping(false)
         inOrder.verify(backupRepo).setWiping(false)
+    }
+
+    @Test
+    fun `a wipe whose on-chain wallet cannot be deleted deletes nothing else and can be run again`() = runTest {
+        doSuspendableAnswer { throw IOException("busy") }.whenever(onchainWallet).wipe(0)
+
+        val result = sut.invoke(resetWalletState = {}, onSuccess = {})
+
+        assertEquals(WipeStep.ONCHAIN_WALLET, assertIs<WipeStepFailed>(result.exceptionOrNull()).step)
+        verify(lightningRepo, never()).wipeStorage(any())
+        verify(keychain, never()).wipe(any())
+        verify(coreService, never()).wipeData()
+        verify(keychain, never()).deleteWipePending()
+        verify(onchainStarter).setWiping(false)
+
+        reset(onchainWallet)
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
     }
 
     @Test
@@ -1093,6 +1121,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     fun `invoke resumed after each step completes`() = runTest {
         val killPoints = listOf(
             killPoint("profile cleanup") { doThrow(it).whenever(privatePaykitRepo).finishProfileRemoval(any()) },
+            killPoint("on-chain wallet") { doThrow(it).whenever(onchainWallet).wipe(0) },
             killPoint("LDK storage") { doThrow(it).whenever(lightningRepo).wipeStorage(0) },
             killPoint("keychain") { doThrow(it).whenever(keychain).wipe(retainedKeys) },
             killPoint("core data") { doThrow(it).whenever(coreService).wipeData() },
@@ -1117,6 +1146,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
                     pubkyRepo,
                     lightningRepo,
                     privatePaykitRepo,
+                    onchainWallet,
                 )
                 setUp()
                 whenever { keychain.delete(Keychain.Key.PIN.name) }.doSuspendableAnswer { isPinPresent = false }

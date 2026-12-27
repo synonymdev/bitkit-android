@@ -445,6 +445,7 @@ class LightningRepoTest : BaseUnitTest() {
             backupRepo = mock { on { restoreInProgress } doReturn MutableStateFlow(false) },
             vssClients = vssClients,
             invoiceParser = { null },
+            saveWalletSeed = mock(),
         )
     }
 

@@ -93,6 +93,7 @@ fun RestoreWalletScreen(
     onBackClick: () -> Unit,
     onRestoreClick: (mnemonic: String, passphrase: String?) -> Unit,
     modifier: Modifier = Modifier,
+    isRestoring: Boolean = false,
     viewModel: RestoreWalletViewModel = hiltViewModel(),
 ) {
     BlockScreenshots()
@@ -133,6 +134,7 @@ fun RestoreWalletScreen(
             uiState = uiState,
             checksumErrorVisible = uiState.checksumErrorVisible,
             areButtonsEnabled = uiState.areButtonsEnabled,
+            isRestoring = isRestoring,
             onChangeWord = viewModel::onChangeWord,
             onChangeWordFocus = viewModel::onChangeWordFocus,
             onChangePassphrase = viewModel::onChangePassphrase,
@@ -155,6 +157,7 @@ private fun Content(
     checksumErrorVisible: Boolean,
     areButtonsEnabled: Boolean,
     modifier: Modifier = Modifier,
+    isRestoring: Boolean = false,
     onChangeWord: (Int, String) -> Unit = { _, _ -> },
     onChangeWordFocus: (Int, Boolean) -> Unit = { _, _ -> },
     onChangePassphrase: (String) -> Unit = {},
@@ -344,6 +347,7 @@ private fun Content(
                             onRestore(uiState.bip39Mnemonic, uiState.bip39Passphrase.takeIf { it.isNotEmpty() })
                         },
                         enabled = areButtonsEnabled,
+                        isLoading = isRestoring,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("RestoreButton")

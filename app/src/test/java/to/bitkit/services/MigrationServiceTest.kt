@@ -21,19 +21,25 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.create
 import to.bitkit.repositories.ActivityRepo
+import to.bitkit.services.core.Bip39Service
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.usecases.SaveWalletSeedUseCase
 import to.bitkit.utils.AppError
 import java.io.File
 import java.io.IOException
 import java.security.KeyStore
 import java.security.KeyStoreException
+import java.util.UUID
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -203,7 +209,7 @@ class MigrationServiceTest : BaseUnitTest() {
     private fun createService(activityRepo: ActivityRepo): MigrationService {
         val context = mock<Context>()
         whenever(context.applicationContext).thenReturn(context)
-        return MigrationService(context, mock(), mock(), mock(), mock(), activityRepo, mock(), mock(), mock())
+        return MigrationService(context, mock(), mock(), mock(), mock(), activityRepo, mock(), mock(), mock(), mock())
     }
 
     private fun onchain(id: String) = OnchainActivity.create(
@@ -245,6 +251,50 @@ class MigrationServiceTest : BaseUnitTest() {
         assertEquals(null, unappliedRnMetadata(metadata, setOf("missing")))
     }
 
+    @Test
+    fun `the old wallet is imported with its passphrase`() = test {
+        listOf("secret", "", null).forEach { passphrase ->
+            clearInvocations(saveWalletSeed)
+            givenOldWallet { passphrase }
+            withoutLegacyFiles { it.migrateFromReactNative() }
+            verify(saveWalletSeed).saveExisting("old words", passphrase)
+        }
+    }
+
+    @Test
+    fun `an old wallet whose passphrase cannot be read is not imported without it`() = test {
+        givenOldWallet { error("no key") }
+
+        withoutLegacyFiles { service ->
+            assertFailsWith<LegacyPassphraseUnreadable> { service.migrateFromReactNative() }
+            assertTrue(service.isMigrationChecked())
+            assertFalse(service.isShowingMigrationLoading.value)
+        }
+
+        verifyNoInteractions(saveWalletSeed)
+    }
+
+    private fun givenOldWallet(passphrase: () -> String?) {
+        whenever { rnKeychain.load(RNKeychainKey.MNEMONIC) }.thenReturn("old words")
+        whenever { rnKeychain.load(RNKeychainKey.PASSPHRASE) }.thenAnswer { passphrase() }
+        whenever { bip39Service.validateMnemonic(any()) }.thenReturn(Result.success(Unit))
+    }
+
+    private suspend fun withoutLegacyFiles(block: suspend (MigrationService) -> Unit) {
+        val job = SupervisorJob()
+        val file = File(temporaryFolder.root, "rn_migration_${UUID.randomUUID()}.preferences_pb")
+        val store = PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) { file }
+        try {
+            block(legacyService(store, mock()))
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
+    private val bip39Service = mock<Bip39Service>()
+    private val saveWalletSeed = mock<SaveWalletSeedUseCase>()
+    private val rnKeychain = mock<RNKeychain>()
+
     private val rnKeychainFile get() = File(temporaryFolder.root, "datastore/RN_KEYCHAIN.preferences_pb")
     private val rnMmkvDir get() = File(temporaryFolder.root, "mmkv")
     private val rnLdkDir get() = File(temporaryFolder.root, "ldk")
@@ -273,9 +323,12 @@ class MigrationServiceTest : BaseUnitTest() {
         whenever(context.applicationContext).thenReturn(context)
         whenever(context.filesDir).thenReturn(temporaryFolder.root)
         return MigrationService(
-            context, mock(), mock(), mock(), mock(), mock(), mock(), mock(), mock(),
+            context, mock(), mock(), mock(), mock(), mock(), mock(), mock(),
+            bip39Service = bip39Service,
+            saveWalletSeed = saveWalletSeed,
             rnMigrationStore = store,
             androidKeyStore = { keyStore },
+            rnKeychain = rnKeychain,
         )
     }
 }

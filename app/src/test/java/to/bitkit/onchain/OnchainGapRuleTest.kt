@@ -18,6 +18,7 @@ import org.mockito.kotlin.doCallRealMethod
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.spy
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -28,6 +29,7 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.idleOnchainEventPump
+import to.bitkit.usecases.SaveWalletSeedUseCase
 import java.io.IOException
 import java.security.MessageDigest
 import kotlin.random.Random
@@ -412,6 +414,66 @@ class OnchainGapRuleTest : BaseUnitTest() {
 
             sut.wipe(0)
         }
+    }
+
+    // endregion
+
+    // region the real flows
+
+    /** The seeds go through the use case the app stores them with, on the keychain and wallet of this test. */
+    private val saveSeed by lazy {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenAnswer { seed != null }
+        whenever { keychain.saveString(any(), any()) }.thenAnswer {
+            when (it.getArgument<String>(0)) {
+                Keychain.Key.BIP39_MNEMONIC.name -> seed = it.getArgument(1)
+                Keychain.Key.BIP39_PASSPHRASE.name -> passphrase = it.getArgument(1)
+            }
+        }
+        whenever { keychain.delete(Keychain.Key.BIP39_PASSPHRASE.name) }.thenAnswer { passphrase = null }
+        SaveWalletSeedUseCase(keychain, sut, mock())
+    }
+
+    @Test
+    fun `no wallet is noted as created before the app opens the on-chain wallet itself`() = test {
+        saveSeed.saveCreated("created", "secret")
+        assertFalse(hasMark())
+        assertOpensAsUsed("created by a build whose wallet is ldk-node's")
+
+        sut.wipe(0)
+        seed = null
+        SaveWalletSeedUseCase(keychain, sut, mock()).saveExisting("restored", null)
+        assertOpensAsUsed("restored")
+
+        verify(mark, never()).write(any(), any(), anyOrNull())
+    }
+
+    @Test
+    fun `a wallet that is restored never opens the store and record an earlier one left`() = test {
+        create()
+        assertOpensAsNew()
+        val old = wallet
+        // Its seed is gone, as after the keychain alone was wiped, and the same words are entered again
+        seed = null
+        passphrase = "leftover"
+
+        saveSeed.saveExisting(SEED, null)
+
+        verify(old.mock).stop()
+        assertFalse(hasStore)
+        assertEquals(OnchainWalletFloors(), record())
+        assertNull(passphrase)
+        restartApp()
+        assertOpensAsUsed()
+    }
+
+    @Test
+    fun `a wallet that is restored where ldk-node left files does not pass for an updated one`() = test {
+        whenever(reader.ldkNodeRan(0)).thenReturn(true)
+
+        saveSeed.saveExisting(SEED, null)
+
+        assertOpensAsUsed()
+        assertEquals(false, record()?.nodeIndexCurrent)
     }
 
     // endregion

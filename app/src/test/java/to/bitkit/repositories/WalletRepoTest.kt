@@ -47,6 +47,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
@@ -72,6 +73,7 @@ import to.bitkit.models.PaymentEvent
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.OnchainWalletService
 import to.bitkit.onchain.toReading
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.CoreService
@@ -84,6 +86,8 @@ import to.bitkit.ui.screens.wallets.receive.getInvoiceForTab
 import to.bitkit.ui.screens.wallets.receive.getSavingsCopyText
 import to.bitkit.ui.screens.wallets.receive.nearbyReceiveRequest
 import to.bitkit.usecases.DeriveBalanceStateUseCase
+import to.bitkit.usecases.SaveWalletSeedUseCase
+import to.bitkit.usecases.WalletAlreadyExists
 import to.bitkit.usecases.WipeIncomplete
 import to.bitkit.usecases.WipeWalletUseCase
 import to.bitkit.utils.AppError
@@ -96,6 +100,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -103,6 +108,7 @@ class WalletRepoTest : BaseUnitTest() {
     private lateinit var sut: WalletRepo
 
     private val keychain = mock<Keychain>()
+    private val onchainWallet = mock<OnchainWalletService>()
     private val sparkRepo = idleSparkRepo()
     private val coreService = mock<CoreService>()
     private val settingsStore = mock<SettingsStore>()
@@ -230,6 +236,7 @@ class WalletRepoTest : BaseUnitTest() {
         backupRepo = backupRepo,
         vssClients = vssClients,
         invoiceParser = { bolt11 -> "parsedHashOf$bolt11" },
+        saveWalletSeed = SaveWalletSeedUseCase(keychain, onchainWallet, cacheStore),
     )
 
     @Test
@@ -1808,6 +1815,35 @@ class WalletRepoTest : BaseUnitTest() {
         assertTrue(result.isSuccess)
         verify(keychain).saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
         verify(keychain).saveString(Keychain.Key.BIP39_PASSPHRASE.name, passphrase)
+    }
+
+    @Test
+    fun `no wallet is created or restored over a stored seed, and nothing of it is touched`() = test {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(onchainService.generateMnemonic()).thenReturn("new mnemonic")
+
+        assertIs<WalletAlreadyExists>(sut.createWallet("passphrase").exceptionOrNull())
+        assertIs<WalletAlreadyExists>(sut.restoreWallet("restore mnemonic", null).exceptionOrNull())
+        assertIs<WalletAlreadyExists>(sut.checkNoWalletStored().exceptionOrNull())
+
+        verify(keychain, never()).saveString(any(), any())
+        verify(keychain, never()).delete(any())
+        verify(lightningRepo, never()).setRecoveryMode(any())
+        verify(settingsStore, never()).update(any())
+        verifyNoInteractions(onchainWallet)
+    }
+
+    @Test
+    fun `a balance and an address of another wallet are gone once a wallet is created`() = test {
+        whenever(onchainService.generateMnemonic()).thenReturn("new mnemonic")
+        sut.setOnchainAddress(ADDRESS)
+
+        assertTrue(sut.createWallet(null).isSuccess)
+
+        assertEquals("", sut.walletState.value.onchainAddress)
+        assertEquals(BalanceState(), sut.balanceState.value)
+        verify(onchainWallet).stop()
+        verify(onchainWallet, never()).wipeForSeed(any())
     }
 
     @Test
@@ -3522,7 +3558,11 @@ class WalletRepoTest : BaseUnitTest() {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
     fun `connection recovery admits the newly published restored wallet`() = test {
-        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        var hasSeed = false
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenAnswer { hasSeed }
+        whenever { keychain.saveString(eq(Keychain.Key.BIP39_MNEMONIC.name), any()) }.doSuspendableAnswer {
+            hasSeed = true
+        }
         val observed = async(UnconfinedTestDispatcher(testScheduler)) {
             sut.walletState.first { it.walletExists }
             runCatching { connectionRecovery.captureRuntimeOwner() }
