@@ -151,14 +151,16 @@ internal fun IncomingPaymentRequestDetailsContent(
             VerticalSpacer(16.dp)
             HorizontalDivider(color = Colors.White10)
             VerticalSpacer(16.dp)
-            PaymentRequestTags(
-                tags = selectedTags,
-                onRemove = { selectedTags = (selectedTags - it).toImmutableList() },
-                onAdd = { isAddingTag = true },
-            )
-            VerticalSpacer(16.dp)
-            HorizontalDivider(color = Colors.White10)
-            VerticalSpacer(16.dp)
+            if (!request.isReadOnly) {
+                PaymentRequestTags(
+                    tags = selectedTags,
+                    onRemove = { selectedTags = (selectedTags - it).toImmutableList() },
+                    onAdd = { isAddingTag = true },
+                )
+                VerticalSpacer(16.dp)
+                HorizontalDivider(color = Colors.White10)
+                VerticalSpacer(16.dp)
+            }
             Caption13Up(text = stringResource(R.string.wallet__payment_request_note), color = Colors.White64)
             VerticalSpacer(8.dp)
             ZigzagDivider()
@@ -223,7 +225,9 @@ private fun AmountAndStatus(request: PaymentRequestItem, contact: PubkyProfile) 
 private fun DateAndTime(request: PaymentRequestItem) {
     val createdAt = request.createdAtMs?.milliseconds?.inWholeSeconds?.toULong()
     val unknown = stringResource(R.string.wallet__payment_request_status_unavailable)
-    val iconColor = if (request.paidWith == PaykitMethodAttempt.Rail.USDT) Colors.Usdt else Colors.Purple
+    // As the arrow of a paid one. One nothing was paid for yet is purple, unless it is already known to be in USDT.
+    val isByRail = request.isPaid || request.paidWith == PaykitMethodAttempt.Rail.USDT
+    val iconColor = if (isByRail) request.paidWith.colors().icon else Colors.Purple
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         RequestDetailCell(
             title = stringResource(R.string.wallet__payment_request_date),

@@ -6,6 +6,7 @@ import com.synonym.paykit.OneTimeRequestList
 import com.synonym.paykit.PayeeActivityList
 import com.synonym.paykit.RecurringRequestList
 import com.synonym.paykit.WalletException
+import to.bitkit.models.PubkyPublicKeyFormat
 
 // A restored wallet lists what it has before it read all its records, and one with a new certificate can lack some for
 // a moment. The screens show such a list, and whatever decides something by a list goes by a whole one only.
@@ -17,6 +18,12 @@ internal suspend fun RecurringRequestList.whole(wallet: NativeWallet) = also { r
 internal suspend fun PayeeActivityList.whole(wallet: NativeWallet) = also { requireWhole(complete, wallet) }
 
 internal suspend fun AllowanceList.whole(wallet: NativeWallet) = also { requireWhole(complete, wallet) }
+
+/** The one-time requests that Paykit's store holds, as they stand at [nowMs]. Fails while some can be missing. */
+internal suspend fun NativeWallet.oneTimeRequests(nowMs: Long): List<PaykitIncomingRequest> =
+    requests().whole(this).entries.mapNotNull { request ->
+        PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
+    }
 
 private suspend fun requireWhole(complete: Boolean, wallet: NativeWallet) {
     if (complete) return

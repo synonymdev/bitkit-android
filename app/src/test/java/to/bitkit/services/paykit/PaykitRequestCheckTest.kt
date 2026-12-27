@@ -116,6 +116,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     private val shownRequests = PaykitShownRequests(keychain, testDispatcher)
     private val notifiedRequests = PaykitNotifiedRequests(keychain, testDispatcher)
 
+    private val alerts = PaykitRequestNotifications(context, isEnabled = true)
     private val sut = check()
 
     // Another one is what a new process makes: it knows only what was saved.
@@ -128,7 +129,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         requests = requests,
         shownRequests = shownRequests,
         notifiedRequests = notifiedRequests,
-        notifications = PaykitRequestNotifications(context, isEnabled = enabled),
+        notifications = if (enabled) alerts else PaykitRequestNotifications(context, isEnabled = false),
     )
 
     @Before
@@ -380,6 +381,18 @@ class PaykitRequestCheckTest : BaseUnitTest() {
 
         assertTrue(sut(WAKE).isSuccess)
 
+        assertTrue(notifications.allNotifications.isEmpty())
+        assertTrue(stored.isEmpty())
+    }
+
+    @Test
+    fun `a sign-out during a closed read drops its alerts even after signing in with the same key`() = test {
+        whenever(walletService.openForWake()).thenAnswer {
+            alerts.clear()
+            listed
+        }
+
+        assertTrue(sut(WAKE).isSuccess)
         assertTrue(notifications.allNotifications.isEmpty())
         assertTrue(stored.isEmpty())
     }

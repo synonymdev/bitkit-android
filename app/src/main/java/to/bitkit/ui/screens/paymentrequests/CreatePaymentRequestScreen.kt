@@ -820,6 +820,8 @@ internal fun PaymentRequestSentContent(
     // Only one that Paykit has goes out by itself.
     val isQueued = sent.status == PaykitSentRequest.Status.SENDING && sent.isWithPaykit
     val isSending = sent.status == PaykitSentRequest.Status.SENDING && !sent.isWithPaykit
+    // The check is for one that was delivered.
+    val isUndelivered = isSending || isQueued
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -853,7 +855,7 @@ internal fun PaymentRequestSentContent(
                         painter = painterResource(
                             when {
                                 isFailed -> R.drawable.cross
-                                isSending -> R.drawable.hourglass
+                                isUndelivered -> R.drawable.hourglass
                                 else -> R.drawable.check
                             }
                         ),
@@ -865,7 +867,7 @@ internal fun PaymentRequestSentContent(
                             .testTag(
                                 when {
                                     isFailed -> "PaymentRequestSentCross"
-                                    isSending -> "PaymentRequestSentHourglass"
+                                    isUndelivered -> "PaymentRequestSentHourglass"
                                     else -> "PaymentRequestSentCheck"
                                 }
                             ),
@@ -875,7 +877,7 @@ internal fun PaymentRequestSentContent(
                     text = stringResource(
                         when {
                             isFailed -> R.string.settings__support__title_unsuccess
-                            isSending -> R.string.wallet__payment_request_sending
+                            isSending -> R.string.wallet__payment_request_sending_headline
                             else -> R.string.wallet__payment_request_sent_headline
                         }
                     ).withAccent(accentColor = Colors.Purple),

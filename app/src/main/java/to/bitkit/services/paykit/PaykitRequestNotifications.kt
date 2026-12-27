@@ -24,6 +24,11 @@ class PaykitRequestNotifications internal constructor(
         private const val TAG = "paykit_request"
     }
 
+    // A sign-out can replace the session with one for the same identity while a check is reading.
+    @Volatile
+    var generation = 0
+        private set
+
     /** Tells of [request] from the payee called [name]. A tap opens it. */
     fun post(request: PaykitIncomingRequest, name: String) {
         context.pushNotification(
@@ -51,7 +56,11 @@ class PaykitRequestNotifications internal constructor(
     }
 
     /** Removes them all, as once the identity they are for left. */
-    fun clear() = remove(posted())
+    @Synchronized
+    fun clear() {
+        generation++
+        remove(posted())
+    }
 
     private fun remove(ids: Set<Int>) = ids.forEach { context.notificationManager.cancel(TAG, it) }
 }

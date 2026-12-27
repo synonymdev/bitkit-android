@@ -21,7 +21,7 @@ class PaykitSharedReadTest : BaseUnitTest() {
         var reads = 0
         val answer = CompletableDeferred<Unit>()
         val wallet = mock<NativeWallet>()
-        val sut = PaykitSharedRead(CoroutineScope(testDispatcher + SupervisorJob()), { news }) {
+        val sut = PaykitSharedRead(CoroutineScope(testDispatcher + SupervisorJob()), { news }, { 0L }) {
             val read = ++reads
             answer.await()
             read
@@ -38,5 +38,37 @@ class PaykitSharedReadTest : BaseUnitTest() {
 
         assertEquals(1, first.await())
         assertEquals(1, reads)
+    }
+
+    @Test
+    fun `what was read before the clock was set back is read again`() = test {
+        var nowMs = 2L
+        var reads = 0
+        val wallet = mock<NativeWallet>()
+        val sut = PaykitSharedRead(CoroutineScope(testDispatcher + SupervisorJob()), { 0L }, { nowMs }) { ++reads }
+        repeat(2) { assertEquals(1, sut.of(wallet)) }
+
+        nowMs = 1L
+        repeat(2) {
+            val read = sut.timed(wallet)
+            assertEquals(2 to 1L, read.value to read.atMs)
+        }
+    }
+
+    @Test
+    fun `a read during which the clock is set back says nothing of what came since, nor to who asks next`() = test {
+        var nowMs = 5L
+        var reads = 0
+        val wallet = mock<NativeWallet>()
+        val sut = PaykitSharedRead(CoroutineScope(testDispatcher + SupervisorJob()), { 0L }, { nowMs }) {
+            nowMs = 1L
+            ++reads
+        }
+        repeat(2) {
+            val read = sut.timed(wallet)
+            assertEquals(1 to 0L, read.value to read.atMs)
+        }
+        val since = sut.timed(wallet, sinceMs = 1L)
+        assertEquals(2 to 1L, since.value to since.atMs)
     }
 }

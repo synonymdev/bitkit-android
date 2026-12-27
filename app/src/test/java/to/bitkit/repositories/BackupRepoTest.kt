@@ -3,7 +3,12 @@ package to.bitkit.repositories
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
+import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityTags
+import com.synonym.bitkitcore.LegacyPaykitBackup
+import com.synonym.bitkitcore.LightningActivity
+import com.synonym.bitkitcore.PaymentState
+import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.vssclient.KeyVersion
 import com.synonym.vssclient.VssException
@@ -67,6 +72,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.PendingSweepBalance
+import org.mockito.Mockito.mockingDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
@@ -125,6 +131,7 @@ import to.bitkit.data.serializers.AppCacheSerializer
 import to.bitkit.data.withPublicSharingDisabledForRestore
 import to.bitkit.di.json
 import to.bitkit.env.Env
+import to.bitkit.ext.create
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.models.ActivityBackupV1
@@ -159,11 +166,15 @@ import to.bitkit.services.LightningService
 import to.bitkit.services.PreActivityMetadataMerge
 import to.bitkit.services.SparkError
 import to.bitkit.services.UsdtService
+import to.bitkit.services.paykit.LegacyPaykitPayment
+import to.bitkit.services.paykit.LegacyPaykitReader
 import to.bitkit.services.paykit.PaykitBackedUpRecords
+import to.bitkit.services.paykit.PaykitPeers
 import to.bitkit.services.paykit.PaykitStoreBackups
 import to.bitkit.services.paykit.PaykitStoreNotBackedUp
 import to.bitkit.services.paykit.PaykitUsdtContacts
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.services.paykit.legacyAttempt
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.memoryKeychain
@@ -6253,6 +6264,8 @@ class BackupRepoTest : BaseUnitTest() {
         dispatcher: CoroutineDispatcher = testDispatcher,
         reservationRepo: PrivatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
         legacyBackupStore: PaykitLegacyBackupStore = paykitLegacyBackupStore,
+        walletBackupStore: PaykitWalletBackupStore = paykitWalletBackupStore,
+        phoneKeychain: Keychain = keychain,
     ) = BackupRepo(
         context = context,
         ioDispatcher = dispatcher,
@@ -6269,13 +6282,13 @@ class BackupRepoTest : BaseUnitTest() {
         coreService = coreService,
         pubkyRepo = pubkyRepo,
         usdtRepo = Provider { usdtRepo },
-        keychain = keychain,
+        keychain = phoneKeychain,
         onchainSendAttemptStore = onchainSendAttemptStore,
         privatePaykitAddressReservationRepo = Provider { reservationRepo },
         paykitLegacyBackupStore = legacyBackupStore,
-        paykitWalletBackupStore = paykitWalletBackupStore,
+        paykitWalletBackupStore = walletBackupStore,
         paykitBackedUpRecords = PaykitBackedUpRecords(
-            saved = paykitWalletBackupStore,
+            saved = walletBackupStore,
             usdtContacts = { paykitUsdtContacts },
             receipts = { mock() },
             requests = { mock() },
@@ -6292,7 +6305,7 @@ class BackupRepoTest : BaseUnitTest() {
         clock = clock,
         db = db,
         contactPhotos = contactPhotos,
-        connectionRecovery = connectionRecoveryFixture(settingsStore, keychain, vssClients),
+        connectionRecovery = connectionRecoveryFixture(settingsStore, phoneKeychain, vssClients),
         vssClients = vssClients,
         walletRepo = Provider { walletRepo },
     )
@@ -6700,6 +6713,135 @@ class BackupRepoTest : BaseUnitTest() {
         val data = argumentCaptor<ByteArray>()
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
         assertEquals(stored, json.decodeFromString<WalletBackupV1>(String(data.firstValue)).paykitWallet)
+    }
+
+    /** A phone's own records and its import from 3.2, as a start of the app has them. */
+    private inner class Phone(reader: LegacyPaykitReader, wallet: PaykitWalletService) {
+        private val keychain = memoryKeychain()
+        private val walletBackup = PaykitWalletBackupStore(keychain, json)
+        val backups = createSut(
+            legacyBackupStore = PaykitLegacyBackupStore(keychain, json),
+            walletBackupStore = walletBackup,
+            phoneKeychain = keychain,
+        )
+        val legacyImport = PaykitLegacyImport(
+            reader = reader,
+            wallet = wallet,
+            walletBackup = walletBackup,
+            usdtContacts = paykitUsdtContacts,
+            sentReceipts = mock(),
+            activityRepo = { activityRepo },
+            requests = { mock() },
+            backupRepo = { backups },
+            connectivityRepo = mock { on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED) },
+            keychain = keychain,
+            json = json,
+            clock = mock { on { now() } doReturn Instant.parse("2026-07-20T12:00:00Z") },
+        )
+    }
+
+    @Test
+    fun `what a wallet updated from 3_2 backs up shows its history once on an empty phone and starts nothing`() = test {
+        // The server: the wallet backup as 3.2 left it, and what 3.2 kept with Paykit.
+        val server = mutableMapOf<String, ByteArray>()
+        whenever { vssBackupClient.getObject(any()) }.doSuspendableAnswer {
+            val key = it.getArgument<String>(0)
+            Result.success(server[key]?.let { value -> VssItem(key = key, value = value, version = 1) })
+        }
+        whenever { vssBackupClient.putObject(any(), any()) }.doSuspendableAnswer {
+            val item = VssItem(key = it.getArgument(0), value = it.getArgument(1), version = 1)
+            server[item.key] = item.value
+            Result.success(item)
+        }
+        val ids = """["ended","active"]"""
+        val allowances = """{"$RING_IDENTITY":{"endedAllowanceIds":["$RING_CONTACT/ended"],"automaticSpends":[],""" +
+            """"groups":[{"id":"g","counterparty":"$RING_CONTACT","allowanceIds":$ids}]}}"""
+        server[BackupCategory.WALLET.name] = json.encodeToString(
+            WalletBackupV1(
+                createdAt = 123,
+                transfers = emptyList(),
+                paykitSdkBackupState = """{"sdkState":"00ff","consumedPrivatePaymentListVersions":{}}""",
+                paykitPaymentState = PaykitPaymentStateBackup(allowances = json.parseToJsonElement(allowances)),
+            )
+        ).toByteArray()
+        val may = "2026-05-22T12:00:00Z" to "2026-06-22T12:00:00Z"
+        val june = "2026-06-22T12:00:00Z" to "2026-07-22T12:00:00Z"
+        val attempts = listOf(
+            legacyAttempt("a1", RING_CONTACT, "plan", may, at = "2026-05-22T13:00:00Z", note = "Coffee plan"),
+            legacyAttempt("a2", RING_CONTACT, "beans", at = "2026-06-01T13:00:00Z", note = "Coffee beans"),
+            legacyAttempt("a3", RING_CONTACT, "plan", june, at = "2026-06-22T13:00:00Z", note = "Coffee plan"),
+        )
+        var reads = 0
+        val reader = object : LegacyPaykitReader {
+            override suspend fun fetchLegacyPaykitState(
+                expectedPublicKey: String,
+                secretKeyHex: String,
+                minimumGeneration: ULong,
+            ) = LegacyPaykitBackup(emptyList(), emptyList(), attempts, emptyList()).also { reads++ }
+
+            override fun readLegacyPaykitBackup(sdkStateHex: String, expectedPublicKey: String) =
+                error("The homeserver answered")
+        }
+
+        // The activity of the phone in use: each payment, one with a note of its own.
+        val paid = attempts.map {
+            Activity.Lightning(
+                LightningActivity.create(
+                    id = "payment-${it.attemptId}",
+                    txType = PaymentType.SENT,
+                    status = PaymentState.SUCCEEDED,
+                    value = 1_700uL,
+                    invoice = "",
+                    timestamp = 1uL,
+                )
+            )
+        }
+        val tags = listOf(ActivityTags(WalletScope.default, "payment-a2", listOf("before-the-restore")))
+        val activity = MutableStateFlow(ActivityBackupSnapshot(paid, tags, emptyList()))
+        whenever { activityRepo.getBackupSnapshot() }.doSuspendableAnswer { Result.success(activity.value) }
+        whenever { activityRepo.migrateBackupActivitiesJson(any()) }
+            .doSuspendableAnswer { Result.success(it.getArgument<String>(0)) }
+        whenever { activityRepo.migrateBackupActivityTagsJson(any()) }
+            .doSuspendableAnswer { Result.success(it.getArgument<String>(0)) }
+        whenever { activityRepo.restoreFromBackup(any()) }.doSuspendableAnswer {
+            val stored = it.getArgument<ActivityBackupV1>(0)
+            activity.value = ActivityBackupSnapshot(stored.activities, stored.activityTags, stored.closedChannels)
+            Result.success(Unit)
+        }
+
+        val openToken = MutableStateFlow(1L)
+        val wallet = mock<PaykitWalletService> { on { this.openToken } doReturn openToken }
+        whenever { wallet.peers() }.thenReturn(PaykitPeers(emptySet(), emptySet()))
+        whenever { wallet.blockedPeers() }.thenReturn(emptySet())
+        val contacts = mock<PaykitLegacyImport.ContactList> { on { publicKey } doReturn RING_IDENTITY }
+        whenever { contacts.secretKey() }.thenReturn("secret")
+
+        val updated = Phone(reader, wallet)
+        assertTrue(updated.legacyImport.run(contacts))
+        updated.legacyImport.tellEndedPlans(assertNotNull(updated.legacyImport.endedPlans.value)) {}
+        val before = assertNotNull(updated.legacyImport.payments(RING_IDENTITY))
+        updated.backups.triggerBackup(BackupCategory.WALLET).getOrThrow()
+        updated.backups.triggerBackup(BackupCategory.ACTIVITY).getOrThrow()
+
+        activity.value = ActivityBackupSnapshot(emptyList(), emptyList(), emptyList())
+        val restored = Phone(reader, wallet)
+        assertEquals(emptySet(), restored.backups.performFullRestoreFromLatestBackup().getOrThrow())
+        repeat(2) {
+            openToken.value++
+            assertTrue(restored.legacyImport.run(contacts))
+
+            val history = assertNotNull(restored.legacyImport.payments(RING_IDENTITY))
+            assertEquals(before, history)
+            assertEquals(listOf("a1", "a2", "a3"), history.keys.toList())
+            assertEquals(listOf("Coffee plan", "Coffee beans", "Coffee plan"), history.values.map { row -> row.note })
+            assertTrue(history.values.all { row -> row.kind == LegacyPaykitPayment.Kind.PAID })
+            assertEquals(ActivityBackupSnapshot(paid, tags, emptyList()), activity.value)
+            assertNull(restored.legacyImport.endedPlans.value, "The user was told on the phone before")
+        }
+        assertEquals(1, reads, "What 3.2 left is not read again")
+        // No subscription or Allowance came back: the wallet was only asked whom it knows.
+        val calls = mockingDetails(wallet).invocations.map { it.method.name }.toSet()
+        assertEquals(setOf("getOpenToken", "peers", "blockedPeers"), calls)
     }
 
     @Test

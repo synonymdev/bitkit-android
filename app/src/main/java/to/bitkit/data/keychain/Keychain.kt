@@ -62,6 +62,7 @@ class Keychain @Inject constructor(
         Key.PAYKIT_RECOVERY_BACKUP.name,
         Key.PAYKIT_LEGACY_BACKUP.name,
         Key.PAYKIT_WALLET_BACKUP.name,
+        Key.PAYKIT_DELETED_PROFILE_BACKUPS.name,
         Key.PAYKIT_PENDING_BACKUP_RESTORE.name,
         Key.USDT_PENDING_BACKUP_RESTORE.name,
     )
@@ -360,6 +361,7 @@ class Keychain @Inject constructor(
         PAYKIT_RECOVERY_BACKUP,
         PAYKIT_LEGACY_BACKUP,
         PAYKIT_WALLET_BACKUP,
+        PAYKIT_DELETED_PROFILE_BACKUPS,
         PAYKIT_PENDING_BACKUP_RESTORE,
         PAYKIT_PENDING_PUBLIC_ADDRESS_RESTORE,
         USDT_PENDING_BACKUP_RESTORE,

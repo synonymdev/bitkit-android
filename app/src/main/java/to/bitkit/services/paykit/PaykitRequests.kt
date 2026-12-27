@@ -75,6 +75,8 @@ data class PaykitIncomingRequest(
     val awaitsAutomaticPayment: Boolean = false,
     /** The user declined it, which Paykit kept to send it later: it is open again if that is refused for good. */
     val isEndKept: Boolean = false,
+    /** It expired only by this phone's clock, which can be ahead: Paykit still has it open. */
+    val isExpiredHere: Boolean = false,
     /** A recurring request's periods; null for a one-time request. */
     val recurrence: Recurrence? = null,
     /** The Billing Period a payment now pays: a proposal's first, or the due one a [duePayments] entry is for. */
@@ -110,7 +112,7 @@ data class PaykitIncomingRequest(
      * until that changes.
      */
     val isUnread: Boolean = false,
-    /** The last list wasn't complete: a record still to come may say that it was paid or ended. */
+    /** The last list wasn't complete or lacked it: a record still to come may say that it was paid or ended. */
     val mayBeBehind: Boolean = false,
     /** The endpoints all periods of a subscription are paid to; null when the payee names none for all. */
     val sharedEndpoints: List<String>? = null,
@@ -223,7 +225,8 @@ data class PaykitIncomingRequest(
          * that starts. Subscribing schedules nothing: each period since the acceptance that the user neither paid nor
          * dismissed is due while it can be paid, and the user pays it. This wallet is paying those of [attempted] too,
          * though Paykit may not know it yet. Unless the list [isWhole], a record still to come may say that a period
-         * was paid, so only one that money may have gone out for is told.
+         * was paid, so only one that money may have gone out for is told. A proposal expired only if it had by
+         * [readAtMs], when its record was last read, as that may have been accepted since.
          */
         fun from(
             request: RecurringRequest,
@@ -233,6 +236,7 @@ data class PaykitIncomingRequest(
             attempted: Set<BillingPeriod> = emptySet(),
             paidWith: Map<BillingPeriod, PaykitMethodAttempt.Rail> = emptyMap(),
             isWhole: Boolean = true,
+            readAtMs: Long = nowMs,
         ): PaykitIncomingRequest {
             val paidPeriods = request.periods.filter { it.paid }.map { it.billingPeriod }
             val isSubscribed = isSubscribed(request)
@@ -262,7 +266,7 @@ data class PaykitIncomingRequest(
             } else {
                 status(
                     status = request.status,
-                    hasPayablePeriod = first != null && expiresAtMs?.let { it <= nowMs } != true ||
+                    hasPayablePeriod = first != null && expiresAtMs?.let { it <= readAtMs } != true ||
                         open.any { it !in unclear },
                     hasUnclearPeriod = open.any { it in unclear },
                 )
@@ -397,9 +401,19 @@ data class PaykitIncomingRequest(
         !isPayable -> this
         isBeingPaid -> copy(status = Status.BEING_PAID, statusBeforePayment = status)
         !mayBeBehind && expiresAtMs?.let { it <= nowMs } == true ->
-            copy(status = Status.EXPIRED, awaitsAutomaticPayment = false)
+            copy(status = Status.EXPIRED, awaitsAutomaticPayment = false, isExpiredHere = true)
 
         else -> this
+    }
+
+    /**
+     * As it is while its record may say more than was read, last in a whole list at [readAtMs]: it expired only if its
+     * deadline had passed by then. What Paykit says of one in a list that isn't whole may be out of date as well.
+     */
+    fun behind(readAtMs: Long, isListWhole: Boolean): PaykitIncomingRequest {
+        val hadExpired = expiresAtMs?.let { it <= readAtMs } == true
+        val isOutOfDate = status == Status.EXPIRED && !hadExpired && !isListWhole
+        return copy(status = if (isOutOfDate) Status.PAYABLE else status, mayBeBehind = !hadExpired)
     }
 
     /** A one-time request as it is while Paykit keeps its decline, unless it is over or a payment may have gone out. */
@@ -484,19 +498,45 @@ data class PaykitIncomingRequest(
  * complete can lack some: one listed before then stays as last read, as it would look lost otherwise. That holds until
  * the list has all of them again, or the wallet closes.
  */
-internal class PaykitLastListed<T>(private val key: (T) -> String) {
-    data class Read<T>(val entries: List<T>, val unread: Set<String>)
+internal class PaykitLastListed<T>(
+    private val nowMs: () -> Long,
+    /** Whether nothing has answered an entry, so that its deadline ends it. */
+    private val isUnanswered: (T) -> Boolean,
+    private val key: (T) -> String,
+) {
+    /**
+     * The [entries], with when each was last in a complete list, and the [unread] ones that the list lacks. The time is
+     * 0 for one that wasn't in any, that was answered by then and isn't in a later one that is behind, or whose list
+     * has a later time than now, as the clock was set back since.
+     */
+    data class Read<T>(val entries: List<T>, val readAtMs: Map<String, Long>, val unread: Set<String>)
+
+    private class Kept<T>(val entry: T, val readAtMs: Long)
 
     private var from: NativeWallet? = null
-    private var kept = emptyMap<String, T>()
+    private var kept = emptyMap<String, Kept<T>>()
 
     @Synchronized
-    fun complete(listed: List<T>, hasAll: Boolean, wallet: NativeWallet): Read<T> {
-        val read = listed.associateBy(key)
-        val unread = if (!hasAll && from === wallet) kept - read.keys else emptyMap()
+    fun complete(
+        listed: List<T>,
+        isComplete: Boolean,
+        leftOut: ULong,
+        wallet: NativeWallet,
+        atMs: Long,
+    ): Read<T> {
+        // A read later than now was by a clock that was ahead, so nothing tells whether a deadline had passed by then.
+        val endMs = nowMs()
+        val before = (if (from === wallet) kept else emptyMap())
+            .mapValues { (_, it) -> if (it.readAtMs > endMs) Kept(it.entry, readAtMs = 0L) else it }
+        val read = listed.associate {
+            val key = key(it)
+            val readBeforeMs = before[key]?.takeIf { last -> isUnanswered(last.entry) }?.readAtMs
+            key to Kept(it, readAtMs = if (isComplete) atMs else readBeforeMs ?: 0L)
+        }
+        val unread = if (isComplete && leftOut == 0uL) emptyMap() else before - read.keys
         from = wallet
         kept = read + unread
-        return Read(listed + unread.values, unread.keys)
+        return Read(listed + unread.values.map { it.entry }, kept.mapValues { it.value.readAtMs }, unread.keys)
     }
 }
 
@@ -649,10 +689,10 @@ enum class PaykitFeedReadEnd {
     }
 }
 
-/** The sent [requests] as read from [atMs] on, which says the ones that count as expired. */
+/** The sent [requests] as read from [atMs] on: only what expired before then can count as expired. */
 class PaykitSentRead(val requests: List<PaykitSentRequest>, val atMs: Long)
 
-/** All recurring [requests] as read at [atMs], which says the proposals that count as expired. */
+/** Recurring [requests] as read at [atMs], which says the proposals that count as expired. */
 class PaykitRecurringRead(val requests: List<PaykitIncomingRequest>, val atMs: Long)
 
 /** A request this identity sent: the host's own order, kept before Paykit sends it. */
@@ -713,7 +753,10 @@ data class PaykitSentRequest(
     val submittedPeriods: List<PaykitBillingPeriod> = emptyList(),
     /** Those of [submittedPeriods] this wallet confirmed. */
     val paidPeriods: List<PaykitBillingPeriod> = emptyList(),
-    /** Whether its record may still have to be loaded from the user's homeserver, so [status] may be out of date. */
+    /**
+     * Whether its record may say more than [status] though it expired: Paykit can't open it right now, it still has to
+     * be loaded from the user's homeserver, or it wasn't read since.
+     */
     @Transient
     val isRecordUnloaded: Boolean = false,
 ) {
@@ -1014,12 +1057,12 @@ enum class PaykitOutcomeRank {
 
     companion object {
         fun of(outcome: PaymentOutcome): PaykitOutcomeRank = when (outcome) {
-            is PaymentOutcome.Paid, is PaymentOutcome.PaidUnreported, is PaymentOutcome.RecordHeld -> PAID
+            // The method paid, also where Paykit still has to write that down.
+            is PaymentOutcome.Paid, is PaymentOutcome.PaidUnreported, is PaymentOutcome.RecordHeld,
+            is PaymentOutcome.PaidOutcomeUnwritten,
+            -> PAID
 
-            // An unwritten outcome is reported again once a later resume wrote it.
-            is PaymentOutcome.Uncertain, is PaymentOutcome.RecordDivergent, is PaymentOutcome.PaidOutcomeUnwritten,
-            -> NEEDS_CHECK
-
+            is PaymentOutcome.Uncertain, is PaymentOutcome.RecordDivergent -> NEEDS_CHECK
             is PaymentOutcome.Failed -> FAILED
             is PaymentOutcome.Pending, is PaymentOutcome.Resolved, is PaymentOutcome.Other -> OPEN
         }

@@ -183,6 +183,7 @@ import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.NodeEventUpdate
+import to.bitkit.repositories.NodeNotRunningError
 import to.bitkit.repositories.OnchainPreparedReceipt
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
@@ -307,11 +308,14 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 import com.synonym.bitkitcore.Activity as BitkitActivity
 
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
@@ -394,6 +398,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         onBlocking { presentNextSubscription(any(), any()) } doReturn false
     }
     private val paykitWalletService = mock<PaykitWalletService>()
+    private var readClock: () -> Instant = Clock.System::now
     private val paykitRequests = mock<PaykitWalletRequests> {
         on { isUsdtEnabled } doReturn { false }
         on { receivedLists } doReturn MutableStateFlow(emptyMap())
@@ -957,6 +962,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         paykitAppsRepo = paykitAppsRepo,
         walletAllowances = walletAllowances,
         automaticPayments = automaticPayments,
+        clock = object : Clock {
+            override fun now() = readClock()
+        },
     )
 
     private suspend fun emitNodeEvent(
@@ -10609,6 +10617,49 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an onchain send with the node not running shows no node message`() = test {
+        assertNoNodeMessage(NodeNotRunningError("sendOnChain", NodeLifecycleState.Stopped))
+    }
+
+    @Test
+    fun `an onchain send that loses the node before dispatch shows no node message`() = test {
+        assertNoNodeMessage(OnchainSendNotDispatchedError(ServiceError.NodeNotSetup()))
+    }
+
+    @Test
+    fun `a node error wrapped in another error keeps its text on an onchain send`() = test {
+        val failure = IllegalStateException("Wrapped failure", ServiceError.NodeNotSetup())
+
+        assertOnchainFailureText(failure, "Wrapped failure")
+    }
+
+    private suspend fun TestScope.assertNoNodeMessage(failure: Throwable) =
+        assertOnchainFailureText(failure, "Please try again")
+
+    private suspend fun TestScope.assertOnchainFailureText(failure: Throwable, text: String) {
+        val address = "bcrt1qstoppednode"
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again")
+        stubOnchainSend(address, 1_000uL, Result.failure(failure), invokeBeforeSendAttempt = false)
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = 1_000uL,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+            ),
+        )
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+
+        confirmCurrentPayment()
+
+        val toast = argumentCaptor<Toast>()
+        verify(toastManager).enqueue(toast.capture())
+        assertEquals(text, toast.firstValue.description)
+    }
+
+    @Test
     fun `non-contact onchain payment does not discard private endpoint`() = test {
         val address = "bcrt1qpublicpayment"
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
@@ -17108,6 +17159,104 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         expiredRequests.emit(listOf(request))
         advanceUntilIdle()
 
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
+    }
+
+    /** The list keeps it open, as its record may say that it was paid, but nobody can pay it any more. */
+    @Test
+    fun `a request past its deadline closes its review as expired also while its record can't be opened`() = test {
+        val bolt11 = "lnbcrt1unreadpastdeadline"
+        // Only the list tells of a deadline here, not the review's own request.
+        val request = incomingRequest()
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openRequest(request, lightningDestination(bolt11))
+        val unread = request.copy(isUnread = true, mayBeBehind = true)
+        whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(unread))
+        clearInvocations(toastManager)
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+
+        whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(unread.copy(expiresAtMs = 1)))
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
+    }
+
+    /** As in a wallet another phone goes on with, whose list no change completes any more. */
+    @Test
+    fun `a request closes its review at its deadline also while the wallet can't be read`() = test {
+        readClock = { Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+        val bolt11 = "lnbcrt1unreadablewallet"
+        val request = incomingRequest().copy(expiresAtMs = testScheduler.currentTime + 1.hours.inWholeMilliseconds)
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        stubDestinations { listOf(lightningDestination(bolt11)) }
+        sut.setIsAuthenticated(true)
+        sut.openPaymentRequest(request)
+        advanceTimeBy(1.minutes)
+        whenever { paykitRequests.incomingRequests() }.thenAnswer { throw PaykitWalletClosedError() }
+        clearInvocations(toastManager)
+        requestChanges.emit(Unit)
+        advanceTimeBy(1.minutes)
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+
+        advanceTimeBy(1.hours)
+
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
+    }
+
+    /** As behind another call of the wallet, which waits for its server. */
+    @Test
+    fun `a request closes its review soon after its deadline also while the list takes long`() = test {
+        readClock = { Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+        val bolt11 = "lnbcrt1slowlist"
+        val request = incomingRequest().copy(expiresAtMs = testScheduler.currentTime + 1.hours.inWholeMilliseconds)
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        stubDestinations { listOf(lightningDestination(bolt11)) }
+        sut.setIsAuthenticated(true)
+        sut.openPaymentRequest(request)
+        advanceTimeBy(1.minutes)
+        whenever { paykitRequests.incomingRequests() }.doSuspendableAnswer { awaitCancellation() }
+        clearInvocations(toastManager)
+        requestChanges.emit(Unit)
+        advanceTimeBy(59.minutes)
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        verify(toastManager, never()).enqueue(any())
+
+        advanceTimeBy(3.seconds)
+
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
+    }
+
+    @Test
+    fun `a request closes its review at its deadline also after the clock was set back`() = test {
+        var behind = Duration.ZERO
+        readClock = { Instant.fromEpochMilliseconds(testScheduler.currentTime) - behind }
+        val bolt11 = "lnbcrt1clocksetback"
+        val request = incomingRequest().copy(expiresAtMs = testScheduler.currentTime + 1.hours.inWholeMilliseconds)
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        stubDestinations { listOf(lightningDestination(bolt11)) }
+        sut.setIsAuthenticated(true)
+        sut.openPaymentRequest(request)
+        advanceTimeBy(1.minutes)
+        whenever { paykitRequests.incomingRequests() }.thenAnswer { throw PaykitWalletClosedError() }
+        clearInvocations(toastManager)
+
+        behind = 10.minutes
+        advanceTimeBy(1.hours)
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        verify(toastManager, never()).enqueue(any())
+
+        advanceTimeBy(10.minutes)
         assertNull(sut.currentSheet.value)
         verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
     }

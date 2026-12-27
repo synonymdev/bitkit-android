@@ -695,9 +695,9 @@
     <string name="other__contact_restart__nav_title">Restart Contact Payments</string>
     <string name="other__contact_restart__open_ring">Open Pubky Ring</string>
     <string name="other__contact_restart__success">Contact payments work again</string>
-    <string name="other__contact_restart__text">The server for your payment requests lost data. Your money, contacts and history are safe. Restart to pay contacts and get requests again. Automatic payments stay off until you resume them. Some shops may need to be connected again.</string>
-    <string name="other__contact_restart__text_ring">The server for your payment requests lost data. Your money, contacts and history are safe. Pubky Ring manages your pubky: open it there and tap “Set up again”.</string>
-    <string name="other__contact_restart__title"><![CDATA[Contact payments\n<accent>stopped</accent>]]></string>
+    <string name="other__contact_restart__text">Your money, contacts and history are safe. Restart contact payments to continue. Automatic payments will stay off until you resume them.</string>
+    <string name="other__contact_restart__text_ring">Your money, contacts and history are safe. Pubky Ring manages your pubky: open it there and tap “Set up again”.</string>
+    <string name="other__contact_restart__title"><![CDATA[Contact payments <accent>stopped</accent>]]></string>
     <string name="other__high_balance__cancel">Learn More</string>
     <string name="other__high_balance__continue">Understood</string>
     <string name="other__high_balance__nav_title">High Balance</string>
@@ -1456,7 +1456,7 @@
     <string name="subscriptions__details">Subscription Details</string>
     <string name="subscriptions__empty_description">At the moment, you don’t have any active subscriptions from any providers.</string>
     <string name="subscriptions__empty_headline"><![CDATA[Welcome To\n<accent>Subscriptions</accent>]]></string>
-    <string name="subscriptions__ended_by_update">This update ended your earlier subscriptions and allowances. Please set them up again. Open payment requests from before can no longer be paid.</string>
+    <string name="subscriptions__ended_by_update">This update ended your previous subscriptions and allowances. Please set them up again.</string>
     <string name="subscriptions__every_days" tools:ignore="PluralsCandidate">Every %1$d days</string>
     <string name="subscriptions__every_months" tools:ignore="PluralsCandidate">Every %1$d months</string>
     <string name="subscriptions__every_weeks" tools:ignore="PluralsCandidate">Every %1$d weeks</string>
@@ -1494,6 +1494,7 @@
     <string name="subscriptions__proposal_queued_status">Proposal queued</string>
     <string name="subscriptions__proposal_queued_title">Queued</string>
     <string name="subscriptions__proposal_sent_description">You have sent a subscription proposal to</string>
+    <string name="subscriptions__proposal_sending_headline"><![CDATA[Sending\n<accent>Proposal</accent>]]></string>
     <string name="subscriptions__proposal_sent_headline"><![CDATA[Sent\n<accent>Proposal</accent>]]></string>
     <string name="subscriptions__proposal_sent_status">Proposal sent</string>
     <string name="subscriptions__proposals">Proposals</string>
@@ -1830,6 +1831,7 @@
     <string name="wallet__payment_request_send">Send Payment Request</string>
     <string name="wallet__payment_request_send_request">Send Request</string>
     <string name="wallet__payment_request_sending">Sending request</string>
+    <string name="wallet__payment_request_sending_headline"><![CDATA[Sending\n<accent>Request</accent>]]></string>
     <string name="wallet__payment_request_sent_description">You have sent a payment request</string>
     <string name="wallet__payment_request_sent_headline"><![CDATA[Payment <accent>Requested</accent>]]></string>
     <string name="wallet__payment_request_sent_title">Sent</string>

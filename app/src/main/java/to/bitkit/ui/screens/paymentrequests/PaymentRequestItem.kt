@@ -55,10 +55,10 @@ data class PaymentRequestItem(
     val isMerchantRequest: Boolean = false,
     /** Why the other side ended it, in its own words. */
     val stopReason: String? = null,
-    /** Whether it opens: of a payment of Bitkit 3.2 there is no more to tell than its card does. */
-    val hasDetails: Boolean = true,
     /** An Allowance is paying it now, so there is nothing to decide and only its details show it. */
     val isUnlisted: Boolean = false,
+    /** A payment of Bitkit 3.2, which can only be looked at: tags chosen for it would go nowhere. */
+    val isReadOnly: Boolean = false,
 ) {
     companion object {
         fun from(id: String, payment: LegacyPaykitPayment): PaymentRequestItem {
@@ -70,14 +70,15 @@ data class PaymentRequestItem(
                 counterparty = payment.contact,
                 isIncoming = payment.kind != LegacyPaykitPayment.Kind.RECEIVED,
                 amount = Amount(payment.asset, payment.value).toPaykitAmount(),
-                note = "",
+                note = payment.note,
                 createdAtMs = payment.at,
                 statusRes = if (isPending) pendingRes else R.string.wallet__payment_request_status_paid,
                 isActive = false,
                 isPaid = !isPending,
                 isUnconfirmed = isPending,
                 amountStatusRes = pendingRes.takeIf { isPending },
-                hasDetails = false,
+                isAutoPaid = payment.isAutoPaid,
+                isReadOnly = true,
             )
         }
 
@@ -161,20 +162,20 @@ data class PaymentRequestItem(
 
     /** Whether it says that a payment of it may already have been made. */
     val needsCheck: Boolean get() = statusRes == R.string.wallet__payment_request_needs_check
+}
 
-    val railColor: Color
-        get() = when (paidWith) {
-            PaykitMethodAttempt.Rail.USDT -> Colors.Usdt
-            PaykitMethodAttempt.Rail.LIGHTNING -> Colors.Purple
-            PaykitMethodAttempt.Rail.ONCHAIN, null -> Colors.Brand
-        }
+/** The color of an icon and of the circle behind it. */
+internal data class RailColors(val icon: Color, val background: Color)
 
-    val railBackgroundColor: Color
-        get() = when (paidWith) {
-            PaykitMethodAttempt.Rail.USDT -> Colors.Usdt16
-            PaykitMethodAttempt.Rail.LIGHTNING -> Colors.Purple16
-            PaykitMethodAttempt.Rail.ONCHAIN, null -> Colors.Brand16
-        }
+/**
+ * The colors of a payment by the way its money went. Where this wallet can't tell that way, it is purple once paid, so
+ * that it doesn't read as on-chain, and stays orange until then.
+ */
+internal fun PaykitMethodAttempt.Rail?.colors(isPaid: Boolean = true): RailColors = when (this) {
+    PaykitMethodAttempt.Rail.USDT -> RailColors(Colors.Usdt, Colors.Usdt16)
+    PaykitMethodAttempt.Rail.LIGHTNING -> RailColors(Colors.Purple, Colors.Purple16)
+    PaykitMethodAttempt.Rail.ONCHAIN -> RailColors(Colors.Brand, Colors.Brand16)
+    null -> if (isPaid) RailColors(Colors.Purple, Colors.Purple16) else RailColors(Colors.Brand, Colors.Brand16)
 }
 
 /** The requests as the list shows them, newest first: the ones that wait on someone, then the others by period. */

@@ -1161,6 +1161,7 @@
     <string name="subscriptions__proposal_queued_status">Proposition en attente</string>
     <string name="subscriptions__proposal_queued_title">En attente</string>
     <string name="subscriptions__proposal_sent_description">Vous avez envoyé une proposition d\'abonnement à</string>
+    <string name="subscriptions__proposal_sending_headline">Envoi de\n&lt;accent&gt;la proposition&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_headline">Proposition\n&lt;accent&gt;envoyée&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Proposition envoyée</string>
     <string name="subscriptions__proposals">Propositions</string>
@@ -1357,6 +1358,7 @@
     <string name="wallet__payment_request_send">Envoyer la demande de paiement</string>
     <string name="wallet__payment_request_send_request">Envoyer la demande</string>
     <string name="wallet__payment_request_sending">Envoi de la demande</string>
+    <string name="wallet__payment_request_sending_headline">Envoi de\n&lt;accent&gt;la demande&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_description">Vous avez envoyé une demande de paiement</string>
     <string name="wallet__payment_request_sent_headline">Paiement &lt;accent&gt;demandé&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Envoyé</string>
@@ -1810,9 +1812,9 @@
     <string name="other__contact_restart__nav_title">Redémarrer les paiements aux contacts</string>
     <string name="other__contact_restart__open_ring">Ouvrir Pubky Ring</string>
     <string name="other__contact_restart__success">Les paiements aux contacts fonctionnent à nouveau</string>
-    <string name="other__contact_restart__text">Le serveur de vos demandes de paiement a perdu des données. Votre argent, vos contacts et votre historique sont en sécurité. Redémarrez pour payer à nouveau vos contacts et recevoir des demandes. Les paiements automatiques restent désactivés jusqu\'à ce que vous les repreniez. Il faudra peut-être reconnecter certaines boutiques.</string>
-    <string name="other__contact_restart__text_ring">Le serveur de vos demandes de paiement a perdu des données. Votre argent, vos contacts et votre historique sont en sécurité. Pubky Ring gère votre pubky : ouvrez-le là-bas et touchez « Set up again ».</string>
-    <string name="other__contact_restart__title"><![CDATA[Paiements aux contacts\n<accent>arrêtés</accent>]]></string>
+    <string name="other__contact_restart__text">Votre argent, vos contacts et votre historique sont en sécurité. Redémarrez les paiements aux contacts pour continuer. Les paiements automatiques restent désactivés jusqu\'à ce que vous les repreniez.</string>
+    <string name="other__contact_restart__text_ring">Votre argent, vos contacts et votre historique sont en sécurité. Pubky Ring gère votre pubky : ouvrez-le là-bas et touchez « Set up again ».</string>
+    <string name="other__contact_restart__title"><![CDATA[Paiements aux contacts <accent>arrêtés</accent>]]></string>
     <string name="other__pay_self_invoice_description">Cette facture a été créée par votre propre portefeuille. Partagez-la avec quelqu\'un d\'autre pour recevoir un paiement.</string>
     <string name="other__pay_self_invoice_title">Impossible de payer votre propre facture</string>
     <string name="other__shop__categories__apparel">Vêtements</string>
@@ -1974,7 +1976,7 @@
     <string name="settings__quickpay__settings__daily_label">Limite QuickPay quotidienne</string>
     <string name="settings__quickpay__settings__daily_text">Payez jusqu\'à ${limit} par jour sans saisir votre PIN. Au-delà, confirmez chaque paiement.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">Cette mise à jour a mis fin à vos abonnements et allocations précédents. Veuillez les configurer à nouveau. Les demandes de paiement encore ouvertes d\'avant ne peuvent plus être payées.</string>
+    <string name="subscriptions__ended_by_update">Cette mise à jour a mis fin à vos abonnements et allocations précédents. Veuillez les configurer à nouveau.</string>
     <string name="subscriptions__payment_due_description">Ouvrez Bitkit pour examiner le paiement</string>
     <string name="subscriptions__payment_due_title">Paiement d\'abonnement dû</string>
     <string name="subscriptions__phone_paused_description">Ce portefeuille a été restauré sur un autre téléphone, les demandes, les abonnements et les paiements automatiques sont donc en pause ici. Si vous utilisez ce téléphone, ils seront mis en pause sur l\'autre.</string>

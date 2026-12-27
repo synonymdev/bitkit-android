@@ -1174,6 +1174,7 @@
     <string name="subscriptions__proposal_queued_status">Предложение в очереди</string>
     <string name="subscriptions__proposal_queued_title">В очереди</string>
     <string name="subscriptions__proposal_sent_description">Вы отправили предложение подписки контакту:</string>
+    <string name="subscriptions__proposal_sending_headline">Отправка\n&lt;accent&gt;предложения&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_headline">Предложение\n&lt;accent&gt;Отправлено&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Предложение отправлено</string>
     <string name="subscriptions__proposals">Предложения</string>
@@ -1477,6 +1478,7 @@
     <string name="wallet__payment_request_send">Отправить Запрос на Оплату</string>
     <string name="wallet__payment_request_send_request">Отправить Запрос</string>
     <string name="wallet__payment_request_sending">Отправка запроса</string>
+    <string name="wallet__payment_request_sending_headline">Отправка\n&lt;accent&gt;запроса&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_description">Вы отправили запрос на оплату</string>
     <string name="wallet__payment_request_sent_headline">Платёж &lt;accent&gt;Запрошен&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Исходящие</string>
@@ -1827,9 +1829,9 @@
     <string name="other__contact_restart__nav_title">Перезапустить платежи контактам</string>
     <string name="other__contact_restart__open_ring">Открыть Pubky Ring</string>
     <string name="other__contact_restart__success">Платежи контактам снова работают</string>
-    <string name="other__contact_restart__text">Сервер ваших запросов на оплату потерял данные. Ваши деньги, контакты и история в безопасности. Перезапустите платежи, чтобы снова платить контактам и получать запросы. Автоматические платежи останутся выключенными, пока вы их не возобновите. Некоторые магазины, возможно, придётся подключить заново.</string>
-    <string name="other__contact_restart__text_ring">Сервер ваших запросов на оплату потерял данные. Ваши деньги, контакты и история в безопасности. Вашим pubky управляет Pubky Ring: откройте его там и нажмите «Set up again».</string>
-    <string name="other__contact_restart__title"><![CDATA[Платежи контактам\n<accent>остановлены</accent>]]></string>
+    <string name="other__contact_restart__text">Ваши деньги, контакты и история в безопасности. Перезапустите платежи контактам, чтобы продолжить. Автоматические платежи останутся выключенными, пока вы их не возобновите.</string>
+    <string name="other__contact_restart__text_ring">Ваши деньги, контакты и история в безопасности. Вашим pubky управляет Pubky Ring: откройте его там и нажмите «Set up again».</string>
+    <string name="other__contact_restart__title"><![CDATA[Платежи контактам <accent>остановлены</accent>]]></string>
     <string name="other__pay_self_invoice_description">Этот счёт создан вашим собственным кошельком. Поделитесь им с кем-нибудь, чтобы получить платёж.</string>
     <string name="other__pay_self_invoice_title">Нельзя Оплатить Свой Счёт</string>
     <string name="other__shop__categories__apparel">Одежда</string>
@@ -1989,7 +1991,7 @@
     <string name="settings__quickpay__settings__daily_label">Дневной лимит QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Платите до ${limit} в день без ввода PIN-кода. После этого подтверждайте каждый платёж.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">Это обновление завершило ваши прежние подписки и лимиты автооплаты. Настройте их заново. Прежние открытые запросы на оплату больше нельзя оплатить.</string>
+    <string name="subscriptions__ended_by_update">Это обновление завершило ваши прежние подписки и лимиты автооплаты. Настройте их заново.</string>
     <string name="subscriptions__payment_due_description">Откройте Bitkit, чтобы проверить платёж</string>
     <string name="subscriptions__payment_due_title">Пора Оплатить Подписку</string>
     <string name="subscriptions__phone_paused_description">Этот кошелёк был восстановлен на другом телефоне, поэтому запросы, подписки и автоматические платежи здесь приостановлены. Если вы будете использовать этот телефон, они приостановятся на другом.</string>

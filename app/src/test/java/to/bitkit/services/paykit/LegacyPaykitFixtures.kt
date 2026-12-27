@@ -14,6 +14,8 @@ internal fun legacyAttempt(
     asset: String = "usd",
     at: String = "2026-06-22T13:00:00Z",
     outcome: LegacyPaykitPaymentOutcome = LegacyPaykitPaymentOutcome.SUCCEEDED,
+    isAutomatic: Boolean = false,
+    note: String? = null,
 ) = LegacyPaykitPaymentAttempt(
     counterparty = counterparty.removePrefix("pubky"),
     paymentRequestId = request,
@@ -24,8 +26,8 @@ internal fun legacyAttempt(
     asset = asset,
     admittedAt = at,
     outcome = outcome,
-    isAutomatic = false,
-    note = null,
+    isAutomatic = isAutomatic,
+    note = note,
 )
 
 internal fun legacyReceipt(
@@ -37,6 +39,7 @@ internal fun legacyReceipt(
     asset: String? = "usd",
     at: String = "2026-06-22T13:00:00Z",
     preparedLocally: Boolean = false,
+    note: String? = null,
 ) = LegacyPaykitReceipt(
     counterparty = counterparty.removePrefix("pubky"),
     appId = "bitkit",
@@ -50,5 +53,5 @@ internal fun legacyReceipt(
     asset = asset,
     preparedLocally = preparedLocally,
     recordedAt = at,
-    note = null,
+    note = note,
 )

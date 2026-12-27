@@ -121,11 +121,13 @@ import to.bitkit.ext.getSatsPerVByteFor
 import to.bitkit.ext.hasOneAmount
 import to.bitkit.ext.isFixedAmount
 import to.bitkit.ext.isHwUserCancellation
+import to.bitkit.ext.isNodeUnavailable
 import to.bitkit.ext.maxSendableSat
 import to.bitkit.ext.maxWithdrawableSat
 import to.bitkit.ext.minSendableSat
 import to.bitkit.ext.minWithdrawableSat
 import to.bitkit.ext.nowMillis
+import to.bitkit.ext.nowMs
 import to.bitkit.ext.rawId
 import to.bitkit.ext.removeSpaces
 import to.bitkit.ext.runSuspendCatching
@@ -382,6 +384,7 @@ class AppViewModel @Inject constructor(
     private val paykitAppsRepo: PaykitAppsRepo,
     private val walletAllowances: PaykitWalletAllowances,
     private val automaticPayments: PaykitAutomaticPayments,
+    private val clock: Clock,
 ) : ViewModel() {
     val healthState = healthRepo.healthState
 
@@ -2822,6 +2825,21 @@ class AppViewModel @Inject constructor(
         // refresh. Each check runs to its end before the next change is read.
         viewModelScope.launch { paymentRequestPresenter.changes.collect { presentNextPaymentRequest() } }
         viewModelScope.launch { paymentRequestPresenter.changes.collect { closeEndedRequestReview() } }
+        // A wallet that can't be read tells of no change at the deadline of the request under review.
+        viewModelScope.launch {
+            currentSheet.map { (it as? Sheet.Send)?.request }.distinctUntilChanged().collectLatest { request ->
+                val expiresAtMs = request?.expiresAtMs ?: return@collectLatest
+                var leftMs = expiresAtMs - clock.nowMs()
+                if (leftMs <= 0) return@collectLatest
+                // A wait can end a little early, or after the clock was set back.
+                while (leftMs > 0) {
+                    delay(leftMs)
+                    leftMs = expiresAtMs - clock.nowMs()
+                }
+                // On its own, as it closes the sheet, which ends this wait.
+                viewModelScope.launch { closeEndedRequestReview() }
+            }
+        }
         // A payment recorded before its request was known gets its payer, as on master after each refresh.
         viewModelScope.launch { paymentRequestPresenter.changes.collect { activityRepo.backfillPaykitContacts() } }
         viewModelScope.launch { paymentRequestPresenter.expired.collect(::toastExpiredPaymentRequests) }
@@ -3097,11 +3115,19 @@ class AppViewModel @Inject constructor(
     /** Closes the review of a request that can't be paid any more. A payment under way shows its end itself. */
     private suspend fun closeEndedRequestReview() {
         val request = reviewedRequest() ?: return
-        // A list that can't be read closes nothing; one without the request does.
-        val current = runSuspendCatching { paykitRequests.current(request) }.getOrElse { return }
-        // It may be among the records Paykit can't open right now.
-        if (current == null && runSuspendCatching { paykitRequests.listedKeys() }.getOrNull() == null) return
-        if (current?.isOver == false || reviewedRequest()?.key != request.key) return
+        suspend fun read() = runSuspendCatching { paykitRequests.current(request) }
+        // Nobody can pay one past its deadline, whatever the list says, which can wait long behind another call.
+        val listed = if (isPastExpiry(request)) withTimeoutOrNull(EXPIRED_REQUEST_READ_TIMEOUT) { read() } else read()
+        val current = listed?.getOrNull()
+        // Until then a list that can't be read closes nothing; one without the request does, unless it may be among the
+        // records Paykit can't open right now.
+        if (!isPastExpiry(request) && current == null) {
+            val isWhole = listed?.isSuccess == true &&
+                runSuspendCatching { paykitRequests.listedKeys() }.getOrNull() != null
+            if (!isWhole) return
+        }
+        val isPayable = current?.isOver == false && !(current.isOpen && isPastExpiry(current))
+        if (isPayable || reviewedRequest()?.key != request.key) return
         hideSheet()
         if (toastPaidRequest(current)) return
         toastRequestRefusal(endOf(request, current), request)
@@ -3122,17 +3148,19 @@ class AppViewModel @Inject constructor(
 
     /** Why the review of [request], which is over and not paid, closes. [current] is null once it isn't listed. */
     private fun endOf(request: PaykitIncomingRequest, current: PaykitIncomingRequest?): PaykitRefusal {
-        val expiresAtMs = (current ?: request).expiresAtMs
-        val isPastExpiry = expiresAtMs != null && expiresAtMs <= nowMillis()
         return when (current?.status) {
             PaykitIncomingRequest.Status.HANDLED_ELSEWHERE -> PaykitRefusal.UNDER_WAY
             PaykitIncomingRequest.Status.EXPIRED -> PaykitRefusal.EXPIRED
             // A Billing Period past its deadline is no longer listed as due.
-            PaykitIncomingRequest.Status.UNAVAILABLE, null ->
-                if (isPastExpiry) PaykitRefusal.EXPIRED else PaykitRefusal.UNAVAILABLE
+            PaykitIncomingRequest.Status.UNAVAILABLE, PaykitIncomingRequest.Status.PAYABLE,
+            PaykitIncomingRequest.Status.HELD, null,
+            -> if (isPastExpiry(current ?: request)) PaykitRefusal.EXPIRED else PaykitRefusal.UNAVAILABLE
             else -> PaykitRefusal.UNAVAILABLE
         }
     }
+
+    private fun isPastExpiry(request: PaykitIncomingRequest): Boolean =
+        request.expiresAtMs?.let { it <= clock.nowMs() } == true
 
     private fun reviewedRequest(): PaykitIncomingRequest? =
         (currentSheet.value as? Sheet.Send)?.request?.takeUnless { isContactPaymentUnderWay }
@@ -6709,10 +6737,16 @@ class AppViewModel @Inject constructor(
             return
         }
         Logger.error("Error sending onchain payment", error, context = TAG)
+        // A node that isn't running speaks in developer messages; they stay in the log.
+        val nodeError = if (error is OnchainSendNotDispatchedError) error.cause else error
         toast(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.wallet__error_sending_title),
-            description = error.message ?: context.getString(R.string.common__error_body),
+            description = if (nodeError?.isNodeUnavailable() == true) {
+                context.getString(R.string.other__try_again)
+            } else {
+                error.message ?: context.getString(R.string.common__error_body)
+            },
         )
         if (isSendShown(session)) hideSheet()
     }
@@ -9172,6 +9206,9 @@ class AppViewModel @Inject constructor(
         private const val RECOVERY_MODE_DEEPLINK = "recovery-mode"
 
         private const val USDT_ADDRESS_LENGTH = 42
+
+        /** How long the review of a request past its deadline waits for the list, which may say that it was paid. */
+        private val EXPIRED_REQUEST_READ_TIMEOUT = 2.seconds
 
         /** How often a request the user opened asks again for its payment details before it gives up. */
         private const val PAYMENT_DETAILS_QUICK_RETRIES = 14

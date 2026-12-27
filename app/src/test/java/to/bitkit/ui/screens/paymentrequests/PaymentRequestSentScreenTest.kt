@@ -33,7 +33,7 @@ class PaymentRequestSentScreenTest {
         PaykitSentRequest("sent", PAYER, 25_000uL, "Lunch", createdAtMs = 0, status = PaykitSentRequest.Status.SENDING)
 
     @Test
-    fun `a request reads as being sent until Paykit has it, and queued once it does while the screen is open`() {
+    fun `a request shows the hourglass until it is delivered, and reads queued once Paykit has it`() {
         val sending = RuntimeEnvironment.getApplication().getString(R.string.wallet__payment_request_sending)
         val willSend = "Your payment request is queued and will send automatically"
         var sent by mutableStateOf(order)
@@ -46,8 +46,9 @@ class PaymentRequestSentScreenTest {
             composeRule.runOnIdle { sent = order }
 
             composeRule.onNodeWithText("Payment Request").assertExists()
-            // The headline, and the status on its card.
-            composeRule.onAllNodesWithText(sending, ignoreCase = true).assertCountEquals(2)
+            composeRule.onNodeWithText("Sending\nRequest", ignoreCase = true).assertExists()
+            // The status on its card.
+            composeRule.onAllNodesWithText(sending, ignoreCase = true).assertCountEquals(1)
             composeRule.onNodeWithTag("PaymentRequestSentHourglass").assertExists()
             composeRule.onNodeWithTag("PaymentRequestSentCheck").assertDoesNotExist()
             composeRule.onNodeWithText("Queued").assertDoesNotExist()
@@ -58,6 +59,12 @@ class PaymentRequestSentScreenTest {
 
             composeRule.onNodeWithText("Queued").assertExists()
             composeRule.onNodeWithText(willSend).assertExists()
+            composeRule.onNodeWithTag("PaymentRequestSentHourglass").assertExists()
+            composeRule.onNodeWithTag("PaymentRequestSentCheck").assertDoesNotExist()
+
+            composeRule.runOnIdle { sent = saved.copy(status = PaykitSentRequest.Status.REQUESTED) }
+
+            composeRule.onNodeWithText("Sent").assertExists()
             composeRule.onNodeWithTag("PaymentRequestSentCheck").assertExists()
             composeRule.onNodeWithTag("PaymentRequestSentHourglass").assertDoesNotExist()
         }
@@ -73,7 +80,7 @@ class PaymentRequestSentScreenTest {
         }
         composeRule.onNodeWithText("Queued").assertExists()
         composeRule.onNodeWithText("Sent").assertDoesNotExist()
-        composeRule.onNodeWithTag("PaymentRequestSentCheck").assertExists()
+        composeRule.onNodeWithTag("PaymentRequestSentHourglass").assertExists()
 
         composeRule.runOnIdle { sent = sent.copy(status = PaykitSentRequest.Status.FAILED) }
 

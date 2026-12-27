@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -105,8 +106,8 @@ class PaykitWalletAllowances internal constructor(
     private val wasReadWhole: (NativeWallet) -> Boolean = { true },
     /** A proposal ended that may be on its way without Paykit listing it. */
     private val onUnlisted: () -> Unit = {},
-    /** The keys of the one-time requests a contact made so far. */
-    private val requestsOf: suspend (String) -> Set<String> = { emptySet() },
+    /** The one-time requests a contact made so far. */
+    private val requestsOf: suspend (String) -> List<PaykitIncomingRequest> = { emptyList() },
     /** This wallet changed an Allowance, which Paykit's own store holds. */
     private val onStoreChanged: () -> Unit = {},
     /**
@@ -486,7 +487,7 @@ class PaykitWalletAllowances internal constructor(
         changeTry(key, wallet) { current }
         val sent = runSuspendCatching {
             proposing {
-                sending(isRepeated = { PaykitWalletService.hadNoAnswer(it) }) {
+                sendingForUser(wallet, isRepeated = { PaykitWalletService.hadNoAnswer(it) }) {
                     wallet.proposeExecutableAllowance(peer, terms, true)
                 }
             }
@@ -630,12 +631,15 @@ class PaykitWalletAllowances internal constructor(
             proposalsBegun++
             proposalsUnderWay++
         }
-        var isListed = false
+        var isUnlisted = true
         return try {
-            propose().also { isListed = it.delivery !is MessageDelivery.Kept }
+            propose().also { isUnlisted = it.delivery is MessageDelivery.Kept }
+        } catch (error: WalletException) {
+            isUnlisted = mayGoOut(error)
+            throw error
         } finally {
-            // Until a read of the feed from now on tells, one that Paykit kept, or that failed, can be on its way.
-            if (!isListed) onUnlisted()
+            // Until a read of the feed from now on tells, one that Paykit kept, or may have, can be on its way.
+            if (isUnlisted) onUnlisted()
             synchronized(lock) { proposalsUnderWay-- }
         }
     }
@@ -647,24 +651,26 @@ class PaykitWalletAllowances internal constructor(
     suspend fun accept(id: String): Result<Unit> = act { wallet ->
         val allowance = entry(id, wallet) { it.isAnswerable }
         if (allowance.isAllower) {
-            // What is open stays the user's, also what Paykit can't list as the Allowance starts.
+            // What is open stays the user's or another Allowance's, also what Paykit can't list as this one starts. The
+            // Allowances are read after it, as one can have come with what it covers since they were last read.
             val earlier = requestsOf(allowance.counterparty)
-            journal.update({ this.wallet() === wallet }) { it.copy(manualRequests = it.manualRequests + earlier) }
-            accepting { wallet.acceptExecutableAllowance(id.fromHex(), true) }
+            val listed = read(wallet)
+            journal.update({ this.wallet() === wallet }) { it.withStored(earlier, listed) }
+            accepting(wallet) { wallet.acceptExecutableAllowance(id.fromHex(), true) }
         } else {
-            accepting { wallet.acceptAllowance(id.fromHex()) }
+            accepting(wallet) { wallet.acceptAllowance(id.fromHex()) }
         }
     }
 
     // The answer to an earlier yes can be lost, or come long after its sheet closed. The row still asks until the feed
     // is read, so a second yes is one to what is accepted by then.
-    private suspend fun accepting(call: suspend () -> Unit) = sending {
+    private suspend fun accepting(wallet: NativeWallet, call: suspend () -> Unit) = sendingForUser(wallet) {
         runSuspendCatching { call() }.onFailure { if (it.walletFailure()?.code() != ALREADY_ACCEPTED) throw it }
     }
 
     suspend fun reject(id: String): Result<Unit> = act { wallet ->
         entry(id, wallet) { it.isAnswerable }
-        sending { wallet.rejectAllowance(id.fromHex()) }
+        sendingForUser(wallet) { wallet.rejectAllowance(id.fromHex()) }
     }
 
     /**
@@ -683,7 +689,7 @@ class PaykitWalletAllowances internal constructor(
             it.copy(endingAllowances = it.endingAllowances + id)
         }
         onEnding(id)
-        runSuspendCatching { sending { wallet.endAllowance(id.fromHex()) } }.onFailure { error ->
+        runSuspendCatching { sendingForUser(wallet) { wallet.endAllowance(id.fromHex()) } }.onFailure { error ->
             if (!mayGoOut(error)) {
                 keepEnding(wallet) {
                     val ending = if (isEnding) it.endingAllowances else it.endingAllowances - id
@@ -764,8 +770,11 @@ class PaykitWalletAllowances internal constructor(
         if (resume == null) wallet.allowanceResume(paused.view.record)
         val isResumed = when {
             resume is AllowanceResume.Offered ->
-                sending { wallet.confirmAllowanceResume(resume.offer.token, true) } is ResumeOutcome.Resumed
+                sendingForUser(wallet) {
+                    wallet.confirmAllowanceResume(resume.offer.token, true)
+                } is ResumeOutcome.Resumed
 
+            // Paykit doesn't end this one.
             resume?.isHeldByAllowance(paused.view) == true -> {
                 sending { wallet.confirmAllowanceExecutor(paused.view.hold, true) }
                 true
@@ -921,6 +930,26 @@ class PaykitWalletAllowances internal constructor(
             .onSuccess { onStoreChanged() }
             .onFailure { if (it.leavesMessage()) onMessageLeft(!isRepeated(it)) }
             .getOrThrow()
+
+    /**
+     * As [sending], for a call that the user made. It ends soon where the server gives no answer, see
+     * [stopDispatchWaits], also once their sheet closed: they get to read sooner that nothing changed. Never for a call
+     * that the wallet makes by itself.
+     */
+    private suspend fun <T> sendingForUser(
+        wallet: NativeWallet,
+        isRepeated: (Throwable) -> Boolean = { false },
+        call: suspend () -> T,
+    ): T = sending(isRepeated) {
+        coroutineScope {
+            val stops = launch { stopDispatchWaits { wallet.stopWaitingForDispatch() } }
+            try {
+                call()
+            } finally {
+                stops.cancel()
+            }
+        }
+    }
 
     // Whatever the call did, the screens show the Allowances as they are after it. The user reads an error first, as
     // the list can wait for another call.

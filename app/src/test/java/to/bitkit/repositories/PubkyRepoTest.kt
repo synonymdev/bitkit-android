@@ -173,6 +173,7 @@ class PubkyRepoTest : BaseUnitTest() {
         on { ringSignIn } doReturn ringSignIn
         on { ringShop } doReturn ringShop
         on { isPaused } doReturn isWalletPaused
+        onBlocking { isAccountLost() } doReturn false
     }
     private val keychain = mock<Keychain>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
@@ -2143,6 +2144,34 @@ class PubkyRepoTest : BaseUnitTest() {
             verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
             verifyBlocking(paykitWalletService) { signOut() }
         }
+    }
+
+    @Test
+    fun `an identity signs out from before the last backup of its store until that ended or failed`() = test {
+        val seen = mutableListOf<Boolean>()
+        whenever(backupRepo.finishPaykitStoreBackup()).doSuspendableAnswer {
+            seen += sut.isSigningOut
+            Result.success(Unit)
+        }
+        whenever(paykitWalletService.endLists()).thenAnswer { seen += sut.isSigningOut }
+        whenever(paykitWalletService.signOut()).thenAnswer { seen += sut.isSigningOut }
+
+        authenticateForTesting()
+        assertFalse(sut.isSigningOut)
+        sut.signOut().getOrThrow()
+        assertEquals(List(3) { true }, seen)
+        assertFalse(sut.isSigningOut)
+
+        assertTrue(sut.forgetUnrestoredIdentity().getOrThrow())
+        assertEquals(List(6) { true }, seen)
+        assertFalse(sut.isSigningOut)
+
+        authenticateForTesting()
+        whenever(pubkyService.clearSessionAccess()).thenAnswer { throw TestAppError("keychain") }
+        whenever(keychain.delete(any())).thenAnswer { throw TestAppError("keychain") }
+        assertTrue(sut.signOut().isFailure)
+        assertEquals(List(9) { true }, seen)
+        assertFalse(sut.isSigningOut)
     }
 
     @Test
@@ -6876,6 +6905,126 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.deleteProfile().isSuccess)
         assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), deleted())
         assertEquals(List(2) { setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B) }, noted, "Before the wallet did it")
+    }
+
+    @Test
+    fun `a profile whose account the server lost goes too, and its contacts stay deleted`() = test {
+        val store = stubRingStore()
+        pubkyStore.update {
+            it.copy(ownerPublicKey = VALID_SELF_KEY, contactNames = mapOf(VALID_CONTACT_KEY_A to "Alice"))
+        }
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        whenever(paykitWalletService.isAccountLost()).thenReturn(true)
+        // There is no allow list any more.
+        val failure = mock<WalletFailure> { on { code() } doReturn "recovery_required" }
+        whenever(paykitWalletService.contacts()).thenAnswer { throw WalletException.Recovery(failure) }
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer { throw WalletException.Recovery(failure) }
+        authenticateForTesting(publicKey = VALID_SELF_KEY, contacts = null)
+        openWallet()
+
+        assertTrue(sut.deleteProfile().isSuccess)
+
+        verifyBlocking(paykitWalletService) { leave(VALID_SELF_KEY) }
+        assertNull(sut.publicKey.value)
+        assertEquals(setOf(VALID_CONTACT_KEY_A), store().deletedContacts[VALID_SELF_KEY])
+    }
+
+    @Test
+    fun `a profile deletion ends in time while the wallet can't name its contacts`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer { awaitCancellation() }
+
+        val deletion = async { sut.deleteProfileWithSessionRetry() }
+        advanceTimeBy(31.seconds)
+
+        assertTrue(deletion.isCompleted)
+        assertIs<PaykitRequestsError.DeletionTimeout>(deletion.await().exceptionOrNull())
+        verify(paykitWalletService, never()).deleteAllContacts()
+        assertTrue(store().deletedContacts.isEmpty())
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+    }
+
+    @Test
+    fun `contacts whose deletion got no answer stay deleted, without asking the silent server again`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.contacts()).thenReturn(listOf(VALID_CONTACT_KEY_A))
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer { throw PaykitRequestsError.DeletionTimeout() }
+        clearInvocations(paykitWalletService)
+
+        val result = sut.deleteProfileWithSessionRetry()
+
+        assertIs<PaykitRequestsError.DeletionTimeout>(result.exceptionOrNull())
+        verify(paykitWalletService, times(1)).contacts()
+        assertEquals(setOf(VALID_CONTACT_KEY_A), store().deletedContacts[VALID_SELF_KEY])
+    }
+
+    @Test
+    fun `a deletion that ends early keeps as deleted only whose removal was sent`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.contacts()).thenReturn(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        fun deleted() = store().deletedContacts[VALID_SELF_KEY].orEmpty()
+        val kept = mock<WalletFailure> {
+            on { code() } doReturn "transport_no_answer"
+            on { keptBatch() } doReturn ByteArray(1)
+        }
+        var end = PaykitRequestsError.PartlyDeleted(emptySet(), PaykitRequestsError.DeletionTimeout())
+        val noted = mutableListOf<Set<String>>()
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer {
+            noted += deleted()
+            throw end
+        }
+        for (error in listOf(PaykitRequestsError.DeletionTimeout(), WalletException.OutcomeUnknown(kept))) {
+            for (begun in listOf(emptySet(), setOf(VALID_CONTACT_KEY_A))) {
+                pubkyStore.update { it.copy(deletedContacts = emptyMap()) }
+                end = PaykitRequestsError.PartlyDeleted(begun, error)
+                val backupVersion = sut.backupStateVersion.value
+
+                assertEquals(error, sut.deleteProfileWithSessionRetry().exceptionOrNull())
+
+                assertEquals(begun, deleted(), "$error")
+                assertEquals(backupVersion + 2, sut.backupStateVersion.value, "Noted, and taken back")
+            }
+        }
+        assertEquals(List(4) { setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B) }, noted)
+
+        // Whether one that failed for good went is known by the wallet, which still has both here.
+        end = PaykitRequestsError.PartlyDeleted(setOf(VALID_CONTACT_KEY_A), TestAppError("offline"))
+        pubkyStore.update { it.copy(deletedContacts = emptyMap()) }
+        assertEquals("offline", sut.deleteProfileWithSessionRetry().exceptionOrNull()?.message)
+        assertTrue(deleted().isEmpty())
+    }
+
+    @Test
+    fun `contacts stay deleted once the wallet can't say whether it has them after a deletion failed`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var contacts: suspend () -> List<String> = { emptyList() }
+        val fail: () -> Unit = {
+            contacts = { awaitCancellation() }
+            throw TestAppError("offline")
+        }
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer { contacts() }
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer { fail() }
+        whenever(paykitWalletService.deleteContact(any())).thenAnswer { fail() }
+        val deletions = mapOf<String, suspend () -> Result<Unit>>(
+            VALID_CONTACT_KEY_A to { sut.deleteProfileWithSessionRetry() },
+            VALID_CONTACT_KEY_B to { sut.removeContact(VALID_CONTACT_KEY_B) },
+        )
+        for ((contact, delete) in deletions) {
+            contacts = { listOf(contact) }
+
+            val deletion = async { delete() }
+            advanceTimeBy(31.seconds)
+
+            assertTrue(deletion.isCompleted)
+            val error = assertIs<PaykitRequestsError.DeletionTimeout>(deletion.await().exceptionOrNull())
+            assertEquals("offline", error.cause?.message)
+            assertTrue(contact in store().deletedContacts[VALID_SELF_KEY].orEmpty())
+        }
+        verify(paykitWalletService).deleteAllContacts()
     }
 
     @Test

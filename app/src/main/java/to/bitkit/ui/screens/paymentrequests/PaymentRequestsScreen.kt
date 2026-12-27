@@ -285,7 +285,7 @@ internal fun PaymentRequestsContent(
                                 request = request,
                                 contact = contacts.contactFor(request.counterparty),
                                 subtitle = paymentRequestHistorySubtitle(request),
-                                onClick = { onDetails(request.key) }.takeIf { request.hasDetails },
+                                onClick = { onDetails(request.key) },
                                 onPay = onPay,
                                 onDismiss = onDismiss,
                             )
@@ -421,17 +421,28 @@ internal fun PaymentRequestCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     BodyMSB(text = contact.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    BodyS(
-                        text = subtitle ?: paymentRequestNote(request),
-                        color = Colors.White64,
-                        // Only the warning is shown whole, not the note of a paid one.
-                        maxLines = if (request.needsCheck && subtitle == stringResource(request.statusRes)) {
-                            Int.MAX_VALUE
-                        } else {
-                            1
-                        },
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row {
+                        BodyS(
+                            text = subtitle ?: paymentRequestNote(request),
+                            color = Colors.White64,
+                            // Only the warning is shown whole, not the note of a paid one.
+                            maxLines = if (request.needsCheck && subtitle == stringResource(request.statusRes)) {
+                                Int.MAX_VALUE
+                            } else {
+                                1
+                            },
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        // Beside the note, which is cut for it, as only this tells that the user didn't pay it.
+                        if (request.isAutoPaid && (request.isPaid || request.isUnconfirmed)) {
+                            BodyS(
+                                text = " · ${stringResource(R.string.subscriptions__allowance_auto_paid)}",
+                                color = Colors.White64,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
             request.amount?.let {
@@ -495,22 +506,18 @@ internal fun PaymentRequestActions(modifier: Modifier = Modifier, content: @Comp
 
 @Composable
 internal fun PaymentRequestRailIcon(request: PaymentRequestItem, size: Dp) {
+    val colors = request.paidWith.colors()
     CircularIcon(
         icon = painterResource(if (request.isIncoming) R.drawable.ic_sent else R.drawable.ic_received),
-        iconColor = request.railColor,
-        backgroundColor = request.railBackgroundColor,
+        iconColor = colors.icon,
+        backgroundColor = colors.background,
         size = size,
     )
 }
 
 @Composable
-private fun paymentRequestHistorySubtitle(request: PaymentRequestItem): String = when {
-    !request.isPaid && !request.isUnconfirmed -> stringResource(request.statusRes)
-    request.isAutoPaid ->
-        "${paymentRequestNote(request)} · ${stringResource(R.string.subscriptions__allowance_auto_paid)}"
-
-    else -> paymentRequestNote(request)
-}
+internal fun paymentRequestHistorySubtitle(request: PaymentRequestItem): String =
+    if (request.isPaid || request.isUnconfirmed) paymentRequestNote(request) else stringResource(request.statusRes)
 
 @Composable
 private fun paymentRequestNote(request: PaymentRequestItem): String = request.note.ifBlank {

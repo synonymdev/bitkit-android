@@ -101,6 +101,7 @@ class PaykitRequestCheck @Inject constructor(
     suspend fun resetForWipe() = notifyMutex.withLock { generation++ }
 
     private suspend fun check() {
+        val session = notifications.generation
         val started = notifyMutex.withLock { generation }
         if (!notifications.isEnabled || isOnScreen) return
         if (!settingsStore.data.first().notificationsGranted || !context.areNotificationsEnabled()) return
@@ -117,9 +118,13 @@ class PaykitRequestCheck @Inject constructor(
             if (requests.isWalletPaused) return
             // Wiped, signed out or switched meanwhile: these are not the user's any more.
             if (generation != started || pubkyRepo.publicKey.value != identity || isOnScreen) return
-            notifications.removeSettled(posted, incoming)
             val new = PaymentRequestPresenter.unshown(incoming, known)
-            new.forEach(::notify)
+            // A sign-out either clears these posts or gets here first and prevents them.
+            synchronized(notifications) {
+                if (session != notifications.generation) return
+                notifications.removeSettled(posted, incoming)
+                new.forEach(::notify)
+            }
             // Only what the wallet still lists is kept, as with the shown ones.
             val kept = notified.intersect(incoming.mapTo(mutableSetOf()) { it.key }) + new.map { it.key }
             if (kept == notified) return

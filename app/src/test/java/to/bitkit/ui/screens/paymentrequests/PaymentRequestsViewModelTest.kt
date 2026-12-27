@@ -47,6 +47,7 @@ import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitJsonFile
 import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitPaymentChecks
+import to.bitkit.services.paykit.PaykitRecurringRead
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletAllowances
@@ -100,7 +101,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         on { paying } doReturn MutableStateFlow(emptySet())
         on { storeVersion } doReturn storeVersion
         onBlocking { receivedSoFar() } doReturn emptyList()
-        onBlocking { recurringSoFar() } doReturn emptyList()
+        onBlocking { recurringSoFar() } doReturn PaykitRecurringRead(emptyList(), atMs = 0L)
         stubSentForLists(clock)
         onBlocking { isWalletExpected() } doReturn false
         onBlocking { isHistoryLoading() } doReturn false
@@ -237,6 +238,38 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
             assertFalse(sut.uiState.value.isLoadingScreen)
         }
         verify(requests, times(3)).reloadLater()
+    }
+
+    /** Nothing reads them again then, so an empty list would go on loading for good. */
+    @Test
+    fun `payments of 3_2 that can never be read any more end the loading, also after a read that failed`() = test {
+        val changes = MutableSharedFlow<Unit>()
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        val payments = mapOf("old" to LegacyPaykitPayment("pubkypayee", "5", "usd", 1L, LegacyPaykitPayment.Kind.PAID))
+        for (lasting in listOf(PaykitRequestsError.WalletPaused(), SerializationException("damaged"))) {
+            val passing = WalletException.RetryLater(mock<WalletFailure>())
+            var read: () -> Map<String, LegacyPaykitPayment> = { throw passing }
+            doAnswer { read() }.whenever(pubkyRepo).legacyPayments()
+            val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+            advanceUntilIdle()
+            assertTrue(sut.uiState.value.isLoadingScreen, "$lasting")
+
+            read = { throw lasting }
+            changes.emit(Unit)
+            advanceUntilIdle()
+            assertFalse(sut.uiState.value.isLoadingScreen, "$lasting")
+
+            read = { payments }
+            changes.emit(Unit)
+            advanceUntilIdle()
+            read = { throw lasting }
+            changes.emit(Unit)
+            advanceUntilIdle()
+            assertEquals(payments.keys, sut.uiState.value.legacyPayments.keys, "$lasting")
+        }
     }
 
     /** The next store's own reads tell the lists. */

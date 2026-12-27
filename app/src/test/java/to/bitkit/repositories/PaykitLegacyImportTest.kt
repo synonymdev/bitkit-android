@@ -23,6 +23,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -60,6 +61,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.legacyAttempt
 import to.bitkit.services.paykit.legacyReceipt
+import to.bitkit.services.paykit.payments
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
 import to.bitkit.utils.AppError
@@ -311,7 +313,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertEquals(listOf(Triple(ACCOUNT, SECRET_KEY, 3uL)), reader.fetches)
         val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!.toHex()
         val row = """"contact":"$SAVED","value":"12.34","asset":"usd","at":1782133200000"""
-        val rows = """{"a1":{$row,"kind":"paid"},"a2":{$row,"kind":"pending"}}"""
+        val rows = """{"a1":{$row,"kind":"paid","paidFor":"r1"},"a2":{$row,"kind":"pending","paidFor":"r2"}}"""
         assertEquals<JsonElement>(
             Json.parseToJsonElement(
                 """{"legacyImport":{"$identity":{"names":{"$SAVED":"Alex work"},"rows":$rows,"done":true}}}"""
@@ -596,7 +598,8 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     @Test
     fun `what the user's other phone read on the homeserver counts here until this one read it`() = test {
         // As both apps write it.
-        val payment = """{"contact":"$SAVED","value":"12.34","asset":"usd","at":1782133200000,"kind":"paid"}"""
+        val payment = """{"contact":"$SAVED","value":"12.34","asset":"usd","at":1782133200000,"kind":"paid",""" +
+            """"paidFor":"r1|1780272000000|1782864000000"}"""
         val read = """{"contacts":{"$SAVED":"Alex","$BLOCKED":""},"blocked":["$REMOVED"],""" +
             """"payments":{"a1":$payment},"hadSubscription":true}"""
         val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!.toHex()
@@ -1305,6 +1308,94 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         openToken.value = 3
         sut.run(list)
         assertEquals(mapOf("paid" to LegacyPaykitPayment.Kind.PAID), kinds())
+    }
+
+    private fun LegacyPaykitBackup.rows() = payments().mapValues { json.encodeToJsonElement(it.value) }
+
+    @Test
+    fun `a payment two copies have under different IDs shows once, whichever came first`() = test {
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
+        // The same period, written another way.
+        val sameJune = "2026-06-01T02:00:00+02:00" to "2026-06-30T20:00:00-04:00"
+        for ((period, samePeriod) in listOf(null to null, JUNE to sameJune)) {
+            // In the older copy a proof or a receipt tells that the attempt went through, in the newer one it failed.
+            val attempt = legacyAttempt("b", SAVED, "r", period)
+            val failed = attempt.copy(outcome = LegacyPaykitPaymentOutcome.FAILED)
+            val older = state(emptyList(), attempts = listOf(attempt)).rows()
+            val proven = legacyAttempt("proof", SAVED, "r", samePeriod)
+            val withProof = state(emptyList(), attempts = listOf(failed, proven))
+            val receipt = legacyReceipt("a", SAVED, "r", samePeriod, at = "2026-06-22T13:00:01Z")
+            val withReceipt = state(emptyList(), attempts = listOf(failed), receipts = listOf(receipt))
+            for (newer in listOf(withProof.rows(), withReceipt.rows())) {
+                for ((first, second) in listOf(older to newer, newer to older)) {
+                    val (here, other) = listOf(first, second).map { PaykitWalletBackup().withLegacyRows(identity, it) }
+                    for (joined in listOf(here + other, here.withLegacyRows(identity, second))) {
+                        walletBackup.update { joined }
+
+                        assertEquals(setOf("b"), sut.payments(ACCOUNT)?.keys, "The earlier one, then the lower ID")
+                        assertEquals(newer.keys, joined.legacyRows(identity).keys, "Both stay saved")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a pending payment shows until a paid one for the same is there, whichever copy has it`() = test {
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
+        val open = LegacyPaykitPaymentOutcome.UNRESOLVED
+        for (period in listOf(null, JUNE)) {
+            val pending = listOf("a", "b").map { legacyAttempt(it, SAVED, "r", period, outcome = open) }
+            val older = state(emptyList(), attempts = pending).rows()
+            walletBackup.update { it.withLegacyRows(identity, older) }
+            assertEquals(setOf("a", "b"), sut.payments(ACCOUNT)?.keys, "Neither is known to be the other")
+
+            val others = listOf(
+                legacyAttempt("other contact", REMOVED, "r", period),
+                legacyAttempt("other request", SAVED, "r2", period),
+                legacyAttempt("other period", SAVED, "r", "2026-06-01T00:00:00Z" to "2026-06-08T00:00:00Z"),
+            )
+            val newer = state(emptyList(), attempts = others + legacyAttempt("c", SAVED, "r", period)).rows()
+            for ((first, second) in listOf(older to newer, newer to older)) {
+                val (here, other) = listOf(first, second).map { PaykitWalletBackup().withLegacyRows(identity, it) }
+                for (joined in listOf(here + other, here.withLegacyRows(identity, second))) {
+                    walletBackup.update { joined }
+
+                    assertEquals(newer.keys, sut.payments(ACCOUNT)?.keys)
+                    assertEquals(older.keys + newer.keys, joined.legacyRows(identity).keys, "All stay saved")
+                }
+            }
+
+            walletBackup.update { PaykitWalletBackup().withLegacyRows(identity, older + newer.minus("c")) }
+            assertEquals(older.keys + newer.keys - "c", sut.payments(ACCOUNT)?.keys, "Only one for the same counts")
+            walletBackup.update { PaykitWalletBackup() }
+        }
+    }
+
+    @Test
+    fun `payments for something else or not known what for all show`() = test {
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
+        val july = "2026-07-01T00:00:00Z" to "2026-08-01T00:00:00Z"
+        val shorter = JUNE.copy(second = "2026-06-08T00:00:00Z")
+        val old = state(
+            emptyList(),
+            attempts = listOf(
+                legacyAttempt("june", SAVED, "r", JUNE),
+                legacyAttempt("july", SAVED, "r", july),
+                legacyAttempt("week", SAVED, "r", shorter),
+                legacyAttempt("once", SAVED, "r"),
+                legacyAttempt("other request", SAVED, "r2"),
+                legacyAttempt("other contact", REMOVED, "r"),
+            ),
+            receipts = listOf(legacyReceipt("received", SAVED, "r", JUNE, preparedLocally = true)),
+        )
+        // As a build before this one saved them.
+        val earlier = state(emptyList(), attempts = listOf("x", "y").map { legacyAttempt(it, SAVED, "r") }).rows()
+            .mapValues { JsonObject(it.value.jsonObject - "paidFor") }
+
+        walletBackup.update { it.withLegacyRows(identity, old.rows() + earlier) }
+
+        assertEquals(old.payments().keys + setOf("x", "y"), sut.payments(ACCOUNT)?.keys)
     }
 
     @Test

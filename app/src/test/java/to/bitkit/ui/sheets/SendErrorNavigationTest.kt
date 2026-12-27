@@ -38,6 +38,7 @@ class SendErrorNavigationTest {
     private lateinit var navController: NavHostController
     private var isLoading = false
     private var swipe: () -> Unit = {}
+    private var isOpeningReset: Boolean? = null
 
     private fun setContent(startDestination: SendRoute = SendRoute.Confirm) {
         composeRule.setContent {
@@ -48,7 +49,12 @@ class SendErrorNavigationTest {
                 composable<SendRoute.Confirm> { entry ->
                     // Saved like the confirmation's own swipe state
                     var loading by rememberSaveable { mutableStateOf(false) }
-                    LaunchedEffect(entry) { entry.savedStateHandle.collectConfirmResets { loading = false } }
+                    LaunchedEffect(entry) {
+                        entry.savedStateHandle.collectConfirmResets {
+                            isOpeningReset = it
+                            loading = false
+                        }
+                    }
                     isLoading = loading
                     swipe = { loading = true }
                 }
@@ -128,6 +134,19 @@ class SendErrorNavigationTest {
 
         assertFalse(isLoading)
         assertNull(navController.previousBackStackEntry)
+    }
+
+    @Test
+    fun `only the opening of a send marks its reset as one`() {
+        setContent()
+
+        composeRule.runOnUiThread { navController.navigateToSendConfirm() }
+        composeRule.waitForIdle()
+        assertEquals(true, isOpeningReset)
+
+        composeRule.runOnUiThread { navController.returnToSendConfirm() }
+        composeRule.waitForIdle()
+        assertEquals(false, isOpeningReset)
     }
 
     @Test

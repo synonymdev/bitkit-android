@@ -561,18 +561,27 @@ internal fun SubscriptionProposalSent(
                     painter = painterResource(
                         when {
                             subscription.hasFailed -> R.drawable.cross
-                            isSending -> R.drawable.hourglass
+                            !subscription.isDelivered -> R.drawable.hourglass
                             else -> R.drawable.check
                         }
                     ),
                     contentDescription = null,
-                    modifier = Modifier.size(256.dp).align(Alignment.CenterHorizontally)
+                    modifier = Modifier
+                        .size(256.dp)
+                        .align(Alignment.CenterHorizontally)
+                        .testTag(
+                            when {
+                                subscription.hasFailed -> "SubscriptionProposalSentCross"
+                                !subscription.isDelivered -> "SubscriptionProposalSentHourglass"
+                                else -> "SubscriptionProposalSentCheck"
+                            }
+                        )
                 )
                 Display(
                     text = stringResource(
                         when {
                             subscription.hasFailed -> R.string.settings__support__title_unsuccess
-                            isSending -> R.string.wallet__payment_request_sending
+                            isSending -> R.string.subscriptions__proposal_sending_headline
                             subscription.isDelivered -> R.string.subscriptions__proposal_sent_headline
                             else -> R.string.subscriptions__proposal_queued_headline
                         }

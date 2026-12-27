@@ -657,6 +657,21 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `init applies a resolution that arrives while it runs`() = test {
+        pendingPaymentRepo.track(hash)
+        whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }.doSuspendableAnswer {
+            pendingPaymentRepo.resolve(PendingPaymentResolution.Success(hash))
+            Result.failure(Exception("not found"))
+        }
+
+        sut.init(hash, amount)
+        advanceUntilIdle()
+
+        assertIs<PendingPaymentResolution.Success>(sut.uiState.value.resolution)
+        assertNull(pendingPaymentRepo.consumeResolution(hash))
+    }
+
+    @Test
     fun `init is idempotent`() = test {
         sut.init(hash, amount)
         sut.init(hash, 9999L)

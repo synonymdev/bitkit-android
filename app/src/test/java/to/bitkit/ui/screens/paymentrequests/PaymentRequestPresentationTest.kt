@@ -13,6 +13,7 @@ import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitStopReason
 import to.bitkit.services.paykit.PaykitUsdtReceived
+import to.bitkit.ui.theme.Colors
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Locale
@@ -60,7 +61,7 @@ class PaymentRequestPresentationTest {
     }
 
     @Test
-    fun `a payment of 3_2 shows its amount and date among the ended requests and doesn't open`() {
+    fun `a payment of 3_2 shows its amount and date among the ended requests`() {
         val items = (LegacyPaykitPayment.Kind.entries - Kind.FAILED).associateWith {
             PaymentRequestItem.from("$it", LegacyPaykitPayment(PUBLIC_KEY, "12.34", "usd", ms(NOW), it))
         }
@@ -75,9 +76,15 @@ class PaymentRequestPresentationTest {
             assertEquals("", it.note)
             assertNull(it.paidWith)
             assertNull(it.payable)
-            assertFalse(it.hasDetails)
-            // Without a note its card shows the date, unless a status takes that place.
+            assertFalse(it.isAutoPaid)
+            // The card shows the note, or the date without one, unless a status takes that place.
             assertTrue(it.isPaid || it.isUnconfirmed)
+        }
+        val automatic = LegacyPaykitPayment(PUBLIC_KEY, "1", "usd", ms(NOW), Kind.PAID, "Coffee", isAutoPaid = true)
+        with(PaymentRequestItem.from("automatic", automatic)) {
+            assertEquals("Coffee", note)
+            assertTrue(isAutoPaid)
+            assertNull(payable)
         }
         val sections = PaymentRequestSections.from(
             items.values + PaymentRequestItem.from(sent(PaykitSentRequest.Status.PAID, createdAt = LATER), ms(LATER)),
@@ -265,5 +272,16 @@ class PaymentRequestPresentationTest {
             PaymentRequestPeriod.ThisYear,
             PaymentRequestPeriod.of(ms("2027-01-15T08:00:00Z"), ms("2027-03-15T08:00:00Z"), ZoneOffset.UTC, Locale.UK),
         )
+    }
+
+    @Test
+    fun `a paid payment has the color of its rail, and purple where the rail is unknown`() {
+        val unknown: PaykitMethodAttempt.Rail? = null
+
+        assertEquals(Colors.Usdt, PaykitMethodAttempt.Rail.USDT.colors().icon)
+        assertEquals(Colors.Brand, PaykitMethodAttempt.Rail.ONCHAIN.colors().icon)
+        assertEquals(Colors.Purple, PaykitMethodAttempt.Rail.LIGHTNING.colors().icon)
+        assertEquals(RailColors(Colors.Purple, Colors.Purple16), unknown.colors())
+        assertEquals(RailColors(Colors.Brand, Colors.Brand16), unknown.colors(isPaid = false))
     }
 }
