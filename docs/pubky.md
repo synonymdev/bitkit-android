@@ -27,11 +27,11 @@ with a request to approve Bitkit, and signs in once Ring did. The request surviv
 A return link from Ring only wakes the waiting sign-in; its content is never trusted. Bitkit never
 takes signing over from Ring by itself.
 
-A pubky made in Bitkit can be imported into Ring, which manages it once it signs for it. Ring reads Bitkit's
-signer and app from `SharedPubkyProvider`, as for its own pubkys. `PaykitWalletService.ringManagedPubky()`
-tells when to turn to Ring: Paykit answered that another installation signs, and the Ring on this phone
-shares the pubky itself. Then Ring approves shops and, after it removed Bitkit, Bitkit too. All else stays
-as before, with the key in Bitkit.
+Ring can also manage a pubky made in Bitkit, with the key Bitkit shares, once the user chooses so in Ring, or
+after an import into Ring. Ring reads Bitkit's signer and app from `SharedPubkyProvider`, as for its own
+pubkys. `PaykitWalletService.ringManagedPubky()` tells when to turn to Ring: Paykit answered that another
+installation signs, and the Ring on this phone shares the pubky itself. Then Ring approves shops and, after
+it removed Bitkit, Bitkit too. All else stays as before, with the key in Bitkit.
 
 ## Service Layer (`PubkyService`)
 
