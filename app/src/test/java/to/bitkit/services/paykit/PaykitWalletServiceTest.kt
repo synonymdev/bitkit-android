@@ -4631,6 +4631,30 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a feed is read on for as long as the server doesn't answer`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        var isAnswering = false
+        var reads = 0
+        stubReads(wallet) {
+            reads++
+            if (isAnswering) report() else throw WalletException.RetryLater(failure("dispatch_unavailable"))
+        }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        service.runWallet(wallet)
+
+        repeat(24) {
+            val before = reads
+            advanceTimeBy(1.hours)
+            assertTrue(reads - before >= 100, "It read ${reads - before} times in hour $it")
+        }
+        isAnswering = true
+        advanceTimeBy(1.minutes)
+
+        verify(automaticPayments).onReceived(isAtEnd = true, mayStart = true)
+    }
+
+    @Test
     fun `a feed whose wallet was closed under it stops reading`() = feedTest {
         // On the test's clock, so a feed that kept retrying would read again within the minute.
         val service = createSut(StandardTestDispatcher(testScheduler))
