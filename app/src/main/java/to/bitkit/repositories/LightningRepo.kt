@@ -1663,7 +1663,7 @@ class LightningRepo @Inject constructor(
         monitoredTypes: List<String>,
     ): Result<Unit> = withContext(bgDispatcher) {
         if (!isChangingAddressType.compareAndSet(false, true)) {
-            return@withContext Result.failure(AppError("Address type change already in progress"))
+            return@withContext Result.failure(AddressTypeChangeRunningError())
         }
         try {
             changeAddressType(selectedType, monitoredTypes)
@@ -1773,7 +1773,7 @@ class LightningRepo @Inject constructor(
 
     suspend fun setMonitoring(addressType: AddressType, enabled: Boolean): Result<Unit> = withContext(bgDispatcher) {
         if (!isChangingAddressType.compareAndSet(false, true)) {
-            return@withContext Result.failure(AppError("Address type change already in progress"))
+            return@withContext Result.failure(AddressTypeChangeRunningError())
         }
         try {
             changeMonitoring(addressType, enabled)
@@ -4510,6 +4510,8 @@ private data class PaymentRoutingRefreshStatus(
 }
 
 class RecoveryModeError : AppError("App in recovery mode, skipping node start")
+
+class AddressTypeChangeRunningError : AppError("Address type change already in progress")
 
 class WalletReplacedError : AppError("The wallet was replaced while its address types were changed")
 

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
@@ -27,10 +28,12 @@ import to.bitkit.models.Toast
 import to.bitkit.models.addressTypeInfo
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toSettingsString
+import to.bitkit.repositories.AddressTypeChangeRunningError
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.NodeStillStartingError
 import to.bitkit.repositories.OnchainHistoryNotCompleteError
 import to.bitkit.repositories.PrivatePaykitRepo
+import to.bitkit.repositories.WalletReplacedError
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import java.util.UUID
@@ -72,11 +75,10 @@ class AddressTypePreferenceViewModel @Inject constructor(
     }
 
     fun updateAddressType(addressType: AddressType) {
-        if (_uiState.value.isLoading) return
         if (_uiState.value.selectedAddressType == addressType) return
+        if (!beginChange()) return
 
         viewModelScope.launch(bgDispatcher) {
-            _uiState.update { it.copy(isLoading = true) }
             val toastKey = newAddressTypeToastKey()
             ToastEventBus.send(
                 type = Toast.ToastType.INFO,
@@ -110,24 +112,17 @@ class AddressTypePreferenceViewModel @Inject constructor(
                     replaceKey = toastKey,
                 )
             } else {
-                ToastEventBus.send(
-                    type = Toast.ToastType.WARNING,
-                    title = context.getString(R.string.common__error),
-                    description = result.exceptionOrNull()?.let(::errorMessage),
-                    replaceKey = toastKey,
-                )
+                tellFailure(result.exceptionOrNull(), toastKey)
             }
         }
     }
 
     fun setMonitoring(addressType: AddressType, enabled: Boolean) {
-        if (_uiState.value.isLoading) return
-
         val isMonitored = addressType.toSettingsString() in _uiState.value.monitoredTypes
         if (isMonitored == enabled) return
+        if (!beginChange()) return
 
         viewModelScope.launch(bgDispatcher) {
-            _uiState.update { it.copy(isLoading = true) }
             val toastKey = newAddressTypeToastKey()
             ToastEventBus.send(
                 type = Toast.ToastType.INFO,
@@ -151,14 +146,30 @@ class AddressTypePreferenceViewModel @Inject constructor(
                     replaceKey = toastKey,
                 )
             } else {
-                ToastEventBus.send(
-                    type = Toast.ToastType.WARNING,
-                    title = context.getString(R.string.common__error),
-                    description = repoResult.exceptionOrNull()?.let(::errorMessage),
-                    replaceKey = toastKey,
-                )
+                tellFailure(repoResult.exceptionOrNull(), toastKey)
             }
         }
+    }
+
+    /** At once with the tap: a second one can come before the screen is disabled. */
+    private fun beginChange(): Boolean = !_uiState.getAndUpdate { it.copy(isLoading = true) }.isLoading
+
+    private suspend fun tellFailure(error: Throwable?, toastKey: String) {
+        if (generateSequence(error) { it.cause }.any { it is WalletReplacedError }) {
+            // A wipe ended the change, so there is nothing to tell. The progress toast goes by itself now.
+            ToastEventBus.send(
+                type = Toast.ToastType.INFO,
+                title = context.getString(R.string.settings__addr_type__applying),
+                replaceKey = toastKey,
+            )
+            return
+        }
+        ToastEventBus.send(
+            type = Toast.ToastType.WARNING,
+            title = context.getString(R.string.common__error),
+            description = error?.let(::errorMessage),
+            replaceKey = toastKey,
+        )
     }
 
     private fun errorMessage(error: Throwable): String? {
@@ -166,6 +177,8 @@ class AddressTypePreferenceViewModel @Inject constructor(
         return when {
             causes.any { it is NodeStillStartingError } ->
                 context.getString(R.string.settings__adv__addr_type_node_starting)
+            causes.any { it is AddressTypeChangeRunningError } ->
+                context.getString(R.string.settings__addr_type__applying)
             causes.any { it is OnchainHistoryNotCompleteError } -> context.getString(R.string.wallet__onchain_keep_open)
             else -> monitoringErrorMessage(error.message)
         }
