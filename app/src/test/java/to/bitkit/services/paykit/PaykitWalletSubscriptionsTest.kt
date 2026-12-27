@@ -1011,6 +1011,24 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a proposal expires only by a complete list`() = runTest {
+        withDays {
+            nowMs = 2 * DAY
+            val open = subscription(acceptedAtMs = null)
+                .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+            for (proposal in listOf(open, open.copy(status = RecurringRequestStatus.EXPIRED))) {
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal, complete = false))
+                sut.notifyChanged()
+                assertEquals(PaykitSubscription.State.PROPOSED, sut.recurringSoFar().single().toSubscription()?.state)
+
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal))
+                sut.notifyChanged()
+                assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.recurringRequests().single().status)
+            }
+        }
+    }
+
+    @Test
     fun `a subscription listed before stays while the list isn't complete`() = runTest {
         withDays {
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))

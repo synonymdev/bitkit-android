@@ -671,10 +671,12 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun receivedSoFar(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val wallet = openWallet()
-        readReceived(wallet, nowMs = 0L) { oneTimeRead.of(wallet) }.map {
-            val isExpired = it.status == PaykitIncomingRequest.Status.EXPIRED
-            it.copy(status = if (isExpired) PaykitIncomingRequest.Status.PAYABLE else it.status, mayBeBehind = true)
-        }
+        readReceived(wallet, nowMs = 0L) { oneTimeRead.of(wallet) }.map { it.soFar() }
+    }
+
+    private fun PaykitIncomingRequest.soFar(): PaykitIncomingRequest {
+        val isExpired = status == PaykitIncomingRequest.Status.EXPIRED
+        return copy(status = if (isExpired) PaykitIncomingRequest.Status.PAYABLE else status, mayBeBehind = true)
     }
 
     private suspend fun readReceived(
@@ -731,12 +733,13 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The recurring requests as [recurringRequests] tells them, also while the list isn't complete. It is only for
-     * showing them: a record still to come may say that a period was paid, so none is due meanwhile.
+     * showing them: a record still to come may say that a period was paid or a proposal accepted, so no period is due
+     * and no proposal expires meanwhile.
      */
     suspend fun recurringSoFar(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val wallet = openWallet()
         val askedAt = news.get()
-        recurringOf(recurringRead.of(wallet), wallet, askedAt, clock.nowMs())
+        recurringOf(recurringRead.of(wallet), wallet, askedAt, clock.nowMs()).map { it.soFar() }
     }
 
     private suspend fun recurringOf(
