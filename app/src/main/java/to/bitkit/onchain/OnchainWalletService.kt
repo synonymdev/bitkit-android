@@ -433,8 +433,9 @@ class OnchainWalletService @Inject constructor(
 
     /**
      * Runs the full scan a loaded account owes, with the gap the wallet requires. True when a scan ran to its end,
-     * false when none is owed or a sync, a scan or a server change is running. A scan that fails is thrown and stays
-     * owed. An account that was loaded, or revealed by the caller, while the scan ran still owes one afterwards.
+     * false when none is owed or a sync, a scan, a server change or the import is running: an index that the import
+     * brings during the scan would cost the account another one. A scan that fails is thrown and stays owed. An
+     * account that was loaded, or revealed by the caller, while the scan ran still owes one afterwards.
      *
      * A caller that gives up ends its wait and not the scan. A stop, a wipe and a server change end it.
      */
@@ -442,7 +443,7 @@ class OnchainWalletService @Inject constructor(
         val open = requireOpen()
         val stopGap = owedScanStopGap(open) ?: return false
         val scanning = scope.async(start = CoroutineStart.LAZY) { runSuspendCatching { scan(open, stopGap) } }
-        if (!open.calls.beginScan(scanning)) {
+        if (!beginScan(open, scanning)) {
             scanning.cancel()
             return false
         }
@@ -457,6 +458,16 @@ class OnchainWalletService @Inject constructor(
         scanned.getOrThrow()
         hideUnlistedOnce(open)
         return true
+    }
+
+    // Held for the moment of the start only: an import that begins later waits for no scan
+    private fun beginScan(open: OpenedWallet, scanning: Job): Boolean {
+        if (!open.importTurn.tryLock()) return false
+        return try {
+            open.calls.beginScan(scanning)
+        } finally {
+            open.importTurn.unlock()
+        }
     }
 
     // One sync of bitkit-core, and what it says about the wallet: written before the drain, so that a death in the
@@ -603,9 +614,9 @@ class OnchainWalletService @Inject constructor(
      * refunds), so nothing on the device can stand in for it.
      *
      * It does nothing for a wallet that is new, and nothing once every account was imported, so it can be called at
-     * any time. [sync] calls it. Throws when the indexes could not be read; the import then stays pending. The scan
-     * does not wait for it, and its end lets the accounts hand out addresses without it. It deletes and writes nothing
-     * in VSS.
+     * any time. [sync] calls it. Throws when the indexes could not be read; the import then stays pending. No
+     * scan starts while it runs, which is a limited time. A failed one holds back no scan, whose end lets the
+     * accounts hand out addresses without it. It deletes and writes nothing in VSS.
      *
      * - An account ldk-node has no index for, or no wallet data at all beside accounts that have, revealed nothing.
      * - Account 0 of every address type is asked for each time.

@@ -855,19 +855,19 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a slow vss server holds neither the sync nor its scan`() = importTest {
+    fun `a slow vss server holds no sync, and the scan until the read is given up`() = importTest {
         val hold = Hold()
         ldkReadHold = hold
         ldkIndexes = listOf(index("native_segwit", 6u))
         val wallet = openUsedSeed()
         val start = currentTime
 
-        // The sync and its scan end while the read is still waiting
+        // The sync ends while the read is still waiting, and what the read brings would cost a second scan
         syncAndScan()
 
         assertEquals(OnchainWalletService.LDK_IMPORT_GRACE.inWholeMilliseconds, currentTime - start)
         assertEquals(1, ldkReads.size)
-        assertEquals(listOf("fullScan(1000)"), wallet.scans())
+        assertEquals(emptyList(), wallet.scans())
         assertEquals(emptySet(), record().imported)
         assertTrue(sut.facts().importOwed)
 
@@ -878,6 +878,8 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         assertEquals(OnchainWalletService.LDK_IMPORT_TIMEOUT.inWholeMilliseconds, currentTime - start)
         assertEquals(2, ldkReads.size)
         assertEquals(mapOf(SEGWIT.floorKey() to 4u), record().floors)
+        assertTrue(sut.runOwedScan())
+        assertEquals(listOf("fullScan(1000)"), wallet.scans())
 
         // The answer that comes after the wait was given up changes nothing
         val before = record()
@@ -926,21 +928,17 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
 
     @Test
     fun `an import that ends during the scan leaves its account owing the next one`() = importTest {
-        val readHold = Hold()
         val scanHold = Hold()
-        ldkReadHold = readHold
+        ldkReadError = IOException("offline")
         ldkIndexes = listOf(index("native_segwit", 6u))
         val wallet = openUsedSeed()
         wallet.scanHold = scanHold
 
         val sync = async { syncAndScan() }
         scanHold.reached.await()
-        // The scan began without the answer; now it comes
-        readHold.release()
-        // Lets the import run on: it was resumed from this coroutine, and each of its steps waits for this one to
-        // suspend. The number of turns is limited, so that an import that never ends fails the test.
-        repeat(100) { if (record().floors.isEmpty()) yield() }
-        runCurrent()
+        // The scan began after an import that failed; now the caller tries it again
+        ldkReadError = null
+        sut.importLdkIndexes()
         assertEquals(mapOf(SEGWIT.floorKey() to 6u), record().floors)
         wallet.scanHold = null
         scanHold.release()
@@ -949,6 +947,25 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         assertEquals(listOf("fullScan(1000)"), wallet.scans())
         assertScanOwed()
         assertTrue(sut.runOwedScan())
+        assertEquals(7u, sut.newAddress().index)
+    }
+
+    @Test
+    fun `no scan starts while an import runs that outlived its sync`() = importTest {
+        val hold = Hold()
+        ldkReadHold = hold
+        ldkIndexes = listOf(index("native_segwit", 6u))
+        val wallet = openUsedSeed()
+        sut.sync()
+
+        assertFalse(sut.runOwedScan())
+        assertEquals(emptyList(), wallet.scans())
+
+        hold.release()
+        sut.importLdkIndexes()
+        assertTrue(sut.runOwedScan())
+        assertEquals(1, ldkReads.size)
+        assertEquals(listOf("fullScan(1000)"), wallet.scans())
         assertEquals(7u, sut.newAddress().index)
     }
 
