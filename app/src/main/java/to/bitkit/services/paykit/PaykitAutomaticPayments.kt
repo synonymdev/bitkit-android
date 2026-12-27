@@ -230,7 +230,7 @@ class PaykitAutomaticPayments internal constructor(
     // The requests never tried again, by key: that holds until the app restarts also when it can't be written down.
     private val settled = ConcurrentHashMap.newKeySet<String>()
 
-    // The requests that the log names as left to the user, by key: once for each until the app restarts.
+    // The requests that the log names as left to the user, by key: once for each until the app restarts or signs out.
     private val loggedForUser = ConcurrentHashMap.newKeySet<String>()
 
     // The Allowances that paid when a request was refused, by its key: it is tried once more when those change.
@@ -762,10 +762,11 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * Forgets what the user wasn't told yet, as at a sign-out: the next identity never hears of it. No Allowance waits
-     * for a read any more either.
+     * for a read any more either. What is settled or was refused stays so, as the same identity can sign in again.
      */
     fun reset() {
         heldBack = emptySet()
+        loggedForUser.clear()
         while (_events.tryReceive().isSuccess) Unit
     }
 }
