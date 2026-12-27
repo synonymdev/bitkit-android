@@ -900,11 +900,15 @@ class PaykitWalletAllowancesTest {
 
     @Test
     fun `a list has all that counts when it lacks only what can never be read`() = runTest {
-        val cases = mapOf((0uL to 0uL) to true, (1uL to 1uL) to true, (2uL to 1uL) to false)
+        val cases = mapOf(
+            (0uL to 0uL) to (true to true),
+            (1uL to 1uL) to (true to false),
+            (2uL to 1uL) to (false to false),
+        )
         for ((numbers, expected) in cases) {
             val (leftOut, neverOpen) = numbers
             whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = leftOut, neverOpen = neverOpen))
-            assertEquals(expected, sut.listed(wallet).hasAll, "$numbers")
+            assertEquals(expected, sut.listed(wallet).let { it.hasAll to it.isWhole }, "$numbers")
         }
     }
 
@@ -927,9 +931,29 @@ class PaykitWalletAllowancesTest {
         verify(wallet).proposeExecutableAllowance(any(), any(), any())
     }
 
-    // Such a one can't become an Allowance any more.
     @Test
-    fun `an allowance goes out beside one paykit can never read`() = runTest {
+    fun `no second allowance goes out while the first try can be the one paykit can't read`() = runTest {
+        val failure = WalletException.OutcomeUnknown(mock())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw failure }
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        assertEquals(failure, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+
+        doReturn(SentAllowance(RECORD, "id", "message", mock())).whenever(wallet)
+            .proposeExecutableAllowance(any(), any(), any())
+        // It can pay once its record is written again.
+        whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL, neverOpen = 1uL))
+        repeat(2) {
+            assertEquals(PaykitAllowanceError.Unavailable, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+        }
+        verify(wallet, times(1)).proposeExecutableAllowance(any(), any(), any())
+
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
+        verify(wallet, times(2)).proposeExecutableAllowance(any(), any(), any())
+    }
+
+    @Test
+    fun `an allowance goes out beside one paykit can't read, when none was tried before`() = runTest {
         whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL, neverOpen = 1uL))
         whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
             .thenReturn(SentAllowance(RECORD, "id", "message", mock()))

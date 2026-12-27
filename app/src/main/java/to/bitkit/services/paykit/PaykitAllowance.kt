@@ -289,10 +289,14 @@ data class PaykitAllowanceTry(
 }
 
 /**
- * The Allowances a wallet has at one moment. With [hasAll] only those can be missing from [entries] that Paykit can
- * never read: they pay nothing, and none of them comes to pay.
+ * The Allowances a wallet has at one moment. With [hasAll] only those can be missing from [entries] that Paykit can't
+ * use before their record is written again: they pay nothing until then. With [isWhole] none is missing.
  */
-data class PaykitListedAllowances(val entries: List<PaykitAllowance>, val hasAll: Boolean)
+data class PaykitListedAllowances(
+    val entries: List<PaykitAllowance>,
+    val hasAll: Boolean,
+    val isWhole: Boolean = hasAll,
+)
 
 /** Keeps [PaykitAllowanceState] in a file beside the Paykit store, so it goes when the store does. */
 @Singleton
