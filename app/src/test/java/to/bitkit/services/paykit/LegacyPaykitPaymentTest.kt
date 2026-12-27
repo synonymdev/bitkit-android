@@ -47,14 +47,13 @@ class LegacyPaykitPaymentTest {
     }
 
     @Test
-    fun `only a payment made tells what for, a request or one period of a subscription`() {
-        val open = LegacyPaykitPaymentOutcome.UNRESOLVED
+    fun `a payment made tells what for, a request or one period of a subscription, also a pending one`() {
         val old = state(
             listOf(
                 legacyAttempt("once", ALICE, "r1"),
                 legacyAttempt("june", ALICE, "r2", JUNE),
-                legacyAttempt("confirmed", ALICE, "r2", JULY, outcome = open),
-                legacyAttempt("open", ALICE, "r3", outcome = open),
+                legacyAttempt("confirmed", ALICE, "r2", JULY, outcome = UNRESOLVED),
+                legacyAttempt("open", ALICE, "r3", outcome = UNRESOLVED),
                 legacyAttempt("failed", ALICE, "r4", outcome = FAILED),
             ),
             legacyReceipt("receipt", ALICE, "r2", JULY),
@@ -69,6 +68,7 @@ class LegacyPaykitPaymentTest {
                 "once" to "r1",
                 "june" to "r2|1780272000000|1782864000000",
                 "confirmed" to "r2|1782864000000|1785542400000",
+                "open" to "r3",
                 "no attempt" to "r2|1780272000000|1782864000000",
                 "no times" to "r6|June|July",
             ),
@@ -128,20 +128,22 @@ class LegacyPaykitPaymentTest {
     }
 
     @Test
-    fun `an unresolved attempt beside the one that went through is no payment, whatever a receipt says`() {
-        val open = LegacyPaykitPaymentOutcome.UNRESOLVED
+    fun `a receipt tells nothing of an unresolved attempt beside the one that went through`() {
         for (period in listOf(null, JUNE)) {
-            val attempts = listOf(
-                legacyAttempt("automatic", ALICE, "r", period, outcome = open, isAutomatic = true),
-                legacyAttempt("by hand", ALICE, "r", period),
+            val old = state(
+                listOf(
+                    legacyAttempt("automatic", ALICE, "r", period, outcome = UNRESOLVED, isAutomatic = true),
+                    legacyAttempt("by hand", ALICE, "r", period),
+                ),
+                legacyReceipt("receipt", ALICE, "r", period),
             )
-            for (receipts in listOf(emptyArray(), arrayOf(legacyReceipt("receipt", ALICE, "r", period)))) {
-                val payments = state(attempts, *receipts).payments()
 
-                assertEquals(setOf("by hand"), payments.keys)
-                assertEquals(LegacyPaykitPayment.Kind.PAID, payments["by hand"]?.kind)
-                assertEquals(false, payments["by hand"]?.isAutoPaid)
-            }
+            val expected = mapOf(
+                "automatic" to LegacyPaykitPayment.Kind.PENDING,
+                "by hand" to LegacyPaykitPayment.Kind.PAID,
+            )
+            assertEquals(expected, old.kinds())
+            assertTrue(old.payments().values.none { it.isAutoPaid })
         }
     }
 

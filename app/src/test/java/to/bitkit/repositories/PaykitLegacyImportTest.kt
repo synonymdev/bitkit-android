@@ -313,7 +313,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertEquals(listOf(Triple(ACCOUNT, SECRET_KEY, 3uL)), reader.fetches)
         val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!.toHex()
         val row = """"contact":"$SAVED","value":"12.34","asset":"usd","at":1782133200000"""
-        val rows = """{"a1":{$row,"kind":"paid","paidFor":"r1"},"a2":{$row,"kind":"pending"}}"""
+        val rows = """{"a1":{$row,"kind":"paid","paidFor":"r1"},"a2":{$row,"kind":"pending","paidFor":"r2"}}"""
         assertEquals<JsonElement>(
             Json.parseToJsonElement(
                 """{"legacyImport":{"$identity":{"names":{"$SAVED":"Alex work"},"rows":$rows,"done":true}}}"""
@@ -1337,6 +1337,38 @@ class PaykitLegacyImportTest : BaseUnitTest() {
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    fun `a pending payment shows until a paid one for the same is there, whichever copy has it`() = test {
+        val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
+        val open = LegacyPaykitPaymentOutcome.UNRESOLVED
+        for (period in listOf(null, JUNE)) {
+            val pending = listOf("a", "b").map { legacyAttempt(it, SAVED, "r", period, outcome = open) }
+            val older = state(emptyList(), attempts = pending).rows()
+            walletBackup.update { it.withLegacyRows(identity, older) }
+            assertEquals(setOf("a", "b"), sut.payments(ACCOUNT)?.keys, "Neither is known to be the other")
+
+            val others = listOf(
+                legacyAttempt("other contact", REMOVED, "r", period),
+                legacyAttempt("other request", SAVED, "r2", period),
+                legacyAttempt("other period", SAVED, "r", "2026-06-01T00:00:00Z" to "2026-06-08T00:00:00Z"),
+            )
+            val newer = state(emptyList(), attempts = others + legacyAttempt("c", SAVED, "r", period)).rows()
+            for ((first, second) in listOf(older to newer, newer to older)) {
+                val (here, other) = listOf(first, second).map { PaykitWalletBackup().withLegacyRows(identity, it) }
+                for (joined in listOf(here + other, here.withLegacyRows(identity, second))) {
+                    walletBackup.update { joined }
+
+                    assertEquals(newer.keys, sut.payments(ACCOUNT)?.keys)
+                    assertEquals(older.keys + newer.keys, joined.legacyRows(identity).keys, "All stay saved")
+                }
+            }
+
+            walletBackup.update { PaykitWalletBackup().withLegacyRows(identity, older + newer.minus("c")) }
+            assertEquals(older.keys + newer.keys - "c", sut.payments(ACCOUNT)?.keys, "Only one for the same counts")
+            walletBackup.update { PaykitWalletBackup() }
         }
     }
 
