@@ -2966,6 +2966,9 @@ class PaykitWalletRequests internal constructor(
         _receivedLists.update { lists -> lists + senders.associateWith { lists.getOrDefault(it, 0) + 1 } }
     }
 
+    /** Whether the last feed read of [wallet] brought all there is, see [PaykitFeedReadEnd.COMPLETE]. */
+    fun wasLastReadWhole(wallet: NativeWallet): Boolean = lastRead?.wallet === wallet
+
     /**
      * Whether a feed read of [wallet] since it opened brought all it did itself, see [PaykitFeedReadEnd.hasAllOwn], and
      * began after the last [onProposalUnlisted].
@@ -3171,7 +3174,7 @@ class PaykitWalletRequests internal constructor(
         var isStale = false
         // Both from before the asks, as either can change while one is under way.
         val reconciliation = reconciliations.get()
-        val isReadWhole = lastRead?.wallet === wallet
+        val isReadWhole = wasLastReadWhole(wallet)
         records.filter { it.status == PayeeStatus.PROOF_RECEIVED && !it.recurring && it.requestHash != null }
             .filterNot { isLeftUnconfirmed(it.record, it.creditState(), wallet) }
             .forEach { record ->
@@ -3254,7 +3257,7 @@ class PaykitWalletRequests internal constructor(
     ): Boolean {
         val deliveries = deliveriesUnderWay(wallet)
         // Until then a record can still be of an order whose send ended unclear.
-        val isReadWhole = lastRead?.wallet === wallet
+        val isReadWhole = wasLastReadWhole(wallet)
         return mutateOrders(wallet) { saved ->
             val orders = saved + unlisted(records.filter { it.recurring || isReadWhole }, saved)
             orders.indices.fold(orders) { updated, index ->
