@@ -5,6 +5,8 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.dataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import to.bitkit.data.serializers.PubkyStoreSerializer
 import to.bitkit.models.PubkyContactEdits
@@ -115,10 +117,17 @@ data class PubkyStoreData(
 }
 
 /** A Ring identity's contact: its canonical pubky and the name the import saw or the user gave it. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class RingContact(
     val publicKey: String,
     val name: String,
+    /**
+     * Whether the Shop import added it, not the user, who can have deleted it on Bitkit 3.2. Written only if so, as
+     * bitkit-ios, which shares the backup, doesn't know it.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val isFromShop: Boolean = false,
 )
 
 data class PubkyCachedProfile(

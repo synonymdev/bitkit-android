@@ -45,7 +45,6 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.isListIncomplete
-import to.bitkit.services.paykit.isRecordsNotListed
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.toastDescription
@@ -99,18 +98,19 @@ class PaymentRequestsViewModel @Inject constructor(
         ListPart(
             // Each period of a subscription is paid as a request of its own; Subscriptions shows the subscriptions.
             // They are read first: what was sent is kept in a file, and is shown only while a wallet is open or opens.
-            hasSent = true,
             read = { isSoFar ->
                 val recurring = if (isSoFar) requests.recurringSoFar() else requests.recurringRequests()
                 val periods = recurring.flatMap { it.duePayments() + it.paidPayments() }
-                val sent = requests.sentRequests().filter { it.frequency == null }
+                val read = requests.sentForLists()
+                val sent = read.requests.filter { it.frequency == null }
                 val isHistoryLoading = !isSoFar && sent.isEmpty() && requests.isHistoryLoading()
-                OtherLists(periods, sent, isHistoryLoading) to openChecks()
+                OtherLists(periods, sent, read.atMs, isHistoryLoading) to openChecks()
             },
             change = { (lists, checks) ->
                 copy(
                     incoming = incoming(incoming.filter { it.period == null }, lists.periods),
                     sent = lists.sent.toImmutableList(),
+                    sentLoadedAtMs = lists.sentAtMs,
                     isHistoryLoading = lists.isHistoryLoading,
                     checks = checks,
                 )
@@ -120,13 +120,14 @@ class PaymentRequestsViewModel @Inject constructor(
                     // A record still to come may say that a period was paid, so none is offered until then.
                     incoming = incoming.map { if (it.period != null) it.behind().copy(isUnread = true) else it }
                         .toImmutableList(),
-                    sent = sent.map { it.behind(loadedAtMs) }.toImmutableList(),
+                    sent = sent.map { it.behind(sentLoadedAtMs) }.toImmutableList(),
                 )
             },
         ),
         ListPart(
             // What keeps the requests from being read says nothing about the payments of 3.2. Those too are shown only
             // while a wallet is open or opens, which the checks tell.
+            isLegacy = true,
             read = { pubkyRepo.legacyPayments().also { openChecks() } },
             change = {
                 copy(legacyPayments = it.orEmpty().toImmutableMap(), awaitsLegacyPayments = it == null)
@@ -163,14 +164,15 @@ class PaymentRequestsViewModel @Inject constructor(
     private class OtherLists(
         val periods: List<PaykitIncomingRequest>,
         val sent: List<PaykitSentRequest>,
+        val sentAtMs: Long,
         val isHistoryLoading: Boolean,
     )
 
     private suspend fun load() = coroutineScope { parts.forEach { launch { it.load() } } }
 
     private inner class ListPart<T>(
-        /** Whether the part reads what was sent, which counts as expired only by the time that was read. */
-        private val hasSent: Boolean = false,
+        /** Whether the part is the payments of 3.2, which an empty list waits for until they were read once. */
+        private val isLegacy: Boolean = false,
         /** Reads the part, or while its list isn't complete what that has so far. */
         private val read: suspend (isSoFar: Boolean) -> T,
         private val change: PaymentRequestsUiState.(T) -> PaymentRequestsUiState,
@@ -180,7 +182,7 @@ class PaymentRequestsViewModel @Inject constructor(
         // One load at a time, so one that read earlier never shows over one that read later.
         private val mutex = Mutex()
 
-        /** The store that gave this part, or failed to. Until the one that is open now did it is loading. */
+        /** The store that gave this part. Until the one that is open now did it is loading. */
         private var store: Long? = null
 
         /** The store that gave this part whole, which stays while a later list of it isn't complete. */
@@ -199,10 +201,14 @@ class PaymentRequestsViewModel @Inject constructor(
                 // The wallet opens after the node, and has its lists once it read its feed; the next change
                 // notification loads them. Until then what it gave last stays, unless none opens any more, as after a
                 // sign-out.
+                val isLasting = PaykitWalletService.isLasting(error)
                 if (error !is PaykitWalletClosedError) {
                     Logger.warn("Failed to load payment requests", error, context = TAG)
-                    // Any other failure ends the loading.
-                    if (!error.isRecordsNotListed()) store = current
+                    // A failed read says nothing of what there is, unless none works later either. The payments of 3.2
+                    // keep an empty list loading by themselves.
+                    if (isLegacy || isLasting) store = current
+                    // The reads of the requests see to that themselves, and so do those of the next store.
+                    if (isLegacy && !isLasting && requests.storeVersion.value == current) requests.reloadLater()
                 } else if (!requests.isWalletExpected()) {
                     store = null
                     wholeStore = null
@@ -212,10 +218,11 @@ class PaymentRequestsViewModel @Inject constructor(
                 // wallet stays closed, so nothing waits for its lists or older payments either.
                 val lacksSignIn = pubkyRepo.lacksSignIn
                 val staysClosed = lacksSignIn && error is PaykitWalletClosedError
+                val isLegacyUnread = isLegacy && !isLasting && wholeStore != current
                 show(current) {
                     it.copy(
                         hasLoaded = hasLists(current) || staysClosed,
-                        awaitsLegacyPayments = it.awaitsLegacyPayments && !lacksSignIn,
+                        awaitsLegacyPayments = (it.awaitsLegacyPayments || isLegacyUnread) && !lacksSignIn,
                         isHistoryLoading = it.isHistoryLoading && !staysClosed,
                     )
                 }
@@ -229,10 +236,7 @@ class PaymentRequestsViewModel @Inject constructor(
 
         private fun showRead(list: T, store: Long) {
             val readAtMs = clock.nowMs()
-            show(store) {
-                val loadedAtMs = if (hasSent || it.loadedAtMs == 0L) readAtMs else it.loadedAtMs
-                it.change(list).copy(hasLoaded = hasLists(store), loadedAtMs = loadedAtMs)
-            }
+            show(store) { it.change(list).copy(hasLoaded = hasLists(store), loadedAtMs = readAtMs) }
         }
     }
 
@@ -334,8 +338,10 @@ data class PaymentRequestsUiState(
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
     /** The payments that may already have been made and need checking, null while they can't all be read. */
     val checks: ImmutableList<PaykitPaymentCheck>? = persistentListOf(),
-    /** When the sent requests were read, which says the ones expired by then and on which day each was sent. */
+    /** When a part of the list was last read, which says under which heading each payment belongs. */
     val loadedAtMs: Long = 0,
+    /** When the sent requests were last read, which says the ones expired by then. */
+    val sentLoadedAtMs: Long = 0,
 ) {
     /** Whether the list shows only its loading state. */
     val isLoadingScreen: Boolean
@@ -350,7 +356,7 @@ data class PaymentRequestsUiState(
                     needsCheck = checks?.any { it.isFor(request) } ?: request.isOpen,
                     isBusy = request.key in busyKeys,
                 )
-            } + sent.map { PaymentRequestItem.from(it, loadedAtMs) } +
+            } + sent.map { PaymentRequestItem.from(it, sentLoadedAtMs) } +
                 legacyPayments.map { (id, payment) -> PaymentRequestItem.from(id, payment) }
             ).toImmutableList()
 

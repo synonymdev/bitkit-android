@@ -180,7 +180,7 @@ class PaykitLegacyImport @Inject constructor(
     /**
      * The user of [publicKey] adds [contacts], so they are none of 3.2 any more: no import blocks them, or shows the
      * names they had there. Called before they are saved, so nothing that ends in between leaves them as contacts of
-     * 3.2, and while no import can block anyone.
+     * 3.2, and while no import can block anyone. Fails while that can't be saved, and then nobody may be added.
      */
     suspend fun forget(publicKey: String, contacts: Set<String>) = changeAdded(publicKey) { saved, identity ->
         val isDone = saved.isLegacyImportDone(identity)
@@ -189,8 +189,21 @@ class PaykitLegacyImport @Inject constructor(
     }
 
     /** The [contacts] the user of [publicKey] was adding could not be saved, so they stay what they were on 3.2. */
-    suspend fun remember(publicKey: String, contacts: Set<String>) = changeAdded(publicKey) { saved, identity ->
-        saved.withoutLegacyAdded(identity, contacts)
+    suspend fun remember(publicKey: String, contacts: Set<String>) {
+        runSuspendCatching {
+            changeAdded(publicKey) { saved, identity -> saved.withoutLegacyAdded(identity, contacts) }
+        }.onFailure {
+            Logger.warn("Failed to save whom the user couldn't add: '${describe(it)}'", context = TAG)
+        }
+    }
+
+    /**
+     * The Shop import added [sellers] while nobody knew whom the user of [publicKey] deleted on 3.2. They count as
+     * taken over from there, so the import still blocks those. Fails as [forget] does.
+     */
+    suspend fun noteSellers(publicKey: String, sellers: Set<String>) = changeAdded(publicKey) { saved, identity ->
+        if (saved.isLegacyImportDone(identity)) return@changeAdded saved
+        saved.withLegacyNames(identity, sellers.associateWith { "" }, blocked = emptySet())
     }
 
     private suspend fun changeAdded(
@@ -199,11 +212,12 @@ class PaykitLegacyImport @Inject constructor(
     ) = saving.withLock {
         // A closed wallet may be one that is being wiped, for which nothing is saved any more.
         if (wallet.openToken.value == 0L) return@withLock
-        runSuspendCatching {
-            val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
+        val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
+        try {
             walletBackup.update { change(it, identity) }
-        }.onFailure {
-            Logger.warn("Failed to save whom the user adds: '${describe(it)}'", context = TAG)
+        } catch (e: SerializationException) {
+            // No later try reads what is saved, and without it an import blocks no contact.
+            Logger.warn("Failed to decode whom the user added: '${describe(e)}'", context = TAG)
         }
     }
 
@@ -211,7 +225,7 @@ class PaykitLegacyImport @Inject constructor(
      * The payments [publicKey] made and received on 3.2 by their IDs, but for failed ones and people blocked now. Asks
      * no server; null while there are some and the open wallet doesn't know yet who is blocked, and while there are
      * none and the import, unless it [isLeftOut], can still bring some. The request lists are told to reload when that
-     * ends.
+     * ends, also when only the time for it is over.
      */
     suspend fun payments(publicKey: String, isLeftOut: Boolean = false): Map<String, LegacyPaykitPayment>? {
         val identity = PubkyPublicKeyFormat.toBytes(publicKey) ?: return emptyMap()
@@ -221,8 +235,11 @@ class PaykitLegacyImport @Inject constructor(
             .mapNotNull { (id, row) -> payment(row)?.let { id to it } }
             .filter { (_, payment) -> payment.kind != LegacyPaykitPayment.Kind.FAILED }
         val blocked = if (payments.isEmpty()) emptySet() else wallet.blockedPeers() ?: return null
-        return payments.filter { (_, payment) -> payment.contact !in blocked }.toMap()
-            .takeUnless { it.isEmpty() && isDue }
+        val shown = payments.filter { (_, payment) -> payment.contact !in blocked }.toMap()
+        if (shown.isNotEmpty() || !isDue) return shown
+        val since = savedParts()?.legacyImportWaitingSince(identity) ?: clock.nowMs()
+        requests.get().reloadAt(since + WAIT_LIMIT.inWholeMilliseconds)
+        return null
     }
 
     private fun isDue(identity: ByteArray): Boolean {
@@ -460,7 +477,9 @@ class PaykitLegacyImport @Inject constructor(
             walletBackup.update {
                 it.withLegacyNames(identity, wanted, blocked = before.blocked).withLegacyRows(identity, rows)
             }
-            if (source.isOutdated && rows.isNotEmpty()) requests.get().notifyChanged()
+            // Else the end of the wait below tells the lists.
+            val isWaitToEnd = !source.isOutdated && open != blockedOpen
+            if (rows.isNotEmpty() && !isWaitToEnd) requests.get().notifyChanged()
         }
         if (!source.isOutdated) endWait(open)
         contacts.reload()

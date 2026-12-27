@@ -32,6 +32,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mockingDetails
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
@@ -746,6 +747,32 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertEquals(mapOf(SAVED to "Alex", REMOVED to "Robin"), names())
     }
 
+    /** An import would block them. */
+    @Test
+    fun `that the user adds someone fails while it can't be saved, unless what is saved is damaged`() = test {
+        whenever(keychain.loadString(any())).thenAnswer { throw AppError("locked") }
+        assertFailsWith<AppError> { sut.forget(ACCOUNT, setOf(REMOVED)) }
+        // It is only for the name they had, and what the user sees failed before.
+        sut.remember(ACCOUNT, setOf(REMOVED))
+
+        // No later try reads it, nor does an import.
+        doReturn("damaged").whenever(keychain).loadString(any())
+        sut.forget(ACCOUNT, setOf(REMOVED))
+    }
+
+    @Test
+    fun `a seller the Shop import added is blocked all the same, unless the user adds them too`() = test {
+        list.contacts = setOf(REMOVED, BLOCKED)
+        sut.noteSellers(ACCOUNT, setOf(REMOVED, BLOCKED))
+        sut.forget(ACCOUNT, setOf(BLOCKED))
+        reader.server = { CURRENT }
+
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf(REMOVED), list.blocked)
+        assertEquals(setOf(SAVED, BLOCKED), list.peers().contacts)
+    }
+
     @Test
     fun `once the import is done only whom it took over is noted as added by the user`() = test {
         reader.server = { CURRENT }
@@ -1119,6 +1146,37 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertTrue(sut.run(list))
         assertEquals(emptyMap(), sut.payments(ACCOUNT))
         verify(requests).notifyChanged()
+    }
+
+    @Test
+    fun `the list is told of payments that a later try brings after its wait ended`() = test {
+        reader.server = { CURRENT.copy(paymentAttempts = emptyList(), receipts = emptyList()) }
+        list.beforeChange = { if (it == SAVED) throw AppError("cut short") }
+        assertFailsWith<AppError> { sut.run(list) }
+        assertEquals(emptyMap(), sut.payments(ACCOUNT))
+        verify(requests).notifyChanged()
+
+        list.beforeChange = {}
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT)?.keys)
+        verify(requests, times(2)).notifyChanged()
+    }
+
+    @Test
+    fun `a list that waits is read again once the day is over`() = test {
+        val end = now + 1.days
+        assertNull(sut.payments(ACCOUNT), "Before the first try")
+        reader.server = { unavailable() }
+        assertFailsWith<LegacyPaykitBackupException> { sut.run(list) }
+        now += 12.hours
+        assertNull(sut.payments(ACCOUNT))
+        verify(requests, times(2)).reloadAt(end.toEpochMilliseconds())
+
+        now = end
+        assertEquals(emptyMap(), sut.payments(ACCOUNT))
+        verify(requests, times(2)).reloadAt(any())
     }
 
     @Test

@@ -1039,7 +1039,7 @@ class PaykitWalletSubscriptionsTest {
             sut.notifyChanged()
 
             assertEquals(listed.id, sut.recurringSoFar().single().id)
-            assertEquals(listOf(listed), sut.lastSubscriptions()?.first)
+            assertEquals(listOf(listed), sut.lastSubscriptions()?.first?.requests)
         }
     }
 
@@ -1531,7 +1531,7 @@ class PaykitWalletSubscriptionsTest {
         sut.notifyChanged()
         whenever(wallet.recurringRequests()).doSuspendableAnswer { awaitCancellation() }
         whenever(wallet.blockedCounterparties()).doSuspendableAnswer { awaitCancellation() }
-        assertEquals(recurring to sent, sut.lastSubscriptions())
+        assertEquals(recurring to sent, sut.lastSubscriptions()?.let { it.first.requests to it.second.requests })
 
         sut.onStoreReplaced()
         assertNull(sut.lastSubscriptions())
@@ -2155,6 +2155,37 @@ class PaykitWalletSubscriptionsTest {
                 advanceTimeBy(31.seconds)
                 assertEquals(told + 1, changes)
             }
+        }
+    }
+
+    /** Only a list read since then shows it as expired. */
+    @Test
+    fun `the lists are told once as a proposal expires`() = runTest {
+        withDays {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            sut = createSut(ioDispatcher = dispatcher)
+            var changes = 0
+            backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+            val open = subscription(acceptedAtMs = null)
+                .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+            val canceled = open.copy(
+                id = RequestId(PAYER_BYTES, ByteArray(32) { 7 }),
+                status = RecurringRequestStatus.CANCELLED,
+                proposalExpiresAtMs = (DAY / 2).toULong(),
+            )
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open, canceled))
+            assertEquals(2, sut.recurringRequests().size)
+
+            nowMs = DAY / 2
+            advanceTimeBy((DAY / 2 + 1).milliseconds)
+            assertEquals(0, changes)
+            nowMs = DAY
+            advanceTimeBy((DAY / 2).milliseconds)
+            assertEquals(1, changes)
+
+            assertTrue(sut.recurringRequests().any { it.status == PaykitIncomingRequest.Status.EXPIRED })
+            advanceTimeBy(DAY.milliseconds)
+            assertEquals(1, changes)
         }
     }
 

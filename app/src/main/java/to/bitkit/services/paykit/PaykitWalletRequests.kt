@@ -423,6 +423,7 @@ class PaykitWalletRequests internal constructor(
     private val incomingExpiry = TimedReload()
     private val dueChange = TimedReload()
     private val sentExpiry = TimedReload()
+    private val askedReload = TimedReload()
     private val readRetry = ReadRetry()
     private val ordersLock = Any()
 
@@ -537,7 +538,7 @@ class PaykitWalletRequests internal constructor(
     /** Moves on once the store or its identity is another one, so no list read before counts any more. */
     val storeVersion: StateFlow<Long> = _storeVersion.asStateFlow()
 
-    private val lastRecurring = LastRead<List<PaykitIncomingRequest>>()
+    private val lastRecurring = LastRead<PaykitRecurringRead>()
     private val lastBlocked = LastRead<Set<String>>()
 
     /** What a read gave last, however old, null once the store is another one. */
@@ -722,18 +723,24 @@ class PaykitWalletRequests internal constructor(
      * The recurring requests contacts sent this identity, with each period due since the user subscribed. Those of a
      * payee it blocked are left out, as on Bitkit 3.2, unless a payment of a period may have gone out.
      */
-    suspend fun recurringRequests(): List<PaykitIncomingRequest> =
+    suspend fun recurringRequests(): List<PaykitIncomingRequest> = recurringForLists().requests
+
+    /** What [recurringRequests] gives, with when that was read. */
+    suspend fun recurringForLists(): PaykitRecurringRead =
         lastRecurring.keep { dueChange.reading(::readRecurringRequests) }
 
-    private suspend fun readRecurringRequests(): List<PaykitIncomingRequest> {
+    private suspend fun readRecurringRequests(): PaykitRecurringRead {
         val wallet = openWallet()
         val askedAt = news.get()
         val list = recurringRead.of(wallet).whole(wallet)
         val nowMs = clock.nowMs()
         val requests = recurringOf(list, wallet, askedAt, nowMs)
         val expiriesMs = requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }
-        dueChange.schedule(expiriesMs + requests.mapNotNull { nextStartMs(it, nowMs) }, nowMs)
-        return requests
+        // A proposal shows as expired only once it was read since.
+        val proposalExpiriesMs = requests.filter { !it.isSubscribed && !it.isOver }.mapNotNull { it.expiresAtMs }
+        val startsMs = requests.mapNotNull { nextStartMs(it, nowMs) }
+        dueChange.schedule(expiriesMs + proposalExpiriesMs + startsMs, nowMs)
+        return PaykitRecurringRead(requests, nowMs)
     }
 
     /**
@@ -788,11 +795,11 @@ class PaykitWalletRequests internal constructor(
      * The recurring requests and the sent ones as last read, null before that. It is for a screen that opens while the
      * wallet, which takes one call at a time, waits for its server: its lists can take as long as that call.
      */
-    suspend fun lastSubscriptions(): Pair<List<PaykitIncomingRequest>, List<PaykitSentRequest>>? =
+    suspend fun lastSubscriptions(): Pair<PaykitRecurringRead, PaykitSentRead>? =
         withContext(ioDispatcher) {
             val recurring = lastRecurring.value ?: return@withContext null
             val blocked = lastBlocked.value ?: return@withContext null
-            recurring to sentRequests(blocked)
+            recurring to PaykitSentRead(sentRequests(blocked), recurring.atMs)
         }
 
     // One past its deadline is paid by nobody any more, so it stays as it is. One whose payment gets ready here is in
@@ -993,9 +1000,11 @@ class PaykitWalletRequests internal constructor(
         fun schedule(changesMs: List<Long>, nowMs: Long) {
             val isDue = synchronized(this) {
                 // A list read before that moment lacks the change, and this read ends its reload: it is told now. So is
-                // the first one that works after a failed read, which would wait for the next try otherwise.
+                // the first one that works after a read that failed since then, which would wait for the next try
+                // otherwise. After any other failure nothing is told at once, or lists that fail now and then would
+                // have each other read on and on.
                 val isDue = hasFailed || job?.isActive == true && nextMs?.let { it <= nowMs } == true
-                if (hasFailed) readRetry.cancel()
+                if (hasFailed) readRetry.onChangeTold()
                 hasFailed = false
                 job?.cancel()
                 nextMs = changesMs.filter { it > nowMs }.minOrNull()
@@ -1003,7 +1012,7 @@ class PaykitWalletRequests internal constructor(
                     scope.launch {
                         // From now, as reading the list can take a while.
                         delay((it - clock.nowMs()).milliseconds)
-                        readRetry.onChangeDue()
+                        onDue(it)
                         notifyChanged()
                     }
                 }
@@ -1016,13 +1025,23 @@ class PaykitWalletRequests internal constructor(
         suspend fun <T> reading(read: suspend () -> T): T = withContext(ioDispatcher) {
             runSuspendCatching { read() }
                 // The lists are read again once a wallet opens.
-                .onFailure { if (it !is PaykitWalletClosedError) onReadFailed() }
+                .onFailure { if (it !is PaykitWalletClosedError) onReadFailed(it) }
                 .getOrThrow()
         }
 
-        private fun onReadFailed() = synchronized(this) {
-            if (nextMs?.let { it <= clock.nowMs() } == true) readRetry.onChangeDue()
-            hasFailed = readRetry.start() || hasFailed
+        private fun onReadFailed(error: Throwable) = synchronized(this) {
+            nextMs?.takeIf { it <= clock.nowMs() }?.let(::onDue)
+            // The lists are told once one that isn't complete yet is, and once a wallet opens after one that closed.
+            // Of any other failure nothing tells the end, but a damaged file reads the same each time.
+            val isTold = error.isListIncomplete() || error is WalletException.Closed
+            hasFailed = readRetry.start(isOwed = !isTold && error !is SerializationException) || hasFailed
+        }
+
+        // Each moment counts once, or a list that keeps failing after it would have the others read on and on.
+        private fun onDue(atMs: Long) = synchronized(this) {
+            if (nextMs != atMs) return@synchronized
+            nextMs = null
+            readRetry.onChangeDue()
         }
 
         fun reset() = synchronized(this) {
@@ -1032,16 +1051,17 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    // Once a moment came, a list that can't be read may lack its change, so the screens are told again after a while.
+    // A list that can't be read is read again after a while, as the screens don't show that it failed. One that only
+    // isn't complete is too once a moment came, as it may lack that change.
     private inner class ReadRetry {
         private var job: Job? = null
         private var hasChangeCome = false
 
         fun onChangeDue() = synchronized(this) { hasChangeCome = true }
 
-        /** Has the lists told again after a while, and returns whether they will be. */
-        fun start(): Boolean = synchronized(this) {
-            if (hasChangeCome && job?.isActive != true) {
+        /** Has the lists told again after a while if that [isOwed] or a moment came; returns whether one came. */
+        fun start(isOwed: Boolean): Boolean = synchronized(this) {
+            if ((isOwed || hasChangeCome) && job?.isActive != true) {
                 job = scope.launch {
                     delay(READ_RETRY_DELAY)
                     notifyChanged()
@@ -1050,7 +1070,8 @@ class PaykitWalletRequests internal constructor(
             hasChangeCome
         }
 
-        fun cancel() = synchronized(this) { job?.cancel() }
+        /** The lists are told of the change that came, so a later failure is only an ordinary one. */
+        fun onChangeTold() = reset()
 
         fun reset() = synchronized(this) {
             job?.cancel()
@@ -2432,7 +2453,20 @@ class PaykitWalletRequests internal constructor(
         receivedPaymentContacts().contactsForAddresses(listOf(address)).isNotEmpty()
 
     /** The requests this identity sent, without those to a contact it blocked, as on Bitkit 3.2. */
-    suspend fun sentRequests(): List<PaykitSentRequest> = sentExpiry.reading {
+    suspend fun sentRequests(): List<PaykitSentRequest> = readSent().requests
+
+    /**
+     * What [sentRequests] gives, for the lists that show it beside other requests, with when that was read. Nothing
+     * once its file is damaged, as no later read gets over that; the file stays as it is.
+     */
+    suspend fun sentForLists(): PaykitSentRead = try {
+        readSent()
+    } catch (e: SerializationException) {
+        Logger.warn("Failed to decode the sent requests: '${PaykitWalletService.describe(e)}'", context = TAG)
+        PaykitSentRead(emptyList(), clock.nowMs())
+    }
+
+    private suspend fun readSent(): PaykitSentRead = sentExpiry.reading {
         val wallet = wallet()
         val nowMs = clock.nowMs()
         val blocked = wallet?.let { blockedRead.of(it) }.orEmpty()
@@ -2440,9 +2474,18 @@ class PaykitWalletRequests internal constructor(
         // Last, so that what a read of the feed brings meanwhile counts, such as an acceptance.
         val sent = sentRequests(blocked)
         sentExpiry.schedule(sent.filter { it.isUnanswered }.mapNotNull { it.expiresAtMs }, nowMs)
-        if (listed == null) return@reading sent
-        // One from an older backup is as it was then, and its record, still to load, may say that it was paid since.
-        sent.map { if (it.isOverdue(nowMs) && it.requestHash !in listed) it.copy(isRecordUnloaded = true) else it }
+        val endMs = clock.nowMs()
+        val requests = sent.map {
+            // One from an older backup is as it was then, and its record, still to load, may say that it was paid
+            // since. Of one that expired meanwhile the next read, which is due now, looks for the record.
+            val isUnchecked = if (it.isOverdue(nowMs)) {
+                listed != null && it.requestHash !in listed
+            } else {
+                it.isOverdue(endMs)
+            }
+            if (isUnchecked) it.copy(isRecordUnloaded = true) else it
+        }
+        PaykitSentRead(requests, nowMs)
     }
 
     // The record of a subscription never moves.
@@ -2462,9 +2505,9 @@ class PaykitWalletRequests internal constructor(
      * Whether older payments, whose records moved to the user's homeserver, are being loaded from there, as after a
      * restore. No more once an update of them ended without any, as what is still missing then may never come.
      */
-    suspend fun isHistoryLoading(): Boolean {
+    suspend fun isHistoryLoading(): Boolean = askedReload.reading {
         val wallet = openWallet()
-        return stalledHistory.get() !== wallet && missingPayments(wallet) > 0
+        stalledHistory.get() !== wallet && missingPayments(wallet) > 0
     }
 
     /** How many older payments are still to load. */
@@ -3365,6 +3408,18 @@ class PaykitWalletRequests internal constructor(
         _changes.tryEmit(Unit)
     }
 
+    /** Tells the request lists to reload at [atMs], as nothing arrives when what they show besides changes then. */
+    fun reloadAt(atMs: Long) {
+        val nowMs = clock.nowMs()
+        // It can have passed since it was asked for.
+        askedReload.schedule(listOf(atMs.coerceAtLeast(nowMs + 1)), nowMs)
+    }
+
+    /** Tells the request lists to reload after a while, as what they show besides couldn't be read. */
+    fun reloadLater() {
+        readRetry.start(isOwed = true)
+    }
+
     /** Whether the open wallet has read its feed since it opened, so its requests include what that read brought. */
     @Volatile
     var isSynced = false
@@ -3395,7 +3450,7 @@ class PaykitWalletRequests internal constructor(
         stalledHistory.set(null)
         verifiedPayments.clear()
         usdtTransfers.clear()
-        listOf(incomingExpiry, dueChange, sentExpiry).forEach { it.reset() }
+        listOf(incomingExpiry, dueChange, sentExpiry, askedReload).forEach { it.reset() }
         readRetry.reset()
         synchronized(ordersLock) { receivedContacts = null }
         notifyChanged()
