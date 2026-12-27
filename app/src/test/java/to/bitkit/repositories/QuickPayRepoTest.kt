@@ -1420,6 +1420,14 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment that fails is shown on the open screen of its request`() = test {
+        payOnOpenScreen {
+            sut.signalCompletion(paymentId = null, paymentHash = NEXT_HASH, success = false)
+            assertIs<QuickPayPaymentFailedError>(assertIs<QuickPaySessionEvent.Error>(awaitItem()).error)
+        }
+    }
+
+    @Test
     fun `a payment of an invoice given out twice is shown on the open screen of its request`() = test {
         payOnOpenScreen(invoices = List(2) { testLnurlInvoices().first() }) {
             sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
