@@ -14,6 +14,7 @@ import com.synonym.bitkitcore.OnchainWalletConfig
 import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.OnchainWalletInterface
 import com.synonym.bitkitcore.OnchainWalletStatus
+import com.synonym.bitkitcore.OnchainWalletTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -2263,6 +2264,8 @@ internal class FakeWallet private constructor(private val types: MutableList<Onc
     companion object {
         const val SEED_XPUB = "tpub-seed"
 
+        fun watchedAddress(index: UInt) = "watched-$index"
+
         suspend fun create(types: List<OnchainAddressType>): FakeWallet = FakeWallet(types.toMutableList()).also {
             it.stub()
         }
@@ -2292,6 +2295,9 @@ internal class FakeWallet private constructor(private val types: MutableList<Onc
     /** The highest index of account 0 that was paid. A full scan reveals up to it. */
     var paid: UInt? = null
     var scanHold: Hold? = null
+
+    /** The transactions the wallet lists, each paying one receive address of account 1. */
+    val payments = mutableMapOf<String, UInt>()
 
     /** What a full scan returns for each account. Anything but a full scan leaves the account owing one. */
     var scanKind = OnchainSyncKind.FULL_SCAN
@@ -2328,6 +2334,16 @@ internal class FakeWallet private constructor(private val types: MutableList<Onc
         whenever(mock.addressInfoForAccountAtIndex(any(), any(), any(), any())).thenAnswer {
             val index = it.getArgument<Any>(3).toString().toUInt()
             OnchainAddressInfo(index, "bcrt1q$index", OnchainKeychainKind.EXTERNAL)
+        }
+        whenever(mock.listTransactions()).thenAnswer {
+            payments.keys.map { OnchainWalletTransaction(it, 1L, null, false, null, null, null, null, null) }
+        }
+        whenever(mock.addressInfosForAccount(any(), any(), any(), any(), any())).thenAnswer {
+            val start = it.getArgument<Any>(3).toString().toUInt()
+            val count = it.getArgument<Any>(4).toString().toUInt()
+            (start until start + count).map { index ->
+                OnchainAddressInfo(index, watchedAddress(index), OnchainKeychainKind.EXTERNAL)
+            }
         }
         whenever(mock.sync()).doSuspendableAnswer {
             calls += "sync"

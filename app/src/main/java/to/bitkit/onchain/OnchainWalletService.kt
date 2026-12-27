@@ -290,6 +290,9 @@ class OnchainWalletService @Inject constructor(
          */
         val IMPORT_RETRY_INTERVAL = 60.seconds
 
+        /** A watch-only account with fewer revealed addresses than this above its highest paid one gets more. */
+        private const val WATCH_ONLY_LOOK_AHEAD_LEFT = 500u
+
         /**
          * How far released versions revealed a watch-only account in advance. Its floor when ldk-node's index for it
          * cannot be had.
@@ -315,6 +318,13 @@ class OnchainWalletService @Inject constructor(
 
     @Volatile
     private var opened: OpenedWallet? = null
+
+    // Told when an account comes to owe a sync, see [setSyncOwedHandler]
+    @Volatile
+    private var onSyncOwed: () -> Unit = {}
+
+    /** The index of the wallet that is open, or null. */
+    val openWalletIndex: Int? get() = opened?.walletIndex
 
     // Syncs, the owed scan and the import run here and not in the caller, so that they outlive a caller that gives up:
     // bitkit-core finishes a call it began, and what it was for is written down. A stop ends the scan.
@@ -400,6 +410,14 @@ class OnchainWalletService @Inject constructor(
 
     /** What the rest of the app does when the wallet's transactions change. See [OnchainEventEffects]. */
     fun setEventEffects(effects: OnchainEventEffects) = pump.setEffects(effects)
+
+    /**
+     * [handler] runs each time the floor of an account rose to a known index, so that the account hands out no address
+     * before the next sync. It is called in the store turn: it returns at once and calls nothing here.
+     */
+    fun setSyncOwedHandler(handler: () -> Unit) {
+        onSyncOwed = handler
+    }
 
     /**
      * Marks the incoming payments of [txids] as transfers from Spending. For when Spark's list of withdrawals loads
@@ -670,6 +688,86 @@ class OnchainWalletService @Inject constructor(
         val open = requireOpen()
         if (!reread && !record(open).importOwed) return
         open.importTurn.withLock { importPending(open, reread) }
+    }
+
+    /** Waits for the import that runs, if one does, and answers whether one did. No scan starts beside it. */
+    suspend fun waitForRunningImport(): Boolean {
+        val open = opened?.takeIf { it.importTurn.isLocked } ?: return false
+        open.importTurn.withLock { }
+        return true
+    }
+
+    /**
+     * Makes the indexes reserved for contacts floors now, after a backup brought them, and not at the next address.
+     * One that cannot be read is logged: each new address asks again.
+     */
+    suspend fun applyReservations() = storeTurn.withLock {
+        val open = requireOpen()
+        val accounts = open.wallet.loadedAccounts()
+        applyReservedIndexesLogged(open, accounts)
+        accounts.filter { it in open.belowFloor }.forEach { revealToFloor(open, it) }
+    }
+
+    /**
+     * Keeps the revealed addresses of each watch-only account far enough ahead of its highest paid one. bitkit-core
+     * itself looks 20 past the last revealed address, and whoever hands these addresses out can skip more unpaid ones
+     * than that; ldk-node looked 1000 ahead. To be called after a sync.
+     *
+     * The floor rises in steps, and only for an account that had its scan: every index below the new floor is asked
+     * for by the next sync, so the raise owes that one and no scan.
+     */
+    suspend fun extendWatchOnlyLookAhead() {
+        val open = requireOpen()
+        if (lookAheadAccounts(open).isEmpty()) return
+        val paid = paidAddresses(open)
+        storeTurn.withLock {
+            if (opened !== open) return
+            lookAheadAccounts(open).forEach { account ->
+                val floor = record(open).floorOf(account)
+                val paidIndex = highestPaidIndex(open, account, floor, paid)
+                val left = if (floor == null) 0u else floor + 1u - minOf(paidIndex?.plus(1u) ?: 0u, floor + 1u)
+                if (left >= WATCH_ONLY_LOOK_AHEAD_LEFT) return@forEach
+                val index = minOf((paidIndex ?: 0u) + WATCH_ONLY_PRE_REVEAL, MAX_REVEAL_INDEX)
+                if (floor != null && index <= floor) return@forEach
+                raiseMainFloor(open, account, index, isLoaded = true)
+                revealToFloor(open, account).getOrThrow()
+                Logger.info("Revealed '${account.floorKey()}' further, up to '$index'", context = TAG)
+            }
+        }
+    }
+
+    private suspend fun lookAheadAccounts(open: OpenedWallet): List<OnchainAccount> {
+        val floors = record(open)
+        return open.wallet.loadedAccounts().filter { it.accountIndex > 0u && !floors.isScanOwed(it) }
+    }
+
+    // The addresses the wallet's transactions pay. bitkit-core does not tell which addresses were used, so they come
+    // from the stored details, each transaction read once while the wallet is open.
+    private suspend fun paidAddresses(open: OpenedWallet): Set<String> = open.lookAheadTurn.withLock {
+        open.wallet.listTransactions().map { it.txid }.filter { it !in open.readForLookAhead }.forEach { txid ->
+            val details = pump.storedTransaction(txid) ?: return@forEach
+            open.readForLookAhead += txid
+            open.paidAddresses += details.outputs.mapNotNull { it.address }
+        }
+        open.paidAddresses.toSet()
+    }
+
+    // Looks only where a paid address would call for a raise: at the last addresses up to the floor, and past it as
+    // far as a payment can have moved the wallet since.
+    private suspend fun highestPaidIndex(
+        open: OpenedWallet,
+        account: OnchainAccount,
+        floor: UInt?,
+        paid: Set<String>,
+    ): UInt? {
+        if (paid.isEmpty()) return null
+        return open.wallet.addressInfosForAccount(
+            addressType = account.addressType.toOnchainAddressType(),
+            accountIndex = account.accountIndex,
+            keychain = OnchainKeychainKind.EXTERNAL,
+            startIndex = floor?.let { it - minOf(it, WATCH_ONLY_LOOK_AHEAD_LEFT) } ?: 0u,
+            count = WATCH_ONLY_LOOK_AHEAD_LEFT + WATCH_ONLY_PRE_REVEAL,
+        ).filter { it.address in paid }.maxOfOrNull { it.index }
     }
 
     suspend fun facts(): OnchainWalletFacts {
@@ -1106,6 +1204,7 @@ class OnchainWalletService @Inject constructor(
         open.raised(account)
         if (isLoaded) open.belowFloor += account
         withContext(NonCancellable) { updateRecord(open) { then(it.reserved(account, index)) } }
+        onSyncOwed()
     }
 
     // Starts the import for a wallet with an account that owes it and waits a short time for it. For a wallet
@@ -1251,7 +1350,9 @@ class OnchainWalletService @Inject constructor(
         }
         if (index == null || (floor != null && index <= floor)) {
             // ldk-node revealed nothing of this account, or nothing above its floor, so no scan is owed for it
-            updateRecord(open) { if (isKnown) it.imported(account).indexed(account).accepted(account) else it.imported(account) }
+            updateRecord(open) {
+                if (isKnown) it.imported(account).indexed(account).accepted(account) else it.imported(account)
+            }
             return
         }
         open.floorRaises++
@@ -1579,6 +1680,11 @@ private class OpenedWallet(
     val importTurn = Mutex()
 
     val calls = OnchainNetworkCalls()
+
+    /** Guards the two sets below: the transactions that were read, and the addresses they pay. */
+    val lookAheadTurn = Mutex()
+    val readForLookAhead = mutableSetOf<String>()
+    val paidAddresses = mutableSetOf<String>()
 
     /** Set when an import failed: the syncs before this time do not try again. `importLdkIndexes` does. */
     @Volatile

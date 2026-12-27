@@ -200,8 +200,9 @@ data class OnchainWalletFloors(
     }
 
     /**
-     * Addresses of the main account [account] up to [index] may have been handed out elsewhere: a sync has to ask for
-     * them. What a scan has covered stays covered. Nothing at or below the floor.
+     * Addresses of [account] up to [index] may have been handed out elsewhere: a sync has to ask for them. What a scan
+     * has covered stays covered. Nothing at or below the floor. For a main account, and for a watch-only one only when
+     * the raise continues what is revealed.
      */
     fun reserved(account: OnchainAccount, index: UInt): OnchainWalletFloors {
         val raised = raise(account, index)
