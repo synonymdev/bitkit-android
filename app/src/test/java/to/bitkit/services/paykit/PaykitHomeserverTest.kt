@@ -81,8 +81,7 @@ class PaykitHomeserverTest {
 
             repeat(2) { assertFailsWith<HomeserverException.Timeout> { sut.get(OWN, PATH, LIMIT) } }
 
-            // Core takes no limit of zero.
-            assertEquals(listOf<ULong?>(500uL, 1uL), limits)
+            assertEquals(listOf<ULong?>(500uL), limits, "None begins without any time left")
         }
     }
 

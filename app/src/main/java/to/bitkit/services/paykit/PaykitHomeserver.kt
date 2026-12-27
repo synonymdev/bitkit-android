@@ -98,8 +98,9 @@ class PaykitHomeserver(
     override suspend fun get(identity: ByteArray, path: String, limitMs: ULong): ByteArray? = runPaykitCall(scope) {
         val started = timeSource.markNow()
 
-        // At least one, as bitkit-core takes no limit of zero.
-        fun left() = (limitMs.toLong() - started.elapsedNow().inWholeMilliseconds).coerceAtLeast(1).toULong()
+        // No read begins once none is left.
+        fun left() = (limitMs.toLong() - started.elapsedNow().inWholeMilliseconds).takeIf { it > 0 }?.toULong()
+            ?: throw HomeserverException.Timeout()
 
         val publicKey = publicKey(identity)
         runSuspendCatching {
