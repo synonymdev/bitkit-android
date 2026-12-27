@@ -550,6 +550,7 @@ class OnchainReservedIndexesTest : BaseUnitTest() {
                 ceiling = maxOf(ceiling, last) + 1 + random.nextInt(5)
                 reserve(SEGWIT_KEY to ceiling)
             }
+
             // Something that comes in while a sync or a scan runs
             suspend fun during(hold: Hold, call: suspend () -> Unit) {
                 val running = async { call() }

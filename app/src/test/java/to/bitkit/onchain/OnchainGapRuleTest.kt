@@ -612,7 +612,7 @@ class OnchainGapRuleTest : BaseUnitTest() {
                             if (!isOwn) assertEquals(USED, owed, trace)
                             if (!hadStore) assertEquals(ONCHAIN_RECOVERY_STOP_GAP, owed.gap, trace)
                         }
-                        if (isOwn && hadStore) assertEquals(before?.requiredGap, owed.gap, trace)
+                        if (isOwn && hadStore) assertEquals(before.requiredGap, owed.gap, trace)
                         life?.isPristine = false
                         oldRecord = record()
                     }
@@ -644,5 +644,4 @@ class OnchainGapRuleTest : BaseUnitTest() {
             sut.stop()
         }
     }
-
 }
