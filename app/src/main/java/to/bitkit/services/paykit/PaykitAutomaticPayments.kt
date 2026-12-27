@@ -835,20 +835,21 @@ class PaykitAutomaticPayments internal constructor(
      * Notes who of the contacts with one of the [listed] Allowances is gone, see [isContact]. Once they are back,
      * nothing tells that they were, and the list can lack an Allowance with them now. While the app runs, that is
      * written once for as long as they are gone, and again only for what they accept meanwhile. It throws when that
-     * can't be kept.
+     * can't be kept, and, once it is, when the wallet failed for another contact.
      */
     private suspend fun noteRemoved(listed: List<PaykitAllowance>, wallet: NativeWallet) {
         val open = listed.filter { it.mayYetPay }
-        val isContact = open.map { it.counterparty }.toSet().associateWith { wallet.isContact(it) }
-        val gone = isContact.filterValues { it == false }.keys
+        val answers = open.map { it.counterparty }.toSet().associateWith { runSuspendCatching { wallet.isContact(it) } }
+        val gone = answers.filterValues { it.getOrNull() == false }.keys
         synchronized(notKept) {
-            notKept -= isContact.filterValues { it == true }.keys
+            notKept -= answers.filterValues { it.getOrNull() == true }.keys
             noteGone(gone - notKept, canNote(wallet))
             notKept += gone
         }
         updateWithRemovals(canNote(wallet)) { kept ->
             kept.withStopped(open.filter { it.counterparty in gone && kept.startOf(it) != null }.ids)
         }
+        answers.values.forEach { it.getOrThrow() }
     }
 
     // Writes [change], with the removals that couldn't be written down before.

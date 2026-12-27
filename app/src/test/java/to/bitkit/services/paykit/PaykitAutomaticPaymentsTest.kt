@@ -1067,6 +1067,22 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `an allowance starts over also when the look that saw its contact gone failed for another one`() = runTest {
+        nowMs = 60 * MINUTE
+        val accepted = allowance(acceptedAtMs = nowMs)
+        entries.value = listOf(accepted.copy(id = "0404", counterparty = OTHER_PAYEE), accepted)
+        startPaying()
+        read()
+        nowMs += MINUTE
+        keptPeer = KeptPeer.NOT_KEPT
+        val error = WalletException.RetryLater(failure("storage"))
+        doAnswer { throw error }.whenever(nativeWallet).keptPeer(OTHER_PAYEE_BYTES)
+        val meanwhile = receiveAsTheyAreBack(accepted)
+
+        assertPaysOnlyLater(meanwhile, later = 2)
+    }
+
+    @Test
     fun `an allowance the list lacks while its contact is gone starts over too`() = runTest {
         nowMs = 60 * MINUTE
         val lacking = allowance(acceptedAtMs = nowMs).copy(id = "0404")
