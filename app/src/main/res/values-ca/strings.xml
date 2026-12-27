@@ -16,6 +16,7 @@
     <string name="authorized_apps__expired">Caducada</string>
     <string name="authorized_apps__expires">Caduca</string>
     <string name="authorized_apps__load_error_title">No s\'han pogut carregar les aplicacions</string>
+    <string name="authorized_apps__manage_here">Gestiona aquest pubky a Bitkit</string>
     <string name="authorized_apps__other_signer">Una altra aplicació o dispositiu gestiona aquest pubky. Les seves aplicacions hi apareixen.</string>
     <string name="authorized_apps__permissions">Permisos</string>
     <string name="authorized_apps__permissions_unavailable">Permisos no disponibles</string>

@@ -16,6 +16,7 @@
     <string name="authorized_apps__expired">منتهي الصلاحية</string>
     <string name="authorized_apps__expires">تنتهي الصلاحية</string>
     <string name="authorized_apps__load_error_title">تعذّر تحميل التطبيقات</string>
+    <string name="authorized_apps__manage_here">إدارة هذا الـ pubky في Bitkit</string>
     <string name="authorized_apps__other_signer">يدير تطبيق أو جهاز آخر هذا الـ pubky. تطبيقاته مدرجة هناك.</string>
     <string name="authorized_apps__permissions">الأذونات</string>
     <string name="authorized_apps__permissions_unavailable">الأذونات غير متاحة</string>

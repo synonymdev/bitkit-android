@@ -16,6 +16,7 @@
     <string name="authorized_apps__expired">Wygasła</string>
     <string name="authorized_apps__expires">Wygasa</string>
     <string name="authorized_apps__load_error_title">Nie udało się wczytać aplikacji</string>
+    <string name="authorized_apps__manage_here">Zarządzaj tym pubky w Bitkit</string>
     <string name="authorized_apps__other_signer">Tym pubky zarządza inna aplikacja lub inne urządzenie. Jego aplikacje są wymienione tam.</string>
     <string name="authorized_apps__permissions">Uprawnienia</string>
     <string name="authorized_apps__permissions_unavailable">Uprawnienia niedostępne</string>

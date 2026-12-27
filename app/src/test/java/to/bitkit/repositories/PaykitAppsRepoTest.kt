@@ -1254,6 +1254,23 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `apps left out as bitkit manages the pubky again lose their access right after, and only then`() = test {
+        whenever(walletService.canManageHere()).thenReturn(true)
+        assertTrue(sut.canManageHere())
+        var failure: WalletException? = WalletException.RuntimeUnavailable()
+        whenever(walletService.manageHere()).doSuspendableAnswer { failure?.let { throw it } ?: Unit }
+        assertIs<WalletException.RuntimeUnavailable>(sut.manageHere().exceptionOrNull())
+        advanceUntilIdle()
+        assertEquals(0, signer.resumes)
+
+        failure = null
+        assertTrue(sut.manageHere().isSuccess)
+        advanceUntilIdle()
+        assertEquals(1, signer.resumes)
+        verifyBlocking(walletService, times(2)) { manageHere() }
+    }
+
+    @Test
     fun `a disconnect removes the app and then ends its grants`() = test {
         signer.listed = listOf(app(SHOP.appId))
 

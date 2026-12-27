@@ -265,10 +265,13 @@ interface PaykitEnrollmentSteps<W> {
         dispatchOrigin: String,
     ): AccountStart
 
-    /** Starts the account again at the server that lost it, going on as [signerId], and returns the signer as well. */
+    /**
+     * Starts the account again at the server that lost it, going on as [signerId], and returns the signer as well.
+     * Without a [signerId] it takes signing over from whichever installation has it, also where nothing was lost.
+     */
     suspend fun startAccountAgain(
         identitySecret: ByteArray,
-        signerId: ByteArray,
+        signerId: ByteArray?,
         dispatchOrigin: String,
         loss: AccountLoss?,
     ): LocalSigner
@@ -354,7 +357,7 @@ class PaykitSdkEnrollmentSteps(
 
     override suspend fun startAccountAgain(
         identitySecret: ByteArray,
-        signerId: ByteArray,
+        signerId: ByteArray?,
         dispatchOrigin: String,
         loss: AccountLoss?,
     ) = host.startAccountAgain(identitySecret, signerId, dispatchOrigin, loss)
@@ -388,13 +391,16 @@ class PaykitEnrollmentFlow<W>(
      * reinstall, on a restored wallet or once another identity was open here, the signer is restored here once, by the
      * signer ID the wallet backup kept, if [mayRestoreSigner] allows it; if not, this fails with
      * [PaykitSignerRestoreUsed]. Without one nothing tells that this wallet signed before, so it takes nothing over by
-     * itself. [giveBackSignerRestore] is called when a restore failed that a later start may repeat.
+     * itself. [giveBackSignerRestore] is called when a restore failed that a later start may repeat. [beforeApproval]
+     * runs once the enrollment is saved, so a later start goes on with what that left in the store if this is cut off.
      */
+    @Suppress("LongParameterList")
     suspend fun enroll(
         identity: String,
         identitySecret: ByteArray,
         dispatchOrigin: String,
         giveBackSignerRestore: () -> Unit = {},
+        beforeApproval: suspend () -> Unit = {},
         mayRestoreSigner: () -> Boolean,
     ): W {
         val saved = stateStore.loadFor(identity)
@@ -433,6 +439,7 @@ class PaykitEnrollmentFlow<W>(
                 approveOnce()
             }
         }
+        beforeApproval()
         val approval = runSuspendCatching { approve() }.getOrElse {
             if (it !is WalletException.SignerRestoreRequired) throw it
             val signerId = walletBackup.load().signerId(publicKey) ?: throw it
@@ -577,6 +584,24 @@ class PaykitEnrollmentFlow<W>(
         keep(signer, publicKey)
         // It signs here now, so nothing is left to bring back for the restored app.
         if (restored != null) endSignerRestore(restored)
+    }
+
+    /**
+     * Has this device sign for [identity] in place of the installation that does, and saves the ID it signs by from
+     * then on. Where the account is gone for good, it starts again with that. Only the user's tap on the button for it
+     * leads here, once for each tap. [mayStart] is asked right before.
+     */
+    suspend fun takeOverSigning(
+        identity: String,
+        identitySecret: ByteArray,
+        dispatchOrigin: String,
+        mayStart: () -> Boolean,
+    ) {
+        val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
+        if (!mayStart()) throw PaykitWalletClosedError()
+        keep(steps.startAccountAgain(identitySecret, signerId = null, dispatchOrigin, loss = null), publicKey)
+        // It signs here now, so nothing is left to bring back for a restored app.
+        stateStore.load()?.takeIf { it.isFor(identity) && it.missingSignerId != null }?.let { endSignerRestore(it) }
     }
 
     private suspend fun keep(signer: LocalSigner, publicKey: ByteArray) {

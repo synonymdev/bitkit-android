@@ -16,6 +16,7 @@
     <string name="authorized_apps__expired">Истекло</string>
     <string name="authorized_apps__expires">Истекает</string>
     <string name="authorized_apps__load_error_title">Не удалось загрузить приложения</string>
+    <string name="authorized_apps__manage_here">Управлять этим pubky в Bitkit</string>
     <string name="authorized_apps__other_signer">Этим pubky управляет другое приложение или устройство. Его приложения перечислены там.</string>
     <string name="authorized_apps__permissions">Разрешения</string>
     <string name="authorized_apps__permissions_unavailable">Разрешения недоступны</string>

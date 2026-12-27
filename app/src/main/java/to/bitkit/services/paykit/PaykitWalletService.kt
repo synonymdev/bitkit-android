@@ -228,7 +228,7 @@ class PaykitWalletService @Inject constructor(
          *
          * Trying it takes no identity from Pubky Ring. An account is only created when the Dispatch confirms it absent,
          * and the signer is only restored while the record names the one Bitkit saved. The call that takes signing over
-         * from another signer is never made.
+         * from another signer is only made on the user's tap, see [manageHere].
          */
         fun isManagedElsewhere(error: Throwable): Boolean =
             error is WalletException.NotSigner || error is WalletException.SignerRestoreRequired
@@ -475,6 +475,18 @@ class PaykitWalletService @Inject constructor(
 
     /** An open wallet whose session is still to be checked, and the key of the identity it opened for. */
     private class UncheckedOpen(val wallet: NativeWallet, val secretKeyHex: String)
+
+    /** The user's tap that has this phone sign for their pubky, which takes signing over once, while [mayStart]. */
+    private class SigningTakeOver(private val mayStart: () -> Boolean) {
+        var isDone = false
+            private set
+
+        suspend fun once(takeOver: suspend (mayStart: () -> Boolean) -> Unit) {
+            if (isDone) return
+            takeOver(mayStart)
+            isDone = true
+        }
+    }
 
     /** What a start found: that Ring manages the identity it started for. */
     private class RingManagedAnswer(val ringPubky: String?)
@@ -1011,7 +1023,13 @@ class PaykitWalletService @Inject constructor(
 
     /** Who signs for the identity when that keeps the wallet closed, or null. */
     @VisibleForTesting
-    internal suspend fun tryStart(dispatchOrigin: String): OtherSigner? = withContext(ioDispatcher) {
+    internal suspend fun tryStart(dispatchOrigin: String): OtherSigner? = tryStart(dispatchOrigin, takeOver = null)
+
+    // An app that is enrolled by the start needs the identity's signer, which [takeOver] makes this phone first.
+    private suspend fun tryStart(
+        dispatchOrigin: String,
+        takeOver: SigningTakeOver?,
+    ): OtherSigner? = withContext(ioDispatcher) {
         startsUnderway.update { it + 1 }
         isOpenRefused = false
         isSignedElsewhere = false
@@ -1020,7 +1038,7 @@ class PaykitWalletService @Inject constructor(
         try {
             // One that was cancelled, as when its caller goes away, tells nothing. Nor does one that a stop, a sign-out
             // or another start overtook, whether it failed or not.
-            startLocked(dispatchOrigin) { error, isCurrent ->
+            startLocked(dispatchOrigin, takeOver) { error, isCurrent ->
                 failure = error
                 isOvertaken = !isCurrent
                 // Still under the lock, so a sign-out that follows ends it.
@@ -1053,6 +1071,7 @@ class PaykitWalletService @Inject constructor(
     // and that a start was overtaken also when it didn't fail.
     private suspend fun startLocked(
         dispatchOrigin: String,
+        takeOver: SigningTakeOver?,
         firstStartedAt: Long? = null,
         onEnd: (failure: Throwable?, isCurrent: Boolean) -> Unit,
     ): OtherSigner? {
@@ -1108,7 +1127,7 @@ class PaykitWalletService @Inject constructor(
                 onEnd(PaykitStartTooEarly(serverWait.until), true)
                 return@withLock null
             }
-            val wallet = runSuspendCatching { open(key, dispatchOrigin, isCurrent) }.getOrElse {
+            val wallet = runSuspendCatching { open(key, dispatchOrigin, takeOver, isCurrent) }.getOrElse {
                 // First, as this start can be cancelled at the next step, and still under the lock another waits for.
                 it.retryAfter()?.let { wait ->
                     val serverWait = ServerWait(key.digest, dispatchOrigin, timeSource.markNow() + wait)
@@ -1128,7 +1147,7 @@ class PaykitWalletService @Inject constructor(
         if (!isAppDropped || firstStartedAt != null) return otherSigner
         // Once more, as the identity's own session can't be ensured under the lock. A stop or sign-out since the first
         // run began still wins.
-        return startLocked(dispatchOrigin, startedAt, onEnd)
+        return startLocked(dispatchOrigin, takeOver, startedAt, onEnd)
     }
 
     // Who signs for the identity of [key] instead of Bitkit, as the open that failed with [error] found. What a start
@@ -1586,6 +1605,56 @@ class PaykitWalletService @Inject constructor(
                         .startAccountAgain(identity, identitySecret, dispatchOrigin, loss, isFinishing, mayStart)
                 } ?: throw if (ringPubky() == null) PaykitWalletClosedError() else WalletException.NotSigner()
             }
+        }
+    }
+
+    /**
+     * Whether the user can have this phone manage the signed-in pubky while another installation does: one made in
+     * Bitkit, which has its key. Not while another phone goes on with the wallet, see [useThisPhone].
+     */
+    suspend fun canManageHere(): Boolean = !isPaused.value && ownPubky() != null
+
+    /**
+     * Has this phone sign for the signed-in pubky, which was made in Bitkit, in place of the installation that does, be
+     * it Pubky Ring or another phone. It takes signing over wherever that is, so only the user's tap on the button for
+     * it calls this, and nothing repeats it. Where the server lost the account for good, that starts again with it.
+     * Bitkit's app is enrolled again if it was removed. It runs to its end without its caller too, and fails unless
+     * this phone signs then. An app that couldn't be enrolled after that fails no call: the next start does it.
+     */
+    suspend fun manageHere() = manageHere(Env.paykitDispatchOrigin ?: throw PaykitWalletClosedError())
+
+    @VisibleForTesting
+    internal suspend fun manageHere(dispatchOrigin: String) = scope.async {
+        val endsBefore = identityEnds.get()
+        if (!canManageHere()) throw PaykitWalletClosedError()
+        val lossVersion = accountLoss.version
+        val takeOver = SigningTakeOver { identityEnds.get() == endsBefore && !isPaused.value }
+        if (nativeWallet == null) {
+            val otherSigner = tryStart(dispatchOrigin, takeOver)
+            if (otherSigner != null && !takeOver.isDone) throw otherSigner.error()
+        }
+        // The start doesn't when an app opened that is installed, or that Ring approved meanwhile.
+        if (!takeOver.isDone) takeOverSigning(signingWallet(), dispatchOrigin, takeOver)
+        Logger.info("Took over signing for the identity", context = TAG)
+        if (identityEnds.get() != endsBefore) return@async
+        signedElsewherePubky = null
+        accountLoss.signerFound(State.None, lossVersion)
+        // As after a start of the account, which this was where the server had lost it.
+        reconciled = null
+        feedReads.trySend(Unit)
+    }.await()
+
+    private suspend fun takeOverSigning(
+        wallet: PaykitSigningWallet,
+        dispatchOrigin: String,
+        takeOver: SigningTakeOver,
+    ) = whileSignerInUse {
+        wallet.run { host ->
+            withOwnKey(wallet.publicKey) { identity, identitySecret ->
+                takeOver.once { mayStart ->
+                    enrollmentFlow(host, store).takeOverSigning(identity, identitySecret, dispatchOrigin, mayStart)
+                }
+            } ?: throw PaykitWalletClosedError()
         }
     }
 
@@ -2633,6 +2702,7 @@ class PaykitWalletService @Inject constructor(
     private suspend fun open(
         key: IdentityKey,
         dispatchOrigin: String,
+        takeOver: SigningTakeOver?,
         isCurrent: () -> Boolean,
     ): NativeWallet? {
         val identity = pubkyService.publicKeyFromSecret(key.secretKeyHex)
@@ -2641,7 +2711,11 @@ class PaykitWalletService @Inject constructor(
         // Ring was asked, as another installation signs. Until it answers nothing takes the place of the app it was
         // asked for, whose keys are in the store.
         val isAskingRing = key.ringPubky == null && ringSignIn.openLink(identity) != null
-        if (isAskingRing && installedEnrollment()?.isFor(identity) != true) throw WalletException.NotSigner()
+        if (isAskingRing && installedEnrollment()?.isFor(identity) != true) {
+            if (takeOver == null) throw WalletException.NotSigner()
+            // The user chose Bitkit instead, whose own app comes next.
+            ringSignIn.cancel()
+        }
         // Only an identity never enrolled here takes its app from the backup: an enrollment under way goes on, and one
         // for other scopes needs a new approval.
         val isNew = stateStore.load()?.isFor(identity) != true
@@ -2698,9 +2772,15 @@ class PaykitWalletService @Inject constructor(
         try {
             val flow = enrollmentFlow(host, handle)
             return enrolling(setAside = { setRemovedAside(identity) }) {
-                flow.enroll(identity, identitySecret, dispatchOrigin, ::allowSignerRestore) {
-                    mayRestoreSigner(isCurrent)
-                }
+                flow.enroll(
+                    identity = identity,
+                    identitySecret = identitySecret,
+                    dispatchOrigin = dispatchOrigin,
+                    giveBackSignerRestore = ::allowSignerRestore,
+                    beforeApproval = {
+                        takeOver?.once { flow.takeOverSigning(identity, identitySecret, dispatchOrigin, it) }
+                    },
+                ) { mayRestoreSigner(isCurrent) }
             }.also {
                 signedElsewherePubky = null
                 keepUnfinishedOfReplaced()

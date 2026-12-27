@@ -21,6 +21,7 @@ import org.mockito.kotlin.mock
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.di.json
 import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
@@ -616,7 +617,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         steps.startError = null
         sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS) { true }
 
-        assertEquals(List(2) { SAVED_SIGNER_ID.toHex() }, steps.accountStarts.map { it.signerId.toHex() })
+        assertEquals(List(2) { SAVED_SIGNER_ID.toHex() }, steps.accountStarts.map { it.signerId?.toHex() })
         assertEquals(List(2) { LOSS }, steps.accountStarts.map { it.loss })
     }
 
@@ -634,7 +635,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         assertEquals(4, steps.accountStarts.size)
         assertEquals(2, steps.surveys.size)
         val calls = steps.accountStarts + steps.surveys
-        assertEquals(setOf(SAVED_SIGNER_ID.toHex()), calls.map { it.signerId.toHex() }.toSet())
+        assertEquals(setOf(SAVED_SIGNER_ID.toHex()), calls.map { it.signerId?.toHex() }.toSet())
         assertEquals(setOf(ORIGIN), calls.map { it.dispatchOrigin }.toSet())
     }
 
@@ -691,6 +692,83 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         }
 
         assertTrue(steps.accountStarts.isEmpty())
+    }
+
+    @Test
+    fun `signing is taken over without an id, whichever was saved, and the new one is kept`() = test {
+        val phones = listOf<suspend () -> Unit>(
+            { stateStore.state = null },
+            { saveSignerId() },
+            { restoreApp() },
+        )
+        for (phone in phones) {
+            walletBackup.update { PaykitWalletBackup() }
+            phone()
+            val state = stateStore.state
+
+            sut.takeOverSigning(IDENTITY, IDENTITY_SECRET, ORIGIN) { true }
+
+            assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
+            assertEquals(state?.reference, stateStore.state?.reference)
+            assertNull(stateStore.state?.missingSignerId)
+        }
+        assertEquals(phones.size, steps.accountStarts.size)
+        for (start in steps.accountStarts) {
+            assertNull(start.signerId)
+            assertNull(start.loss)
+            assertEquals(ORIGIN, start.dispatchOrigin)
+        }
+    }
+
+    @Test
+    fun `a takeover that fails or may not start keeps everything as it was, and is made once`() = test {
+        restoreApp()
+        saveSignerId()
+        val errors = listOf(
+            WalletException.RetryLater(mock<WalletFailure>()),
+            WalletException.OutcomeUnknown(mock<WalletFailure>()),
+            recovery("stopped"),
+            recovery("dispatch_recovery_required"),
+        )
+        for (error in errors) {
+            steps.startError = error
+            val thrown = assertFailsWith<WalletException> {
+                sut.takeOverSigning(IDENTITY, IDENTITY_SECRET, ORIGIN) { true }
+            }
+            assertSame(error, thrown)
+        }
+        steps.startError = null
+        assertFailsWith<PaykitWalletClosedError> {
+            sut.takeOverSigning(IDENTITY, IDENTITY_SECRET, ORIGIN) { false }
+        }
+
+        assertEquals(errors.size, steps.accountStarts.size)
+        assertTrue(steps.surveys.isEmpty())
+        assertContentEquals(SAVED_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
+        assertEquals(SAVED_SIGNER_ID.toHex(), stateStore.state?.missingSignerId)
+    }
+
+    @Test
+    fun `an enrollment that ends right after a takeover goes on with it at the next start`() = test {
+        assertFailsWith<IllegalStateException> {
+            sut.enroll(
+                IDENTITY,
+                IDENTITY_SECRET,
+                ORIGIN,
+                beforeApproval = {
+                    sut.takeOverSigning(IDENTITY, IDENTITY_SECRET, ORIGIN) { true }
+                    error("killed")
+                },
+            ) { false }
+        }
+        assertEquals(0, steps.approvals)
+        val reference = assertNotNull(stateStore.state).reference
+
+        assertEquals("wallet", sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false })
+
+        assertEquals(setOf(reference), steps.references.toSet())
+        assertEquals(1, steps.accountStarts.size)
+        assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
     }
 
     @Test
@@ -787,7 +865,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         }
     }
 
-    private class StartCall(val signerId: ByteArray, val dispatchOrigin: String, val loss: AccountLoss? = null)
+    private class StartCall(val signerId: ByteArray?, val dispatchOrigin: String, val loss: AccountLoss? = null)
 
     private class FakeSteps : PaykitEnrollmentSteps<String> {
         var startError: WalletException? = null
@@ -877,7 +955,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
 
         override suspend fun startAccountAgain(
             identitySecret: ByteArray,
-            signerId: ByteArray,
+            signerId: ByteArray?,
             dispatchOrigin: String,
             loss: AccountLoss?,
         ): LocalSigner {

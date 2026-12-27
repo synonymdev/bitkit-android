@@ -24,6 +24,7 @@
     <string name="authorized_apps__expired">Expired</string>
     <string name="authorized_apps__expires">Expires</string>
     <string name="authorized_apps__load_error_title">Could Not Load Apps</string>
+    <string name="authorized_apps__manage_here">Manage this pubky in Bitkit</string>
     <string name="authorized_apps__other_signer">Another app or device manages this pubky. Its apps are listed there.</string>
     <string name="authorized_apps__permissions">Permissions</string>
     <string name="authorized_apps__permissions_unavailable">Permissions unavailable</string>
