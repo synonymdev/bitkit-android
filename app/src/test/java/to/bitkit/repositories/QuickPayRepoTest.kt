@@ -1354,6 +1354,52 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a screen that goes on after it closed leaves a payment with the request that made it`() = test {
+        val request = QuickPayPayRequest.LnurlPay(data = testLnurlPayData(), amountSats = 500u)
+        stubLnurlSends()
+        val answer = CompletableDeferred<Unit>()
+        val invoice = lightningRepo.fetchLnurlInvoice(request.data, 500_000u)
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }.doSuspendableAnswer {
+            answer.await()
+            invoice
+        }
+        val closed = QuickPaySession(requestId = "closed")
+        sut.attach(closed)
+        backgroundScope.launch { sut.payNow(closed, request) }
+        advanceTimeBy(1)
+        sut.detach(closed)
+        val next = QuickPaySession(requestId = "next")
+        sut.attach(next)
+        backgroundScope.launch { sut.payNow(next, QuickPayPayRequest.Bolt11(TEST_BOLT11, amountSats = 500u)) }
+        advanceTimeBy(1)
+
+        answer.complete(Unit)
+        advanceTimeBy(1)
+
+        val paid = sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+        assertEquals("next", paid.requestId)
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `a closed screen that starts late leaves the payment to the open screen of its request`() = test {
+        val request = QuickPayPayRequest.Bolt11(TEST_BOLT11, amountSats = 500u)
+        stubLnurlSends()
+        val (closed, open) = List(2) { QuickPaySession(requestId = "request") }
+        sut.attach(closed)
+        sut.detach(closed)
+
+        sut.attach(open).test {
+            backgroundScope.launch { sut.payNow(open, request) }
+            advanceTimeBy(1)
+            sut.payNow(closed, request)
+            sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+            assertEquals(QuickPaySessionEvent.Success(TEST_HASH, amountWithFee = 500L), awaitItem())
+        }
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
+    @Test
     fun `a payment that ends names the request it belongs to`() = test {
         stubLnurlSends()
         for ((requestId, bolt11) in listOf("first" to TEST_BOLT11, "follows" to TEST_BOLT11, "other" to NEXT_BOLT11)) {

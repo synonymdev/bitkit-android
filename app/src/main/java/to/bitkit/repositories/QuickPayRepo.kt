@@ -301,7 +301,7 @@ class QuickPayRepo @Inject constructor(
         request: QuickPayPayRequest,
         canDispatch: () -> Boolean = { true },
     ) {
-        if (mutex.withLock { rejoinRequestLocked(session) }) return
+        if (mutex.withLock { sessionFlows[session.id] == null || rejoinRequestLocked(session) }) return
         if (request is QuickPayPayRequest.LnurlPay && !admitsLnurlFetch(session, request, canDispatch)) return
         val invoice = resolveInvoice(session, request) ?: return
         val invoiceHash = invoiceHashOrEmit(session, invoice) ?: return
@@ -407,6 +407,8 @@ class QuickPayRepo @Inject constructor(
         invoice: ResolvedInvoice,
         invoiceHash: String,
     ): PreparePayResult? {
+        // A closed screen leaves the payment to the one that is open
+        if (sessionFlows[session.id] == null) return PreparePayResult.REJECTED
         val existing = opsByKey[invoiceHash]
         if (existing != null) {
             followLocked(existing, session)
