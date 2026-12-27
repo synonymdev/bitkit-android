@@ -115,8 +115,6 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
         assertFalse(floors.isScanOwed(SEGWIT))
         assertFalse(floors.isScanOwed(TAPROOT))
         assertEquals(floors, floors.scanned(20u, listOf(SEGWIT)))
-        assertEquals(floors, floors.requestGap(null))
-        assertEquals(200u, floors.requestGap(200u).requestGap(20u).requestedGap)
     }
 
     @Test
@@ -127,7 +125,7 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
                     .raise(SEGWIT, 7u)
                     .requireGap(1_000u)
                     .scanned(1_000u, listOf(SEGWIT, SERVER_ACCOUNT))
-                    .requestGap(200u),
+                    .copy(requestedGap = 200u, nodeIndexCurrent = true),
                 "3" to OnchainWalletFloors().raise(SERVER_ACCOUNT, 4_000_000_000u),
             )
         )

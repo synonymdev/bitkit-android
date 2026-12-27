@@ -115,17 +115,20 @@ const val ONCHAIN_RECOVERY_STOP_GAP = 1_000u
  * stop gap a full scan needs before an account hands out an address. It only goes up, and only a wipe removes it.
  * @property scanned The accounts a full scan with at least [requiredGap] has covered. Without a [requiredGap] no
  * account needs a scan and this is not read.
- * @property requestedGap What the caller of an open asked [requiredGap] to be, kept from before the open until the
- * record is known to be of the wallet that opened.
+ * @property requestedGap What [requiredGap] is to be when the record turns out not to be of the wallet that opens: set
+ * before each open to the widest gap, or to nothing for a wallet that was created here, and removed after it.
  * @property walletTag Names the seed and network the record belongs to, see [OnchainWalletService]. A record of
  * another wallet, left by a wipe that did not finish, is dropped and not applied.
- * @property importOwed Set for good once ldk-node may have run this seed: a caller asked for a gap at an open, the
- * first open found files of ldk-node, or the record was lost. ldk-node handed out addresses the new store knows nothing
- * of, so an account hands out none until the indexes ldk-node revealed are in [floors]. Only a wipe removes it.
+ * @property importOwed Set for good once ldk-node may have run this seed: it was not created here for bitkit-core's
+ * wallet, or the record was lost. ldk-node handed out addresses the new store knows nothing of, so an account hands
+ * out none until the indexes ldk-node revealed are in [floors]. Only a wipe removes it.
  * @property imported The accounts whose ldk-node indexes are in [floors], or were found to be none, or could not
  * become a floor and are left to the recovery scan. Without [importOwed] this is not read.
  * @property unlistedHidden The one look for unconfirmed activities the store does not list was taken, see
  * [OnchainEventPump.hideUnlisted]. A store with a [requiredGap] owes it once; a lost store owes it again.
+ * @property nodeIndexCurrent The wallet was updated in place: ldk-node's files were here at the first open, without a
+ * store or a record. No wallet but ldk-node had handed out addresses, so its index is the last one. A lost store ends
+ * it.
  */
 @Serializable
 data class OnchainWalletFloors(
@@ -138,12 +141,17 @@ data class OnchainWalletFloors(
     val importOwed: Boolean = false,
     val imported: Set<String> = emptySet(),
     val unlistedHidden: Boolean = false,
+    val nodeIndexCurrent: Boolean = false,
 ) {
     fun floorOf(account: OnchainAccount): UInt? = floors[account.floorKey()]
 
     /** What is left of this record once its store is lost: no account was scanned, and the widest gap is required. */
-    fun withLostStore(): OnchainWalletFloors =
-        copy(isStoreCreated = true, scanned = emptySet(), unlistedHidden = false).requireGap(ONCHAIN_RECOVERY_STOP_GAP)
+    fun withLostStore(): OnchainWalletFloors = copy(
+        isStoreCreated = true,
+        scanned = emptySet(),
+        unlistedHidden = false,
+        nodeIndexCurrent = false,
+    ).requireGap(ONCHAIN_RECOVERY_STOP_GAP)
 
     /** bitkit-core refuses a stop gap outside 1 to 1000, so a record with one could never be paid. */
     fun withGapsInRange(): OnchainWalletFloors {
@@ -175,9 +183,6 @@ data class OnchainWalletFloors(
         val required = requiredGap
         return if (required != null && required >= stopGap) this else copy(requiredGap = stopGap, scanned = emptySet())
     }
-
-    fun requestGap(stopGap: UInt?): OnchainWalletFloors =
-        if (stopGap == null) this else copy(requestedGap = maxOf(requestedGap ?: 0u, stopGap))
 
     /** True until the look for unlisted activities was taken, for a store of a seed that was used before. */
     fun isUnlistedOwed(): Boolean = requiredGap != null && !unlistedHidden

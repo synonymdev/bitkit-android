@@ -176,6 +176,7 @@ class OnchainWalletService @Inject constructor(
     private val settingsStore: SettingsStore,
     private val watchOnlyAccountStore: WatchOnlyAccountStore,
     private val floorStore: OnchainRevealFloorStore,
+    private val createdMark: OnchainCreatedMark,
     private val core: OnchainWalletCore,
     private val ldkIndexReader: OnchainLdkIndexReader,
     private val pump: OnchainEventPump,
@@ -265,15 +266,17 @@ class OnchainWalletService @Inject constructor(
      * out and reported, so that they cannot keep the wallet closed. A store of another seed or network is an error
      * and stays where it is.
      *
-     * @param requiredGap Null for a wallet that is really new. Set for a seed that was used before this store
-     * existed, a restored one or one that comes from another wallet: no account hands out an address until a full
-     * scan with this stop gap has covered it. It is kept until the wallet is wiped. bitkit-core takes 1 to 1000, and
-     * anything else is brought into that range.
+     * What the wallet owes is found out here and not told by the caller:
+     *
+     * - A record that an earlier open of this seed wrote says what is owed.
+     * - Without one, a seed with a matching [OnchainCreatedMark] is new and owes nothing.
+     * - Every other seed was used before, here or on another phone: it was restored, ldk-node ran it, or its record
+     *   was lost. It owes the import and a full scan with the widest stop gap, for good until a wipe.
+     *
+     * The mark goes before the wallet is handed over, so before the first address can leave.
      */
-    suspend fun open(walletIndex: Int, requiredGap: UInt?): OnchainWalletOpenResult {
-        val (result, open) = storeTurn.withLock {
-            openLocked(walletIndex, requiredGap?.coerceIn(NARROWEST_STOP_GAP, WIDEST_STOP_GAP)) to opened
-        }
+    suspend fun open(walletIndex: Int): OnchainWalletOpenResult {
+        val (result, open) = storeTurn.withLock { openLocked(walletIndex) to opened }
         // What an earlier process read from the server and did not get to apply. The wallet is open by now, so
         // nothing is thrown from here on, not even the caller's cancellation: a caller that got an error would not
         // know of a wallet it has to stop. A cancelled caller finds out at its next step.
@@ -290,7 +293,7 @@ class OnchainWalletService @Inject constructor(
         storeTurn.withLock { stopLocked() }.getOrThrow()
     }
 
-    /** Stops the wallet of [walletIndex] if it is open, then deletes its store and its floors. */
+    /** Stops the wallet of [walletIndex] if it is open, then deletes its created mark, its store and its floors. */
     suspend fun wipe(walletIndex: Int) = withContext(NonCancellable) {
         storeTurn.withLock {
             // Before anything is deleted: with floors that cannot be read now, the store would go and its record stay
@@ -298,6 +301,7 @@ class OnchainWalletService @Inject constructor(
             if (opened?.walletIndex == walletIndex) stopLocked().getOrThrow()
             // A wallet whose stop failed may still hold the store, which then could never be deleted
             stopUnstopped()
+            withContext(ioDispatcher) { createdMark.delete(walletIndex) }
             core.deleteStore(core.storagePath(walletIndex))
             // A new store numbers its events from the start, so a failure counted for the old one could be taken for
             // an event of the new one. Before the record goes: a wipe that dies here is run again in full.
@@ -719,7 +723,7 @@ class OnchainWalletService @Inject constructor(
 
     private fun wallet(): OnchainWalletInterface = requireOpen().wallet
 
-    private suspend fun openLocked(walletIndex: Int, requestedGap: UInt?): OnchainWalletOpenResult {
+    private suspend fun openLocked(walletIndex: Int): OnchainWalletOpenResult {
         // Not cancellable, so that a wallet is never left half stopped. A failed stop is kept in `unstopped` and
         // tried again when the store turns out to be in use.
         withContext(NonCancellable) { stopLocked() }
@@ -727,10 +731,12 @@ class OnchainWalletService @Inject constructor(
         val request = withContext(ioDispatcher) { openRequest(walletIndex) }
         var handle: OnchainWalletInterface? = null
         var isHandedOver = false
-        var requestBefore: RequestBefore? = null
         try {
-            requestBefore = RequestBefore(markLostStore(request, requestedGap))
+            markLostStore(request)
             val store = openStore(request) { handle = it }
+            // Before the record is adopted and any address can leave. A mark that stayed would call the wallet new
+            // again after it was used.
+            withContext(ioDispatcher) { createdMark.delete(walletIndex) }
             val failedAccounts = request.unsupportedAccounts +
                 if (store.accountsLeftOut) addAccountsOneByOne(store.wallet, request.accounts) else emptyList()
             failedAccounts.forEach {
@@ -764,11 +770,6 @@ class OnchainWalletService @Inject constructor(
                 withContext(NonCancellable) {
                     // Also when the caller was cancelled: a wallet that is not handed over must not keep the store
                     handle?.let { stopHandle(it) }
-                    // What was asked for this open is not left for the next one, which may be of another seed. What
-                    // an earlier open that died left is still owed and is put back.
-                    requestBefore?.let { before ->
-                        runSuspendCatching { floorStore.update(walletIndex) { it?.copy(requestedGap = before.gap) } }
-                    }
                 }
             }
         }
@@ -785,10 +786,12 @@ class OnchainWalletService @Inject constructor(
         val (supported, unsupported) = records.partition {
             it.addressType == WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE && it.accountIndex > 0
         }
+        val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
         return OpenRequest(
             walletIndex = walletIndex,
             mnemonic = mnemonic,
-            passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name),
+            passphrase = passphrase,
+            isCreatedHere = createdMark.matches(walletIndex, mnemonic, passphrase),
             config = onchainWalletConfig(settings),
             accounts = supported.map {
                 it.id to OnchainWalletAccountConfig(OnchainAddressType.NATIVE_SEGWIT, it.accountIndex.toUInt(), it.xpub)
@@ -802,16 +805,15 @@ class OnchainWalletService @Inject constructor(
         )
     }
 
-    // Written before the store is opened: afterwards a new store looks like the one that was lost
-    // Returns the gap an earlier open asked for and did not get to apply.
-    private suspend fun markLostStore(request: OpenRequest, requestedGap: UInt?): UInt? {
+    // Written before the store is opened: afterwards a new store looks like the one that was lost.
+    // The gap a seed that is not new owes is written here too, apart from the rest, because whether the record is of
+    // this wallet is known only once it is open. It is set at every open, so none is left over from an earlier one.
+    private suspend fun markLostStore(request: OpenRequest) {
         val storeExists = core.storeExists(request.storagePath)
-        var requestBefore: UInt? = null
         // Asked at the first open only: afterwards the record knows
-        val isFirstOpen = !storeExists && floorStore.load(request.walletIndex) == null
+        val isFirstOpen = !storeExists && !request.isCreatedHere && floorStore.load(request.walletIndex) == null
         val ldkNodeRan = isFirstOpen && withContext(ioDispatcher) { ldkIndexReader.ldkNodeRan(request.walletIndex) }
         floorStore.update(request.walletIndex) { floors ->
-            requestBefore = floors?.requestedGap
             val marked = when {
                 // The store is there and its record is not: the floors file was lost, and with it what was scanned.
                 // The floors start again from nothing.
@@ -820,6 +822,10 @@ class OnchainWalletService @Inject constructor(
                     lostOnchainWalletFloors()
                 }
 
+                // No open of this seed ended, and nothing of it is there that could be lost
+                floors != null && floors.walletTag == null && request.isCreatedHere && !storeExists ->
+                    OnchainWalletFloors()
+
                 // A store left a trace in the record and is gone or empty, with or without floors: a sync reveals in
                 // the store alone. bitkit-core would open a new one without a word.
                 floors != null && floors.isStoreCreated && !storeExists -> {
@@ -827,41 +833,36 @@ class OnchainWalletService @Inject constructor(
                     floors.withLostStore()
                 }
 
-                // Not new, whatever the caller says: ldk-node ran this wallet and handed out addresses
-                floors == null && ldkNodeRan -> {
-                    Logger.info("Found files of ldk-node at the first on-chain open", context = TAG)
-                    OnchainWalletFloors().requireGap(WIDEST_STOP_GAP).oweImport()
-                }
-
                 // A record before the first store: a store found with it later is new, not one whose floors were lost
-                else -> floors ?: OnchainWalletFloors()
+                else -> floors ?: OnchainWalletFloors(nodeIndexCurrent = ldkNodeRan)
             }
-            // Kept apart until the record is known to be of this wallet, see adoptFloors
-            marked.requestGap(requestedGap)
+            marked.copy(requestedGap = WIDEST_STOP_GAP.takeUnless { request.isCreatedHere })
         }
-        return requestBefore
     }
 
-    // The record gets the tag of the wallet that opened, which is returned. A record with another tag is of another
-    // seed or network: a wipe removed that wallet's store and not its record. Its floors, its scans and its gap say
-    // nothing about this wallet. A record without a tag was written before a wallet opened with it and has no floors
-    // of its own: floors in one cannot be told from another wallet's and are dropped with its scans. They can also
-    // be this wallet's, so the widest scan is owed, and the import with it: what was imported went with the floors.
-    // What the caller asked for is about this wallet and is kept. A caller asks for a gap when the seed was used
-    // before, and then ldk-node may have run it: the import is owed with the gap.
+    // The record gets the tag of the wallet that opened, which is returned. A record that has it already is this
+    // wallet's: what it owes is owed, and the requested gap is discarded. For any other record the request is applied
+    // with the import: the seed was used before and not created here, so ldk-node may have run it.
+    // A record with another tag is of another seed or network: a wipe removed that wallet's store and not its record.
+    // Its floors, its scans and its gap say nothing about this wallet. A record without a tag was written before a
+    // wallet opened with it and has no floors of its own: floors in one cannot be told from another wallet's and are
+    // dropped with its scans. They can also be this wallet's, so the widest scan is owed, and the import with it.
     private suspend fun adoptFloors(wallet: OnchainWalletInterface, walletIndex: Int): String {
         val tag = wallet.tag()
         floorStore.update(walletIndex) { floors ->
+            val isOwn = floors?.walletTag == tag
             val own = when {
-                floors == null || floors.walletTag == tag -> floors
+                floors == null || isOwn -> floors
                 floors.walletTag != null -> null
                 floors.floors.isEmpty() -> floors
                 else -> OnchainWalletFloors(requiredGap = WIDEST_STOP_GAP, importOwed = true)
             }
             if (floors != null && own !== floors) Logger.warn("Dropped floors of another wallet", context = TAG)
-            val required = (own ?: OnchainWalletFloors())
+            val adopted = (own ?: OnchainWalletFloors())
                 .copy(isStoreCreated = true, walletTag = tag, requestedGap = null)
-            floors?.requestedGap?.let { required.requireGap(it).oweImport() } ?: required
+            val requestedGap = floors?.requestedGap.takeUnless { isOwn } ?: return@update adopted
+            // Nothing in a record that no open of this wallet finished counts as scanned or imported
+            adopted.copy(scanned = emptySet(), imported = emptySet()).requireGap(requestedGap).oweImport()
         }
         return tag
     }
@@ -1369,8 +1370,6 @@ private class OpenedWallet(
 /** What a sync did about an owed scan: found none owed, started one, or waited for one another call had started. */
 private enum class OwedScan { NONE, STARTED, JOINED }
 
-private class RequestBefore(val gap: UInt?)
-
 private class OpenedStore(
     val wallet: OnchainWalletInterface,
     val replacedCorruptStore: Boolean,
@@ -1382,6 +1381,8 @@ private class OpenRequest(
     val walletIndex: Int,
     val mnemonic: String,
     val passphrase: String?,
+    /** The created mark is of this seed: no address of it was handed out on this installation. */
+    val isCreatedHere: Boolean,
     val config: OnchainWalletConfig,
     val accounts: List<Pair<String, OnchainWalletAccountConfig>>,
     val unsupportedAccounts: List<OnchainAccountLoadFailure>,

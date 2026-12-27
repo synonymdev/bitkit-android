@@ -8,7 +8,9 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
@@ -46,6 +48,9 @@ class OnchainWalletServiceLogTest {
         const val KEY_SHAPED_XPUB =
             "tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4Fy"
     }
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private val keychain = mock<Keychain>()
     private val settingsStore = mock<SettingsStore>()
@@ -99,13 +104,14 @@ class OnchainWalletServiceLogTest {
             settingsStore = settingsStore,
             watchOnlyAccountStore = watchOnlyAccountStore,
             floorStore = OnchainRevealFloorStore(InMemoryDataStore(OnchainRevealFloorData())),
+            createdMark = createdMarkIn(tempFolder),
             core = core,
             ldkIndexReader = mock(),
             pump = idleOnchainEventPump(),
             clock = Clock.System,
         )
 
-        val result = sut.open(0, null)
+        val result = sut.open(0)
         runCatching { sut.stop() }
         sut.wipe(0)
 
@@ -154,13 +160,14 @@ class OnchainWalletServiceLogTest {
             settingsStore = settingsStore,
             watchOnlyAccountStore = watchOnlyAccountStore,
             floorStore = OnchainRevealFloorStore(InMemoryDataStore(OnchainRevealFloorData())),
+            createdMark = createdMarkIn(tempFolder),
             core = core,
             ldkIndexReader = reader,
             pump = idleOnchainEventPump(),
             clock = Clock.System,
         )
 
-        val result = sut.open(0, 20u)
+        val result = sut.open(0)
         sut.sync()
         sut.importLdkIndexes()
         sut.sync()

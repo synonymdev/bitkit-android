@@ -30,7 +30,9 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
@@ -98,6 +100,9 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
             OnchainLdkRevealIndex(suffix, receive, unidentified)
     }
 
+    @get:Rule(order = 1)
+    val tempFolder = TemporaryFolder()
+
     private val keychain = mock<Keychain>()
     private val settingsStore = mock<SettingsStore>()
     private val watchOnlyAccountStore = mock<WatchOnlyAccountStore>()
@@ -105,6 +110,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     private val reader = mock<OnchainLdkIndexReader>()
     private val floorData = InMemoryDataStore(OnchainRevealFloorData())
     private val floorStore = OnchainRevealFloorStore(floorData)
+    private val createdMark by lazy { createdMarkIn(tempFolder) }
     private val clock = MutableClock(Instant.fromEpochSeconds(1_800_000_000))
     private val stores = mutableSetOf<String>()
     private val opens = ArrayDeque<Any>()
@@ -172,6 +178,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         settingsStore = settingsStore,
         watchOnlyAccountStore = watchOnlyAccountStore,
         floorStore = floorStore,
+        createdMark = createdMark,
         core = core,
         ldkIndexReader = reader,
         pump = idleOnchainEventPump(),
@@ -210,13 +217,18 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         )
     }
 
-    /** Opens a seed that was used before: the caller asks for a gap. */
+    /** Opens a wallet that was created here: no address of its seed was handed out. */
+    private suspend fun openNew(): OnchainWalletOpenResult {
+        createdMark.write(0, MNEMONIC, null)
+        return sut.open(0)
+    }
+
+    /** Opens a seed that was not created here, so it was used before. */
     private suspend fun openUsedSeed(
-        gap: UInt = 20u,
         vararg types: OnchainAddressType = arrayOf(OnchainAddressType.NATIVE_SEGWIT),
     ): FakeWallet {
         val wallet = willOpen(*types)
-        val result = sut.open(0, gap)
+        val result = sut.open(0)
         assertTrue(result.importPending)
         return wallet
     }
@@ -235,7 +247,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     fun `a new wallet owes no import and reads nothing`() = importTest {
         val wallet = willOpen()
 
-        val result = sut.open(0, null)
+        val result = openNew()
 
         assertFalse(result.importPending)
         assertFalse(sut.isImportPending())
@@ -246,15 +258,16 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         assertTrue(ldkReads.isEmpty())
         assertFalse(record().importOwed)
         assertEquals(1, wallet.calls.count { it == "sync" })
-        // The device was asked once, at the first open
-        verify(reader).ldkNodeRan(0)
+        // The mark says it: the device is not asked
+        verify(reader, never()).ldkNodeRan(any())
+        assertFalse(record().nodeIndexCurrent)
     }
 
     @Test
     fun `a reread also reads for a wallet that owes no import`() = importTest {
         // A wallet created while ldk-node is still in the app: the node reveals addresses of its own
         val wallet = willOpen()
-        sut.open(0, null)
+        openNew()
         assertEquals(0u, sut.newAddress().index)
         ldkIndexes = listOf(index("native_segwit", 3u))
 
@@ -275,7 +288,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     @Test
     fun `a reread that finds an empty store changes nothing for a wallet that owes no import`() = importTest {
         val wallet = willOpen()
-        sut.open(0, null)
+        openNew()
         assertEquals(0u, sut.newAddress().index)
         val before = record()
         ldkIndexes = emptyList()
@@ -294,7 +307,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     @Test
     fun `a reread that finds an unreadable account changes nothing for a wallet that owes no import`() = importTest {
         val wallet = willOpen()
-        sut.open(0, null)
+        openNew()
         assertEquals(0u, sut.newAddress().index)
         val before = record()
         ldkIndexes = listOf(OnchainLdkRevealIndex.unreadable("native_segwit"), index("taproot", 2u))
@@ -350,7 +363,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     @Test
     fun `an account without an index handed out nothing`() = importTest {
         ldkIndexes = listOf(index("taproot", 4u), index("native_segwit", null))
-        val wallet = openUsedSeed(20u, OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
+        val wallet = openUsedSeed(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
 
         sut.sync()
 
@@ -380,7 +393,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     @Test
     fun `an empty answer after the recovery scan owes no second one`() = importTest {
         ldkReadError = IOException("timed out")
-        val wallet = openUsedSeed(gap = 1000u)
+        val wallet = openUsedSeed()
         sut.sync()
         assertEquals(listOf("fullScan(1000)"), wallet.scans())
         assertImportPending()
@@ -396,13 +409,12 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wallet ldk-node ran owes the import whatever the caller passes`() = importTest {
+    fun `a wallet ldk-node ran owes the import and is an update in place`() = importTest {
         ldkNodeRan = true
         ldkIndexes = listOf(index("native_segwit", 30u))
         val wallet = willOpen()
 
-        // No gap: the caller takes the wallet for a new one
-        val result = sut.open(0, null)
+        val result = sut.open(0)
 
         assertTrue(result.importPending)
         assertEquals(WIDEST_STOP_GAP, result.owedScanStopGap)
@@ -416,9 +428,10 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         sut.stop()
         ldkNodeRan = false
         willOpen()
-        val reopened = sut.open(0, null)
+        val reopened = sut.open(0)
         assertFalse(reopened.importPending)
         assertNull(reopened.owedScanStopGap)
+        assertTrue(record().nodeIndexCurrent)
         verify(reader).ldkNodeRan(0)
     }
 
@@ -426,15 +439,16 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     fun `an open that died keeps what the device said about ldk-node`() = importTest {
         ldkNodeRan = true
         opens += OnchainWalletException.Internal("disk")
-        assertFailsWith<OnchainWalletException.Internal> { sut.open(0, null) }
+        assertFailsWith<OnchainWalletException.Internal> { sut.open(0) }
         // ldk-node's files are gone by the next try, as after a removal of the node
         ldkNodeRan = false
         willOpen()
 
-        val result = sut.open(0, null)
+        val result = sut.open(0)
 
         assertTrue(result.importPending)
         assertEquals(WIDEST_STOP_GAP, result.owedScanStopGap)
+        assertTrue(record().nodeIndexCurrent)
     }
 
     @Test
@@ -444,7 +458,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         ldkNodeRan = true
         willOpen()
 
-        val result = sut.open(0, null)
+        val result = sut.open(0)
 
         assertTrue(result.importPending)
         verify(reader, never()).ldkNodeRan(any())
@@ -454,7 +468,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     fun `the read is for the wallet index that is open`() = importTest {
         ldkIndexes = listOf(index("native_segwit", 5u))
         willOpen()
-        sut.open(1, 20u)
+        sut.open(1)
 
         sut.sync()
 
@@ -468,7 +482,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         // What the app's reader answers for a wallet index other than 0
         ldkReadError = OnchainLdkImportError.UnsupportedWallet()
         val wallet = willOpen()
-        sut.open(1, 20u)
+        sut.open(1)
 
         sut.sync()
 
@@ -590,7 +604,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         )
         ldkIndexes = listOf(index("taproot", 12u))
         willOpen()
-        sut.open(0, null)
+        sut.open(0)
 
         sut.importLdkIndexes()
 
@@ -637,7 +651,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         opens += OnchainWalletException.AccountXpubMismatch()
         val wallet = willOpen()
         wallet.addAccountErrors[2u] = OnchainWalletException.AccountXpubMismatch()
-        val result = sut.open(0, 20u)
+        val result = sut.open(0)
         assertEquals(1, result.failedAccounts.size)
 
         sut.sync()
@@ -676,7 +690,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         ldkIndexes = listOf(index("native_segwit", 2u))
         val wallet = openUsedSeed()
         sut.sync()
-        assertEquals(listOf("fullScan(20)"), wallet.scans())
+        assertEquals(listOf("fullScan(1000)"), wallet.scans())
 
         // While the new account owes the import and a scan, which a reveal by the caller would be refused for
         val account = OnchainAccount(AddressType.P2WPKH, 3u)
@@ -687,7 +701,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         assertImportPending(account)
         assertFailsWith<OnchainWalletImportPending> { sut.revealReceiveAddresses(account, 1_000u) }
         sut.sync()
-        assertEquals(listOf("fullScan(20)", "fullScan(20)"), wallet.scans())
+        assertEquals(listOf("fullScan(1000)", "fullScan(1000)"), wallet.scans())
         assertEquals(1000u, sut.newAddress(account).index)
         sut.sync()
         assertEquals(2, wallet.scans().size)
@@ -757,7 +771,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
 
         // The sync does not fail for it, and its scan runs
         sut.sync()
-        assertEquals(listOf("fullScan(20)"), wallet.scans())
+        assertEquals(listOf("fullScan(1000)"), wallet.scans())
         assertEquals(1000uL, sut.balance().totalSats)
         sut.spendableOutputs()
         sut.addressAt(SEGWIT, OnchainKeychain.RECEIVE, 5u)
@@ -818,7 +832,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         // And a new open tries at its first sync
         sut.stop()
         willOpen()
-        sut.open(0, null)
+        sut.open(0)
         sut.sync()
         assertEquals(5, ldkReads.size)
     }
@@ -849,7 +863,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
 
         assertEquals(OnchainWalletService.LDK_IMPORT_GRACE.inWholeMilliseconds, currentTime - start)
         assertEquals(1, ldkReads.size)
-        assertEquals(listOf("fullScan(20)"), wallet.scans())
+        assertEquals(listOf("fullScan(1000)"), wallet.scans())
         assertEquals(emptySet(), record().imported)
         assertImportPending()
 
@@ -903,7 +917,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         assertEquals(1, ldkReads.size)
         assertEquals(mapOf(SEGWIT.floorKey() to 6u), record().floors)
         // The scan began after the import, so it is the one that counts, also when it covers nothing
-        assertEquals(listOf("fullScan(20)"), wallet.scans())
+        assertEquals(listOf("fullScan(1000)"), wallet.scans())
     }
 
     @Test
@@ -928,7 +942,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         scanHold.release()
         sync.await()
 
-        assertEquals(listOf("fullScan(20)", "fullScan(20)"), wallet.scans())
+        assertEquals(listOf("fullScan(1000)", "fullScan(1000)"), wallet.scans())
         assertEquals(7u, sut.newAddress().index)
     }
 
@@ -958,7 +972,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
 
         sut.wipe(0)
         willOpen()
-        val result = sut.open(0, null)
+        val result = openNew()
         assertFalse(result.importPending)
         val start = currentTime
         sut.sync()
@@ -1055,7 +1069,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         assertTrue(wallet.reveals().isEmpty())
         assertEquals(emptyMap(), record().floors)
         assertEquals(emptySet(), record().imported)
-        assertEquals(20u, record().requiredGap)
+        assertEquals(WIDEST_STOP_GAP, record().requiredGap)
     }
 
     @Test
@@ -1064,7 +1078,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         ldkOtherAccounts = OnchainLdkRevealIndex::unreadable
         // What the wallet handed out itself stays its floor
         givenRecord(OnchainWalletFloors(isStoreCreated = true).raise(TAPROOT, 7u))
-        val wallet = openUsedSeed(20u, OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
+        val wallet = openUsedSeed(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
 
         sut.sync()
 
@@ -1130,7 +1144,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
                 OnchainLdkRevealIndex.unreadable("native_segwit_1"),
                 index("native_segwit_2", 500u),
             )
-            val wallet = openUsedSeed(20u, OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
+            val wallet = openUsedSeed(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
 
             sut.sync()
 
@@ -1161,14 +1175,14 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     @Test
     fun `an account without wallet data beside accounts that have some revealed nothing`() = importTest {
         ldkIndexes = listOf(index("native_segwit", 30u))
-        val wallet = openUsedSeed(20u, OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
+        val wallet = openUsedSeed(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
 
         sut.sync()
 
         // The store is ldk-node's, so an account that is absent from it was never loaded: no wider scan is owed
-        assertEquals(20u, record().requiredGap)
+        assertEquals(WIDEST_STOP_GAP, record().requiredGap)
         assertEquals(MAIN_KEYS, record().imported)
-        assertEquals(listOf("fullScan(20)"), wallet.scans())
+        assertEquals(listOf("fullScan(1000)"), wallet.scans())
         assertEquals(0u, sut.newAddress(TAPROOT).index)
     }
 
@@ -1195,7 +1209,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     @Test
     fun `an index out of range becomes no floor and owes the widest scan`() = importTest {
         ldkIndexes = listOf(index("native_segwit", MAX_REVEAL_INDEX + 1u), index("taproot", 8u))
-        val wallet = openUsedSeed(20u, OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
+        val wallet = openUsedSeed(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
 
         sut.importLdkIndexes()
 
@@ -1224,7 +1238,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         addAccount(1)
         ldkIndexes = listOf(index("native_segwit", Int.MAX_VALUE.toUInt()), index("native_segwit_1", UInt.MAX_VALUE))
         willOpen()
-        sut.open(0, null)
+        sut.open(0)
 
         sut.importLdkIndexes()
 
@@ -1261,7 +1275,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         assertEquals(MAX_REVEAL_INDEX, wallet.revealed[SEGWIT])
         assertTrue(wallet.reveals().size > 10)
         assertEquals(mapOf(SEGWIT.floorKey() to MAX_REVEAL_INDEX), record().floors)
-        assertEquals(20u, record().requiredGap)
+        assertEquals(WIDEST_STOP_GAP, record().requiredGap)
     }
 
     // endregion
@@ -1281,7 +1295,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
 
         assertEquals(1, ldkReads.size)
         assertEquals(before, record())
-        assertEquals(listOf("fullScan(20)"), wallet.scans())
+        assertEquals(listOf("fullScan(1000)"), wallet.scans())
         assertEquals(reveals, wallet.reveals())
     }
 
@@ -1299,7 +1313,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         )
         ldkIndexes = listOf(index("native_segwit", 40u))
         val wallet = willOpen()
-        sut.open(0, null)
+        sut.open(0)
         assertImportPending()
         val reveals = wallet.reveals()
 
@@ -1363,7 +1377,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         // A store that answers nothing at a reread says nothing new about accounts that were imported
         ldkIndexes = emptyList()
         sut.importLdkIndexes(reread = true)
-        assertEquals(20u, record().requiredGap)
+        assertEquals(WIDEST_STOP_GAP, record().requiredGap)
         assertEquals(before.scanned, record().scanned)
         sut.newAddress()
     }
@@ -1412,7 +1426,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         second.await()
 
         // The second sync joined the scan from before its import and then ran one of its own: nothing is owed
-        assertEquals(listOf("fullScan(20)", "fullScan(20)"), wallet.scans())
+        assertEquals(listOf("fullScan(1000)", "fullScan(1000)"), wallet.scans())
         assertEquals(keys(SEGWIT), record().scanned)
         assertEquals(13u, sut.newAddress().index)
     }
@@ -1438,7 +1452,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         advanceTimeBy(OnchainWalletService.LDK_IMPORT_GRACE)
         runCurrent()
         repeat(10) { yield() }
-        assertEquals(listOf("fullScan(20)"), wallet.scans(), "the sync joined the scan and started none")
+        assertEquals(listOf("fullScan(1000)"), wallet.scans(), "the sync joined the scan and started none")
         assertEquals(2 * OnchainWalletService.LDK_IMPORT_GRACE.inWholeMilliseconds, currentTime)
         // The scan ends, the other sync starts its second one, and this sync joins that as well
         val secondScan = Hold()
@@ -1457,7 +1471,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         sync.await()
 
         // Neither scan it joined counts for what the import revealed, so it ran one of its own, and one only
-        assertEquals(listOf("fullScan(20)", "fullScan(20)", "fullScan(20)"), wallet.scans())
+        assertEquals(listOf("fullScan(1000)", "fullScan(1000)", "fullScan(1000)"), wallet.scans())
         assertEquals(1, ldkReads.size)
         assertEquals(keys(SEGWIT), record().scanned)
         assertEquals(13u, sut.newAddress().index)
@@ -1483,7 +1497,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         second.await()
 
         // The scan the second sync joined covered everything, so it runs none of its own
-        assertEquals(listOf("fullScan(20)"), wallet.scans())
+        assertEquals(listOf("fullScan(1000)"), wallet.scans())
         assertEquals(reads, ldkReads.size)
         assertEquals(13u, sut.newAddress().index)
     }
@@ -1495,7 +1509,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     @Test
     fun `an import that fails half way goes on from there`() = importTest {
         ldkIndexes = listOf(index("native_segwit", 4u), index("taproot", 9u))
-        val wallet = openUsedSeed(20u, OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
+        val wallet = openUsedSeed(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
         wallet.revealErrors[TAPROOT] = OnchainWalletException.Persistence("disk full")
 
         assertFailsWith<OnchainWalletException.Persistence> { sut.importLdkIndexes() }
@@ -1530,7 +1544,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         ldkIndexes = listOf(index("native_segwit", 6u))
         sut = service()
         willOpen()
-        val result = sut.open(0, null)
+        val result = sut.open(0)
 
         assertTrue(result.importPending)
         assertImportPending()
@@ -1559,7 +1573,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
 
         sut = service()
         val wallet = willOpen()
-        sut.open(0, null)
+        sut.open(0)
         assertScanOwed()
         sut.importLdkIndexes(reread = true)
         assertEquals(mapOf(SEGWIT.floorKey() to 9u), record().floors)
@@ -1587,7 +1601,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         // The store has the addresses and the record does not: the import runs again and the store ignores it
         sut = service()
         willOpen()
-        val result = sut.open(0, null)
+        val result = sut.open(0)
         assertTrue(result.importPending)
         assertImportPending()
         sut.sync()
@@ -1616,7 +1630,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         // A wallet created after the wipe
         ldkReadHold = null
         willOpen()
-        val result = sut.open(0, null)
+        val result = openNew()
         assertFalse(result.importPending)
         assertEquals(0u, sut.newAddress().index)
     }
@@ -1633,7 +1647,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         // The wallet is stopped and opened again while the read is on the network
         ldkReadHold = null
         val second = willOpen()
-        sut.open(0, null)
+        sut.open(0)
         hold.release()
         assertIs<OnchainWalletNotOpen>(read.await().exceptionOrNull())
 
@@ -1657,7 +1671,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         ldkReadHold = null
         ldkIndexes = listOf(index("native_segwit", 6u))
         willOpen()
-        assertTrue(sut.open(0, null).importPending)
+        assertTrue(sut.open(0).importPending)
         val start = currentTime
         sut.importLdkIndexes()
         sut.sync()
@@ -1707,18 +1721,18 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wiped wallet that is created again owes nothing without files of ldk-node`() = importTest {
+    fun `a wiped wallet that is created again owes nothing`() = importTest {
         ldkNodeRan = true
         ldkIndexes = listOf(index("native_segwit", 30u))
         openUsedSeed()
         sut.sync()
         assertEquals(31u, sut.newAddress().index)
 
-        // The wipe removes the directory of ldk-node with the wallet
+        // On Android the app writes marker files of its own into ldk-node's directory. They say nothing about a wallet
+        // that was created here.
         sut.wipe(0)
-        ldkNodeRan = false
         val wallet = willOpen()
-        val result = sut.open(0, null)
+        val result = openNew()
 
         assertEquals(OnchainWalletOpenResult(), result)
         assertFalse(record().importOwed)
@@ -1727,22 +1741,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         sut.sync()
         assertEquals(1, ldkReads.size)
         assertTrue(wallet.scans().isEmpty())
-        // The device is asked again, because the record went with the wipe
-        verify(reader, times(2)).ldkNodeRan(0)
-    }
-
-    @Test
-    fun `a wiped wallet that is created again owes the import when the directory holds a file`() = importTest {
-        openUsedSeed()
-        sut.wipe(0)
-        // On Android the app writes marker files of its own there, and any file counts
-        ldkNodeRan = true
-        willOpen()
-
-        val result = sut.open(0, null)
-
-        assertTrue(result.importPending)
-        assertEquals(WIDEST_STOP_GAP, result.owedScanStopGap)
+        assertFalse(record().nodeIndexCurrent)
     }
 
     @Test
@@ -1755,7 +1754,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         // The store is gone, the record is not
         stores.clear()
         val wallet = willOpen()
-        val result = sut.open(0, null)
+        val result = sut.open(0)
 
         assertFalse(result.importPending)
         assertEquals(WIDEST_STOP_GAP, result.owedScanStopGap)
@@ -1776,7 +1775,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         // The floors file could not be read and started again
         floorData.updateData { OnchainRevealFloorData(wasUnreadable = true) }
         val wallet = willOpen()
-        val result = sut.open(0, null)
+        val result = sut.open(0)
 
         assertTrue(result.importPending)
         assertImportPending()
@@ -1837,7 +1836,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         stores += core.storagePath(0)
         willOpen()
 
-        val result = sut.open(0, null)
+        val result = sut.open(0)
 
         assertTrue(result.importPending)
         assertEquals(emptySet(), record().imported)
@@ -1853,7 +1852,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         }
         willOpen()
 
-        val result = sut.open(0, null)
+        val result = openNew()
 
         assertFalse(result.importPending)
         assertFalse(record().importOwed)
@@ -1866,11 +1865,11 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         val hold = Hold()
         opens += HeldOpen(FakeWallet.create(listOf(OnchainAddressType.NATIVE_SEGWIT)), hold)
         val dead = service()
-        val open = launch { runCatching { dead.open(0, 20u) } }
+        val open = launch { runCatching { dead.open(0) } }
         hold.reached.await()
 
         willOpen()
-        val result = sut.open(0, null)
+        val result = sut.open(0)
 
         assertTrue(result.importPending)
         assertTrue(record().importOwed)
@@ -1880,14 +1879,14 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the import stays done when the caller asks for a gap again`() = importTest {
+    fun `the import and the scan stay done when the wallet is opened again`() = importTest {
         ldkIndexes = listOf(index("native_segwit", 30u))
         openUsedSeed()
         sut.sync()
         sut.stop()
 
         willOpen()
-        val result = sut.open(0, 20u)
+        val result = sut.open(0)
 
         assertFalse(result.importPending)
         assertNull(result.owedScanStopGap)
