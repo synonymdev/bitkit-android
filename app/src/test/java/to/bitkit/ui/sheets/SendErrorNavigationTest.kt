@@ -515,12 +515,15 @@ class SendErrorNavigationTest {
     @Test
     fun `switching a payment to a confirmation that is shown already opens no second one`() {
         setContent(SendRoute.Recipient)
-        show(listOf(SendRoute.Recipient, SendRoute.Confirm))
+        for (route in listOf(SendRoute.Confirm, SendRoute.UsdtReview)) {
+            show(listOf(SendRoute.Recipient, route))
 
-        switchReviewed(SendRoute.Confirm)
+            switchReviewed(route)
 
-        assertTrue(navController.currentDestination?.hasRoute<SendRoute.Confirm>() == true)
-        assertTrue(navController.previousBackStackEntry?.destination?.hasRoute<SendRoute.Recipient>() == true)
+            val lower = navController.previousBackStackEntry?.destination
+            assertTrue(navController.currentDestination?.hasRoute(route::class) == true, "$route")
+            assertTrue(lower?.hasRoute<SendRoute.Recipient>() == true, "$route")
+        }
     }
 
     @Test
@@ -591,7 +594,6 @@ class SendErrorNavigationTest {
         assertNull(navController.previousBackStackEntry)
     }
 
-    /** Leaves only [screens] open, the last one on top. */
     /** Switches the asset of the payment whose confirmation is shown. */
     private fun switchReviewed(route: SendRoute) {
         composeRule.runOnUiThread {
@@ -601,6 +603,7 @@ class SendErrorNavigationTest {
         composeRule.waitForIdle()
     }
 
+    /** Leaves only [screens] open, the last one on top. */
     private fun show(screens: List<SendRoute>) {
         composeRule.runOnUiThread {
             screens.forEachIndexed { index, route ->

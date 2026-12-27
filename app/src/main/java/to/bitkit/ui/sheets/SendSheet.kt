@@ -336,9 +336,11 @@ private fun NavController.replaceSendConfirmation(route: SendRoute) {
 
 /** Shows [route] in place of the other asset's confirmation of [session], so Back never returns to its stale terms. */
 internal fun NavController.switchSendConfirmation(route: SendRoute, session: Long) {
-    // Back has left the switched payment already, or it was approved meanwhile. The USDT payment shown then stays.
+    // The USDT payment shown stays if it is the one to show, if Back has left the switched payment already, or if that
+    // one was approved meanwhile.
     val review = currentBackStackEntry?.takeIf { it.destination.hasRoute<SendRoute.UsdtReview>() }
-    if (review != null && review.savedStateHandle.get<Long>(USDT_SWITCHABLE_SESSION_KEY) != session) return
+    val isSwitched = review?.savedStateHandle?.get<Long>(USDT_SWITCHABLE_SESSION_KEY) == session
+    if (review != null && (route == SendRoute.UsdtReview || !isSwitched)) return
     val replaced = if (route == SendRoute.Confirm) SendRoute.UsdtReview else SendRoute.Confirm
     val isReplaced = currentDestination?.hasRoute(replaced::class) == true
     val options: NavOptionsBuilder.() -> Unit = { if (isReplaced) popUpTo(replaced) { inclusive = true } }
