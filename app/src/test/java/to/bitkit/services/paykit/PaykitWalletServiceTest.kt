@@ -2278,6 +2278,42 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
     }
 
+    @Test
+    fun `ring is asked for a pubky made in bitkit only once no start is under way`() = feedTest {
+        val service = unenrolledPhone()
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        // Bitkit's part is done by then: Bitkit Core asks the relay next.
+        whenever(pubkyService.initialize()).thenAnswer { throw AppError("stops here") }
+
+        withHost(onLoad = { error("Nothing to load") }) { host, enrollment ->
+            stubApproval(host, enrollment) { throw WalletException.NotSigner() }
+            var begun = 0
+            whenever(enrollment.beginEnrollment(any(), any())).doSuspendableAnswer { NEW_APP.also { begun++ } }
+            val answered = CompletableDeferred<Unit>()
+            whenever(host.approveOwnEnrollment(any(), any(), any(), any(), any(), any(), any())).doSuspendableAnswer {
+                answered.await()
+                throw WalletException.NotSigner()
+            }
+            val start = async { service.start(DISPATCH_ORIGIN) }
+            runCurrent()
+
+            val request = async { runCatching { service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN) } }
+            runCurrent()
+            val begunMeanwhile = begun
+            answered.complete(Unit)
+
+            assertTrue(start.await())
+            assertEquals("stops here", request.await().exceptionOrNull()?.message)
+            assertEquals(1, begunMeanwhile, "The start's own")
+            assertEquals(2, begun)
+
+            // Signed out while it waited for the start.
+            whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY, null)
+            assertNull(service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN))
+            assertEquals(2, begun)
+        }
+    }
+
     /** A phone where Alice, whose key it has, signs in without an app of hers. */
     private suspend fun TestScope.unenrolledPhone(mayDelete: () -> Boolean = { true }): PaykitWalletService {
         installUnreadable()

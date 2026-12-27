@@ -919,7 +919,7 @@ class PaykitWalletService @Inject constructor(
         val own = saved?.takeIf { it.isFor(pubky) }
         // The wallet can have opened with a newer approval until this had the lock.
         if (own?.appId != appId && ringSignIn.grant(pubky)?.appId != appId) return@withContext false
-        if (PubkyPublicKeyFormat.matches(ownPubky(), pubky)) {
+        if (isOwn(pubky)) {
             // Bitkit has the key of this one, so it stays signed in, and the next try asks Ring.
             ringSignIn.cancelApp(appId)
         } else if (own?.isRemoved == false) {
@@ -2471,6 +2471,8 @@ class PaykitWalletService @Inject constructor(
         return PubkyPublicKeyFormat.normalized(pubkyService.publicKeyFromSecret(secretKeyHex))?.removePrefix("pubky")
     }
 
+    private suspend fun isOwn(pubky: String): Boolean = PubkyPublicKeyFormat.matches(ownPubky(), pubky)
+
     /**
      * The pubky of the signed-in identity when Bitkit asks Pubky Ring on this phone for what only its signer can do:
      * one of Ring's, or one made in Bitkit that another installation signs for by now and that Ring has itself. All
@@ -2719,10 +2721,21 @@ class PaykitWalletService @Inject constructor(
 
     /** Begins a sign-in through Ring, see [PaykitRingSignIn.begin]. */
     suspend fun beginRingSignIn(pubky: String, dispatchOrigin: String): String? {
+        if (isOwn(pubky)) return mutex.withLock { beginOwnRingSignIn(pubky, dispatchOrigin) }
         // Also one of another identity, whose files go where this app's store will be. Without one it waits for no
         // start under way.
         if (removedGoingAside() != null) mutex.withLock { finishRemovedAside() }
         return enrolling(setAside = { mutex.withLock { setRemovedAside(pubky) } }) {
+            ringSignIn.begin(pubky, dispatchOrigin)
+        }
+    }
+
+    // Under the lock, as Bitkit also opens the wallet of its own pubky by itself: a start under way would delete the
+    // keys Ring is asked for, or enroll meanwhile. The next one finds the request. Null once the user signed out.
+    private suspend fun beginOwnRingSignIn(pubky: String, dispatchOrigin: String): String? {
+        if (!isOwn(pubky)) return null
+        finishRemovedAside()
+        return enrolling(setAside = { setRemovedAside(pubky) }) {
             ringSignIn.begin(pubky, dispatchOrigin)
         }
     }
