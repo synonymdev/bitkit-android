@@ -3362,7 +3362,11 @@ class PaykitWalletService @Inject constructor(
         // Counted at the wallet's answer, as it can tell of the payments again before what this brought is handled.
         var wholeRead: Long? = null
         val report = runSuspendCatching {
-            requests.get().receive(wallet) { if (it.isWhole()) wholeRead = wholeReadsAnswered.incrementAndGet() }
+            requests.get().receive(wallet) {
+                if (it.isWhole()) wholeRead = wholeReadsAnswered.incrementAndGet()
+                // Paykit pays nothing before its records are listed.
+                if (it.recordsUnlisted == null) automaticPayments.get().onRead()
+            }
         }
             .onFailure {
                 // First, as a closing wallet cuts off what follows.

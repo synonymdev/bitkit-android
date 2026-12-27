@@ -2239,7 +2239,7 @@ class PaykitAutomaticPaymentsTest {
         val held = WalletException.NeedsUser(failure("allowance_execution_held"))
         // The call began before this read, so it says nothing of what the read brought.
         pay = {
-            sut.onReceived(isAtEnd = false, mayStart = false)
+            sut.onRead()
             refused(held)
         }
         val request = receive(1)
@@ -2252,6 +2252,26 @@ class PaykitAutomaticPaymentsTest {
         sut.afterReceive()
         assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
     }
+
+    @Test
+    fun `a payment held once a read had ended is made again after another one, not once that one is looked at`() =
+        runTest {
+            startPaying()
+            val held = WalletException.NeedsUser(failure("allowance_execution_held"))
+            pay = { refused(held) }
+            val request = receive(1)
+            sut.onRead()
+            sut.pay()
+
+            sut.onReceived(isAtEnd = true, mayStart = true)
+            sut.pay()
+            assertPaidByAllowance(request)
+            assertEquals(1, paid.size)
+
+            pay = { paidResult(it) }
+            sut.afterReceive()
+            assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+        }
 
     @Test
     fun `an attempt that failed for what passes by itself is made again, and any other leaves it to the user`() =
@@ -3386,6 +3406,7 @@ class PaykitAutomaticPaymentsTest {
 
     /** A read of the feed and the payments that follow it. */
     private suspend fun PaykitAutomaticPayments.afterReceive() {
+        onRead()
         requests.showRead(nativeWallet, hasEvents = false)
         onReceived(isAtEnd = true, mayStart = true)
         pay()

@@ -5163,6 +5163,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         val order = inOrder(requests, contactLists, automaticPayments)
         order.verify(contactLists).onReading()
+        order.verify(automaticPayments).onRead()
         order.verify(requests).onRead(wallet, report)
         order.verify(contactLists).onRead(removals = 7L, hasSentAll = true)
         order.verify(requests).showRead(wallet, hasEvents = false)

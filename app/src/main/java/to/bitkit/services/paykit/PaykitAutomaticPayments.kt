@@ -244,7 +244,7 @@ class PaykitAutomaticPayments internal constructor(
     // How many [endedReads] there were once Paykit first held back the payment of each request, by key.
     private val heldAfter = ConcurrentHashMap<String, Long>()
 
-    // Counts the reads of the feed, also those that left something to read.
+    // Counts the reads of the feed, also those that left something to read, see [onRead].
     private val endedReads = AtomicLong()
 
     // The active Allowances that didn't pay yet as the last read was looked at, so the next one began after they were
@@ -291,6 +291,14 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     /**
+     * Counts a read of the feed as the wallet answers it. [onReceived] can come much later, and Paykit knows by the
+     * answer all that the read brought: a payment it holds back after that needs another one.
+     */
+    fun onRead() {
+        endedReads.incrementAndGet()
+    }
+
+    /**
      * After each `receive`, which first settled what a restore left open: [follow] pays. Which Allowances pay is noted
      * here, so a request that comes while an earlier payment runs is covered as well: one that is new, or goes on after
      * a pause, starts once a read that began after that got to the end of the feed. Nothing is paid before the feed was
@@ -315,7 +323,6 @@ class PaykitAutomaticPayments internal constructor(
                 }
             }
         }
-        endedReads.incrementAndGet()
         if (isAtEnd) reads.trySend(Unit)
     }
 
