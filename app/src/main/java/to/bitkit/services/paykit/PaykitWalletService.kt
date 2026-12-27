@@ -1830,12 +1830,12 @@ class PaykitWalletService @Inject constructor(
         if (!isUpToDate && !isAppGone && !isAccountLost(wallet)) {
             throw PaykitRequestsError.NotUpToDate(error)
         }
-        // Nor does either record an end.
+        // Nor does either record an end, or send a cancel that Paykit kept.
         val canEnd = isUpToDate && ringPubky() == null
         return BeforeDeletion(
             toEnd = subscriptionsToEnd(canEnd),
             canEnd = canEnd,
-            hasCancelOnItsWay = !isAppGone && requests.get().isCancelOnItsWay(wallet),
+            hasCancelOnItsWay = isUpToDate && requests.get().isCancelOnItsWay(wallet),
         )
     }
 

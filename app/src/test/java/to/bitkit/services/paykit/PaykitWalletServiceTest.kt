@@ -8401,15 +8401,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenAnswer { ringPubky }
         runningWallet { whenever(it.accountLoss()).thenAnswer { loss() } }
 
-        // Pubky Ring removed the app, which its wallet then answers whatever it is asked, so nothing is on its way.
+        // Nothing goes out any more either, so a cancel that Paykit kept holds up no deletion.
         isOnItsWay = { true }
+        // Pubky Ring removed the app, which its wallet then answers whatever it is asked.
         sut.requireDeletableProfile()
         assertFalse(sut.isAccountLost())
         runs(PAID)
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile(endsSubscriptions = true) }
 
-        runs()
-        isOnItsWay = { false }
+        runs(PAID.copy(isShown = false))
         ringPubky = null
         loss = { AccountLoss(DISPATCH_ORIGIN, 1uL, AccountLossReason.DATA_LOST) }
         read = { throw WalletException.RetryLater(failure("transport")) }
