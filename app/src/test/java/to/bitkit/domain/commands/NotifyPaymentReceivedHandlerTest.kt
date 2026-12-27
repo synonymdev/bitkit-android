@@ -3,6 +3,8 @@ package to.bitkit.domain.commands
 import android.content.Context
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Before
 import org.junit.Test
@@ -11,6 +13,7 @@ import org.lightningdevkit.ldknode.TransactionDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
@@ -36,6 +39,7 @@ import to.bitkit.test.BaseUnitTest
 import java.math.BigDecimal
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -45,7 +49,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
-@OptIn(ExperimentalTime::class)
+@OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
 class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
     companion object {
         private val NOW = Instant.fromEpochSeconds(1_700_000_000L)
@@ -106,6 +110,35 @@ class NotifyPaymentReceivedHandlerTest : BaseUnitTest() {
             ),
             sparkRepo = sparkRepo,
         )
+    }
+
+    @Test
+    fun `a payment the wallet announces is shown with its contact and nothing is asked or marked again`() = test {
+        whenever { activityRepo.attachPaykitContact("tx1") }.thenReturn(Result.success(Unit))
+        val command = NotifyPaymentReceived.Command.OnchainReceived("tx1", sats = 700uL)
+
+        val result = sut(command).getOrThrow()
+
+        val sheet = assertIs<NotifyPaymentReceived.Result.ShowSheet>(result).sheet
+        assertEquals(NewTransactionSheetType.ONCHAIN, sheet.type)
+        assertEquals("tx1", sheet.paymentHashOrTxId)
+        assertEquals(700L, sheet.sats)
+        verify(activityRepo).attachPaykitContact("tx1")
+        verify(activityRepo, never()).shouldShowReceivedSheet(any(), any())
+        assertTrue(sut.present(command) {})
+        verify(activityRepo, never()).markOnchainActivityAsSeen(any(), any())
+
+        assertIs<NotifyPaymentReceived.Result.Skip>(sut(command).getOrThrow())
+    }
+
+    @Test
+    fun `the sheet waits 2 seconds at most for the contact`() = test {
+        whenever { activityRepo.attachPaykitContact(any()) }.doSuspendableAnswer { awaitCancellation() }
+
+        val result = sut(NotifyPaymentReceived.Command.OnchainReceived("tx1", 700uL, includeNotification = true))
+
+        assertIs<NotifyPaymentReceived.Result.ShowNotification>(result.getOrThrow())
+        assertEquals(2_000L, testScheduler.currentTime)
     }
 
     @Test

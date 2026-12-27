@@ -117,6 +117,16 @@ class ActivityRepo @Inject constructor(
         }.onFailure { Logger.warn("Failed to backfill Paykit activity contacts", it, context = TAG) }
     }
 
+    /** Gives one received on-chain payment its contact, see [backfillPaykitContacts]. */
+    suspend fun attachPaykitContact(txid: String): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            if (coreService.activity.attachPaykitContact(txid)) notifyActivitiesChanged()
+        }.onFailure { Logger.warn("Failed to attach the contact of payment '$txid'", it, context = TAG) }
+    }
+
+    /** The on-chain wallet wrote activities itself. */
+    fun onOnchainActivitiesWritten(tagsChanged: Boolean) = notifyActivitiesChanged(tagsChanged)
+
     suspend fun syncActivities(requireFresh: Boolean = false): Result<Unit> = withContext(bgDispatcher) {
         var ownsSync = false
         val sync = syncMutex.withLock {

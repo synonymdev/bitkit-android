@@ -192,6 +192,23 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
     }
 
     @Test
+    fun `one payment gets its contact without a look at the others`() = coreTest {
+        val paid = onchain("request-address")
+        val other = onchain("request-address").copy(id = "other", txId = "other-transaction")
+        rows = listOf(Activity.Onchain(other), Activity.Onchain(paid))
+        val outputs = listOf(output("request-address"))
+        details = mock { on { this.outputs }.thenReturn(outputs) }
+        sharedAddresses("request-address" to BUYER)
+
+        assertTrue(sut.attachPaykitContact(paid.txId))
+
+        assertEquals(listOf<Activity>(Activity.Onchain(paid.copy(contact = BUYER))), updates)
+        assertEquals(0, activityReads)
+        assertFalse(sut.attachPaykitContact("unknown"))
+        assertEquals(1, updates.size)
+    }
+
+    @Test
     fun `backfill respects a manually detached contact`() = coreTest {
         val original = lightning()
         rows = listOf(Activity.Lightning(original))

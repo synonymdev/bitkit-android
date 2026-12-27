@@ -33,6 +33,16 @@ sealed interface NotifyPaymentReceived {
             val isConfirmedOnly: Boolean get() = confirmationTime != null
         }
 
+        /**
+         * An incoming payment the on-chain wallet announces. The wallet has decided that the user is told, stored it
+         * and written the activity, so nothing of that is asked again.
+         */
+        data class OnchainReceived(
+            val txid: String,
+            val sats: ULong,
+            override val includeNotification: Boolean = false,
+        ) : Command
+
         companion object {
             fun from(event: NodeEvent, includeNotification: Boolean = false): Command? =
                 when (event) {

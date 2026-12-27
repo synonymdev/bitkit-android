@@ -686,25 +686,9 @@ class ActivityService(
             var changed = false
             var complete = true
             for (activity in activities) {
-                val (contact, hydrated) = receivedPaykitContact(activity, receipt)
-                complete = complete && hydrated
-                receipt.requireCurrent()
-                val cache = cacheStore.data.first()
-                receipt.commit {
-                    val latest = getActivityById(walletId = activity.walletId(), activityId = activity.rawId())
-                    if (latest != activity) {
-                        complete = false
-                    } else if (contact != null && !cache.isContactDetached(activity.rawId(), activity.walletId()) &&
-                        !cache.isActivityDeleted(activity.rawId(), activity.walletId())
-                    ) {
-                        val updated = when (activity) {
-                            is Activity.Lightning -> Activity.Lightning(activity.v1.copy(contact = contact))
-                            is Activity.Onchain -> Activity.Onchain(activity.v1.copy(contact = contact))
-                        }
-                        updateActivity(activityId = activity.rawId(), activity = updated)
-                        changed = true
-                    }
-                }
+                val attached = attachPaykitContact(activity, receipt)
+                complete = complete && attached.isComplete
+                changed = changed || attached.isChanged
             }
             receipt.commit {
                 if (complete && receipt.associationsComplete && paykitActivityRevision == snapshot.activityRevision) {
@@ -713,6 +697,48 @@ class ActivityService(
             }
             changed
         }
+    }
+
+    /**
+     * Gives the received on-chain payment [txid] its contact, when it was paid to an address reserved for one. True
+     * when the activity changed. One look, not the whole list as [backfillPaykitContacts].
+     */
+    suspend fun attachPaykitContact(txid: String): Boolean = withReceiptOperation { receipt ->
+        ServiceQueue.CORE.background {
+            receipt.requireCurrent()
+            if (receipt.snapshot == null) return@background false
+            val activity = getActivityByTxId(walletId = defaultWalletId, txId = txid) ?: return@background false
+            attachPaykitContact(Activity.Onchain(activity), receipt).isChanged
+        }
+    }
+
+    private class AttachedContact(val isComplete: Boolean, val isChanged: Boolean)
+
+    private suspend fun attachPaykitContact(
+        activity: Activity,
+        receipt: PrivatePaykitContactResolver.Receipt,
+    ): AttachedContact {
+        val (contact, hydrated) = receivedPaykitContact(activity, receipt)
+        var isLatest = true
+        var isChanged = false
+        receipt.requireCurrent()
+        val cache = cacheStore.data.first()
+        receipt.commit {
+            val latest = getActivityById(walletId = activity.walletId(), activityId = activity.rawId())
+            if (latest != activity) {
+                isLatest = false
+            } else if (contact != null && !cache.isContactDetached(activity.rawId(), activity.walletId()) &&
+                !cache.isActivityDeleted(activity.rawId(), activity.walletId())
+            ) {
+                val updated = when (activity) {
+                    is Activity.Lightning -> Activity.Lightning(activity.v1.copy(contact = contact))
+                    is Activity.Onchain -> Activity.Onchain(activity.v1.copy(contact = contact))
+                }
+                updateActivity(activityId = activity.rawId(), activity = updated)
+                isChanged = true
+            }
+        }
+        return AttachedContact(isComplete = hydrated && isLatest, isChanged = isChanged)
     }
 
     private suspend fun receivedPaykitContact(
