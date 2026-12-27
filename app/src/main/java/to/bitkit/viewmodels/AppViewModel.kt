@@ -6950,6 +6950,8 @@ class AppViewModel @Inject constructor(
         val mayBeUntold = wasPaidBefore || isSendReplaced(session) && currentSheet.value !is Sheet.Send
         result.onSuccess { actualPaymentHash ->
             Logger.info("Lightning send result payment hash: $actualPaymentHash", context = TAG)
+            // Its own event may have come before, or not at all.
+            failedByEvent.remove(paymentHash, false)
             // A repeat sends nothing, so it shows what the earlier payment sent, also when its amount was typed.
             val sentSats = if (wasPaidBefore) earlierLightningSend(actualPaymentHash)?.value else null
             onSendSuccess(
@@ -7069,6 +7071,7 @@ class AppViewModel @Inject constructor(
             is Event.PaymentSuccessful if event.paymentHash == paymentHash ->
                 // The send screen may have moved on to another payment meanwhile, so only this send's contact counts.
                 PendingPaymentResolution.Success(paymentHash, amountWithFeeSats = null)
+                    .also { failedByEvent.remove(paymentHash, false) }
 
             is Event.PaymentFailed if event.paymentHash == paymentHash ->
                 PendingPaymentResolution.Failure(paymentHash, event.reason)
