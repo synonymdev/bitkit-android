@@ -29,6 +29,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.testTimeSource
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
+import org.mockito.Mockito.times
+import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -280,6 +282,7 @@ class PaykitHomeserverTest {
             assertFailsWith<HomeserverException.Refused> { sut.list(OWN, FOLDER) }
             repeat(5) { assertFailsWith<HomeserverException.Unavailable> { sut.list(OWN, FOLDER) } }
             assertFailsWith<HomeserverException.Unavailable> { sut.list(OTHER, FOLDER) }
+            core.verify({ runBlocking { pubkySessionListFiles(any(), any(), eq(LOOKUP)) } }, times(8))
         }
     }
 
@@ -303,6 +306,7 @@ class PaykitHomeserverTest {
             assertFalse(sut.sessionIsCurrent(OWN))
             repeat(2) { assertFailsWith<HomeserverException.Unavailable> { sut.sessionIsCurrent(OWN) } }
             assertFailsWith<HomeserverException.Unavailable> { sut.sessionIsCurrent(OTHER) }
+            core.verify({ runBlocking { pubkySessionIsCurrent(any(), eq(LOOKUP)) } }, times(4))
         }
     }
 
@@ -388,8 +392,10 @@ class PaykitHomeserverTest {
         const val PRIVATE_PATH = "/private/file"
         const val FOLDER = "/priv/paykit/"
         const val LIMIT: ULong = 2_000uL
+
+        /** Below the 10 seconds that Paykit waits for a lookup. */
+        const val LOOKUP: ULong = 8_000uL
         val MAX = PaykitHomeserver.MAX_READ_BYTES
-        val LOOKUP = PaykitHomeserver.LOOKUP_TIMEOUT_MS
         val BYTES = byteArrayOf(3)
         val OWN = ByteArray(32) { 1 }
         val OTHER = ByteArray(32) { 2 }

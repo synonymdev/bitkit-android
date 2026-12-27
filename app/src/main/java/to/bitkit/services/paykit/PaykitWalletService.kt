@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
@@ -1104,16 +1105,15 @@ class PaykitWalletService @Inject constructor(
     }
 
     // The open wallet that came before the session, until that turned out to be good for it.
-    @Volatile
-    private var uncheckedOpen: UncheckedOpen? = null
+    private val uncheckedOpen = MutableStateFlow<UncheckedOpen?>(null)
 
     /** Whether the open wallet still has to be started again, so it checks the session it opened before. */
-    val awaitsSessionCheck: Boolean get() = uncheckedOpen != null
+    val awaitsSessionCheck: Boolean get() = uncheckedOpen.value != null
 
     // The user can sign in with another pubky while the session of the open wallet's never came.
     private suspend fun closeOfAnotherKey() {
         // Under the lock, so the wallet of an open still under way counts too.
-        val open = mutex.withLock { uncheckedOpen } ?: return
+        val open = mutex.withLock { uncheckedOpen.value } ?: return
         val key = identityKey() ?: return
         if (key.secretKeyHex == open.secretKeyHex) return
         stop {
@@ -1132,11 +1132,11 @@ class PaykitWalletService @Inject constructor(
     // Closes a wallet that opened before its session once that is known to be of no use to it. Without an answer, as
     // with no connection, it stays open, and the next start asks again.
     private suspend fun checkSession(wallet: NativeWallet, onEnd: (failure: Throwable?, isCurrent: Boolean) -> Unit) {
-        if (uncheckedOpen?.wallet !== wallet || pubkyRepo.get().currentSignIn() == null) return
+        if (uncheckedOpen.value?.wallet !== wallet || pubkyRepo.get().currentSignIn() == null) return
         val key = identityKey() ?: return
         val isCurrent = { nativeWallet === wallet && !isTearingDown }
         ensureSession(key, isCurrent).onSuccess {
-            if (uncheckedOpen?.wallet === wallet) uncheckedOpen = null
+            uncheckedOpen.update { open -> open?.takeIf { it.wallet !== wallet } }
             onEnd(null, isCurrent())
         }.onFailure {
             Logger.warn("Failed to extend the Pubky session of the open Paykit wallet", it, context = TAG)
@@ -1343,7 +1343,7 @@ class PaykitWalletService @Inject constructor(
         }
         // A start cancelled meanwhile, as by a node stop, leaves the wallet closed too.
         if (isCurrent && currentCoroutineContext().isActive) {
-            uncheckedOpen = openedWith?.let { UncheckedOpen(wallet, it) }
+            uncheckedOpen.update { openedWith?.let { UncheckedOpen(wallet, it) } }
             return runWallet(wallet)
         }
         withContext(NonCancellable) {
@@ -2261,7 +2261,7 @@ class PaykitWalletService @Inject constructor(
         feed?.cancel()
         val wallet = nativeWallet
         nativeWallet = null
-        uncheckedOpen = null
+        uncheckedOpen.update { null }
         openSigningWallet = null
         signingWallet?.close()
         _openToken.update { 0L }
@@ -2417,14 +2417,20 @@ class PaykitWalletService @Inject constructor(
     private fun homeserverSession(publicKey: String, enrollment: PaykitEnrollmentState?): String? =
         enrollment?.ringSessionOf(publicKey) ?: pubkyService.sessionSecret(publicKey)
 
-    // As [homeserverSession], once the restore at launch ended, which the wallet can open before. Waits only while the
+    // As [homeserverSession], but none as long as the identity's own lacks some of Paykit's folders, as after a sign-in
+    // that [checkSession] still has to extend: Paykit never asks again for what the homeserver refuses. What the user
+    // didn't approve in Ring stays refused.
+    private fun approvedSession(publicKey: String, enrollment: PaykitEnrollmentState?): String? =
+        enrollment?.ringSessionOf(publicKey) ?: pubkyService.dispatchSessionSecret(publicKey)
+
+    // As [approvedSession], once the restore at launch ended, which the wallet can open before. Waits only while the
     // wallet may be open, as a close waits for its calls.
     @VisibleForTesting
     internal suspend fun restoredSession(publicKey: String, enrollment: PaykitEnrollmentState?): String? {
-        homeserverSession(publicKey, enrollment)?.let { return it }
+        approvedSession(publicKey, enrollment)?.let { return it }
         combine(pubkyRepo.get().isRestoringSession, _isInUse) { isRestoring, isUsed -> isRestoring && isUsed }
             .first { !it }
-        return homeserverSession(publicKey, enrollment)
+        return approvedSession(publicKey, enrollment)
     }
 
     private fun host(store: WalletStore, method: PaymentMethod, enrollment: PaykitEnrollmentState?) = WalletHost(
@@ -2734,8 +2740,10 @@ class PaykitWalletService @Inject constructor(
             pubkyRepo.get().awaitRingAdoption()
             launch { reconcileEnrolled(wallet, reads.filterNotNull().filter { it.isAtEnd }) }
             launch {
-                reads.filterNotNull().filter { it.isAtEnd }.collect {
-                    besideFeed(wallet, "update the records of old payments") { updateHistory(wallet, it) }
+                // Once before any read too, as the homeserver can answer while Paykit's server doesn't. And once more
+                // when the session got Paykit's folders only after the wallet opened.
+                merge(uncheckedOpen.map { null }, reads.filterNotNull().filter { it.isAtEnd }).conflate().collect {
+                    besideFeed(wallet, "update the records of old payments") { updateHistory(wallet, after = it) }
                 }
             }
             launch {
@@ -2822,21 +2830,21 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // Until nobody waits for the wallet any more, neither the lists after [read] nor a payment.
-    private suspend fun awaitIdle(wallet: NativeWallet, read: FeedRead) {
-        followedRead.first { it >= read.number }
+    // Until nobody waits for the wallet any more, neither the lists after [read], if there was one, nor a payment.
+    private suspend fun awaitIdle(wallet: NativeWallet, read: FeedRead?) {
+        read?.let { followedRead.first { followed -> followed >= it.number } }
         letListsBeRead(wallet)
         storeBackups.awaitPayScreenClosed()
         requests.get().paymentNews.first { !it.isPaying }
     }
 
     /**
-     * Keeps what the wallet knows of the records of old payments at the user's homeserver current, after a [read] that
-     * left nothing to read. Paykit does it in small parts, and goes on from there the next time when this is cut short.
-     * After a restore it loads those payments, which the lists show as they come.
+     * Keeps what the wallet knows of the records of old payments at the user's homeserver current: once the wallet
+     * opened, and [after] a read that left nothing to read. Paykit does it in small parts, and goes on from there the
+     * next time when this is cut short. After a restore it loads those payments, which the lists show as they come.
      */
-    private suspend fun updateHistory(wallet: NativeWallet, read: FeedRead) {
-        awaitIdle(wallet, read)
+    private suspend fun updateHistory(wallet: NativeWallet, after: FeedRead?) {
+        awaitIdle(wallet, after)
         var left = requests.get().missingPayments(wallet)
         var hasLoaded = false
         var hasMoved = false
@@ -2849,7 +2857,7 @@ class PaykitWalletService @Inject constructor(
                     left = requests.get().showLoaded(wallet, before)
                     hasLoaded = hasLoaded || left < before
                 }
-                awaitIdle(wallet, read)
+                awaitIdle(wallet, after)
             }
         } finally {
             if (hasMoved) storeBackups.onHistoryMoved()
