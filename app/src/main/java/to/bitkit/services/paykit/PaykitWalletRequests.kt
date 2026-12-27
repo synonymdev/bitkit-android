@@ -538,7 +538,7 @@ class PaykitWalletRequests internal constructor(
     /** Moves on once the store or its identity is another one, so no list read before counts any more. */
     val storeVersion: StateFlow<Long> = _storeVersion.asStateFlow()
 
-    private val lastRecurring = LastRead<List<PaykitIncomingRequest>>()
+    private val lastRecurring = LastRead<PaykitRecurringRead>()
     private val lastBlocked = LastRead<Set<String>>()
 
     /** What a read gave last, however old, null once the store is another one. */
@@ -723,18 +723,24 @@ class PaykitWalletRequests internal constructor(
      * The recurring requests contacts sent this identity, with each period due since the user subscribed. Those of a
      * payee it blocked are left out, as on Bitkit 3.2, unless a payment of a period may have gone out.
      */
-    suspend fun recurringRequests(): List<PaykitIncomingRequest> =
+    suspend fun recurringRequests(): List<PaykitIncomingRequest> = recurringForLists().requests
+
+    /** What [recurringRequests] gives, with when that was read. */
+    suspend fun recurringForLists(): PaykitRecurringRead =
         lastRecurring.keep { dueChange.reading(::readRecurringRequests) }
 
-    private suspend fun readRecurringRequests(): List<PaykitIncomingRequest> {
+    private suspend fun readRecurringRequests(): PaykitRecurringRead {
         val wallet = openWallet()
         val askedAt = news.get()
         val list = recurringRead.of(wallet).whole(wallet)
         val nowMs = clock.nowMs()
         val requests = recurringOf(list, wallet, askedAt, nowMs)
         val expiriesMs = requests.flatMap { it.duePayments() }.mapNotNull { it.expiresAtMs }
-        dueChange.schedule(expiriesMs + requests.mapNotNull { nextStartMs(it, nowMs) }, nowMs)
-        return requests
+        // A proposal shows as expired only once it was read since.
+        val proposalExpiriesMs = requests.filter { !it.isSubscribed && !it.isOver }.mapNotNull { it.expiresAtMs }
+        val startsMs = requests.mapNotNull { nextStartMs(it, nowMs) }
+        dueChange.schedule(expiriesMs + proposalExpiriesMs + startsMs, nowMs)
+        return PaykitRecurringRead(requests, nowMs)
     }
 
     /**
@@ -789,11 +795,11 @@ class PaykitWalletRequests internal constructor(
      * The recurring requests and the sent ones as last read, null before that. It is for a screen that opens while the
      * wallet, which takes one call at a time, waits for its server: its lists can take as long as that call.
      */
-    suspend fun lastSubscriptions(): Pair<List<PaykitIncomingRequest>, List<PaykitSentRequest>>? =
+    suspend fun lastSubscriptions(): Pair<PaykitRecurringRead, PaykitSentRead>? =
         withContext(ioDispatcher) {
             val recurring = lastRecurring.value ?: return@withContext null
             val blocked = lastBlocked.value ?: return@withContext null
-            recurring to sentRequests(blocked)
+            recurring to PaykitSentRead(sentRequests(blocked), recurring.atMs)
         }
 
     // One past its deadline is paid by nobody any more, so it stays as it is. One whose payment gets ready here is in

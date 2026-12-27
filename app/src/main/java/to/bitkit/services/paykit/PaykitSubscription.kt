@@ -116,7 +116,7 @@ data class PaykitSubscription(
     val isAmountSupported: Boolean = true,
     /** The payee may have canceled it after the backup this wallet was restored from. */
     val isHeldAfterRestore: Boolean = false,
-    /** The last list wasn't complete: a record still to come may say that a proposal past its expiry was accepted. */
+    /** No whole list was read since its proposal expired, so a record still to come may say that it was accepted. */
     val mayBeBehind: Boolean = false,
     /** The ways to pay the payee chose; empty when it takes any. */
     val acceptedEndpointIdentifiers: List<String> = emptyList(),
@@ -189,6 +189,10 @@ data class PaykitSubscription(
     fun nextPeriodAfter(now: Instant): PaykitBillingPeriod? =
         PaykitBillingPeriods.upcoming(recurrence, emptyList(), now.toEpochMilliseconds()).firstOrNull()
             ?.toPaykitBillingPeriod()
+
+    /** As a whole list read at [atMs] has it. */
+    fun asReadAt(atMs: Long): PaykitSubscription =
+        copy(mayBeBehind = !isPast(proposalExpiresAt, Instant.fromEpochMilliseconds(atMs)))
 
     private fun isPast(date: Instant?, now: Instant): Boolean = date != null && date <= now
 }

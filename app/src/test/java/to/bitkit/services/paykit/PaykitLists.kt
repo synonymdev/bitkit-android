@@ -42,6 +42,16 @@ internal fun allowanceList(
     complete: Boolean = true,
 ) = AllowanceList(entries.toList(), leftOut, neverOpen, complete)
 
+/** Has [PaykitWalletRequests.recurringForLists] give what [PaykitWalletRequests.recurringRequests] is stubbed with. */
+internal fun KStubbing<PaykitWalletRequests>.stubRecurringForLists(clock: Clock = Clock.System) {
+    onBlocking { recurringForLists() } doSuspendableAnswer {
+        PaykitRecurringRead(
+            (it.mock as PaykitWalletRequests).recurringRequests(),
+            clock.now().toEpochMilliseconds(),
+        )
+    }
+}
+
 /** Has [PaykitWalletRequests.sentForLists] give what a test stubs [PaykitWalletRequests.sentRequests] with. */
 internal fun KStubbing<PaykitWalletRequests>.stubSentForLists(clock: Clock = Clock.System) {
     onBlocking { sentForLists() } doSuspendableAnswer {

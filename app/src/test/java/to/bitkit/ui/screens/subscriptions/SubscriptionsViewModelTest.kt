@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.serialization.SerializationException
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -33,7 +34,9 @@ import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitRecurringRead
 import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitSentRead
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
 import to.bitkit.services.paykit.PaykitSubscriptionRole
@@ -42,6 +45,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.notListedError
 import to.bitkit.services.paykit.pausedWalletError
+import to.bitkit.services.paykit.stubRecurringForLists
 import to.bitkit.services.paykit.stubSentForLists
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -51,18 +55,27 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SubscriptionsViewModelTest : BaseUnitTest() {
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val requestChanges = MutableSharedFlow<Unit>()
     private val storeVersion = MutableStateFlow(0L)
+
+    /** When the lists are read, now if null. */
+    private var readAt: Instant? = null
+    private val clock = object : Clock {
+        override fun now() = readAt ?: Clock.System.now()
+    }
+
     private val requests = mock<PaykitWalletRequests> {
         on { changes } doReturn requestChanges
         on { storeVersion } doReturn storeVersion
         onBlocking { isWalletExpected() } doReturn false
         onBlocking { recurringSoFar() } doReturn emptyList()
-        stubSentForLists()
+        stubRecurringForLists(clock)
+        stubSentForLists(clock)
     }
     private val actions = PaykitActionsUnderWay()
     private val pubkyRepo = mock<PubkyRepo> {
@@ -281,6 +294,54 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         assertEquals(listOf(true, true), expired())
     }
 
+    /** A record still to come may say that it was accepted. */
+    @Test
+    fun `a proposal kept from before its expiry doesn't look expired before a whole list since`() = test {
+        val received = proposal.copy(expiresAtMs = 1L)
+        val sent = sentSubscription.copy(expiresAtMs = 1L)
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(requests.recurringRequests()).thenAnswer { throw PaykitRequestsError.RecordsNotListed() }
+        whenever(requests.recurringSoFar()).thenReturn(listOf(received))
+        whenever(requests.sentRequests()).thenReturn(listOf(sent))
+        for ((atMs, isExpired) in listOf(0L to false, 1L to true)) {
+            whenever(requests.lastSubscriptions())
+                .thenReturn(PaykitRecurringRead(listOf(received), atMs) to PaykitSentRead(listOf(sent), atMs))
+            val sut = createSut()
+            advanceUntilIdle()
+            val now = Clock.System.now()
+            assertEquals(listOf(isExpired, isExpired), sut.uiState.value.subscriptions.map { it.isExpired(now) })
+        }
+    }
+
+    @Test
+    fun `a proposal that expires after a whole list doesn't look expired before the next one`() = test {
+        val received = proposal.copy(expiresAtMs = 1L)
+        val sent = sentSubscription.copy(expiresAtMs = 1L)
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(requests.recurringRequests()).thenReturn(listOf(received))
+        whenever(requests.recurringSoFar()).thenReturn(listOf(received))
+        whenever(requests.sentRequests()).thenReturn(listOf(sent))
+        readAt = Instant.fromEpochMilliseconds(0)
+        val sut = createSut()
+        fun shown() = sut.uiState.value.subscriptions
+        advanceUntilIdle()
+        val now = Clock.System.now()
+        assertTrue(sut.uiState.value.hasLoaded)
+        assertEquals(listOf(false, false), shown().map { it.isExpired(now) })
+        assertFalse(shown().any { it.isProposalActionable(now) || it.canCancel(now) })
+
+        doAnswer { throw PaykitRequestsError.RecordsNotListed() }.whenever(requests).recurringRequests()
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(false, false), shown().map { it.isExpired(now) })
+
+        readAt = null
+        doReturn(listOf(received)).whenever(requests).recurringRequests()
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(true, true), shown().map { it.isExpired(now) })
+    }
+
     @Test
     fun `a cancel refused as another phone goes on with the wallet says so`() = test {
         whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")
@@ -383,7 +444,10 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     @Test
     fun `a screen shows the subscriptions read last until the wallet gives its lists`() = test {
         stubLoaded()
-        whenever(requests.lastSubscriptions()).thenReturn(listOf(proposal) to listOf(sentSubscription, sentOnce))
+        whenever(requests.lastSubscriptions()).thenReturn(
+            PaykitRecurringRead(listOf(proposal), atMs = 0L) to
+                PaykitSentRead(listOf(sentSubscription, sentOnce), atMs = 0L),
+        )
         val listed = CompletableDeferred<Unit>()
         whenever(requests.recurringRequests()).doSuspendableAnswer {
             listed.await()
