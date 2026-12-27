@@ -188,6 +188,36 @@ class SendConfirmApprovalTest {
         assertEquals(false, approvals.last())
     }
 
+    @Test
+    fun `a send opened over a running payment does not show its loading`() {
+        releaseSwipe()
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitUntil { events.isNotEmpty() }
+
+        composeRule.runOnUiThread { shown = opened }
+        composeRule.waitForIdle()
+        dragPastThreshold()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(reviewed, opened), released)
+    }
+
+    @Test
+    fun `a swipe on one send does not stop the first payment of the next from going out by itself`() {
+        releaseSwipe()
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitUntil { events.isNotEmpty() }
+        composeRule.onNodeWithTag("AutoPay").assertDoesNotExist()
+
+        composeRule.runOnUiThread {
+            shown = opened.copy(isInitialSubscriptionPayment = true, initialSubscriptionPaymentAutoStartPending = true)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("AutoPay").assertExists()
+    }
+
     private fun releaseSwipe() {
         renderSend()
         composeRule.mainClock.autoAdvance = false
@@ -237,6 +267,7 @@ class SendConfirmApprovalTest {
                         onLockChange = { isLocked = it },
                         onApprovalChange = { approvals += it },
                         onSwipeRelease = { released.add(it) },
+                        autoPayContent = { Box(Modifier.testTag("AutoPay")) },
                     )
                 }
             }
