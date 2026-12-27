@@ -12,10 +12,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -1400,6 +1403,91 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment whose screen closed while it is checked a last time isn't sent`() = test {
+        val sends = mutableListOf<Boolean>()
+        val held = CompletableDeferred<Unit>()
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer { invocation ->
+            if (!held.isCompleted) dataStore.heldRead = held
+            val isSent = invocation.getArgument<suspend () -> Boolean>(3)()
+            sends += isSent
+            if (isSent) Result.success("pid") else Result.failure(PaymentAbortedBeforeSend())
+        }
+        val session = payOnNewScreen()
+        assertNotNull(dataStore.heldRead)
+
+        sut.detach(session)
+        dataStore.heldRead = null
+        held.complete(Unit)
+        advanceTimeBy(1)
+        assertEquals(listOf(false), sends)
+        assertFalse(sut.hasOpen(TEST_HASH))
+        assertEquals(0L, spentCents())
+
+        payOnNewScreen()
+        assertEquals(listOf(false, true), sends)
+        assertEquals(250L, spentCents())
+    }
+
+    @Test
+    fun `a payment that waits to be submitted isn't sent once its screen closed`() = test {
+        val submission = CompletableDeferred<Unit>()
+        val sends = holdSubmission(submission)
+        val session = payOnNewScreen()
+        assertTrue(sut.hasOpen(TEST_HASH))
+
+        sut.detach(session)
+        submission.complete(Unit)
+        advanceTimeBy(1)
+        assertEquals(listOf(false), sends)
+        assertFalse(sut.hasOpen(TEST_HASH))
+        assertEquals(0L, spentCents())
+
+        payOnNewScreen()
+        assertEquals(listOf(false, true), sends)
+        assertEquals(250L, spentCents())
+    }
+
+    @Test
+    fun `a payment that waits to be submitted goes out for the next screen of its request`() = test {
+        val submission = CompletableDeferred<Unit>()
+        val sends = holdSubmission(submission)
+        sut.detach(payOnNewScreen())
+        payOnNewScreen()
+
+        submission.complete(Unit)
+        advanceTimeBy(1)
+        assertEquals(listOf(true), sends)
+        assertEquals(250L, spentCents())
+    }
+
+    /** Has each payment wait for [submission] before its last check. Returns for each whether it was sent. */
+    private fun holdSubmission(submission: CompletableDeferred<Unit>): List<Boolean> {
+        val sends = mutableListOf<Boolean>()
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer { invocation ->
+            val onBeforeSend = invocation.getArgument<suspend () -> Boolean>(3)
+            if (!onBeforeSend()) return@doSuspendableAnswer Result.failure(PaymentAbortedBeforeSend())
+            submission.await()
+            val isSent = invocation.getArgument<() -> Boolean>(2)()
+            sends += isSent
+            if (isSent) Result.success("pid") else Result.failure(AppError(ServiceError.PaymentStoppedAtSubmission()))
+        }
+        return sends
+    }
+
+    /** Pays the request on a screen that opens for it now. */
+    private fun TestScope.payOnNewScreen(): QuickPaySession {
+        val session = QuickPaySession(requestId = "request")
+        sut.attach(session)
+        backgroundScope.launch { sut.payNow(session, QuickPayPayRequest.Bolt11(TEST_BOLT11, amountSats = 500u)) }
+        advanceTimeBy(1)
+        return session
+    }
+
+    @Test
     fun `a payment that ends names the request it belongs to`() = test {
         stubLnurlSends()
         for ((requestId, bolt11) in listOf("first" to TEST_BOLT11, "follows" to TEST_BOLT11, "other" to NEXT_BOLT11)) {
@@ -2610,6 +2698,11 @@ class QuickPayRepoTest : BaseUnitTest() {
         private val delegate: DataStore<AppCacheData>,
     ) : DataStore<AppCacheData> by delegate {
         var refundFailuresRemaining = 0
+
+        /** Holds each read back that begins while it is set. */
+        var heldRead: CompletableDeferred<Unit>? = null
+
+        override val data: Flow<AppCacheData> = delegate.data.onStart { heldRead?.await() }
 
         override suspend fun updateData(transform: suspend (t: AppCacheData) -> AppCacheData): AppCacheData =
             delegate.updateData { current ->

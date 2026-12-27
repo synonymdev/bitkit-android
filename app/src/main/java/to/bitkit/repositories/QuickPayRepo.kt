@@ -512,7 +512,9 @@ class QuickPayRepo @Inject constructor(
 
     private suspend fun dispatchBolt11(invoice: ResolvedInvoice, op: InFlightOp, canDispatch: () -> Boolean) {
         var isAuthorizationLapsed = false
-        lightningRepo.payInvoiceAuthorizedAtSubmission(invoice.bolt11, sats = null, canDispatch) {
+        // The payment can wait for long before it is submitted, and its screen can close meanwhile.
+        val canSubmit = { canDispatch() && hasScreen(op) }
+        lightningRepo.payInvoiceAuthorizedAtSubmission(invoice.bolt11, sats = null, canSubmit) {
             isAuthorizationLapsed = !canDispatch()
             !isAuthorizationLapsed && tryMarkDispatched(op)
         }.fold(
@@ -539,6 +541,12 @@ class QuickPayRepo @Inject constructor(
         }
     }
 
+    private fun hasScreen(op: InFlightOp): Boolean = op.sessionId?.let { sessionFlows[it] } != null
+
+    /**
+     * Whether [op] goes out now. For one whose screen closed it doesn't, and it is given up, so that the next screen of
+     * its request pays instead.
+     */
     private suspend fun tryMarkDispatched(op: InFlightOp): Boolean {
         val settings = readSettings()
         return mutex.withLock {
@@ -547,6 +555,11 @@ class QuickPayRepo @Inject constructor(
             val rejection = sendRejectionLocked(current, settings)
             if (rejection != null) {
                 current.rejection = rejection
+                return@withLock false
+            }
+            if (!hasScreen(current)) {
+                refundUnsentLocked(current, QuickPaySessionEvent.FallBackToConfirm)
+                removeOpLocked(current)
                 return@withLock false
             }
             current.dispatched = true
@@ -1099,7 +1112,7 @@ class QuickPayRepo @Inject constructor(
         val paymentRequest: String,
         var dispatched: Boolean,
         var requestId: String,
-        var sessionId: String?,
+        @Volatile var sessionId: String?,
         var job: Job?,
         var paymentId: String?,
         var rejection: QuickPayRejection? = null,
