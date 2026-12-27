@@ -17112,6 +17112,29 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
     }
 
+    /** The list keeps it open, as its record may say that it was paid, but nobody can pay it any more. */
+    @Test
+    fun `a request past its deadline closes its review as expired also while its record can't be opened`() = test {
+        val bolt11 = "lnbcrt1unreadpastdeadline"
+        val request = incomingRequest().copy(expiresAtMs = Long.MAX_VALUE)
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openRequest(request, lightningDestination(bolt11))
+        val unread = request.copy(isUnread = true, mayBeBehind = true)
+        whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(unread))
+        clearInvocations(toastManager)
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+
+        whenever { paykitRequests.incomingRequests() }.thenReturn(listOf(unread.copy(expiresAtMs = 1)))
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
+    }
+
     @Test
     fun `an expiry the review told is told again only after a wipe`() = test {
         val bolt11 = "lnbcrt1toldexpiry"
