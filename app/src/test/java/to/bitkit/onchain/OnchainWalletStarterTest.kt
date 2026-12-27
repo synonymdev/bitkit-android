@@ -436,7 +436,6 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         advance(30.seconds)
         assertTrue(open.isCompleted)
         assertEquals(2, count("open"))
-
     }
 
     @Test
@@ -901,14 +900,15 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(2, count("scan"))
         assertEquals(count("sync") - 1, told.size)
 
+        // No sync ends a round from here on, so the one that knows the scan is its own
         onScan = {
             facts = DONE
+            syncError = IllegalStateException("offline")
             true
         }
         advance(1.minutes)
         assertEquals(3, count("scan"))
-        assertEquals(count("sync"), told.size)
-        assertTrue(told.any { !it.scanOwed })
+        assertEquals(1, told.count { !it.scanOwed })
     }
 
     @Test
