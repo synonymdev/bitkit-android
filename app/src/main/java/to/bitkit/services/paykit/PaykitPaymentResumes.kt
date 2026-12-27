@@ -22,7 +22,7 @@ data class PaykitPaymentNews(
     /** How the payment method's attempts turned out, by ID. */
     val results: Map<String, PaykitMethodAttempt.State> = emptyMap(),
 ) {
-    /** Whether Paykit makes a payment now. It takes no other call meanwhile. */
+    /** Whether Paykit makes a payment now. It isn't asked how others ended meanwhile. */
     val isPaying: Boolean get() = begun != ended
 
     /** What tells of the payments themselves. */

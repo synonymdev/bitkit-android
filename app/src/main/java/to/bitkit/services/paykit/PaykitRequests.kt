@@ -37,6 +37,8 @@ import to.bitkit.models.PaykitRequestPrice
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
@@ -872,25 +874,34 @@ data class PaykitSentRequest(
         }
 }
 
-/** The user's choice for the next payment, read by the method while Paykit pays. One payment runs at a time. */
+/**
+ * The user's choice for the next payment, which the method reads as it begins to pay. One is staged at a time, and each
+ * contact has one payment at a time.
+ */
 class PaykitPaymentPlans {
+    private class Staged(val plan: PaykitPaymentPlan, val onBegan: (attemptId: String) -> Unit)
+
+    // Held while a payment is staged or previewed.
     private val mutex = Mutex()
 
-    @Volatile
-    var current: PaykitPaymentPlan? = null
-        private set
+    // By payee, each held until Paykit answered the payment.
+    private val payees = ConcurrentHashMap<String, Mutex>()
+    private val staged = AtomicReference<Staged?>()
 
-    /** The attempt that pays [current], null before the payment method began one. */
-    @Volatile
-    var attemptId: String? = null
-        private set
+    val current: PaykitPaymentPlan? get() = staged.get()?.plan
 
-    @Volatile
-    private var onBegan: (String) -> Unit = {}
+    /**
+     * The method saved the attempt [attemptId], which pays [plan]. The plan pays no other one, so the next payment can
+     * be staged while Paykit still waits for this one or writes how it ended.
+     */
+    fun began(plan: PaykitPaymentPlan, attemptId: String) {
+        val payment = staged.get()?.takeIf { it.plan === plan } ?: return
+        payment.onBegan(attemptId)
+        end(payment)
+    }
 
-    fun began(attemptId: String) {
-        this.attemptId = attemptId
-        onBegan(attemptId)
+    private fun end(payment: Staged) {
+        if (staged.compareAndSet(payment, null)) mutex.unlock()
     }
 
     /** Set while Paykit only asks where a payment would go: no plan is staged then, and nothing is paid. */
@@ -898,7 +909,7 @@ class PaykitPaymentPlans {
     var preview: PaykitPreview? = null
         private set
 
-    /** Runs [body], which previews a payment as [preview] says, while no other payment or preview runs. */
+    /** Runs [body], which previews a payment as [preview] says, while no payment is staged or previewed. */
     suspend fun <T> previewing(preview: PaykitPreview, body: suspend () -> T): T = mutex.withLock {
         withContext(NonCancellable) {
             this@PaykitPaymentPlans.preview = preview
@@ -911,25 +922,22 @@ class PaykitPaymentPlans {
     }
 
     /**
-     * Stages [plan] while [body] pays; a second payment waits for the first, so neither reads the other's plan. A
-     * caller that ends meanwhile, as when its sheet closes, ends neither: Paykit pays on, and asks the method later.
-     * [onBegan] gets the attempt that pays the plan.
+     * Stages [plan] until [body], which pays, began the attempt that [onBegan] gets, so no payment reads another one's
+     * plan. A second payment to the same contact waits until [body] ends. A caller that ends meanwhile, as when its
+     * sheet closes, ends neither: Paykit pays on, and asks the method later.
      */
     suspend fun <T> during(
         plan: PaykitPaymentPlan,
         onBegan: (attemptId: String) -> Unit = {},
         body: suspend () -> T,
-    ): T = mutex.withLock {
+    ): T = payees.getOrPut(plan.payee.orEmpty()) { Mutex() }.withLock {
+        mutex.lock()
         withContext(NonCancellable) {
-            attemptId = null
-            current = plan
-            this@PaykitPaymentPlans.onBegan = onBegan
+            val payment = Staged(plan, onBegan).also { staged.set(it) }
             try {
                 body()
             } finally {
-                current = null
-                attemptId = null
-                this@PaykitPaymentPlans.onBegan = {}
+                end(payment)
             }
         }
     }

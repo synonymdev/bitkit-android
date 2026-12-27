@@ -65,8 +65,8 @@ interface PaykitPaymentRails {
     /** The choice the user made for the payment Paykit is about to make, if one is staged. */
     fun stagedPlan(): PaykitPaymentPlan?
 
-    /** Keeps the saved attempt that pays the staged plan, which Paykit's answer doesn't always name. */
-    fun began(attemptId: String)
+    /** The attempt that pays the staged [plan] is saved. Paykit's answer doesn't always name it. */
+    fun began(plan: PaykitPaymentPlan, attemptId: String)
 
     /** Set while Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then. */
     fun preview(): PaykitPreview?
@@ -349,8 +349,8 @@ data class PaykitPaymentPlan(
     /** What the user wrote to the payee of an LNURL-pay endpoint. */
     val comment: String? = null,
     /**
-     * The invoice an LNURL-pay endpoint gave for exactly this payment. It is asked for before Paykit pays, as the
-     * wallet does nothing else until the payment method returns.
+     * The invoice an LNURL-pay endpoint gave for exactly this payment. It is asked for before Paykit pays, which waits
+     * only so long for the payment method.
      */
     val lnurlInvoice: String? = null,
     /** The quote the user reviewed, the only one sent; null to quote the transfer as it is paid. */
@@ -734,7 +734,7 @@ class PaykitWalletPaymentMethod(
         try {
             val (attempt, isNew) = begin(fresh)
             // Not before it is saved: one that couldn't be, as once its wallet closed, never began and isn't pending.
-            if (plan != null) rails.began(attempt.attemptId)
+            if (plan != null && isNew) rails.began(plan, attempt.attemptId)
             if (isNew) return send(attempt)
             running.end(fresh.attemptId)
             isMarked = false

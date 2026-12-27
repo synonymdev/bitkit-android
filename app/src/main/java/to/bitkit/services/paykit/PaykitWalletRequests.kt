@@ -556,8 +556,8 @@ class PaykitWalletRequests internal constructor(
     private val _paying = MutableStateFlow<Set<String>>(emptySet())
 
     /**
-     * The incoming requests and Billing Periods being paid now, by key. Paykit lists its requests only once a payment
-     * under way has ended, which can take a minute, so until then only this says which one it pays.
+     * The incoming requests and Billing Periods being paid now, by key. Paykit can take a minute to list its requests
+     * while a payment is under way, so until then only this says which one it pays.
      */
     val paying: StateFlow<Set<String>> = _paying.asStateFlow()
 
@@ -1262,8 +1262,8 @@ class PaykitWalletRequests internal constructor(
     /**
      * Pays the request's [sats] under the Allowance [allowanceId] without asking, to its Lightning invoice only and
      * never to the payee's public endpoints. Leaves a request the user is paying alone. [isStillCovered] is asked right
-     * before the payment goes out, once no other payment runs, and nothing is paid without its yes. The request waits
-     * when that can't be told, as without a connection.
+     * before the payment goes out, once no other one to the payee runs, and nothing is paid without its yes. The
+     * request waits when that can't be told, as without a connection.
      */
     suspend fun payUnderAllowance(
         id: RequestId,
@@ -1331,8 +1331,8 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    // The invoice of an LNURL is asked for before Paykit is told to pay: the wallet does nothing else until the payment
-    // method returns, so a cancel that arrives while a server is slow would go unread.
+    // The invoice of an LNURL is asked for before Paykit is told to pay: Paykit waits only so long for the payment
+    // method, and a slow server would use that up.
     private suspend fun invoiced(plan: PaykitPaymentPlan, destination: PaykitDestination): PaykitPaymentPlan {
         if (destination.endpoint != PaykitBitcoin.LIGHTNING_LNURL) return plan
         val msats = PaykitBitcoin.msats(destination.amount) ?: return plan
@@ -1365,10 +1365,7 @@ class PaykitWalletRequests internal constructor(
     private suspend fun isReadToPayAnswered(wallet: NativeWallet): Boolean? {
         val read = flow { emit(isAnswered(joinReadToPay(wallet).await())) }
         val silence = storeWrites.transformLatest<Long, Boolean?> {
-            // The wallet does nothing else while the payment method pays.
-            do {
-                delay(ANSWER_WAIT)
-            } while (plans.attemptId != null)
+            delay(ANSWER_WAIT)
             emit(null)
         }
         return merge(read, silence).first()
@@ -1503,7 +1500,7 @@ class PaykitWalletRequests internal constructor(
 
     /** A payment made now by [screen], which may still wait for how it ends. */
     private class UnansweredPayment(val screen: PaykitPaymentScreen) {
-        /** The attempt it began, once Paykit stopped paying. */
+        /** The attempt that pays it, once the payment method began one. */
         @Volatile
         var attemptId: String? = null
 
@@ -1528,13 +1525,16 @@ class PaykitWalletRequests internal constructor(
         journal.note { it.begun() }
         try {
             val answer = unlessUnknown(hasBegun = { payment.attemptId != null }) {
-                plans.during(plan, screen::onBegan) {
+                val onBegan = { attemptId: String ->
+                    payment.attemptId = attemptId
+                    screen.onBegan(attemptId)
+                }
+                plans.during(plan, onBegan) {
                     unanswered += payment
                     Logger.info("Telling Paykit to pay on '${plan.rail}'", context = TAG)
                     try {
                         pay()
                     } finally {
-                        payment.attemptId = plans.attemptId
                         if (payment.attemptId == null) unanswered -= payment
                     }
                 }
@@ -2812,7 +2812,7 @@ class PaykitWalletRequests internal constructor(
     suspend fun handleOutcomes(outcomes: List<PaymentOutcome>, wallet: NativeWallet) = outcomesMutex.withLock {
         val others = outcomes.filterNot { outcome ->
             val attemptId = PaykitOutcomeRank.attemptId(outcome)
-            val payment = unanswered.firstOrNull { (it.attemptId ?: plans.attemptId) == attemptId && it.isShown() }
+            val payment = unanswered.firstOrNull { it.attemptId == attemptId && it.isShown() }
             payment?.outcomes?.add(outcome) == true
         }
         // One Paykit is still unsure of is no news: it is asked for again, and shows until then that it may be paid.

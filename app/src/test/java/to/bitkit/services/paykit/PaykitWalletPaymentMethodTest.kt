@@ -594,6 +594,7 @@ class PaykitWalletPaymentMethodTest {
         assertEquals(5uL, first.paidAtMs)
         assertIs<MethodOutcome.Paid>(repeat)
         assertEquals(1, rails.lightningSends)
+        assertEquals(listOf("attempt"), rails.begun, "The plan staged at the repeat is for another payment")
     }
 
     @Test
@@ -2958,7 +2959,7 @@ class PaykitWalletPaymentMethodTest {
         override fun stagedPlan() = plan?.let { it.copy(payee = it.payee ?: PubkyPublicKeyFormat.fromBytes(PAYEE)) }
         override fun preview() = preview
         override fun estimatedSats(amount: Amount) = estimate
-        override fun began(attemptId: String) {
+        override fun began(plan: PaykitPaymentPlan, attemptId: String) {
             begun += attemptId
         }
         override fun paymentHash(bolt11: String) = hash

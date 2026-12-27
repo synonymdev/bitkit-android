@@ -1774,6 +1774,19 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `an on-chain payment is the only one its plan pays`() = runTest {
+        for ((route, plan) in onchainPlans()) {
+            val payment = OnchainPayment(plan)
+
+            assertFailsWith<MethodException.NotSubmitted>("$route") { payment.pay(ATTEMPT, "another") }
+
+            // The commit of a swap moves no money yet.
+            val sends = if (route == PaykitRailOnchainSend.Route.SWAP) 0 else 1
+            assertEquals(sends, payment.sends, "$route")
+        }
+    }
+
+    @Test
     fun `an on-chain payment counts as sent before anything of it is handed over`() = runTest {
         for ((route, plan) in onchainPlans()) {
             val payment = OnchainPayment(plan)
@@ -1963,7 +1976,8 @@ class PaykitLivePaymentRailsTest {
         )
         private var journal: PaykitMethodJournal = journal()
 
-        suspend fun pay(): MethodOutcome {
+        /** Has the method make each of [attemptIds] in turn while the plan's one payment runs. */
+        suspend fun pay(vararg attemptIds: String = arrayOf(ATTEMPT)): MethodOutcome {
             stubRails()
             val payment = MethodPayment(
                 ByteArray(32),
@@ -1975,7 +1989,9 @@ class PaykitLivePaymentRailsTest {
                 "",
                 userStarted = true,
             )
-            return stage.plans.during(plan) { method().pay(payment) }
+            return stage.plans.during(plan) {
+                attemptIds.map { method().pay(payment.copy(attemptId = it)) }.last()
+            }
         }
 
         suspend fun outcome(): MethodOutcome? = method().payment(ATTEMPT)
