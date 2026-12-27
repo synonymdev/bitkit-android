@@ -11,7 +11,9 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.lightningdevkit.ldknode.NodeStatus
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -24,6 +26,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.models.ElectrumProtocol
 import to.bitkit.models.ElectrumServer
 import to.bitkit.models.Toast
+import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.services.ElectrumProbeError
@@ -34,6 +37,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -43,6 +47,7 @@ class ElectrumConfigViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val settingsStore: SettingsStore = mock()
     private val lightningRepo: LightningRepo = mock()
+    private val onchainReadiness = OnchainReadiness()
 
     private lateinit var sut: ElectrumConfigViewModel
 
@@ -88,7 +93,20 @@ class ElectrumConfigViewModelTest : BaseUnitTest() {
         context = context,
         settingsStore = settingsStore,
         lightningRepo = lightningRepo,
+        onchainReadiness = onchainReadiness,
     )
+
+    @Test
+    fun `a failed sync of savings shows the server as not connected`() = test {
+        val status = mock<NodeStatus> { on { isRunning } doReturn true }
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState(nodeStatus = status)))
+        sut = createSut()
+        assertTrue(sut.uiState.value.isConnected)
+
+        onchainReadiness.update { it.copy(isLastSyncFailed = true) }
+
+        assertFalse(sut.uiState.value.isConnected)
+    }
 
     @Test
     fun `validateInput returns null for valid host and port`() = test {
