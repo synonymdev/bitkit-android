@@ -40,8 +40,8 @@ import javax.inject.Singleton
 class PaykitStoreBackups internal constructor(
     private val remote: PaykitStoreBackupStore,
     /**
-     * The hash of the copy this phone stored last, and after it those of the uploads since that got no answer, as any
-     * of them may be stored. Empty once another phone goes on with the wallet.
+     * The hash of the copy this phone stored last, or restored since, and after it those of the uploads since that got
+     * no answer, as any of them may be stored. Empty once another phone goes on with the wallet.
      */
     private val sent: PaykitJsonFile<List<String>>,
     private val keychain: Keychain,
@@ -137,10 +137,13 @@ class PaykitStoreBackups internal constructor(
         if (isDue) onChanged()
     }
 
-    /** Whether this phone stored [copy], and none was stored over it since. */
+    /** Whether [copy] is the one this phone stored last, or restored since, and no other phone goes on with the app. */
     fun isOwn(copy: PaykitStoreCopy): Boolean = runCatching { isOwn(copy.data, sent.load()) }
         .onFailure { Logger.warn("Failed to read which Paykit backup is this phone's", it, context = TAG) }
         .getOrDefault(false)
+
+    /** This phone goes on with the app of [copy], which it restored from the backup. */
+    fun onRestored(copy: PaykitStoreCopy) = synchronized(readLock) { changeSent { listOf(hash(copy.data)) } }
 
     /**
      * The user deleted the profile, whose app is over on this phone: nothing of its store is uploaded any more, and
@@ -242,7 +245,9 @@ class PaykitStoreBackups internal constructor(
         val hash = hash(copy.data)
         synchronized(readLock) {
             // Another phone went on with the wallet meanwhile, so the stored one is that phone's.
-            if (lastRead == null) return
+            val last = lastRead ?: return
+            // This wallet closed, and the one that was read since is backed up itself.
+            if (last.wallet !== read.wallet) return onChanged()
             changeSent { hashes ->
                 val noted = hashes - hash + hash
                 if (noted.size > MAX_SENT) noted.take(1) + noted.takeLast(MAX_SENT - 1) else noted

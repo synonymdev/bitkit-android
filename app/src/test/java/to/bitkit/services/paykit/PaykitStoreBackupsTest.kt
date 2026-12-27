@@ -21,6 +21,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -539,6 +540,47 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
 
         verifyBlocking(wallet) { backup() }
         verifyBlocking(remote, never()) { save(any(), any()) }
+    }
+
+    @Test
+    fun `an upload of a closed wallet ends once another one was read, which is backed up instead`() = test {
+        for (between in listOf<suspend () -> Unit>({ sut.onProfileDeleted() }, {})) {
+            val made = CompletableDeferred<ByteArray>()
+            val (closed, next) = List(2) { wallet() }
+            whenever(closed.backup()).doSuspendableAnswer { made.await() }
+            sut.onRead(closed, report(4uL))
+            val underWay = launch { sut.upload() }
+            runCurrent()
+
+            between()
+            sut.onRead(next, report(4uL))
+            val isAsked = isAsked {
+                made.complete(BYTES)
+                underWay.join()
+            }
+
+            verifyBlocking(remote, never()) { save(any(), any()) }
+            assertTrue(isAsked)
+            sut.upload()
+            verifyBlocking(next) { backup() }
+            clearInvocations(remote)
+        }
+    }
+
+    @Test
+    fun `a copy restored here is this phone's own until another phone goes on with the app`() = test {
+        upload(byteArrayOf(5)) { true }
+        sut.onRestored(copy(BYTES))
+        assertTrue(createSut().isOwn(copy(BYTES)))
+        assertFalse(sut.isOwn(copy(byteArrayOf(5))), "Not the stored one any more")
+
+        sut.forgetSent()
+        sut.onProfileDeleted()
+        assertFalse(sut.isOfDeletedProfile(copy(BYTES)))
+
+        sut.onRestored(copy(BYTES))
+        sut.onProfileDeleted()
+        assertTrue(sut.isOfDeletedProfile(copy(BYTES)))
     }
 
     @Test

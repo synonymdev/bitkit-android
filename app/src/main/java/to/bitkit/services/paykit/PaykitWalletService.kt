@@ -2098,7 +2098,11 @@ class PaykitWalletService @Inject constructor(
     // A leave closes the wallet too, whatever it answers. One that another phone goes on with never leaves. Returns
     // whether its app left.
     private suspend fun closeWallet(wallet: NativeWallet, leaves: Boolean): Boolean {
-        if (leaves && !isPaused.value) return leaveDispatch(wallet)
+        if (leaves && !isPaused.value) {
+            // The deletion itself can be the first to find it.
+            if (knowsLoss(wallet)) isEndingLost = true
+            return leaveDispatch(wallet)
+        }
         wallet.shutdown()
         return false
     }
@@ -2171,10 +2175,7 @@ class PaykitWalletService @Inject constructor(
                 val enrollment = if (leaving != null) leaving.takeIf(::isInstalled) else enrollmentToWithdraw()
                 if (enrollment == null) return@runSuspendCatching null
                 val wallet = loadInstalled(enrollment)
-                if (!checkPause(wallet)) {
-                    if (leaving != null && knowsLoss(wallet)) isEndingLost = true
-                    return@runSuspendCatching wallet
-                }
+                if (!checkPause(wallet)) return@runSuspendCatching wallet
                 wallet.shutdown()
                 null
             }.onFailure { Logger.warn("Failed to open Paykit for a withdrawal: '${describe(it)}'", context = TAG) }
@@ -2542,6 +2543,7 @@ class PaykitWalletService @Inject constructor(
                 host,
                 mayRead = { mayReadAt.get().remaining() == Duration.ZERO },
                 onFailed = ::noteWait,
+                onRestored = storeBackups::onRestored,
                 onRead = storeBackups::onRead,
             ),
             stateStore = stateStore,
@@ -2585,9 +2587,21 @@ class PaykitWalletService @Inject constructor(
                 keepUnfinishedOfReplaced()
                 bringBackRecords()
             }
+        } catch (error: WalletException.NotSigner) {
+            if (key.ringPubky == null) endRefused(identity)
+            throw error
         } finally {
             identitySecret.fill(0)
         }
+    }
+
+    // Another phone signs for [identity], and its copy of the wallet can be stored later. Without a marker the next
+    // start looks for that copy again, and first deletes what this enrollment left in the store.
+    private suspend fun endRefused(identity: String) = withContext(NonCancellable) {
+        runSuspendCatching {
+            val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+            if (stateStore.load()?.let { it.isFor(identity) && it.isFirst } == true) stateStore.delete()
+        }.onFailure { Logger.warn("Failed to end a refused Paykit enrollment: '${describe(it)}'", context = TAG) }
     }
 
     /** Begins a sign-in through Ring, see [PaykitRingSignIn.begin]. */
