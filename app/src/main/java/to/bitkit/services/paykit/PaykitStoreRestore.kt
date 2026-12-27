@@ -35,9 +35,10 @@ class PaykitSdkStoreRestoreSteps(
     private val mayRead: () -> Boolean,
     /** Told why the first read of a restored store failed. */
     private val onFailed: (Throwable) -> Unit,
+    private val onRestored: (PaykitStoreCopy) -> Unit,
     private val onRead: suspend (NativeWallet, WalletReceiveReport) -> Unit,
 ) : PaykitStoreRestoreSteps<NativeWallet> {
-    override suspend fun restore(copy: PaykitStoreCopy) = host.restore(copy.appId, copy.data)
+    override suspend fun restore(copy: PaykitStoreCopy) = host.restore(copy.appId, copy.data).also { onRestored(copy) }
 
     override suspend fun isRemoved(wallet: NativeWallet): Boolean? {
         if (!mayRead()) return null

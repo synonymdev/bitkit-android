@@ -370,7 +370,13 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
             val host = mock<WalletHost>()
             whenever(host.restore(APP_ID, COPY.data)).thenReturn(wallet)
             val restore = PaykitStoreRestore(
-                steps = PaykitSdkStoreRestoreSteps(host, { true }, onFailed = { failures += it }) { _, _ -> },
+                steps = PaykitSdkStoreRestoreSteps(
+                    host,
+                    mayRead = { true },
+                    onFailed = { failures += it },
+                    onRestored = {},
+                    onRead = { _, _ -> },
+                ),
                 stateStore = stateStore,
                 deleteStore = { markersAtDeletion += it.takeIf { stateStore.state === it } },
                 load = { COPY },
@@ -399,7 +405,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         whenever(wallet.receive()).thenAnswer { throw WalletException.NeedsUser(failure("app_removed")) }
         var mayRead = false
         val restore = PaykitStoreRestore(
-            steps = PaykitSdkStoreRestoreSteps(host, { mayRead }, onFailed = {}) { _, _ -> },
+            steps = PaykitSdkStoreRestoreSteps(host, { mayRead }, onFailed = {}, onRestored = {}) { _, _ -> },
             stateStore = stateStore,
             deleteStore = {},
             load = { COPY },
@@ -422,7 +428,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         whenever(host.restore(APP_ID, COPY.data)).thenReturn(wallet)
         whenever(wallet.receive()).thenAnswer { throw WalletException.Recovery(failure("left")) }
         val restore = PaykitStoreRestore(
-            steps = PaykitSdkStoreRestoreSteps(host, { true }, onFailed = {}) { _, _ -> },
+            steps = PaykitSdkStoreRestoreSteps(host, { true }, onFailed = {}, onRestored = {}) { _, _ -> },
             stateStore = stateStore,
             deleteStore = { markersAtDeletion += it.takeIf { stateStore.state === it } },
             load = { COPY },

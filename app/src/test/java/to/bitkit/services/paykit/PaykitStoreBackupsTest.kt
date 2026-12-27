@@ -14,13 +14,12 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
-import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.builtins.serializer
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -31,11 +30,16 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.backup.PaykitStoreTooLarge
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.ext.toBase64
+import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.memoryKeychain
 import to.bitkit.utils.AppError
 import java.io.File
+import java.security.MessageDigest
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -47,6 +51,7 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
     companion object {
         private val IDENTITY = ByteArray(32) { 1 }
         private val APP_ID = ByteArray(16) { 2 }
+        private val OTHER_APP_ID = ByteArray(16) { 7 }
         private val BYTES = byteArrayOf(3)
     }
 
@@ -55,11 +60,17 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
     @get:Rule
     val folder = TemporaryFolder()
 
+    private val keychainValues = mutableMapOf<String, String>()
+    private val keychain = memoryKeychain(keychainValues)
+
     private val sut by lazy { createSut() }
+
+    private val sentFile by lazy { File(folder.root, "backed-up.json") }
 
     private fun createSut() = PaykitStoreBackups(
         remote,
-        PaykitJsonFile(File(folder.root, "backed-up.json"), ListSerializer(String.serializer())) { emptyList() },
+        PaykitStoreBackups.sentFile(sentFile),
+        keychain,
         testDispatcher,
     )
 
@@ -400,11 +411,11 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         verifyBlocking(wallet, times(2)) { backup() }
     }
 
-    private fun copy(bytes: ByteArray) = PaykitStoreCopy(APP_ID, 1uL, 4uL, bytes)
+    private fun copy(bytes: ByteArray, appId: ByteArray = APP_ID) = PaykitStoreCopy(appId, 1uL, 4uL, bytes)
 
     /** Uploads [bytes] to a server that answers as [save] does. */
-    private suspend fun upload(bytes: ByteArray, save: () -> Boolean) {
-        val wallet = wallet()
+    private suspend fun upload(bytes: ByteArray, appId: ByteArray = APP_ID, save: suspend () -> Boolean) {
+        val wallet = wallet(appId)
         whenever(wallet.backup()).thenReturn(bytes)
         sut.onRead(wallet, report(4uL))
         whenever(remote.save(any(), any())).doSuspendableAnswer { save() }
@@ -463,11 +474,187 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         assertFalse(createSut().isOwn(copy(BYTES)))
 
         upload(BYTES) { true }
-        File(folder.root, "backed-up.json").writeText("not a note")
+        sentFile.writeText("not a note")
         assertFalse(sut.isOwn(copy(BYTES)))
         var isSent = false
         upload(byteArrayOf(5)) { true.also { isSent = true } }
         assertTrue(isSent, "A backup never waits for its note")
+    }
+
+    @Test
+    fun `what this phone stored of a deleted profile is told apart from another phone's, until a wipe`() = test {
+        upload(BYTES) { true }
+        assertFalse(sut.isOfDeletedProfile(copy(BYTES)))
+
+        sut.onProfileDeleted(APP_ID.toHex())
+        // Its store goes with it.
+        sentFile.delete()
+        upload(byteArrayOf(5)) { true }
+
+        for (sut in listOf(sut, createSut())) {
+            assertTrue(sut.isOfDeletedProfile(copy(BYTES)))
+            assertTrue(sut.isOfDeletedProfile(copy(BYTES.toBase64().encodeToByteArray())), "As version 1 held it")
+            assertFalse(sut.isOfDeletedProfile(copy(byteArrayOf(4))), "Another phone's")
+            assertFalse(sut.isOfDeletedProfile(copy(byteArrayOf(5))), "The next profile's")
+        }
+
+        sut.onProfileDeleted(APP_ID.toHex())
+        assertTrue(sut.isOfDeletedProfile(copy(BYTES)) && sut.isOfDeletedProfile(copy(byteArrayOf(5))))
+
+        // As a wipe, a reset or a reinstall leaves it.
+        keychainValues.clear()
+        assertFalse(sut.isOfDeletedProfile(copy(BYTES)))
+    }
+
+    @Test
+    fun `a deletion counts only the copies of its app, also with another one's in the note`() = test {
+        val answers = listOf<suspend () -> Boolean>({ true }, { throw AppError("offline") })
+        for (answer in answers) {
+            sentFile.delete()
+            keychainValues.clear()
+            upload(BYTES) { true }
+
+            sut.onProfileDeleted(OTHER_APP_ID.toHex())
+            assertFalse(sut.isOfDeletedProfile(copy(BYTES)), "Nothing of its own app was stored")
+
+            upload(byteArrayOf(5), OTHER_APP_ID, answer)
+            sut.onProfileDeleted(OTHER_APP_ID.toHex())
+            assertTrue(sut.isOfDeletedProfile(copy(byteArrayOf(5), OTHER_APP_ID)))
+            assertFalse(sut.isOfDeletedProfile(copy(BYTES)), "The other app's")
+        }
+    }
+
+    @Test
+    fun `a note that names no app tells this phone's own copy, and counts for a deletion once it names one`() = test {
+        val appId = APP_ID.toHex()
+        val hash = MessageDigest.getInstance("SHA-256").digest(BYTES).toHex()
+        sentFile.writeText("""["$hash"]""")
+        assertTrue(sut.isOwn(copy(BYTES)))
+
+        sut.onProfileDeleted(appId)
+        assertFalse(sut.isOfDeletedProfile(copy(BYTES)))
+
+        upload(byteArrayOf(5)) { throw AppError("offline") }
+        assertTrue(sut.isOwn(copy(BYTES)) && sut.isOwn(copy(byteArrayOf(5))), "Either may be stored")
+        sut.onProfileDeleted(appId)
+        assertFalse(sut.isOfDeletedProfile(copy(BYTES)))
+
+        upload(byteArrayOf(6)) { true }
+        sut.onProfileDeleted(appId)
+        assertTrue(sut.isOfDeletedProfile(copy(byteArrayOf(6))))
+        assertFalse(sut.isOfDeletedProfile(copy(BYTES)))
+    }
+
+    @Test
+    fun `an answer that comes once another app was restored leaves that one's copy this phone's own`() = test {
+        for (isStored in listOf(true, false)) {
+            val answer = CompletableDeferred<Boolean>()
+            val underWay = launch { upload(BYTES) { answer.await() } }
+            runCurrent()
+            sut.forgetReads()
+            val other = copy(byteArrayOf(5), OTHER_APP_ID)
+            sut.onRestored(other)
+
+            answer.complete(isStored)
+            underWay.join()
+
+            assertTrue(createSut().isOwn(other), "$isStored")
+        }
+    }
+
+    @Test
+    fun `an upload under way or without an answer counts as stored once the profile is deleted`() = test {
+        upload(BYTES) { true }
+        upload(byteArrayOf(5)) { throw AppError("offline") }
+        val answer = CompletableDeferred<Boolean>()
+        val wallet = wallet()
+        whenever(wallet.backup()).thenReturn(byteArrayOf(6))
+        whenever(remote.save(any(), any())).doSuspendableAnswer { answer.await() }
+        sut.onRead(wallet, report(5uL))
+        val underWay = launch { sut.upload() }
+        runCurrent()
+
+        sut.onProfileDeleted(APP_ID.toHex())
+        answer.complete(true)
+        underWay.join()
+
+        for (bytes in listOf(BYTES, byteArrayOf(5), byteArrayOf(6))) {
+            assertTrue(sut.isOfDeletedProfile(copy(bytes)), "${bytes.toList()}")
+        }
+    }
+
+    @Test
+    fun `nothing of a deleted profile's store is uploaded any more, also when its backup was being made`() = test {
+        val wallet = wallet()
+        val made = CompletableDeferred<ByteArray>()
+        whenever(wallet.backup()).doSuspendableAnswer { made.await() }
+        sut.onRead(wallet, report(4uL))
+        val underWay = launch { sut.upload() }
+        runCurrent()
+
+        sut.onProfileDeleted(APP_ID.toHex())
+        made.complete(BYTES)
+        underWay.join()
+        sut.upload()
+
+        verifyBlocking(wallet) { backup() }
+        verifyBlocking(remote, never()) { save(any(), any()) }
+    }
+
+    @Test
+    fun `an upload of a closed wallet ends once another one was read, which is backed up instead`() = test {
+        for (between in listOf<suspend () -> Unit>({ sut.onProfileDeleted(APP_ID.toHex()) }, {})) {
+            val made = CompletableDeferred<ByteArray>()
+            val (closed, next) = List(2) { wallet() }
+            whenever(closed.backup()).doSuspendableAnswer { made.await() }
+            sut.onRead(closed, report(4uL))
+            val underWay = launch { sut.upload() }
+            runCurrent()
+
+            between()
+            sut.onRead(next, report(4uL))
+            val isAsked = isAsked {
+                made.complete(BYTES)
+                underWay.join()
+            }
+
+            verifyBlocking(remote, never()) { save(any(), any()) }
+            assertTrue(isAsked)
+            sut.upload()
+            verifyBlocking(next) { backup() }
+            clearInvocations(remote)
+        }
+    }
+
+    @Test
+    fun `a copy restored here is this phone's own until another phone goes on with the app`() = test {
+        upload(byteArrayOf(5)) { true }
+        sut.onRestored(copy(BYTES))
+        assertTrue(createSut().isOwn(copy(BYTES)))
+        assertFalse(sut.isOwn(copy(byteArrayOf(5))), "Not the stored one any more")
+
+        sut.forgetSent()
+        sut.onProfileDeleted(APP_ID.toHex())
+        assertFalse(sut.isOfDeletedProfile(copy(BYTES)))
+
+        sut.onRestored(copy(BYTES))
+        sut.onProfileDeleted(APP_ID.toHex())
+        assertTrue(sut.isOfDeletedProfile(copy(BYTES)))
+    }
+
+    @Test
+    fun `a deletion whose note can't be read or written goes on`() = test {
+        upload(BYTES) { true }
+        whenever(keychain.upsertString(any(), any()))
+            .thenAnswer { throw KeychainError.FailedToSave(it.getArgument(0)) }
+        sut.onProfileDeleted(APP_ID.toHex())
+
+        whenever(keychain.loadString(any())).thenAnswer { throw KeychainError.FailedToLoad(it.getArgument(0)) }
+        sut.onProfileDeleted(APP_ID.toHex())
+
+        verifyBlocking(keychain) { upsertString(eq(Keychain.Key.PAYKIT_DELETED_PROFILE_BACKUPS.name), any()) }
+        // Else a wallet could go on with the app of a deleted profile.
+        assertFailsWith<KeychainError> { sut.isOfDeletedProfile(copy(BYTES)) }
     }
 
     @Test
