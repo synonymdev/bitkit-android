@@ -15,6 +15,7 @@ class ReceiveInvoiceUtilsTest {
             OnchainAddressWait.NONE to ReceiveInvoiceDisplayMode.QR,
             OnchainAddressWait.LOADING to ReceiveInvoiceDisplayMode.ONCHAIN_LOADING,
             OnchainAddressWait.FAILED to ReceiveInvoiceDisplayMode.ONCHAIN_ERROR,
+            OnchainAddressWait.OFFLINE to ReceiveInvoiceDisplayMode.ONCHAIN_ERROR,
         )
         expected.forEach { (wait, mode) ->
             assertEquals(mode, getReceiveInvoiceDisplayMode(ReceiveTab.SAVINGS, false, false, false, wait))

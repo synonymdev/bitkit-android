@@ -37,6 +37,17 @@ class OnchainAddressWaitTest {
     }
 
     @Test
+    fun `without a network the address waits for that, unless nothing holds it back or a scan still runs`() {
+        val offline = ready.copy(isOffline = true)
+
+        assertEquals(OnchainAddressWait.NONE, offline.addressWait())
+        val waiting = offline.copy(phase = OnchainWalletPhase.CatchingUp, scanOwed = true)
+        assertEquals(OnchainAddressWait.OFFLINE, waiting.addressWait())
+        assertEquals(OnchainAddressWait.LOADING, waiting.copy(isScanRunning = true).addressWait())
+        assertEquals(OnchainAddressWait.LOADING, waiting.copy(isOffline = false).addressWait())
+    }
+
+    @Test
     fun `a wallet that did not open is an error`() {
         val closed = OnchainWalletPhase.Unavailable(OnchainUnavailableCause.OTHER)
         assertEquals(OnchainAddressWait.FAILED, ready.copy(phase = closed).addressWait())

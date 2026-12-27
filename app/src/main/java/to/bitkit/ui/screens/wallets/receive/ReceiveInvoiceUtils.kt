@@ -49,7 +49,7 @@ internal fun getReceiveInvoiceDisplayMode(
     }
     if (tab == ReceiveTab.SAVINGS) {
         if (addressWait == OnchainAddressWait.LOADING) return ReceiveInvoiceDisplayMode.ONCHAIN_LOADING
-        if (addressWait == OnchainAddressWait.FAILED) return ReceiveInvoiceDisplayMode.ONCHAIN_ERROR
+        if (addressWait != OnchainAddressWait.NONE) return ReceiveInvoiceDisplayMode.ONCHAIN_ERROR
     }
     return if (showDetails) ReceiveInvoiceDisplayMode.DETAILS else ReceiveInvoiceDisplayMode.QR
 }

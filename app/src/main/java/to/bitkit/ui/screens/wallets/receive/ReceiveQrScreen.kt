@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.wallets.receive
 
 import android.graphics.Bitmap
+import androidx.annotation.StringRes
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.snapping.SnapPosition
@@ -491,6 +492,11 @@ fun ReceiveQrScreen(
                                 ReceiveInvoiceErrorView(
                                     onRetry = onRetryOnchainAddress,
                                     onEdit = null,
+                                    text = if (addressWait == OnchainAddressWait.OFFLINE) {
+                                        R.string.other__connection_issue
+                                    } else {
+                                        R.string.wallet__error_invoice_update
+                                    },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -919,13 +925,14 @@ private fun ReceiveInvoiceErrorView(
     onRetry: () -> Unit,
     onEdit: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    @StringRes text: Int = R.string.wallet__error_invoice_update,
 ) {
     Column(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier.fillMaxWidth()
     ) {
-        BodyM(text = stringResource(R.string.wallet__error_invoice_update))
+        BodyM(text = stringResource(text))
         VerticalSpacer(16.dp)
         PrimaryButton(
             text = stringResource(R.string.common__try_again),

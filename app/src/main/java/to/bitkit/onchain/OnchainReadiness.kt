@@ -27,6 +27,7 @@ enum class OnchainUnavailableCause { UPDATE_REQUIRED, OTHER_WALLET, STORAGE, OTH
  * @property scanOwed A loaded account owes a full scan, so it hands out no address and the balance can still grow.
  * @property isLastSyncFailed The last sync failed. Not set by one that a running scan refused.
  * @property isLastScanFailed The last scan failed. It is tried again.
+ * @property isOffline The phone has no network, so nothing syncs or scans until it is back.
  */
 @OptIn(ExperimentalTime::class)
 data class OnchainReadinessState(
@@ -39,6 +40,7 @@ data class OnchainReadinessState(
     val lastSyncAt: Instant? = null,
     val isLastSyncFailed: Boolean = false,
     val isLastScanFailed: Boolean = false,
+    val isOffline: Boolean = false,
 ) {
     val isCatchingUp: Boolean get() = phase == OnchainWalletPhase.CatchingUp
 

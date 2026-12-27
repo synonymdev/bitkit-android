@@ -496,6 +496,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         advance(5.minutes)
         assertEquals(listOf("open"), calls)
         assertTrue(state().isCatchingUp)
+        assertEquals(OnchainAddressWait.OFFLINE, state().addressWait())
 
         // Android could not check this network, which some phones never do
         network.value = ConnectivityState.CONNECTING

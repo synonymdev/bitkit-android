@@ -278,7 +278,7 @@ class OnchainWalletStarter @Inject constructor(
             } else {
                 retrying?.cancel()
                 retrying = null
-                readiness.update { OnchainReadinessState() }
+                readiness.update { OnchainReadinessState(isOffline = it.isOffline) }
             }
         }
 
@@ -587,6 +587,7 @@ class OnchainWalletStarter @Inject constructor(
         connectivityRepo.isOnline.collect {
             // Also on a network Android could not check: some phones never get further than that
             isOnline = it != ConnectivityState.DISCONNECTED
+            readiness.update { state -> state.copy(isOffline = !isOnline) }
             if (isOnline) lookAgain(OnchainSyncReason.NETWORK_BACK)
         }
     }
