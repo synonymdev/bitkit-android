@@ -51,6 +51,13 @@ suspend fun ToastEventBus.sendDescribed(error: Throwable, context: Context) {
     )
 }
 
+/** Tells that Paykit hasn't confirmed yet what the user did, which may still go through. */
+suspend fun ToastEventBus.sendUnconfirmed(context: Context) = send(
+    type = Toast.ToastType.INFO,
+    title = context.getString(R.string.subscriptions__pending),
+    description = context.getString(R.string.subscriptions__unanswered_description),
+)
+
 /** What a toast says about this error: a retry hint for one of Paykit or Pubky, whose own text is a raw SDK detail. */
 fun Throwable.toastDescription(context: Context): String? {
     if (this is PaykitRequestsError.Unavailable) return context.getString(R.string.wallet__payment_request_unavailable)

@@ -2115,6 +2115,8 @@ class PaykitWalletRequests internal constructor(
                 notifyChanged()
                 throw if (code == DEADLINE_PASSED) PaykitRequestsError.Expired() else PaykitRequestsError.Unavailable()
             }
+            // What waits there can be this acceptance, given before a restart.
+            if (it.isBehindKept()) return@withContext PaykitSubscriptionAcceptance.Kept
             // One accepted earlier, as on another device, is subscribed to all the same.
             if (code != SUBSCRIBED) throw it
         }.getOrNull()
@@ -2199,10 +2201,18 @@ class PaykitWalletRequests internal constructor(
      * [PaykitRequestsError.Unavailable] when it had ended before, as on another device. [before] runs first, to the
      * end as well and with the same wallet.
      */
-    suspend fun decline(id: RequestId, before: suspend (NativeWallet) -> Unit = {}) = end(id, before) { reject(id, it) }
+    suspend fun decline(id: RequestId, before: suspend (NativeWallet) -> Unit = {}) {
+        end(id, before) { reject(id, it) }
+    }
 
-    /** Ends a subscription the user pays, to the end as [decline] does, so no later period is due. */
-    suspend fun endSubscription(id: RequestId) = end(id) { it.cancelRequest(id, null) }
+    /**
+     * Ends a subscription the user pays, to the end as [decline] does, so no later period is due. Returns whether
+     * Paykit still has it to send, or something it kept earlier.
+     */
+    suspend fun endSubscription(id: RequestId): Boolean = keptOrBehind { end(id) { it.cancelRequest(id, null) } }
+
+    private suspend fun keptOrBehind(call: suspend () -> Boolean): Boolean =
+        runSuspendCatching { call() }.getOrElse { if (it.isBehindKept()) true else throw it }
 
     /**
      * Takes note of a call that failed, as it can have left a message for a contact all the same: the next read of the
@@ -2236,25 +2246,31 @@ class PaykitWalletRequests internal constructor(
         return false
     }
 
+    // Returns whether Paykit kept the end to send it later.
     private suspend fun end(
         id: RequestId,
         before: suspend (NativeWallet) -> Unit = {},
         answer: suspend (NativeWallet) -> Unit,
-    ) = withContext(ioDispatcher + NonCancellable) {
+    ): Boolean = withContext(ioDispatcher + NonCancellable) {
         val wallet = openWallet()
         before(wallet)
         // At once: Paykit takes the answer only after a payment under way, which then sends nothing any more. That
         // can be one of a subscription's Billing Period.
         val key = PaykitIncomingRequest.key(id)
         closeRequests { PaykitIncomingRequest.isOf(it, key) }
+        var isKept = false
         val hadEnded = ending(
             // Until the record says so, Paykit itself leaves the request to the user, also after a restart.
-            onKept = { synchronized(keptEndsLock) { keptEnds += key } },
+            onKept = {
+                isKept = true
+                synchronized(keptEndsLock) { keptEnds += key }
+            },
         ) { answer(wallet) }
         notifyChanged()
         onStoreChanged()
         rescheduleReminders()
         if (hadEnded) throw PaykitRequestsError.Unavailable()
+        isKept
     }
 
     private suspend fun reject(id: RequestId, wallet: NativeWallet) {
@@ -2864,9 +2880,11 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Ends a subscription this identity proposed, whether or not the payer accepted it. Fails with
-     * [PaykitRequestsError.Unavailable] when it was canceled before, as by the payer.
+     * [PaykitRequestsError.Unavailable] when it was canceled before, as by the payer. Returns as [endSubscription].
      */
-    suspend fun cancelSubscription(id: String) = withContext(ioDispatcher + NonCancellable) {
+    suspend fun cancelSubscription(id: String): Boolean = keptOrBehind { cancelSent(id) }
+
+    private suspend fun cancelSent(id: String): Boolean = withContext(ioDispatcher + NonCancellable) {
         val wallet = openWallet()
         // One whose record isn't known yet can't be cancelled at the payer, so it isn't shown cancelled either.
         if (order(id)?.record == null && follow(ownActivity(wallet), wallet)) notifyChanged()
@@ -2891,6 +2909,7 @@ class PaykitWalletRequests internal constructor(
         if (!isKept) markCancelled()
         notifyChanged()
         if (hadEnded) throw PaykitRequestsError.Unavailable()
+        isKept
     }
 
     /**

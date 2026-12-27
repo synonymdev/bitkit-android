@@ -66,9 +66,11 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.ext.UiDateStyle
@@ -133,6 +135,7 @@ import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Instant
 
 @Composable
@@ -838,6 +841,7 @@ fun SubscriptionSheet(
             onClose()
         }
     }
+    val isShown = { isShown(scope, isLeaving, isClosing()) }
 
     LaunchedEffect(route, subscription, isAnswering, uiState.hasLoaded, now) {
         val proposalIsUnavailable = route is SubscriptionRoute.Review &&
@@ -856,7 +860,10 @@ fun SubscriptionSheet(
             (route is SubscriptionRoute.Review || route is SubscriptionRoute.Cancel) && it in underWay
         },
         isUnderWay = { it in viewModel.underWay.value },
-        onClose = leave,
+        onClose = {
+            viewModel.tellUnconfirmed(it, isShown)
+            leave()
+        },
     )
 
     Box(
@@ -886,7 +893,7 @@ fun SubscriptionSheet(
                         requestNotifications()
                         isAnswering = true
                         scope.launch {
-                            val result = viewModel.subscribe(subscription)
+                            val result = viewModel.subscribe(subscription, isShown)
                             result?.onSuccess { acceptance ->
                                 when (acceptance) {
                                     // Nothing says yet that the subscription runs, so its proposal stays in the list.
@@ -936,7 +943,7 @@ fun SubscriptionSheet(
                         isAnswering = true
                         scope.launch {
                             // It closes as soon as the call went through.
-                            val result = viewModel.cancel(subscription)
+                            val result = viewModel.cancel(subscription, isShown)
                             result?.onFailure { if (it is PaykitRequestsError.Unavailable) leave() }
                             if (result?.isSuccess != true && !isLeaving) failures++
                             isAnswering = false
@@ -948,6 +955,10 @@ fun SubscriptionSheet(
         }
     }
 }
+
+/** Whether the user still sees the sheet that [scope] is of. */
+private fun isShown(scope: CoroutineScope, isLeaving: Boolean, isClosing: Boolean) =
+    scope.isActive && !isLeaving && !isClosing
 
 /**
  * Waits until the action a sheet at [route] was opened for went through, and that [closes] the sheet. Another action on
@@ -963,17 +974,22 @@ private suspend fun SubscriptionsViewModel.awaitDone(route: SubscriptionRoute, c
 }
 
 /**
- * Closes a sheet that shows [awaited] as under way for [ANSWER_WAIT], as if the user had closed it: Paykit's call takes
- * 40 seconds and more while its server doesn't answer. The call goes on, and the list shows what it is about as it is.
+ * Closes a sheet that shows [awaited] as under way for as long as [after]: Paykit's call takes 40 seconds and more
+ * while its server doesn't answer. The call goes on, and the list shows what it is about as it is.
  */
 @Composable
-internal fun CloseUnanswered(awaited: Subject?, isUnderWay: (Subject) -> Boolean, onClose: () -> Unit) {
+internal fun CloseUnanswered(
+    awaited: Subject?,
+    isUnderWay: (Subject) -> Boolean,
+    onClose: suspend (Subject) -> Unit,
+    after: Duration = ANSWER_WAIT,
+) {
     val close by rememberUpdatedState(onClose)
     LaunchedEffect(awaited) {
         if (awaited == null) return@LaunchedEffect
-        delay(ANSWER_WAIT)
+        delay(after)
         // The answer can have come just now.
-        if (isUnderWay(awaited)) close()
+        if (isUnderWay(awaited)) close(awaited)
     }
 }
 

@@ -82,9 +82,13 @@ import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.rememberSubscriptionNotificationsRequest
 import to.bitkit.ui.utils.withAccent
 import to.bitkit.viewmodels.AppViewModel
+import kotlin.time.Duration.Companion.seconds
 
 private const val DEFAULT_PER_PAYMENT_INDEX = 1
 private const val DEFAULT_MONTHLY_INDEX = 2
+
+/** Paykit is stopped from waiting for its server before, so its own answer normally still shows in the sheet. */
+internal val UNANSWERED_CLOSE = 8.seconds
 
 @Composable
 fun AllowanceSheet(
@@ -147,7 +151,11 @@ fun AllowanceSheet(
         // A new one is in no list yet that would show it.
         awaited = subject?.takeIf { shown !is AllowanceRoute.Set && action != null },
         isUnderWay = viewModel::isUnderWay,
-        onClose = leave,
+        onClose = {
+            if (!isClosing()) viewModel.tellUnconfirmed(it)
+            leave()
+        },
+        after = UNANSWERED_CLOSE,
     )
 
     // A new one needs none of those there are, so it keeps what the user entered while the wallet opens again.

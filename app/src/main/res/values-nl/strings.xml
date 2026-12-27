@@ -1171,6 +1171,7 @@
     <string name="subscriptions__swipe_to_delete">Veeg om te verwijderen</string>
     <string name="subscriptions__swipe_to_subscribe">Veeg om te abonneren</string>
     <string name="subscriptions__title">Abonnementen</string>
+    <string name="subscriptions__unanswered_description">We hebben dit nog niet bevestigd. Het kan alsnog lukken. Controleer de lijst voordat je het opnieuw probeert.</string>
     <string name="subscriptions__unavailable">Dit abonnement is niet meer beschikbaar.</string>
     <string name="subscriptions__unsupported_description">Dit abonnement gebruikt een betaalfrequentie die Bitkit nog niet ondersteunt.</string>
     <string name="subscriptions__unsupported_frequency">Niet-ondersteunde frequentie</string>

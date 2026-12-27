@@ -1,6 +1,5 @@
 package to.bitkit.ui.screens.subscriptions
 
-import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -22,12 +21,16 @@ import com.synonym.paykit.AllowanceStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -53,6 +56,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.models.PaykitPaymentRequestTarget
 import to.bitkit.models.PaykitPaymentRequestTargetsStatus
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.Toast
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.repositories.PaykitPaymentRequestTargets
@@ -68,6 +72,7 @@ import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.LocalAppViewModel
 import to.bitkit.ui.components.AllowanceRoute
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AppViewModel
 import java.io.IOException
@@ -122,6 +127,16 @@ class AllowanceSheetTest {
     }
     private val lifecycle get() = lifecycleOwner.lifecycle
     private var closed = 0
+    private val toasts = mutableListOf<Toast>()
+    private val collecting = CoroutineScope(Dispatchers.Unconfined)
+
+    @Before
+    fun setUp() {
+        collecting.launch { ToastEventBus.events.collect { toasts += it } }
+    }
+
+    @After
+    fun tearDown() = collecting.cancel()
 
     @Test
     fun `an offer withdrawn while it is reviewed can only be closed`() {
@@ -211,7 +226,7 @@ class AllowanceSheetTest {
         for ((route, action) in cases) {
             val id = if (action == Action.END) accepted.id else offer.id
             open(route)
-            pass(ANSWER_WAIT)
+            pass(UNANSWERED_CLOSE)
             assertEquals(0, closed, "$action: nothing is under way yet")
 
             val answer = CompletableDeferred<Unit>()
@@ -219,14 +234,16 @@ class AllowanceSheetTest {
                 actions.run(action, Subject.Allowance(id)) { answer.await() }
             }
             composeRule.waitForIdle()
-            pass(ANSWER_WAIT - 1.seconds)
+            pass(UNANSWERED_CLOSE - 1.seconds)
             assertEquals(0, closed, "$action")
+            assertEquals(emptyList(), toasts, "$action")
             pass(1.seconds)
             assertEquals(1, closed, "$action")
+            assertUnconfirmed()
             assertEquals(action, actions.actions.value[Subject.Allowance(id)])
 
             open(route)
-            pass(ANSWER_WAIT - 1.seconds)
+            pass(UNANSWERED_CLOSE - 1.seconds)
             assertEquals(0, closed, "$action: it shows what is under way")
             pass(1.seconds)
             assertEquals(1, closed, "$action")
@@ -234,6 +251,8 @@ class AllowanceSheetTest {
             answer.complete(Unit)
             composeRule.waitForIdle()
             assertEquals(1, closed, "$action: it closed already")
+            assertUnconfirmed()
+            toasts.clear()
         }
         verifyBlocking(walletAllowances, never()) { accept(any()) }
         verifyBlocking(walletAllowances, never()) { reject(any()) }
@@ -250,13 +269,28 @@ class AllowanceSheetTest {
                 actions.run(Action.ACCEPT, Subject.Allowance(offer.id)) { answer.await() }
             }
             composeRule.waitForIdle()
-            pass(ANSWER_WAIT - 1.seconds)
+            pass(UNANSWERED_CLOSE - 1.seconds)
             answer.completeExceptionally(IOException())
             composeRule.waitForIdle()
         }
-        pass(ANSWER_WAIT)
+        pass(UNANSWERED_CLOSE)
 
         assertEquals(0, closed)
+        assertEquals(emptyList(), toasts)
+    }
+
+    @Test
+    fun `a sheet the user closes says nothing`() {
+        show(AllowanceRoute.Review(offer.id))
+        CoroutineScope(Dispatchers.Unconfined).launch {
+            actions.run(Action.ACCEPT, Subject.Allowance(offer.id)) { awaitCancellation() }
+        }
+        composeRule.waitForIdle()
+
+        isClosing = true
+        pass(UNANSWERED_CLOSE)
+
+        assertEquals(emptyList(), toasts)
     }
 
     @Test
@@ -460,6 +494,11 @@ class AllowanceSheetTest {
 
     private fun string(id: Int) = composeRule.activity.getString(id)
 
+    private fun assertUnconfirmed() = assertEquals(
+        listOf(string(R.string.subscriptions__pending) to string(R.string.subscriptions__unanswered_description)),
+        toasts.map { it.title to it.description },
+    )
+
     // Buttons drop clicks closer together than their debounce, which a fresh test clock always is.
     private fun click(text: String) {
         ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
@@ -492,7 +531,7 @@ class AllowanceSheetTest {
     private fun show(route: AllowanceRoute?) {
         shown = route
         val viewModel = AllowancesViewModel(
-            context = mock<Context> { on { getString(any()) } doReturn "" },
+            context = composeRule.activity,
             walletAllowances = walletAllowances,
             paykitWalletService = paykitWalletService,
             pubkyRepo = pubkyRepo,

@@ -5,6 +5,8 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.DeliveryEvent
+import com.synonym.paykit.DispatchRefusal
+import com.synonym.paykit.DispatchRefusalKind
 import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
@@ -459,7 +461,7 @@ class PaykitWalletSubscriptionsTest {
     fun `a subscription canceled at the payer asks for a backup of the store`() = runTest {
         orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, record = RECORD.toHex())))
 
-        sut.cancelSubscription("id")
+        assertFalse(sut.cancelSubscription("id"))
 
         verify(wallet).cancelSentRequest(RECORD, null)
         assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status)
@@ -486,7 +488,7 @@ class PaykitWalletSubscriptionsTest {
                     whenever(wallet.payeeActivity()).thenReturn(activityList(payee(status)))
                     read()
 
-                    read { sut.cancelSubscription("id") }
+                    read { assertTrue(sut.cancelSubscription("id"), name) }
                     assertEquals(PaykitSentRequest.Status.CANCELLED, orders.load().single().status, name)
                     assertEquals(listOf(true), messagesLeft, name)
 
@@ -660,7 +662,7 @@ class PaykitWalletSubscriptionsTest {
         whenever(wallet.payeeActivity())
             .thenReturn(activityList(payee(PayeeStatus.ACCEPTED).copy(periods = listOf(period))))
 
-        sut.cancelSubscription("id")
+        assertFalse(sut.cancelSubscription("id"))
 
         verify(wallet).cancelSentRequest(RECORD, null)
         verify(wallet, never()).confirmPayment(any(), anyOrNull())
@@ -1708,6 +1710,56 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `an acceptance given again after a restart is made once, and its first payment still asks`() = runTest {
+        withDays {
+            val open = subscription(acceptedAtMs = null).copy(status = RecurringRequestStatus.OPEN)
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open))
+            var accept = { SentMessage("message", MessageDelivery.Kept(ByteArray(1))) }
+            whenever(wallet.acceptSubscription(any(), anyOrNull())).doSuspendableAnswer { accept() }
+            assertEquals(PaykitSubscriptionAcceptance.Kept, sut.subscribe(proposal(day(0))))
+
+            sut = createSut()
+            for (code in listOf("transport_no_answer", "kept_batches_ahead")) {
+                val behind = behindKeptError(code)
+                accept = { throw behind }
+                assertEquals(PaykitSubscriptionAcceptance.Kept, sut.subscribe(proposal(day(0))), code)
+            }
+            assertEquals(PaykitSubscription.State.PROPOSED, sut.recurringRequests().single().toSubscription()?.state)
+
+            // The read of the feed sent the first one.
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
+            val subscribed = WalletException.Permanent(failure("subscribed"))
+            accept = { throw subscribed }
+            read()
+            assertEquals(day(0), sut.subscribed(proposal(day(0)))?.request?.period)
+            assertEquals(PaykitSubscription.State.ACTIVE, sut.recurringRequests().single().toSubscription()?.state)
+            assertEquals(listOf(day(0)), sut.duePayments().map { it.period })
+            verify(wallet, never()).payRequest(any(), any())
+        }
+    }
+
+    @Test
+    fun `the end of a subscription behind what Paykit kept earlier leaves it as it is, and a decline fails`() =
+        runTest {
+            withDays {
+                val behind = behindKeptError("transport_no_answer")
+                whenever(wallet.cancelRequest(any(), anyOrNull())).thenAnswer { throw behind }
+                whenever(wallet.rejectRequest(any(), anyOrNull())).thenAnswer { throw behind }
+                whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw behind }
+                val running = subscription()
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(running))
+                orders.save(listOf(created().copy(record = RECORD.toHex())))
+
+                assertTrue(sut.endSubscription(running.id))
+                assertTrue(sut.cancelSubscription("id"))
+
+                assertTrue(sut.recurringRequests().single().isSubscribed)
+                assertEquals(created().status, orders.load().single().status)
+                assertEquals<Throwable>(behind, assertFailsWith<WalletException> { sut.decline(running.id) })
+            }
+        }
+
+    @Test
     fun `only a read to the end of the feed that began after a kept acceptance ends it`() = runTest {
         val subject: Subject = Subject.Subscription(REQUEST_KEY)
         suspend fun accept() = underWay.run(Action.ACCEPT, subject, isListed = { false }) {}
@@ -1828,7 +1880,7 @@ class PaykitWalletSubscriptionsTest {
             "record"
         }
 
-        sut.endSubscription(duePeriod().id)
+        assertFalse(sut.endSubscription(duePeriod().id))
         assertTrue(storeChanges > 0, "The canceled subscription asks for a backup of the store")
 
         assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, refusal)
@@ -1871,7 +1923,7 @@ class PaykitWalletSubscriptionsTest {
             whenever(wallet.cancelRequest(any(), anyOrNull())).thenAnswer { throw kept }
             assertEquals(listOf(day(1), day(2)), sut.duePayments().map { it.period })
 
-            sut.endSubscription(running.id)
+            assertTrue(sut.endSubscription(running.id))
 
             val ended = sut.recurringRequests().single()
             assertEquals(PaykitIncomingRequest.Status.CANCELLED, ended.status)
@@ -2786,6 +2838,13 @@ class PaykitWalletSubscriptionsTest {
     private fun keptError() = failure("transport_no_answer").let {
         whenever(it.keptBatch()).thenReturn(ByteArray(1))
         WalletException.OutcomeUnknown(it)
+    }
+
+    /** An error of a call Paykit did nothing of, as sending what it kept earlier failed with [code]. */
+    private fun behindKeptError(code: String): WalletException {
+        val ahead = DispatchRefusalKind.KeptBatchesAhead(ByteArray(1), null, null, 1uL)
+        val refusal = mock<DispatchRefusal> { on { kind() } doReturn ahead }
+        return WalletException.NotSent(failure(code).also { whenever(it.dispatchRefusal()).thenReturn(refusal) })
     }
 
     private fun report(

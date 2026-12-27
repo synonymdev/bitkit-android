@@ -1187,6 +1187,7 @@
     <string name="subscriptions__swipe_to_delete">Проведите для Удаления</string>
     <string name="subscriptions__swipe_to_subscribe">Проведите для Подписки</string>
     <string name="subscriptions__title">Подписки</string>
+    <string name="subscriptions__unanswered_description">Подтверждения пока нет. Операция ещё может завершиться. Проверьте список, прежде чем пробовать снова.</string>
     <string name="subscriptions__unavailable">Эта подписка больше недоступна.</string>
     <string name="subscriptions__unsupported_description">Эта подписка использует периодичность платежей, которую Bitkit пока не поддерживает.</string>
     <string name="subscriptions__unsupported_frequency">Неподдерживаемая Периодичность</string>

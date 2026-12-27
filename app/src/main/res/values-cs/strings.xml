@@ -1174,6 +1174,7 @@
     <string name="subscriptions__swipe_to_delete">Přejeďte pro smazání</string>
     <string name="subscriptions__swipe_to_subscribe">Přejeďte pro předplacení</string>
     <string name="subscriptions__title">Předplatná</string>
+    <string name="subscriptions__unanswered_description">Zatím to není potvrzeno. Ještě to může projít. Než to zkusíte znovu, podívejte se do seznamu.</string>
     <string name="subscriptions__unavailable">Toto předplatné již není k dispozici.</string>
     <string name="subscriptions__unsupported_description">Toto předplatné používá frekvenci plateb, kterou Bitkit zatím nepodporuje.</string>
     <string name="subscriptions__unsupported_frequency">Nepodporovaná frekvence</string>

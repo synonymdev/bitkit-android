@@ -62,6 +62,7 @@ import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.screens.paymentrequests.contactFor
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendPaused
+import to.bitkit.ui.utils.sendUnconfirmed
 import to.bitkit.ui.utils.toastDescription
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -174,6 +175,11 @@ class AllowancesViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS, replayExpirationMillis = 0),
         initialValue = AllowancesUiState(),
     )
+
+    /** Tells the user once that Paykit hasn't confirmed yet what is under way on [subject]. */
+    suspend fun tellUnconfirmed(subject: Subject) {
+        if (actions.tellsUnconfirmed(subject)) ToastEventBus.sendUnconfirmed(context)
+    }
 
     fun refresh() {
         viewModelScope.launch { walletAllowances.refresh() }

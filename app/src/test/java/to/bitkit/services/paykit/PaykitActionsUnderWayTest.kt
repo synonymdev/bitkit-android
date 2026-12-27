@@ -57,6 +57,25 @@ class PaykitActionsUnderWayTest {
     }
 
     @Test
+    fun `the user is told once for each action that it isn't confirmed yet, and not after it went through`() = runTest {
+        for (subject in subjects) {
+            assertFalse(sut.tellsUnconfirmed(subject), "Nothing is under way")
+            repeat(2) {
+                val answer = CompletableDeferred<Unit>()
+                val call = start(Action.ACCEPT, subject, answer)
+                val isTold = List(2) { sut.tellsUnconfirmed(subject) }
+                answer.completeExceptionally(AppError("Refused"))
+                call.await()
+                assertEquals(listOf(true, false), isTold)
+            }
+            val listed = start(Action.ACCEPT, subject, CompletableDeferred(Unit), isListed = false)
+            listed.await()
+            assertTrue(subject in sut.actions.value)
+            assertFalse(sut.tellsUnconfirmed(subject), "It went through")
+        }
+    }
+
+    @Test
     fun `a refused call says why and can be made again`() = runTest {
         val told = told()
         for (subject in subjects) {

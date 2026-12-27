@@ -69,6 +69,9 @@ class PaykitActionsUnderWay(
 
         var isListed = false
 
+        /** See [tellsUnconfirmed]. */
+        var isTold = false
+
         /** Whether Paykit refused something since this began, see [onRefused]. */
         var mayBeRefused = false
 
@@ -146,6 +149,16 @@ class PaykitActionsUnderWay(
                 if (isUnderWay(on, entry)) onAwaitsRead()
             }
         }
+    }
+
+    /**
+     * Whether the user is to be told that what is under way on [subject] isn't confirmed yet: once for each action, and
+     * not after its call went through.
+     */
+    fun tellsUnconfirmed(subject: Subject): Boolean = synchronized(lock) {
+        val entry = entries[subject]?.takeIf { it.endedAt == null && !it.isTold } ?: return@synchronized false
+        entry.isTold = true
+        true
     }
 
     /** A read of the feed begins. Returns its place among the calls, for [feedWasRead]. */

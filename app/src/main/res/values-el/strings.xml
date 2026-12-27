@@ -1159,6 +1159,7 @@
     <string name="subscriptions__swipe_to_delete">Σύρε για διαγραφή</string>
     <string name="subscriptions__swipe_to_subscribe">Σύρε για εγγραφή</string>
     <string name="subscriptions__title">Συνδρομές</string>
+    <string name="subscriptions__unanswered_description">Δεν το έχουμε επιβεβαιώσει ακόμη. Μπορεί ακόμη να ολοκληρωθεί. Ελέγξτε τη λίστα πριν δοκιμάσετε ξανά.</string>
     <string name="subscriptions__unavailable">Αυτή η συνδρομή δεν είναι πλέον διαθέσιμη.</string>
     <string name="subscriptions__unsupported_description">Αυτή η συνδρομή χρησιμοποιεί συχνότητα πληρωμής που το Bitkit δεν υποστηρίζει ακόμα.</string>
     <string name="subscriptions__unsupported_frequency">Μη υποστηριζόμενη συχνότητα</string>
