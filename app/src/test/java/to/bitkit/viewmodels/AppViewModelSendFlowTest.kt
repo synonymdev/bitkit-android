@@ -182,6 +182,7 @@ import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.LnurlPayInvoiceMismatchError
 import to.bitkit.repositories.NodeEventUpdate
 import to.bitkit.repositories.NodeNotRunningError
 import to.bitkit.repositories.OnchainPreparedReceipt
@@ -12454,6 +12455,38 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(lightningRepo).fetchLnurlInvoice(any(), eq(reviewedMsats), anyOrNull())
         verify(lightningRepo).payInvoice(eq("lnbcrt1fixedamount"), anyOrNull(), anyOrNull(), any())
         assertEquals(1_000_000uL, reviewedMsats)
+    }
+
+    @Test
+    fun `an LNURL without a fitting invoice isn't paid, and says why`() = test {
+        val lnurl = "lnurl1fixedamount"
+        val data =
+            LnurlPayData(lnurl, "https://example.com/callback", 1_000_000uL, 1_000_000uL, "[]", null, false, null)
+        val fetchError = "Error fetching lnurl invoice"
+        val mismatch = "The payment details did not match the request. Payment cancelled."
+        whenever(context.getString(R.string.wallet__error_lnurl_invoice_fetch)).thenReturn(fetchError)
+        whenever(context.getString(R.string.wallet__payment_request_mismatch)).thenReturn(mismatch)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(coreService.decode(lnurl)).thenReturn(Scanner.LnurlPay(data))
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+
+        for ((error, message) in listOf(
+            AppError("No answer") to fetchError,
+            LnurlPayInvoiceMismatchError() to mismatch,
+        )) {
+            whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }.thenReturn(Result.failure(error))
+            sut.showSheet(Sheet.Send(SendRoute.Amount))
+            advanceUntilIdle()
+            sut.onScanResult(lnurl)
+            advanceUntilIdle()
+
+            clearInvocations(toastManager)
+            confirmCurrentPayment()
+            advanceUntilIdle()
+
+            verify(toastManager).enqueue(check { assertEquals(message, it.description) })
+        }
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), any())
     }
 
     @Test

@@ -7131,7 +7131,7 @@ class AppViewModel @Inject constructor(
     }
 
     private fun getLnurlInvoiceFetchErrorMessage(error: Throwable): String = when (error) {
-        is LnurlPayInvoiceMismatchError -> context.getString(R.string.lightning__order_state__payment_canceled)
+        is LnurlPayInvoiceMismatchError -> context.getString(R.string.wallet__payment_request_mismatch)
         else -> context.getString(R.string.wallet__error_lnurl_invoice_fetch)
     }
 
