@@ -146,10 +146,15 @@ class ActivityRepo @Inject constructor(
             runSuspendCatching {
                 val lightning = syncLdkNodePayments()
                 // Without the node its payments are missing, and the on-chain ones still get what is owed to them
-                boostPendingActivities(canSyncAgain = lightning.isSuccess)
-                transferRepo.syncTransferStates().getOrThrow()
-                getAllAvailableTags().getOrNull()
+                val rest = runSuspendCatching {
+                    boostPendingActivities(canSyncAgain = lightning.isSuccess)
+                    transferRepo.syncTransferStates().getOrThrow()
+                    getAllAvailableTags().getOrNull()
+                }
+                // The node's failure is the one to tell: what else fails then can follow from it
                 lightning.getOrThrow()
+                rest.getOrThrow()
+                Unit
             }.onFailure { Logger.error("Failed to sync activities", it, context = TAG) }
         } catch (e: CancellationException) {
             cancellation = e
