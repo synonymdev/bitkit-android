@@ -599,11 +599,17 @@ class PaykitAutomaticPayments internal constructor(
     /**
      * [isContact] right before a payment or a decision for good, once no removal is awaited. The server is asked about
      * one the user deleted then: a read of the feed doesn't always read the contacts again, so another phone or app of
-     * the user can have removed them since.
+     * the user can have removed them since. One it doesn't have is noted as gone, as the wallet can still keep them.
      */
-    private suspend fun NativeWallet.isContactNow(publicKey: String): Boolean? = isContact(publicKey)?.let {
+    private suspend fun NativeWallet.isContactNow(publicKey: String): Boolean? {
+        val isContact = isContact(publicKey)
+        if (isContact != true) return isContact
         // The deleted ones after it, as the user can delete them while the wallet answers.
-        it && (publicKey !in deletedContacts(this) || publicKey in contactsNow(this)) && !awaitsRemoval(publicKey)
+        if (publicKey in deletedContacts(this) && publicKey !in contactsNow(this)) {
+            noteGone(listOf(publicKey)) { isOpenHere(this) }
+            return false
+        }
+        return !awaitsRemoval(publicKey)
     }
 
     /**

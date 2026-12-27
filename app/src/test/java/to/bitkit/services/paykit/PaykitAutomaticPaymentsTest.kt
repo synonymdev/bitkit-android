@@ -874,7 +874,7 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `right before a payment the server is asked whether a deleted contact is one, and at no other time`() =
+    fun `the server is asked for a deleted contact only right before a payment, and one it hasn't starts over`() =
         runTest {
             whenever(nativeWallet.identity()).thenReturn(ByteArray(32) { 3 })
             val identity = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 3 }))
@@ -907,14 +907,22 @@ class PaykitAutomaticPaymentsTest {
             repeat(2) { sut.afterReceive() }
             assertEquals(0, asked)
 
+            // The wallet's own copy still has them, the server hasn't.
             val second = receive(2)
             sut.afterReceive()
             assertEquals(listOf(first), paid.map { it.first })
             assertTrue(asked > 0)
 
             kept = listOf(PAYEE_BYTES)
+            nowMs += MINUTE
+            repeat(2) { sut.afterReceive() }
+            assertEquals(listOf(first), paid.map { it.first })
+            assertTrue(second in journal.load().manualRequests)
+
+            // This one goes by the phone's clock.
+            val third = receive(3, createdAtMs = System.currentTimeMillis())
             sut.afterReceive()
-            assertEquals(listOf(first, second), paid.map { it.first })
+            assertEquals(listOf(first, third), paid.map { it.first })
         }
 
     @Test
