@@ -117,7 +117,9 @@ class PaymentRequestsViewModel @Inject constructor(
             },
             behind = {
                 copy(
-                    incoming = incoming.map { if (it.period != null) it.behind() else it }.toImmutableList(),
+                    // A record still to come may say that a period was paid, so none is offered until then.
+                    incoming = incoming.map { if (it.period != null) it.behind().copy(isUnread = true) else it }
+                        .toImmutableList(),
                     sent = sent.map { it.behind(loadedAtMs) }.toImmutableList(),
                 )
             },

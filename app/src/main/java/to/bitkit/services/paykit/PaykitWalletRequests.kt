@@ -152,6 +152,8 @@ class PaykitWalletRequests internal constructor(
     private val isExpected: suspend () -> Boolean = { false },
     /** A read of the wallet's feed is about to begin, also one that a payment by hand waits for. */
     private val onReading: suspend (NativeWallet, isAlone: () -> Boolean) -> Unit = { _, _ -> },
+    /** The wallet answered a read of its feed, with its records listed, and nothing else happened with that yet. */
+    private val onReadAnswered: () -> Unit = {},
     /** A read of the feed made here returned, for Paykit's own store to be backed up with where it ended. */
     private val onStoreRead: suspend (NativeWallet, WalletReceiveReport) -> Unit = { _, _ -> },
     /** The keys of the contacts saved in the wallet. */
@@ -397,6 +399,7 @@ class PaykitWalletRequests internal constructor(
         onPaused = { walletService.get().onPaused(it) },
         isExpected = { walletService.get().isWalletExpected() },
         onReading = { wallet, isAlone -> automaticPayments.get().onReading(wallet, isAlone) },
+        onReadAnswered = { automaticPayments.get().onRead() },
         onStoreRead = storeBackups::onRead,
         savedContacts = { contactLists.get().contacts(it) },
         onListsReceived = { wallet, senders -> contactLists.get().listsReceived(wallet, senders) },
@@ -442,9 +445,11 @@ class PaykitWalletRequests internal constructor(
         PubkyPublicKeyFormat.canonicalized(publicKey)?.let(isListSender) ?: false
     }
 
-    // The wallet whose last read left more of the feed or of its records, or stopped at an event with more behind it.
     @Volatile
     private var behind: NativeWallet? = null
+
+    /** Whether the last read of [wallet] left more of the feed or of its records, or stopped at an event. */
+    fun isBehind(wallet: NativeWallet): Boolean = behind === wallet
 
     private data class WholeRead(val wallet: NativeWallet, val number: Long)
 
@@ -671,10 +676,12 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun receivedSoFar(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val wallet = openWallet()
-        readReceived(wallet, nowMs = 0L) { oneTimeRead.of(wallet) }.map {
-            val isExpired = it.status == PaykitIncomingRequest.Status.EXPIRED
-            it.copy(status = if (isExpired) PaykitIncomingRequest.Status.PAYABLE else it.status, mayBeBehind = true)
-        }
+        readReceived(wallet, nowMs = 0L) { oneTimeRead.of(wallet) }.map { it.soFar() }
+    }
+
+    private fun PaykitIncomingRequest.soFar(): PaykitIncomingRequest {
+        val isExpired = status == PaykitIncomingRequest.Status.EXPIRED
+        return copy(status = if (isExpired) PaykitIncomingRequest.Status.PAYABLE else status, mayBeBehind = true)
     }
 
     private suspend fun readReceived(
@@ -731,12 +738,13 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The recurring requests as [recurringRequests] tells them, also while the list isn't complete. It is only for
-     * showing them: a record still to come may say that a period was paid, so none is due meanwhile.
+     * showing them: a record still to come may say that a period was paid or a proposal accepted, so no period is due
+     * and no proposal expires meanwhile.
      */
     suspend fun recurringSoFar(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val wallet = openWallet()
         val askedAt = news.get()
-        recurringOf(recurringRead.of(wallet), wallet, askedAt, clock.nowMs())
+        recurringOf(recurringRead.of(wallet), wallet, askedAt, clock.nowMs()).map { it.soFar() }
     }
 
     private suspend fun recurringOf(
@@ -1303,7 +1311,7 @@ class PaykitWalletRequests internal constructor(
 
     // The wallet takes one call at a time: a payment goes out right after a read under way, whatever that brings. The
     // reads are asked first, as each notes what it left before it is over.
-    private fun mayBringMore(wallet: NativeWallet) = reads.get().underWay > 0 || behind === wallet
+    private fun mayBringMore(wallet: NativeWallet) = reads.get().underWay > 0 || isBehind(wallet)
 
     /** A payment under an Allowance that Paykit was never told to make, as [result] says. */
     private class NotBegun(val result: PaykitAutomaticPayResult) : AppError("Nothing was paid: '$result'")
@@ -2671,6 +2679,8 @@ class PaykitWalletRequests internal constructor(
             val start = underWay.feedReadBegins()
             wallet.receive().also { report ->
                 onAnswered(report)
+                // Paykit pays nothing before its records are listed.
+                if (report.recordsUnlisted == null) onReadAnswered()
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
                 val hasAllOwn = PaykitFeedReadEnd.hasAllOwn(report)
                 if (hasAllOwn) {
@@ -2773,7 +2783,7 @@ class PaykitWalletRequests internal constructor(
     private suspend fun isReadToEnd(wallet: NativeWallet): Boolean {
         repeat(MAX_FEED_READS) {
             val end = readFeed(wallet)
-            if (end != PaykitFeedReadEnd.MORE) return end == PaykitFeedReadEnd.COMPLETE && behind !== wallet
+            if (end != PaykitFeedReadEnd.MORE) return end == PaykitFeedReadEnd.COMPLETE && !isBehind(wallet)
         }
         return false
     }
@@ -2927,7 +2937,7 @@ class PaykitWalletRequests internal constructor(
     private fun PayeeActivityList.own(wallet: NativeWallet): List<PayeeRequest> {
         val (own, services) = entries.partition { it.label == null }
         // Until a read reaches the end they can be short, and a name shown already would go again.
-        if (behind !== wallet) keepServiceRecords(services)
+        if (!isBehind(wallet)) keepServiceRecords(services)
         return own
     }
 

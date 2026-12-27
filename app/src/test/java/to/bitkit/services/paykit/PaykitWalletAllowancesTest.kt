@@ -59,6 +59,7 @@ import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -108,6 +109,9 @@ class PaykitWalletAllowancesTest {
 
     /** Whether the feed is read at once, for each failed call that can have left a message. */
     private val messagesLeft = mutableListOf<Boolean>()
+
+    /** The Allowances whose payments under way were told to stop. */
+    private val ending = mutableListOf<String>()
     private var isSettingUnread = false
     private var isWalletExpected = false
     private var onReceive: suspend () -> Unit = {}
@@ -135,6 +139,7 @@ class PaykitWalletAllowancesTest {
         onStoreChanged = { storeChanges++ },
         onMessageLeft = { messagesLeft += it },
         isWalletExpected = { isWalletExpected },
+        onEnding = { ending += it },
     )
 
     @Test
@@ -949,6 +954,47 @@ class PaykitWalletAllowancesTest {
         verify(wallet, times(1)).proposeExecutableAllowance(any(), any(), any())
 
         whenever(wallet.allowances()).thenReturn(allowanceList())
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
+        verify(wallet, times(2)).proposeExecutableAllowance(any(), any(), any())
+    }
+
+    @Test
+    fun `an older allowance with the limits of a try isn't taken for its own while the list lacks some`() = runTest {
+        val older = allowance(AllowanceStatus.ACCEPTED).copy(proposedHere = true, terms = TERMS)
+        val noAnswer = noAnswer()
+        readsWhole = true
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw noAnswer }
+        whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL, neverOpen = 1uL))
+        assertEquals(noAnswer, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+
+        // The older one can be read by now, and the one of the try can't yet.
+        val seen = listOf(RECORD.toHex())
+        whenever(wallet.allowances()).thenReturn(allowanceList(older, leftOut = 1uL, neverOpen = 1uL))
+        repeat(2) {
+            assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS, seen).exceptionOrNull())
+            assertNull(sut.entries.value?.single()?.limits)
+            sut.onShown(CONTACT, RECORD.toHex())
+        }
+
+        whenever(wallet.allowances()).thenReturn(allowanceList(older, older.copy(record = OTHER_RECORD)))
+        assertEquals(ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS, seen).exceptionOrNull())
+        sut.onShown(CONTACT, RECORD.toHex())
+        assertEquals(OTHER_ALREADY_SET, sut.propose(CONTACT, TERMS, LIMITS, seen).exceptionOrNull())
+        verify(wallet).proposeExecutableAllowance(any(), any(), any())
+    }
+
+    @Test
+    fun `an allowance that ended before it was shown keeps no other one from going out`() = runTest {
+        val ended = allowance(AllowanceStatus.ENDED).copy(proposedHere = true, terms = TERMS)
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
+            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
+        whenever(wallet.allowances()).thenReturn(allowanceList())
+        assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
+
+        whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL, neverOpen = 1uL))
+        assertEquals(PaykitAllowanceError.Unavailable, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
+
+        whenever(wallet.allowances()).thenReturn(allowanceList(ended, leftOut = 1uL, neverOpen = 1uL))
         assertTrue(sut.propose(CONTACT, TERMS, LIMITS).isSuccess)
         verify(wallet, times(2)).proposeExecutableAllowance(any(), any(), any())
     }
@@ -1799,6 +1845,7 @@ class PaykitWalletAllowancesTest {
             sut.afterReceive(wallet)
 
             assertEquals(false, sut.entries.value?.single()?.canPayHere, "$it")
+            assertEquals(true, sut.listed(wallet).entries.single().needsNewOne, "$it")
         }
     }
 
@@ -2047,6 +2094,44 @@ class PaykitWalletAllowancesTest {
                 assertEquals(emptySet(), journal.read().endingAllowances)
             }
         }
+
+    @Test
+    fun `an allowance goes on as it is when the user ends it before the list is complete`() = runTest {
+        val accepted = allowance(AllowanceStatus.ACCEPTED)
+        whenever(wallet.allowances()).thenReturn(allowanceList(accepted, complete = false))
+        sut.refresh()
+
+        assertIs<PaykitRequestsError.RecordsNotListed>(sut.end(RECORD.toHex()).exceptionOrNull())
+        assertEquals(PaykitAllowanceState(), journal.read())
+        verify(wallet, never()).endAllowance(any())
+
+        whenever(wallet.allowances()).thenReturn(allowanceList(accepted))
+        assertTrue(sut.end(RECORD.toHex()).isSuccess)
+        verify(wallet).endAllowance(RECORD)
+    }
+
+    @Test
+    fun `an allowance goes on as it is when Paykit can't change it any more, also while it still shows`() = runTest {
+        val accepted = allowance(AllowanceStatus.ACCEPTED)
+        val offered = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = false)
+        for (complete in listOf(false, true)) {
+            for ((view, act) in listOf(accepted to sut::end, offered to sut::accept, offered to sut::reject)) {
+                whenever(wallet.allowances()).thenReturn(allowanceList(view))
+                sut.refresh()
+                assertEquals(view.status, sut.entries.value?.single()?.lifecycle)
+                // One left out is there, and Paykit can't open it right now.
+                whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL, complete = complete))
+
+                assertTrue(act(RECORD.toHex()).isFailure)
+
+                assertEquals(PaykitAllowanceState(), journal.read())
+            }
+        }
+        assertEquals(emptyList(), ending)
+        verify(wallet, never()).endAllowance(any())
+        verify(wallet, never()).acceptExecutableAllowance(any(), any())
+        verify(wallet, never()).rejectAllowance(any())
+    }
 
     @Test
     fun `an end that may have gone out is made again, also once the user's second one surely didn't`() = runTest {

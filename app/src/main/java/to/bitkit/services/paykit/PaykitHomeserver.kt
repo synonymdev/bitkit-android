@@ -100,7 +100,7 @@ class PaykitHomeserver(
             runCatching { pubkyPublicKeyFromBytes(identity) }.getOrElse { throw HomeserverException.Unavailable() }
     }
 
-    // Paykit gives the call up after [limitMs], so all its reads together take no longer.
+    // Paykit gives the call up after [limitMs], so the wait for the session and all its reads together take no longer.
     override suspend fun get(identity: ByteArray, path: String, limitMs: ULong): ByteArray? = runPaykitCall(scope) {
         val started = timeSource.markNow()
 
@@ -110,8 +110,11 @@ class PaykitHomeserver(
 
         val publicKey = publicKey(identity)
         runSuspendCatching {
-            val secret = (if (isPublic(path)) sessionSecret(publicKey) else restoredSessionSecret(publicKey))
-                ?: return@runSuspendCatching getPublic(publicKey, path, left())
+            val secret = if (isPublic(path)) {
+                sessionSecret(publicKey)
+            } else {
+                withTimeoutOrNull(left().toLong()) { restoredSessionSecret(publicKey) }
+            } ?: return@runSuspendCatching getPublic(publicKey, path, left())
             runSuspendCatching { pubkySessionGet(secret, path, MAX_READ_BYTES, left()) }.getOrElse {
                 if (isPublic(path) && isRefusedSession(it)) getPublic(publicKey, path, left()) else throw it
             }

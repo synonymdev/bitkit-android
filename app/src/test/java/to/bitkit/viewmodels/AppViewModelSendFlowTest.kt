@@ -8515,7 +8515,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `trying a failed QuickPay again makes it a new request for the same payment`() = test {
+    fun `trying a failed QuickPay again makes it a new request for the same payment, and only once`() = test {
         val bolt11 = "lnbcrt1quickpayagain"
         enableQuickPay()
         stubLightningScan(bolt11 = bolt11, amountSats = 500u)
@@ -8523,11 +8523,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         val failed = assertNotNull(sut.quickPayData.value)
 
-        sut.retryQuickPay()
+        assertTrue(sut.retryQuickPay(failed.id))
 
         val retried = assertNotNull(sut.quickPayData.value)
         assertNotEquals(failed.id, retried.id)
         assertEquals(failed, retried.copy(id = failed.id))
+
+        assertFalse(sut.retryQuickPay(failed.id))
+        assertEquals(retried, sut.quickPayData.value)
     }
 
     @Test
@@ -13993,6 +13996,37 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(listOf("FAILED"), failedByPaykit("01", pending))
 
         assertEquals(emptyList(), told.drop(toldBefore))
+    }
+
+    @Test
+    fun `a payment by Paykit of an invoice that Send paid before is told once it fails`() = test {
+        val sent = Result.success("01")
+        val ways = mapOf(
+            "its event" to (sent to null),
+            "the history" to (sent to succeeded("01")),
+            "the history, once pending" to (Result.failure<String>(PaymentPendingException("01")) to succeeded("01")),
+        )
+        for ((way, answers) in ways) {
+            val (result, settled) = answers
+            val pending = usePendingPayments()
+            val told = stubPaymentMessages()
+            whenever { paykitRequests.isAttempted(any(), eq(false)) }.thenReturn(true)
+            whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.thenReturn(result)
+            whenever { lightningRepo.settledSparkSendEvent(any(), any()) }.thenReturn(settled)
+            balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+            openLightningSend(TestSend(isLink = false), hash = "01", sats = 1_000u)
+            confirmCurrentPayment(settle = { advanceTimeBy(1.seconds) })
+            if (settled == null) emitNodeEvent(succeeded("01"))
+            advanceUntilIdle()
+            sut.hideSheet()
+            advanceUntilIdle()
+            whenever { lightningRepo.settledSparkSendEvent(any(), any()) }.thenReturn(null)
+            val toldBefore = told.size
+
+            assertEquals(listOf("FAILED"), failedByPaykit("01", pending), way)
+
+            assertEquals(emptyList(), told.drop(toldBefore), way)
+        }
     }
 
     /** Paykit pays the invoice of [hash], and fails once Send closed. Returns what its outcome tells. */

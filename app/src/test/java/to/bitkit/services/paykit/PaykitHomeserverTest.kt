@@ -203,6 +203,24 @@ class PaykitHomeserverTest {
     }
 
     @Test
+    fun `a read waits no longer than its limit for a session that is being restored`() = runTest {
+        mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
+            val sut = PaykitHomeserver(appScope(), sessionSecret = { null }, timeSource = testTimeSource) {
+                awaitCancellation()
+            }
+
+            val read = async { runCatching { sut.get(OWN, PRIVATE_PATH, LIMIT) } }
+            advanceTimeBy(LIMIT.toLong())
+            assertFalse(read.isCompleted)
+            runCurrent()
+
+            assertTrue(read.isCompleted)
+            assertIs<HomeserverException.Timeout>(read.await().exceptionOrNull())
+        }
+    }
+
+    @Test
     fun `an own private file is never read publicly`() = runTest {
         mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
             core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")

@@ -2215,6 +2215,7 @@ class PaykitAutomaticPaymentsTest {
         sut.afterReceive()
         repeat(2) { sut.pay() }
         assertPaidByAllowance(unread)
+        assertEquals(1, paid.count { it.first == unread }, "Nothing was read since")
 
         pay = { paidResult(it) }
         sut.afterReceive()
@@ -2236,22 +2237,56 @@ class PaykitAutomaticPaymentsTest {
     fun `a read that ends while Paykit holds a payment back doesn't make the request the user's`() = runTest {
         startPaying()
         val held = WalletException.NeedsUser(failure("allowance_execution_held"))
-        pay = { refused(held) }
-        val request = receive(1)
-        sut.afterReceive()
-
-        // The second call began before this read, so it says nothing of what the read brought.
+        // The call began before this read, so it says nothing of what the read brought.
         pay = {
-            sut.onReceived(isAtEnd = false, mayStart = false)
+            sut.onRead()
             refused(held)
         }
+        val request = receive(1)
+        sut.afterReceive()
         sut.pay()
         assertPaidByAllowance(request)
+        assertEquals(1, paid.size)
 
         pay = { paidResult(it) }
         sut.afterReceive()
         assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
     }
+
+    @Test
+    fun `a payment held back is made again also after a read that a payment by hand waited for`() = runTest {
+        startPaying()
+        val held = WalletException.NeedsUser(failure("allowance_execution_held"))
+        pay = { refused(held) }
+        val request = receive(1)
+        repeat(2) { sut.pay() }
+        assertEquals(1, paid.size)
+
+        pay = { paidResult(it) }
+        requests.catchUp(nativeWallet)
+        sut.pay()
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+    }
+
+    @Test
+    fun `a payment held once a read had ended is made again after another one, not once that one is looked at`() =
+        runTest {
+            startPaying()
+            val held = WalletException.NeedsUser(failure("allowance_execution_held"))
+            pay = { refused(held) }
+            val request = receive(1)
+            sut.onRead()
+            sut.pay()
+
+            sut.onReceived(isAtEnd = true, mayStart = true)
+            sut.pay()
+            assertPaidByAllowance(request)
+            assertEquals(1, paid.size)
+
+            pay = { paidResult(it) }
+            sut.afterReceive()
+            assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+        }
 
     @Test
     fun `an attempt that failed for what passes by itself is made again, and any other leaves it to the user`() =
@@ -2440,6 +2475,7 @@ class PaykitAutomaticPaymentsTest {
         runTest {
             startPaying()
             entries.value = emptyList()
+            isListWhole = false
             val request = receive(1)
             sut.afterReceive()
             assertLeftToUser(request)
@@ -2448,6 +2484,7 @@ class PaykitAutomaticPaymentsTest {
             assertEquals(emptyList(), paid)
 
             entries.value = listOf(allowance())
+            isListWhole = true
             restarted.afterReceive()
 
             assertEquals(listOf(request), paid.map { it.first })
@@ -2459,12 +2496,14 @@ class PaykitAutomaticPaymentsTest {
         entries.value = listOf(ended, allowance())
         startPaying()
         entries.value = listOf(ended)
+        isListWhole = false
         val restarted = createSut()
         val request = receive(1)
         restarted.afterReceive()
         assertEquals(emptyList(), paid)
 
         entries.value = listOf(ended, allowance())
+        isListWhole = true
         restarted.afterReceive()
 
         assertEquals(listOf(request), paid.map { it.first })
@@ -2817,6 +2856,149 @@ class PaykitAutomaticPaymentsTest {
             assertPaysOnlyLater(earlier, later = 2)
         }
 
+    @Test
+    fun `what was there before its contact had an allowance stays the user's, also with a clock ahead`() = runTest {
+        requests.onSynced()
+        val proposed = allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED)
+        val before = listOf(
+            emptyList(),
+            listOf(proposed),
+            listOf(allowance().copy(lifecycle = AllowanceStatus.ENDED)),
+            // Both stay as they are, and only another one pays.
+            listOf(allowance().copy(lifecycle = AllowanceStatus.CONFLICTED)),
+            listOf(allowance().copy(canPayHere = false)),
+        )
+        // A message of another contact that waits, and leaves the read incomplete, changes nothing.
+        unjudged += OTHER_PAYEE
+        for ((index, listed) in before.withIndex()) {
+            paid.clear()
+            received.clear()
+            nowMs += 60 * MINUTE
+            entries.value = listed
+            // As far ahead as a clock may be.
+            val earlier = receive(seed = 2 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
+            sut.onReceived(isAtEnd = true, mayStart = false)
+            restart()
+
+            entries.value = listed + allowance(acceptedAtMs = nowMs).copy(id = "0$index")
+            assertPaysOnlyLater(earlier, later = 2 * index + 2)
+        }
+    }
+
+    @Test
+    fun `what was stored as the app closed stays the user's, also when an allowance comes first`() = runTest {
+        val proposed = allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED)
+        for ((index, isStored) in listOf(true, false).withIndex()) {
+            paid.clear()
+            received.clear()
+            nowMs += 60 * MINUTE
+            entries.value = listOf(proposed.copy(id = "0$index"))
+            // As far ahead as a clock may be.
+            fun ask() = receive(seed = index, createdAtMs = nowMs + 5 * MINUTE)
+            var request = if (isStored) ask() else null
+            restart()
+
+            onReceive = {
+                entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "0$index"))
+                request = request ?: ask()
+                report()
+            }
+            requests.receive(nativeWallet)
+            sut.afterReceive()
+
+            assertEquals(listOfNotNull(request.takeUnless { isStored }), paid.map { it.first })
+            if (isStored) assertLeftToUser(checkNotNull(request))
+        }
+    }
+
+    @Test
+    fun `what was stored as the app closed stays the user's also after a first look that failed`() = runTest {
+        val failure = WalletException.Storage(StorageException.Unavailable())
+        val looks = listOf(
+            { onListed = { throw failure.also { onListed = {} } } },
+            { onUnjudgedAsked = { throw failure.also { onUnjudgedAsked = {} } } },
+        )
+        // The acceptance comes with the read that follows the look, or with the one after it.
+        val cases = looks.flatMap { look -> listOf(true, false).map { look to it } }
+        for ((index, case) in cases.withIndex()) {
+            val (failLook, isFirstRead) = case
+            paid.clear()
+            received.clear()
+            nowMs += 60 * MINUTE
+            entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+            // As far ahead as a clock may be.
+            val earlier = receive(seed = 2 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
+            restart()
+            failLook()
+            if (!isFirstRead) {
+                onReceive = { throw failure }
+                assertFailsWith<WalletException> { requests.receive(nativeWallet) }
+            }
+            onReceive = {
+                entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "0$index"))
+                report()
+            }
+            requests.receive(nativeWallet)
+
+            assertPaysOnlyLater(earlier, later = 2 * index + 2)
+        }
+    }
+
+    @Test
+    fun `what came on a page before the contact's acceptance stays the user's`() = runTest {
+        val news = WalletEventData.Inbox(InboxEvent.ProtocolDeferred(1uL, null, "paykit", "allowance"))
+        for ((index, wasSynced) in listOf(false, true).withIndex()) {
+            paid.clear()
+            received.clear()
+            restart()
+            nowMs += 60 * MINUTE
+            entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+            onReceive = { report() }
+            if (wasSynced) requests.receive(nativeWallet)
+            var earlier: String? = null
+            onReceive = {
+                if (earlier == null) {
+                    // As far ahead as a clock may be.
+                    earlier = receive(seed = 2 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
+                    report(news, more = true)
+                } else {
+                    entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "0$index"))
+                    report()
+                }
+            }
+            assertTrue(requests.readToEnd(nativeWallet))
+
+            assertPaysOnlyLater(checkNotNull(earlier), later = 2 * index + 2)
+        }
+    }
+
+    @Test
+    fun `what a contact asks for while their acceptance may still wait is paid once it is there`() = runTest {
+        val accepted = allowance(acceptedAtMs = nowMs)
+        val waits = mapOf(
+            "message" to { unjudged += PAYEE },
+            "record" to { isListWhole = false },
+            "look" to { onListed = { entries.value = listOf(accepted) } },
+        )
+        requests.onSynced()
+        for ((index, wait) in waits.entries.withIndex()) {
+            paid.clear()
+            received.clear()
+            entries.value = emptyList()
+            wait.value()
+            val request = receive(index)
+            sut.onReceived(isAtEnd = true, mayStart = false)
+
+            unjudged.clear()
+            isListWhole = true
+            onListed = {}
+            entries.value = listOf(accepted)
+            restart()
+            sut.afterReceive()
+            assertEquals(listOf(request), paid.map { it.first }, wait.key)
+        }
+    }
+
     // By a clock ahead of this phone's, which made the acceptance.
     @Test
     fun `what a contact asked for before the user accepted stays the user's, also when it comes later`() = runTest {
@@ -2864,14 +3046,20 @@ class PaykitAutomaticPaymentsTest {
     @Test
     fun `a read of the feed, which a payment by hand can wait for, waits for no look at the requests`() = runTest {
         requests.onSynced()
+        // Only the first one looks at what is stored.
+        requests.receive(nativeWallet)
+        requests.expireReads()
         val answer = CompletableDeferred<Unit>()
+        var isAsked = false
         whenever(nativeWallet.requests()).doSuspendableAnswer {
+            isAsked = true
             answer.await()
             requestList()
         }
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             sut.onReceived(isAtEnd = true, mayStart = true)
         }
+        assertTrue(isAsked)
 
         val reading = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.receive(nativeWallet) }
         assertTrue(reading.isCompleted, "The read waits")
@@ -3386,6 +3574,7 @@ class PaykitAutomaticPaymentsTest {
 
     /** A read of the feed and the payments that follow it. */
     private suspend fun PaykitAutomaticPayments.afterReceive() {
+        onRead()
         requests.showRead(nativeWallet, hasEvents = false)
         onReceived(isAtEnd = true, mayStart = true)
         pay()
@@ -3759,6 +3948,7 @@ class PaykitAutomaticPaymentsTest {
         clock = clock,
         covered = { incoming, tried -> sut.covered(incoming, tried) },
         onReading = { wallet, isAlone -> sut.onReading(wallet, isAlone) },
+        onReadAnswered = { sut.onRead() },
         leaveToUser = { key, canWrite -> sut.leaveToUser(key, canWrite) },
     )
 

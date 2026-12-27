@@ -48,6 +48,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SubscriptionsViewModelTest : BaseUnitTest() {
@@ -220,6 +221,33 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         assertTrue(sut.uiState.value.hasLoaded)
         assertEquals(3, sut.uiState.value.subscriptions.size)
+    }
+
+    @Test
+    fun `a proposal past its expiry looks expired once a whole list gave it, and stays so`() = test {
+        val received = proposal.copy(expiresAtMs = 1L)
+        val sent = sentSubscription.copy(expiresAtMs = 1L)
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(requests.recurringRequests()).thenAnswer { throw PaykitRequestsError.RecordsNotListed() }
+        whenever(requests.recurringSoFar()).thenReturn(listOf(received))
+        whenever(requests.sentRequests()).thenReturn(listOf(sent))
+        val sut = createSut()
+        fun expired() = sut.uiState.value.subscriptions.map { it.isExpired(Clock.System.now()) }
+        advanceUntilIdle()
+        assertEquals(listOf(false, false), expired())
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(false, false), expired())
+
+        doReturn(listOf(received)).whenever(requests).recurringRequests()
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(true, true), expired())
+
+        whenever(requests.recurringRequests()).thenAnswer { throw PaykitRequestsError.RecordsNotListed() }
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(true, true), expired())
     }
 
     @Test

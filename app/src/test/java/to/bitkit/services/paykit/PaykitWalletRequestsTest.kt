@@ -167,6 +167,9 @@ class PaykitWalletRequestsTest {
     /** Whether the feed is read at once, for each failed call that can have left a message. */
     private val messagesLeft = mutableListOf<Boolean>()
     private val storeReads = mutableListOf<Pair<NativeWallet, WalletReceiveReport>>()
+
+    /** How many reads of the feed the wallet answered with its records listed. */
+    private var readsAnswered = 0
     private var onListsReceived: (NativeWallet, Set<String>) -> Unit = { _, _ -> }
     private lateinit var sut: PaykitWalletRequests
 
@@ -272,6 +275,7 @@ class PaykitWalletRequestsTest {
         onMessageLeft = { messagesLeft += it },
         isPaused = isPaused,
         onPaused = onPaused,
+        onReadAnswered = { readsAnswered++ },
         onStoreRead = { wallet, report -> storeReads += wallet to report },
         savedContacts = { savedContacts },
         isListSender = { it in listSenders },
@@ -1024,6 +1028,30 @@ class PaykitWalletRequestsTest {
                 assertEquals(isAtEnd, sut.readToEnd(wallet), "$index")
             }
         }
+
+    @Test
+    fun `each read that listed the records is told of as the wallet answers it, whoever asked for it`() = runTest {
+        val reads = listOf(
+            receiveReport() to 1,
+            receiveReport(more = true) to 1,
+            receiveReport(stopped = true) to 1,
+            receiveReport(recordsUnlisted = "listing") to 0,
+        )
+        reads.forEachIndexed { index, (report, told) ->
+            whenever(wallet.receive()).thenReturn(report)
+            readsAnswered = 0
+            sut.receive(wallet)
+            assertEquals(told, readsAnswered, "$index")
+
+            sut.readFeed(wallet)
+            assertEquals(2 * told, readsAnswered, "$index")
+        }
+
+        whenever(wallet.receive()).thenAnswer { throw WalletException.RetryLater(failure("offline")) }
+        readsAnswered = 0
+        assertTrue(runCatching { sut.receive(wallet) }.isFailure)
+        assertEquals(0, readsAnswered)
+    }
 
     @Test
     fun `an action is over once a read sent all that was kept, also while the wallet waits for a key`() = runTest {

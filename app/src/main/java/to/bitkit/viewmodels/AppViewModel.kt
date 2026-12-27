@@ -1784,6 +1784,8 @@ class AppViewModel @Inject constructor(
 
     private suspend fun handlePaymentSuccessful(event: Event.PaymentSuccessful) {
         val paymentHash = event.paymentHash
+        // It has no failure to come any more, so the next one of its invoice is another payment's.
+        failedByEvent.remove(paymentHash, false)
         val quickPay = quickPayRepo.signalCompletion(
             paymentId = event.paymentId,
             paymentHash = paymentHash,
@@ -6948,6 +6950,8 @@ class AppViewModel @Inject constructor(
         val mayBeUntold = wasPaidBefore || isSendReplaced(session) && currentSheet.value !is Sheet.Send
         result.onSuccess { actualPaymentHash ->
             Logger.info("Lightning send result payment hash: $actualPaymentHash", context = TAG)
+            // Its own event may have come before, or not at all.
+            failedByEvent.remove(paymentHash, false)
             // A repeat sends nothing, so it shows what the earlier payment sent, also when its amount was typed.
             val sentSats = if (wasPaidBefore) earlierLightningSend(actualPaymentHash)?.value else null
             onSendSuccess(
@@ -7067,6 +7071,7 @@ class AppViewModel @Inject constructor(
             is Event.PaymentSuccessful if event.paymentHash == paymentHash ->
                 // The send screen may have moved on to another payment meanwhile, so only this send's contact counts.
                 PendingPaymentResolution.Success(paymentHash, amountWithFeeSats = null)
+                    .also { failedByEvent.remove(paymentHash, false) }
 
             is Event.PaymentFailed if event.paymentHash == paymentHash ->
                 PendingPaymentResolution.Failure(paymentHash, event.reason)
@@ -7341,8 +7346,14 @@ class AppViewModel @Inject constructor(
 
     fun resetQuickPay() = _quickPayData.update { null }
 
-    /** Makes a failed QuickPay a request of its own again, which gets a new payment. */
-    fun retryQuickPay() = _quickPayData.update { it?.copy(id = UUID.randomUUID().toString()) }
+    /**
+     * Makes the QuickPay request [failedId] one of its own again, which gets a new payment. False when it isn't the
+     * current one any more, as once it was tried again.
+     */
+    fun retryQuickPay(failedId: String?): Boolean {
+        val failed = _quickPayData.value?.takeIf { it.id == failedId } ?: return false
+        return _quickPayData.compareAndSet(failed, failed.copy(id = UUID.randomUUID().toString()))
+    }
 
     /**
      * Starts an empty send for the Send sheet on screen. The same sheet built anew with its activity, as after a change
