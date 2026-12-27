@@ -29,6 +29,7 @@ import com.synonym.paykit.Amount
 import com.synonym.paykit.RequestId
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -40,6 +41,7 @@ import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PrimaryDisplay
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.CurrencyState
+import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.test.annotations.ComposeUi
@@ -222,6 +224,17 @@ class PaymentRequestsScreenTest {
         ).assertIsDisplayed()
         composeTestRule.onNodeWithText("EARLIER").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestCreate").assertIsDisplayed()
+    }
+
+    @Test
+    fun aPaymentOfAnOlderVersionOpensItsDetails() {
+        val payment = LegacyPaykitPayment(PUBLIC_KEY, "0.00017", "btc", 0L, LegacyPaykitPayment.Kind.PAID, "Coffee")
+        var opened: String? = null
+        setContent(loaded().copy(legacyPayments = persistentMapOf("old" to payment)), onDetails = { opened = it })
+
+        composeTestRule.onNodeWithText("Coffee").performClick()
+
+        composeTestRule.runOnIdle { assertEquals("old", opened) }
     }
 
     @Test

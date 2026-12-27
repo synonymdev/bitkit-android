@@ -151,12 +151,23 @@
         "pubkyyhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdo": ""
       },
       "rows": {
+        "bbbbcccc-1111-4222-8333-000000000072": {
+          "contact": "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady",
+          "value": "0.0002",
+          "asset": "btc",
+          "at": 1772530200000,
+          "kind": "paid",
+          "note": "Gym",
+          "paidFor": "aaaabbbb-1111-4222-8333-000000000007|1772323200000|1775001600000"
+        },
         "ccccdddd-1111-4222-8333-000000000001": {
           "contact": "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady",
           "value": "12.34",
           "asset": "usd",
           "at": 1782133200000,
-          "kind": "paid"
+          "kind": "paid",
+          "note": "Coffee club",
+          "isAutoPaid": true
         },
         "ccccdddd-1111-4222-8333-000000000002": {
           "contact": "pubkyyhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdo",
@@ -177,7 +188,8 @@
           "value": "5",
           "asset": "usdt",
           "at": 1782324309000,
-          "kind": "received"
+          "kind": "received",
+          "note": "Concert tickets"
         }
       },
       "receipts": {

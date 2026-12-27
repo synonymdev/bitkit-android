@@ -285,7 +285,7 @@ internal fun PaymentRequestsContent(
                                 request = request,
                                 contact = contacts.contactFor(request.counterparty),
                                 subtitle = paymentRequestHistorySubtitle(request),
-                                onClick = { onDetails(request.key) }.takeIf { request.hasDetails },
+                                onClick = { onDetails(request.key) },
                                 onPay = onPay,
                                 onDismiss = onDismiss,
                             )
