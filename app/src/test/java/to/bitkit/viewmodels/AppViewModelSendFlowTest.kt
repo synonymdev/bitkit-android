@@ -13629,8 +13629,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         return told
     }
 
-    private suspend fun stubSentActivity(found: CompletableDeferred<Unit>? = null) {
-        val row = mock<LightningActivity> { on { value } doReturn 1_000uL }
+    private suspend fun stubSentActivity(found: CompletableDeferred<Unit>? = null, sats: ULong = 1_000uL) {
+        val row = mock<LightningActivity> { on { value } doReturn sats }
         val sent = mock<BitkitActivity.Lightning> { on { v1 } doReturn row }
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }.doSuspendableAnswer {
             found?.await()
@@ -13916,57 +13916,93 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         return answer
     }
 
+    /** Opens QuickPays that stay under way, the last of which Send shows. Returns their payment hashes. */
+    private suspend fun TestScope.openQuickPays(count: Int): List<String> = List(count) {
+        val hash = "${testSendHash++}"
+        openLightningSend(TestSend(isLink = false, isQuickPay = true), hash, sats = 1_000u)
+        val id = assertNotNull(sut.quickPayData.value).id
+        val failure = QuickPayCompletionOutcome(
+            kind = QuickPayCompletionKind.SETTLED_FAILURE,
+            invoicePaymentHash = hash,
+            requestId = id,
+        )
+        for ((isPaid, outcome) in mapOf(true to quickPaySuccess(id), false to failure)) {
+            whenever { quickPayRepo.signalCompletion(any(), eq(hash), eq(isPaid), anyOrNull(), anyOrNull()) }
+                .thenReturn(outcome)
+        }
+        hash
+    }
+
+    private fun succeeded(hash: String) =
+        Event.PaymentSuccessful(hash, hash, paymentPreimage = null, feePaidMsat = null)
+
+    private fun failed(hash: String?) = Event.PaymentFailed(hash, hash, reason = null)
+
+    /**
+     * The [events], which come right after each other, add one message each to those [told] and nothing to the
+     * [effects], and Send stays as it is.
+     */
+    private suspend fun TestScope.assertOnlyTold(
+        told: List<String>,
+        effects: List<SendEffect>,
+        name: String,
+        vararg events: Event,
+    ) {
+        val toldBefore = told.size
+        val shown = sut.sendUiState.value
+        for (event in events) emitNodeEvent(event)
+        advanceUntilIdle()
+        val messages = events.map {
+            if (it is Event.PaymentFailed) "PaymentFailedToast" else "PendingPaymentSucceededToast"
+        }
+        val message = "$name: ${events.toList()}"
+        assertEquals(messages, told.drop(toldBefore), message)
+        assertEquals(emptyList(), effects, message)
+        assertEquals(shown, sut.sendUiState.value, message)
+    }
+
     @Test
     fun `another payment that ends leaves a contact's one as it is until its own end`() = test {
         val told = stubPaymentMessages()
+        stubSentActivity(sats = 2_000u)
         val effects = mutableListOf<SendEffect>()
         val collected = launch { sut.sendEffect.collect { effects += it } }
         for (way in ContactWay.entries) {
             for (isEventFirst in listOf(true, false)) {
                 val name = "$way $isEventFirst"
                 val ownHash = "${testSendHash++}"
-                val hashes = List(5) { "${testSendHash++}" }
+                val others = List(4) { "${testSendHash++}" }
+                val quickPays = openQuickPays(count = 5)
                 val answer = payContactBy(way, ownHash)
-                val shown = sut.sendUiState.value
-                whenever { quickPayRepo.signalCompletion(any(), eq(hashes[4]), any(), anyOrNull(), anyOrNull()) }
-                    .thenReturn(quickPaySuccess("another"))
                 effects.clear()
-                val toldBefore = told.size
 
-                // Before the contact's payment goes out, and once it did.
-                emitNodeEvent(Event.PaymentSuccessful(hashes[0], hashes[0], null, null))
-                emitNodeEvent(Event.PaymentFailed(hashes[1], hashes[1], reason = null))
-                advanceUntilIdle()
+                // Before the contact's payment goes out, while its hash can still be unknown, and once it did.
+                assertOnlyTold(told, effects, name, succeeded(quickPays[4]))
+                assertOnlyTold(told, effects, name, failed(quickPays[3]))
+                assertOnlyTold(told, effects, name, succeeded(others[0]), failed(others[1]))
                 val attempt = way.stubAttempt(ownHash)
-                emitNodeEvent(Event.PaymentSuccessful(hashes[2], hashes[2], null, null))
-                emitNodeEvent(Event.PaymentFailed(hashes[3], hashes[3], reason = null))
-                emitNodeEvent(Event.PaymentFailed(null, null, reason = null))
-                advanceUntilIdle()
+                assertOnlyTold(told, effects, name, succeeded(quickPays[2]))
+                assertOnlyTold(told, effects, name, failed(quickPays[1]))
+                assertOnlyTold(told, effects, name, succeeded(others[2]), failed(others[3]), failed(hash = null))
 
-                val messages = listOf(
-                    "PendingPaymentSucceededToast",
-                    "PaymentFailedToast",
-                    "PendingPaymentSucceededToast",
-                    "PaymentFailedToast",
-                    "PaymentFailedToast",
-                )
-                assertEquals(messages, told.drop(toldBefore), name)
-                assertEquals(emptyList(), effects, name)
-                assertEquals(shown, sut.sendUiState.value, name)
-
-                suspend fun reportSuccess() = emitNodeEvent(Event.PaymentSuccessful(ownHash, ownHash, null, null))
+                suspend fun reportSuccess() = emitNodeEvent(succeeded(ownHash))
+                var toldBefore = told.size
                 if (isEventFirst) reportSuccess() else answer.complete(PaykitPayment(PAID, attempt))
                 advanceUntilIdle()
                 assertEquals(listOf<SendEffect>(SendEffect.PaymentSuccess), effects, name)
-                // Another payment that QuickPay made
-                emitNodeEvent(Event.PaymentSuccessful(hashes[4], hashes[4], null, null))
-                advanceUntilIdle()
+                assertEquals(emptyList(), told.drop(toldBefore), name)
+                val success = sut.successSendUiState.value
+                assertEquals(ownHash to 2_000L, success.run { paymentHashOrTxId to sats }, name)
+
+                effects.clear()
+                assertOnlyTold(told, effects, name, succeeded(quickPays[0]))
+
+                toldBefore = told.size
                 if (isEventFirst) answer.complete(PaykitPayment(PAID, attempt)) else reportSuccess()
                 advanceUntilIdle()
-
-                assertEquals(listOf<SendEffect>(SendEffect.PaymentSuccess), effects, name)
-                assertEquals(ownHash, sut.successSendUiState.value.paymentHashOrTxId, name)
-                assertEquals(messages + "PendingPaymentSucceededToast", told.drop(toldBefore), name)
+                assertEquals(emptyList(), effects, name)
+                assertEquals(emptyList(), told.drop(toldBefore), name)
+                assertEquals(success, sut.successSendUiState.value, name)
                 sut.hideSheet()
                 advanceUntilIdle()
             }
@@ -13977,28 +14013,46 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a contact's payment that fails shows its error alone`() = test {
         val told = stubPaymentMessages()
-        val failed = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+        val refusal = PaykitPayResult.Outcome(PaymentOutcome.Failed("attempt", "message"))
+        val expected = mutableListOf<String>()
         val effects = mutableListOf<SendEffect>()
         val collected = launch { sut.sendEffect.collect { effects += it } }
         for (way in ContactWay.entries) {
             for (isEventFirst in listOf(true, false)) {
                 val name = "$way $isEventFirst"
                 val hash = "${testSendHash++}"
+                val quickPays = openQuickPays(count = 5)
                 val answer = payContactBy(way, hash)
-                val attempt = way.stubAttempt(hash).copy(state = PaykitMethodAttempt.State.FAILED)
                 effects.clear()
 
-                if (isEventFirst) emitNodeEvent(Event.PaymentFailed(hash, hash, reason = null))
+                assertOnlyTold(told, effects, name, succeeded(quickPays[4]))
+                assertOnlyTold(told, effects, name, failed(quickPays[3]))
+                val attempt = way.stubAttempt(hash).copy(state = PaykitMethodAttempt.State.FAILED)
+                assertOnlyTold(told, effects, name, succeeded(quickPays[2]))
+                assertOnlyTold(told, effects, name, failed(quickPays[1]))
+                expected += List(2) { listOf("PendingPaymentSucceededToast", "PaymentFailedToast") }.flatten()
+
+                // Its own screen was told, so no message tells it.
+                val shownFailure = QuickPayCompletionOutcome(
+                    kind = QuickPayCompletionKind.SETTLED_FAILURE,
+                    sessionNotified = true,
+                )
+                whenever { quickPayRepo.signalCompletion(any(), eq(quickPays[0]), any(), anyOrNull(), anyOrNull()) }
+                    .thenReturn(shownFailure)
+                emitNodeEvent(failed(quickPays[0]))
                 advanceUntilIdle()
-                answer.complete(PaykitPayment(failed, attempt))
+
+                if (isEventFirst) emitNodeEvent(failed(hash))
                 advanceUntilIdle()
-                if (!isEventFirst) emitNodeEvent(Event.PaymentFailed(hash, hash, reason = null))
+                answer.complete(PaykitPayment(refusal, attempt))
+                advanceUntilIdle()
+                if (!isEventFirst) emitNodeEvent(failed(hash))
                 advanceUntilIdle()
 
                 assertIs<SendEffect.NavigateToError>(effects.singleOrNull(), "$name: $effects")
-                assertEquals(emptyList(), told, name)
                 sut.hideSheet()
                 advanceUntilIdle()
+                assertEquals<List<String>>(expected, told, name)
             }
         }
         collected.cancel()
