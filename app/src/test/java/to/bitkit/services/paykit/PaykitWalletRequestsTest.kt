@@ -3348,6 +3348,27 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `the lists are told at the moment they are to reload, unless the wallet closed`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val changes = changesSeen()
+
+        repeat(2) { sut.reloadAt(60_000) }
+        advanceTimeBy(60.seconds)
+        assertEquals(0, changes.size)
+        runCurrent()
+        assertEquals(1, changes.size)
+
+        sut.reloadAt(120_000)
+        sut.onReset()
+        assertEquals(2, changes.size)
+        advanceTimeBy(5.minutes)
+        assertEquals(2, changes.size)
+    }
+
+    @Test
     fun `a paid request says which way it was paid, never the way of a failed attempt`() = runTest {
         val paid = request(1, OneTimeRequestStatus.PAID)
         val other = request(2, OneTimeRequestStatus.PAID)

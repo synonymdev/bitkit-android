@@ -423,6 +423,7 @@ class PaykitWalletRequests internal constructor(
     private val incomingExpiry = TimedReload()
     private val dueChange = TimedReload()
     private val sentExpiry = TimedReload()
+    private val askedReload = TimedReload()
     private val readRetry = ReadRetry()
     private val ordersLock = Any()
 
@@ -3344,6 +3345,9 @@ class PaykitWalletRequests internal constructor(
         _changes.tryEmit(Unit)
     }
 
+    /** Tells the request lists to reload at [atMs], as nothing arrives when what they show besides changes then. */
+    fun reloadAt(atMs: Long) = askedReload.schedule(listOf(atMs), clock.nowMs())
+
     /** Whether the open wallet has read its feed since it opened, so its requests include what that read brought. */
     @Volatile
     var isSynced = false
@@ -3374,7 +3378,7 @@ class PaykitWalletRequests internal constructor(
         stalledHistory.set(null)
         verifiedPayments.clear()
         usdtTransfers.clear()
-        listOf(incomingExpiry, dueChange, sentExpiry).forEach { it.reset() }
+        listOf(incomingExpiry, dueChange, sentExpiry, askedReload).forEach { it.reset() }
         readRetry.reset()
         synchronized(ordersLock) { receivedContacts = null }
         notifyChanged()

@@ -1138,6 +1138,21 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a list that waits is read again once the day is over`() = test {
+        val end = now + 1.days
+        assertNull(sut.payments(ACCOUNT), "Before the first try")
+        reader.server = { unavailable() }
+        assertFailsWith<LegacyPaykitBackupException> { sut.run(list) }
+        now += 12.hours
+        assertNull(sut.payments(ACCOUNT))
+        verify(requests, times(2)).reloadAt(end.toEpochMilliseconds())
+
+        now = end
+        assertEquals(emptyMap(), sut.payments(ACCOUNT))
+        verify(requests, times(2)).reloadAt(any())
+    }
+
+    @Test
     fun `the day the list waits also counts from a failure after the old data was read`() = test {
         reader.server = { CURRENT }
         list.onDeletedRead = {
