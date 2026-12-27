@@ -188,12 +188,12 @@ class LogsRepo @Inject constructor(
             },
             balances = state.balances?.let {
                 SupportBalanceSnapshot(
-                    totalOnchainBalanceSats = it.onchain.totalSats.toString(),
-                    spendableOnchainBalanceSats = it.onchain.spendableSats.toString(),
-                    totalAnchorChannelsReserveSats = it.node.totalAnchorChannelsReserveSats.toString(),
-                    totalLightningBalanceSats = it.node.totalLightningBalanceSats.toString(),
-                    lightningBalancesCount = it.node.lightningBalances.size,
-                    pendingChannelClosureBalancesCount = it.node.pendingBalancesFromChannelClosures.size,
+                    totalOnchainBalanceSats = it.onchain?.totalSats.toString(),
+                    spendableOnchainBalanceSats = it.onchain?.spendableSats.toString(),
+                    totalAnchorChannelsReserveSats = it.node?.totalAnchorChannelsReserveSats.toString(),
+                    totalLightningBalanceSats = it.node?.totalLightningBalanceSats.toString(),
+                    lightningBalancesCount = it.node?.lightningBalances.orEmpty().size,
+                    pendingChannelClosureBalancesCount = it.node?.pendingBalancesFromChannelClosures.orEmpty().size,
                 )
             },
         )

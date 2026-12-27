@@ -23,6 +23,7 @@ import to.bitkit.models.TransferType
 import to.bitkit.models.safe
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toBalance
+import to.bitkit.onchain.OnchainBalance
 import to.bitkit.onchain.OnchainBalanceReading
 import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.repositories.HwWalletRepo
@@ -51,7 +52,8 @@ class DeriveBalanceStateUseCase @Inject constructor(
     suspend operator fun invoke(): Result<BalanceState> = withContext(bgDispatcher) {
         runSuspendCatching {
             val (reading, walletTxids) = getBalancesWithWalletTxids()
-            val (balanceDetails, onchainBalance) = reading
+            val balanceDetails = checkNotNull(reading.node) { "Balances not available" }
+            val onchainBalance = reading.onchain
             val channels = lightningRepo.getChannels().orEmpty()
             val activeTransfers = transferRepo.activeTransfers.first()
 
@@ -61,11 +63,11 @@ class DeriveBalanceStateUseCase @Inject constructor(
             val coopCloseSavingsSats = getCoopCloseTransferSats(activeTransfers, channels, balanceDetails)
             val lingeringCoopCloseSats = getLingeringCoopCloseSats(activeTransfers, channels, balanceDetails)
 
-            val totalOnchainSats = getSavedOnchainSats() ?: onchainBalance.totalSats
+            val totalOnchainSats = getTotalOnchainSats(onchainBalance)
             val afterPendingChannels = balanceDetails.totalLightningBalanceSats.safe() - pendingChannelsSats.safe()
             val afterClosingChannels = afterPendingChannels.safe() - toSavingsAmount.safe()
             val afterLingeringCoopClose = afterClosingChannels.safe() - lingeringCoopCloseSats.safe()
-            val maxSendOnchainSats = getMaxSendAmount(onchainBalance.spendableSats)
+            val maxSendOnchainSats = getMaxSendAmount(onchainBalance?.spendableSats ?: 0uL)
             val spark = sparkRepo.state.value
             val exit = sparkExitRepo.state.value
             val sparkSats = spark.shownSpendingSats.safe() + (exit.outsideExitSats ?: 0uL).safe()
@@ -102,10 +104,14 @@ class DeriveBalanceStateUseCase @Inject constructor(
         }
     }
 
-    /** Null when the wallet's own balance counts, and for a restored wallet, which has no saved one. */
-    private suspend fun getSavedOnchainSats(): ULong? {
-        if (!onchainReadiness.state.value.showsSavedBalance) return null
-        return cacheStore.data.first().balance?.totalOnchainSats
+    /** The saved number while the wallet's own says nothing. A restored wallet has none, and shows what it found. */
+    private suspend fun getTotalOnchainSats(onchain: OnchainBalance?): ULong {
+        val saved = if (onchain == null || onchainReadiness.state.value.showsSavedBalance) {
+            cacheStore.data.first().balance?.totalOnchainSats
+        } else {
+            null
+        }
+        return saved ?: onchain?.totalSats ?: 0uL
     }
 
     private suspend fun getPendingChannelsSats(
@@ -151,7 +157,7 @@ class DeriveBalanceStateUseCase @Inject constructor(
      */
     private suspend fun getBalancesWithWalletTxids(): Pair<OnchainBalanceReading, Set<String>> {
         val balances = lightningRepo.getBalanceReading().getOrThrow()
-        if (balances.node.pendingBalancesFromChannelClosures.all { it.latestSpendingTxid() == null }) {
+        if (balances.node?.pendingBalancesFromChannelClosures.orEmpty().all { it.latestSpendingTxid() == null }) {
             return balances to emptySet()
         }
         var txids = getWalletTxids()

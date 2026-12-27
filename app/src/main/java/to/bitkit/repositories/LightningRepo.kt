@@ -2465,7 +2465,7 @@ class LightningRepo @Inject constructor(
 
     /** Confirmations of an on-chain transaction this wallet sent or received, 0 while unconfirmed. */
     suspend fun onchainConfirmations(txid: String): UInt? = withContext(bgDispatcher) {
-        val height = onchainReader.confirmationHeight(txid) ?: return@withContext null
+        val height = onchainReader.confirmationHeights(listOf(txid))?.get(txid) ?: return@withContext null
         if (height == 0u) return@withContext 0u
         val tip = _lightningState.value.block()?.height ?: return@withContext null
         if (tip < height) 0u else tip - height + 1u
@@ -3421,7 +3421,7 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    fun syncState() {
+    suspend fun syncState() {
         _lightningState.update {
             val status = getStatus()
             it.copy(
@@ -3559,16 +3559,19 @@ class LightningRepo @Inject constructor(
             runCatching { requireNotNull(lightningService.nodeId) { "Node id not available" } }
         }.getOrNull()?.also { lastKnownNodeId = it }
 
-    private fun getBalances(): OnchainBalanceReading? =
-        if (_lightningState.value.nodeLifecycleState.isRunning()) onchainReader.balanceReading() else null
+    private suspend fun getBalances(): OnchainBalanceReading? {
+        if (!_lightningState.value.nodeLifecycleState.isRunning()) return null
+        return onchainReader.balanceReading().takeIf { it.node != null || it.onchain != null }
+    }
 
     private fun getLastOnchainSyncTime(status: NodeStatus?): ULong? =
         if (_lightningState.value.nodeLifecycleState.isRunning()) onchainReader.lastSyncTime(status) else null
 
-    /** The on-chain and the Lightning balances of one reading. */
+    /** The on-chain and the Lightning balances of one reading. The node's are always in it, the wallet's can miss. */
     suspend fun getBalanceReading(): Result<OnchainBalanceReading> = executeWhenNodeRunning("getBalanceReading") {
-        onchainReader.balanceReading()?.let { Result.success(it.copy(onchain = it.onchain.sendable())) }
-            ?: Result.failure(AppError("Balances not available"))
+        val reading = onchainReader.balanceReading()
+        if (reading.node == null) return@executeWhenNodeRunning Result.failure(AppError("Balances not available"))
+        Result.success(reading.copy(onchain = reading.onchain?.sendable()))
     }
 
     suspend fun getBalancesAsync(): Result<BalanceDetails> = executeWhenNodeRunning("getBalancesAsync") {

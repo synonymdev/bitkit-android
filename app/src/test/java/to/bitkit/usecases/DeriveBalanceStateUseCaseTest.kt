@@ -24,6 +24,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.models.BalanceState
 import to.bitkit.models.TransferType
+import to.bitkit.onchain.OnchainBalanceReading
 import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainUnavailableCause
 import to.bitkit.onchain.OnchainWalletPhase
@@ -105,6 +106,23 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
         onchainReadiness.update { it.copy(phase = OnchainWalletPhase.Ready) }
         assertEquals(own, sut().getOrThrow().totalOnchainSats)
         assertTrue(own != 77_000uL)
+    }
+
+    @Test
+    fun `savings that cannot be read show the saved balance and nothing to send, beside the node's balances`() = test {
+        val node = newBalanceDetails()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        whenever { lightningRepo.getBalanceReading() }.thenReturn(Result.success(OnchainBalanceReading(node = node)))
+        cache.value = AppCacheData(balance = BalanceState(totalOnchainSats = 77_000uL))
+
+        val balance = sut().getOrThrow()
+
+        assertEquals(77_000uL, balance.totalOnchainSats)
+        assertEquals(0uL, balance.maxSendOnchainSats)
+        assertEquals(node.totalLightningBalanceSats, balance.totalLightningSats)
+
+        cache.value = AppCacheData()
+        assertEquals(0uL, sut().getOrThrow().totalOnchainSats)
     }
 
     @Test

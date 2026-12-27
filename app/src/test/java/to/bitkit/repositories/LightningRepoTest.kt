@@ -301,6 +301,9 @@ class LightningRepoTest : BaseUnitTest() {
             assertEquals(expected, sut.getOnchainBalance().getOrThrow())
             assertEquals(expected, sut.getBalanceReading().getOrThrow().onchain)
         }
+
+        whenever(lightningService.balances).thenReturn(null)
+        assertTrue(sut.getBalanceReading().isFailure)
     }
 
     private suspend fun startNodeForTesting() {
@@ -4540,7 +4543,7 @@ class LightningRepoTest : BaseUnitTest() {
         verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
     }
 
-    private fun readyChannelWithInbound(sats: ULong) {
+    private suspend fun readyChannelWithInbound(sats: ULong) {
         val channel = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = sats * 1_000uL)
         whenever(lightningService.channels).thenReturn(listOf(channel))
         sut.syncState()
