@@ -1799,6 +1799,8 @@ class SparkExitRepoTest : BaseUnitTest() {
         whenever(lightning.getOnchainBalance()).thenReturn(Result.success(balances(100_000uL)))
         sut.savingsFundingFee().getOrThrow()
         assertTrue(sut.start(fundFromSavings = true).isFailure)
+        // Ends the ticks of the running exit, which the test would wait for
+        sut.onAppBackgrounded()
         suspend fun canPay(maximum: Result<OnchainSendAllQuote>): Boolean {
             whenever(lightning.quoteMaxSend(any(), any(), any(), anyOrNull(), eq(true))).thenReturn(maximum)
             return sut.priceSavingsRefusal().getOrThrow().canPay
