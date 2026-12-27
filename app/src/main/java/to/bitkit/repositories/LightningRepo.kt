@@ -55,6 +55,7 @@ import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.ClosureReason
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
@@ -913,13 +914,14 @@ class LightningRepo @Inject constructor(
         nodeAddressTypes = wanted
     }
 
-    /** The node still has [type]: so do the setting and the wallet. */
-    private suspend fun keepAddressType(type: AddressType) {
+    /** The node still has [type], or it may hold coins: so do the setting and the wallet have it. */
+    private suspend fun keepAddressType(type: AddressType, isSameWallet: () -> Boolean = { true }) {
         runSuspendCatching {
             settingsStore.update {
+                if (!isSameWallet()) return@update it
                 it.copy(addressTypesToMonitor = (it.addressTypesToMonitor + type.toSettingsString()).distinct())
             }
-            addToWallet(type)
+            if (isSameWallet()) addToWallet(type)
         }.onFailure { Logger.error("Failed to keep an address type", it, context = TAG) }
     }
 
@@ -1665,8 +1667,9 @@ class LightningRepo @Inject constructor(
         if (!isChangingAddressType.compareAndSet(false, true)) {
             return@withContext Result.failure(AddressTypeChangeRunningError())
         }
+        val isSameWallet = notWipedSinceNow()
         try {
-            changeAddressType(selectedType, monitoredTypes)
+            changeAddressType(selectedType, monitoredTypes).orWalletReplaced(isSameWallet)
         } finally {
             isChangingAddressType.set(false)
         }
@@ -1704,13 +1707,19 @@ class LightningRepo @Inject constructor(
             saveAndTellNode(
                 isSameWallet = isSameWallet,
                 save = {
-                    it.copy(selectedAddressType = selectedType, addressTypesToMonitor = inOrder(required + loaded))
+                    // Never one less than before: it may hold coins, whether the wallet has it or not
+                    val types = inOrder(it.addressTypesToMonitor + required + loaded)
+                    it.copy(selectedAddressType = selectedType, addressTypesToMonitor = types)
                 },
                 tell = { lightningService.setPrimaryAddressType(addressType) },
             ).getOrThrow()
             isAdded
         }
     }
+
+    /** What fails once a wipe began failed because of it, and is no error to tell. */
+    private fun Result<Unit>.orWalletReplaced(isSameWallet: () -> Boolean): Result<Unit> =
+        if (isFailure && !isSameWallet()) Result.failure(WalletReplacedError()) else this
 
     private fun inOrder(types: Collection<String>): List<String> = ALL_ADDRESS_TYPE_STRINGS.filter { it in types }
 
@@ -1792,8 +1801,9 @@ class LightningRepo @Inject constructor(
         if (!isChangingAddressType.compareAndSet(false, true)) {
             return@withContext Result.failure(AddressTypeChangeRunningError())
         }
+        val isSameWallet = notWipedSinceNow()
         try {
-            changeMonitoring(addressType, enabled)
+            changeMonitoring(addressType, enabled).orWalletReplaced(isSameWallet)
         } finally {
             isChangingAddressType.set(false)
         }
@@ -1814,7 +1824,7 @@ class LightningRepo @Inject constructor(
             isSameWallet = isSameWallet,
             onFailed = {
                 // Loaded although it failed, or not saved
-                if (isTouched && mayBeInWallet(addressType)) keepAddressType(addressType)
+                if (isTouched && mayBeInWallet(addressType)) keepAddressType(addressType, isSameWallet)
             },
         ) {
             val isAdded = addressType !in onchainBackend.monitoredAddressTypes()
@@ -1861,23 +1871,33 @@ class LightningRepo @Inject constructor(
                 }
                 if (!isSameWallet()) throw WalletReplacedError()
                 if (_lightningState.value.nodeLifecycleState.isRunning()) {
-                    lightningService.removeAddressTypeFromMonitor(type)
+                    removeFromNode(type)
                     nodeAddressTypes = settingsStore.data.first().nodeAddressTypes()
                 }
             }
         }
         dropped.onFailure {
-            if (isSameWallet()) keepAddressType(type)
+            keepAddressType(type, isSameWallet)
             Logger.error("Failed to stop monitoring '$typeStr'", it, context = TAG)
             return@withContext Result.failure(it)
         }
-        if (!isSameWallet()) return@withContext Result.failure(WalletReplacedError())
-        if (getBalanceForAddressType(type).getOrNull() != 0uL) {
-            keepAddressType(type)
-            return@withContext Result.failure(AppError("Cannot disable monitoring: address type has balance"))
+        val balance = getBalanceForAddressType(type).getOrNull()
+        if (balance != 0uL) {
+            keepAddressType(type, isSameWallet)
+            val reason = if (balance == null) "failed to verify balance" else "address type has balance"
+            return@withContext Result.failure(AppError("Cannot disable monitoring: $reason"))
         }
+        if (!isSameWallet()) return@withContext Result.failure(WalletReplacedError())
         runSuspendCatching { onchainBackend.removeMonitoredAddressType(type) }.onFailure { logAddressTypeLeft(it) }
         Result.success(Unit)
+    }
+
+    /** A node that does not have [type], as when it refused to add it, has nothing to take away. */
+    private suspend fun removeFromNode(type: AddressType) {
+        runSuspendCatching { lightningService.removeAddressTypeFromMonitor(type) }.onFailure { error ->
+            val causes = generateSequence(error) { it.cause }
+            if (causes.none { it is NodeException.AddressTypeNotMonitored }) throw error
+        }
     }
 
     /** False when the node still starts after [NODE_START_LIMIT]. With a stopped or failed node it ends at once. */
