@@ -31,6 +31,7 @@ import to.bitkit.models.WalletScope
 import to.bitkit.onchain.FakeOnchainSendWallet
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.repositories.ActivityRepo
@@ -102,7 +103,14 @@ class SendPendingPinTest {
         whenever { proofRepo.onchainRequestHasEnded(any()) }.thenReturn(false)
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any(), any()) }
             .thenReturn(Result.failure(IllegalStateException("not found")))
-        viewModel = SendPendingViewModel(PendingPaymentRepo(), activityRepo, lightningRepo, proofRepo)
+        viewModel = SendPendingViewModel(
+            PendingPaymentRepo(),
+            activityRepo,
+            lightningRepo,
+            proofRepo,
+            OnchainReadiness(),
+            { mock() },
+        )
     }
 
     @After

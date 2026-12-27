@@ -1,9 +1,11 @@
 package to.bitkit.ui.screens.wallets.send
 
+import androidx.lifecycle.ViewModelStore
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.PaymentType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -11,6 +13,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -21,18 +24,27 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.FakeOnchainSendWallet
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainScanHold
+import to.bitkit.onchain.OnchainScanRunning
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainWait
+import to.bitkit.onchain.OnchainWalletPhase
+import to.bitkit.onchain.OnchainWalletScanOwed
+import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAbandonSyncError
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
+import to.bitkit.repositories.OnchainSendNotDispatchedError
 import to.bitkit.repositories.PaykitPaymentProofRepo
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PendingPaymentRepo
@@ -53,6 +65,9 @@ class SendPendingViewModelTest : BaseUnitTest() {
     private val activityRepo: ActivityRepo = mock()
     private val lightningRepo: LightningRepo = mock()
     private val paykitPaymentProofRepo: PaykitPaymentProofRepo = mock()
+    private val onchainReadiness = OnchainReadiness()
+    private val scanHold = mock<AutoCloseable>()
+    private val starter = mock<OnchainWalletStarter> { on { holdScan(any()) } doReturn scanHold }
 
     private val attemptUpdates = MutableStateFlow(0L)
 
@@ -576,6 +591,104 @@ class SendPendingViewModelTest : BaseUnitTest() {
         assertNull(sut.uiState.value.recoveryAttempt)
     }
 
+    private suspend fun TestScope.offerCancel(): OnchainSendAttempt {
+        val original = pendingOriginal().copy(
+            requestId = PaykitPaymentRequestId("request", "payee"),
+            orderId = "order",
+            payerIdentity = "payer",
+        )
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        whenever(paykitPaymentProofRepo.onchainRequestHasEnded(original)).thenReturn(true)
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+        return original
+    }
+
+    @Test
+    fun `a cancel during a scan is refused at once and the attempt stays`() = test {
+        val original = offerCancel()
+
+        onchainReadiness.update { it.copy(isScanRunning = true) }
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        assertEquals(AbandonError.ScanRunning, sut.uiState.value.abandonError)
+
+        onchainReadiness.update { it.copy(isScanRunning = true, phase = OnchainWalletPhase.CatchingUp) }
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        assertEquals(AbandonError.CatchingUp, sut.uiState.value.abandonError)
+
+        advanceUntilIdle()
+        verify(paykitPaymentProofRepo, never()).abandonUnbroadcastOnchainPayment(any(), any(), any())
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+    }
+
+    @Test
+    fun `a scan that starts under the cancel is told apart from a failed sync`() = test {
+        offerCancel()
+        whenever(paykitPaymentProofRepo.abandonUnbroadcastOnchainPayment(any(), any(), any()))
+            .thenReturn(Result.failure(OnchainScanRunning()), Result.failure(OnchainWalletScanOwed()))
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        advanceUntilIdle()
+        assertEquals(AbandonError.ScanRunning, sut.uiState.value.abandonError)
+
+        sut.abandonExpired(requiresPin = false, useBiometrics = false)
+        advanceUntilIdle()
+        assertEquals(AbandonError.CatchingUp, sut.uiState.value.abandonError)
+    }
+
+    @Test
+    fun `an offered cancel holds the scan back until the screen is left`() = test {
+        val store = ViewModelStore().apply { put("pending", sut) }
+        verify(starter, never()).holdScan(any())
+
+        offerCancel()
+        verify(starter).holdScan(OnchainScanHold.OFFERED_CANCEL)
+        verify(scanHold, never()).close()
+
+        store.clear()
+        verify(scanHold).close()
+    }
+
+    @Test
+    fun `a retry waits for savings that are syncing`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
+
+        sut.retryOriginal(2uL) { _, _ -> error("Nothing may be sent") }
+        advanceUntilIdle()
+
+        assertEquals(RetryRefusal(OnchainWait.CATCHING_UP), sut.uiState.value.retryRefusal)
+        assertEquals(original, sut.uiState.value.recoveryAttempt)
+    }
+
+    @Test
+    fun `a retry whose coins are gone is a refusal of this try only`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        val coinsGone = OnchainSendNotDispatchedError(OnchainWalletException.UtxoNotSpendable())
+
+        sut.retryOriginal(2uL) { _, _ -> Result.failure(coinsGone) }
+        advanceUntilIdle()
+        assertEquals(RetryRefusal(wait = null), sut.uiState.value.retryRefusal)
+
+        onchainReadiness.update { it.copy(isScanRunning = true) }
+        sut.retryOriginal(2uL) { _, _ -> Result.failure(coinsGone) }
+        advanceUntilIdle()
+        assertEquals(RetryRefusal(OnchainWait.SCANNING), sut.uiState.value.retryRefusal)
+
+        // Another failure reads as before
+        sut.retryOriginal(2uL) { _, _ -> Result.failure(IllegalStateException("no fee rate")) }
+        advanceUntilIdle()
+        assertNull(sut.uiState.value.retryRefusal)
+        assertEquals("no fee rate", sut.uiState.value.recoveryError)
+    }
+
     @Test
     fun `cancel appears once the request ends while Payment Pending stays open`() = test {
         val original = pendingOriginal().copy(
@@ -851,5 +964,7 @@ class SendPendingViewModelTest : BaseUnitTest() {
         activityRepo = activityRepo,
         lightningRepo = lightningRepo,
         paykitPaymentProofRepo = paykitPaymentProofRepo,
+        onchainReadiness = onchainReadiness,
+        onchainWalletStarter = { starter },
     )
 }

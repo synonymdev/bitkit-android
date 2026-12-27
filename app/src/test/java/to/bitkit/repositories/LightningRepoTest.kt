@@ -118,12 +118,15 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.toNodeEvent
 import to.bitkit.onchain.LdkOnchainBackend
 import to.bitkit.onchain.LdkOnchainReader
+import to.bitkit.onchain.OnchainBalance
 import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainUnavailableCause
 import to.bitkit.onchain.OnchainUtxo
+import to.bitkit.onchain.OnchainWalletPhase
 import to.bitkit.onchain.PreparedOnchainSend
 import to.bitkit.onchain.toOnchainUtxo
 import to.bitkit.onchain.toReading
@@ -210,6 +213,7 @@ class LightningRepoTest : BaseUnitTest() {
     private val onchainSendAttemptStore = mock<OnchainSendAttemptStore>()
     private val lnurlService = mock<LnurlService>()
     private val connectivityRepo = mock<ConnectivityRepo>()
+    private val onchainReadiness = OnchainReadiness()
     private val isOnline = MutableStateFlow(ConnectivityState.CONNECTED)
     private val vssBackupClientLdk = mock<VssBackupClientLdk>()
     private val vssClients = VssClientCoordinator()
@@ -243,7 +247,7 @@ class LightningRepoTest : BaseUnitTest() {
             lightningService = lightningService,
             onchainBackend = LdkOnchainBackend(lightningService),
             onchainReader = LdkOnchainReader(lightningService),
-            onchainReadiness = OnchainReadiness(),
+            onchainReadiness = onchainReadiness,
             settingsStore = settingsStore,
             coreService = coreService,
             keychain = keychain,
@@ -275,6 +279,28 @@ class LightningRepoTest : BaseUnitTest() {
 
         whenever(lightningService.listOnchainWalletAccounts()).thenAnswer { throw ServiceError.NodeNotSetup() }
         assertTrue(sut.hasAdditionalWallets().isFailure)
+    }
+
+    @Test
+    fun `savings can spend nothing until they are complete`() = test {
+        startNodeForTesting()
+        val balances = mock<BalanceDetails> {
+            on { totalOnchainBalanceSats } doReturn 5_000uL
+            on { spendableOnchainBalanceSats } doReturn 4_000uL
+        }
+        whenever(lightningService.balances).thenReturn(balances)
+        assertEquals(4_000uL, sut.getOnchainBalance().getOrThrow().spendableSats)
+
+        listOf(
+            OnchainWalletPhase.CatchingUp,
+            OnchainWalletPhase.Unavailable(OnchainUnavailableCause.OTHER),
+        ).forEach { phase ->
+            onchainReadiness.update { it.copy(phase = phase) }
+
+            val expected = OnchainBalance(totalSats = 5_000uL, spendableSats = 0uL)
+            assertEquals(expected, sut.getOnchainBalance().getOrThrow())
+            assertEquals(expected, sut.getBalanceReading().getOrThrow().onchain)
+        }
     }
 
     private suspend fun startNodeForTesting() {

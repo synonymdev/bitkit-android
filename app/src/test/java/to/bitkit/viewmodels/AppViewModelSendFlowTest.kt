@@ -185,8 +185,12 @@ import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainUnavailableCause
 import to.bitkit.onchain.OnchainUtxo
+import to.bitkit.onchain.OnchainWalletPhase
+import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
@@ -361,6 +365,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val quickPayUnhandledFailures = MutableSharedFlow<Throwable>(extraBufferCapacity = 8)
     private val transferRepo = mock<TransferRepo>()
     private val sparkExitRepo = mock<SparkExitRepo>()
+    private val onchainReadiness = OnchainReadiness()
     private val migrationService = mock<MigrationService>()
     private val coreService = mock<CoreService>()
     private val nodeServiceFgState = NodeServiceFgState()
@@ -1279,6 +1284,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         pubkyRepo = pubkyRepo,
         timeSource = testDispatcher.scheduler.timeSource,
         sparkExitRepo = sparkExitRepo,
+        onchainReadiness = onchainReadiness,
     )
 
     private suspend fun emitNodeEvent(
@@ -21561,6 +21567,55 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.setSendEvent(SendEvent.CancelInitialSubscriptionPayment)
             assertTrue(awaitItem() is SendEffect.NavigateToError)
         }
+    }
+
+    @Test
+    fun `a send the savings refuse while they sync says that the bitcoin is safe`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        whenever(context.getString(R.string.wallet__error_sending_title)).thenReturn("Error Sending")
+        whenever(context.getString(R.string.wallet__onchain_catching_up)).thenReturn("Safe.")
+        whenever(context.getString(R.string.wallet__onchain_keep_open)).thenReturn("Keep open.")
+        stubOnchainSend(
+            address = "bcrt1quncertainordinarysend",
+            sats = 1_000uL,
+            result = Result.failure(OnchainSendNotDispatchedError(OnchainWalletScanOwed())),
+        )
+        setSendState(
+            SendUiState(
+                address = "bcrt1quncertainordinarysend",
+                amount = 1_000uL,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+            ),
+        )
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+
+        confirmCurrentPayment()
+
+        verify(toastManager).enqueue(check { assertEquals("Safe.\nKeep open.", it.description) })
+    }
+
+    @Test
+    fun `savings that stay closed are told once, and a first failure is not`() = test {
+        whenever(context.getString(any())).thenReturn("text")
+        whenever(context.getString(R.string.wallet__onchain_unavailable_storage)).thenReturn("Free up storage")
+        clearInvocations(toastManager)
+        val storage = OnchainWalletPhase.Unavailable(OnchainUnavailableCause.STORAGE)
+
+        onchainReadiness.update { it.copy(phase = storage) }
+        advanceTimeBy(1.seconds)
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.Ready) }
+        advanceTimeBy(10.seconds)
+        verify(toastManager, never()).enqueue(any())
+
+        onchainReadiness.update { it.copy(phase = storage) }
+        advanceTimeBy(6.seconds)
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.Ready) }
+        onchainReadiness.update { it.copy(phase = storage) }
+        advanceTimeBy(10.seconds)
+
+        verify(toastManager).enqueue(check { assertEquals("Free up storage", it.description) })
     }
 
     @Test

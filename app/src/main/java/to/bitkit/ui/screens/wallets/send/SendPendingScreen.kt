@@ -30,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.keepScreenOn
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -46,6 +48,8 @@ import to.bitkit.models.Toast
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainWait
+import to.bitkit.onchain.refusalText
 import to.bitkit.repositories.OnchainRecoveryFeeRate
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.PendingPaymentResolution
@@ -176,6 +180,7 @@ fun SendPendingScreen(
             canAbandon = uiState.abandonableAttempt != null,
             isAbandoning = uiState.isAbandoning,
             onAbandon = { showAbandonConfirmation = true },
+            modifier = if (uiState.asksToKeepOpen) Modifier.keepScreenOn() else Modifier,
         )
     }
 }
@@ -230,25 +235,28 @@ private fun OnchainSendAttempt?.abandonNote(): Int = when {
 }
 
 @Composable
-private fun SendPendingUiState.abandonErrorMessage(): String? = abandonError?.let {
-    stringResource(
-        when (it) {
-            AbandonError.MayStillConfirm -> R.string.wallet__send_pending__abandon_refused
-            AbandonError.SyncUnavailable -> R.string.wallet__send_pending__abandon_sync
-            AbandonError.ReleasePending -> R.string.wallet__send_pending__abandon_pending
-        }
-    )
+private fun SendPendingUiState.abandonErrorMessage(): String? = when (abandonError) {
+    null -> null
+    AbandonError.MayStillConfirm -> stringResource(R.string.wallet__send_pending__abandon_refused)
+    AbandonError.SyncUnavailable -> stringResource(R.string.wallet__send_pending__abandon_sync)
+    AbandonError.ReleasePending -> stringResource(R.string.wallet__send_pending__abandon_pending)
+    AbandonError.ScanRunning -> stringResource(R.string.wallet__onchain_cancel_wait)
+    AbandonError.CatchingUp -> LocalContext.current.refusalText("", OnchainWait.CATCHING_UP)
 }
 
+/** The text asks to keep the app open, so the screen stays on. */
+private val SendPendingUiState.asksToKeepOpen: Boolean
+    get() = abandonError == AbandonError.ScanRunning || abandonError == AbandonError.CatchingUp ||
+        retryRefusal?.wait != null
+
 @Composable
-private fun SendPendingUiState.recoveryErrorMessage(): String? = recoveryError?.let {
-    stringResource(
-        if (invalidFeeRate) {
-            R.string.wallet__send_pending__retry_invalid_fee
-        } else {
-            R.string.wallet__send_pending__retry_error
-        }
-    )
+private fun SendPendingUiState.recoveryErrorMessage(): String? = when {
+    retryRefusal != null ->
+        LocalContext.current.refusalText(stringResource(R.string.wallet__send_retry_not_sent), retryRefusal.wait)
+
+    recoveryError == null -> null
+    invalidFeeRate -> stringResource(R.string.wallet__send_pending__retry_invalid_fee)
+    else -> stringResource(R.string.wallet__send_pending__retry_error)
 }
 
 @Composable

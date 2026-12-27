@@ -29,6 +29,7 @@ import to.bitkit.data.backup.VssStoreIdProvider
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
 import to.bitkit.models.ActiveOnchainAttemptBackup
+import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.LightningRepo
@@ -125,7 +126,14 @@ class SendPendingObservationDeviceTest {
             assertEquals(original.attemptId, pending.attemptId)
             assertEquals(original.originalInputs, store.current()?.originalInputs)
             assertEquals(original.candidateTxids, store.current()?.candidateTxids)
-            val vm = SendPendingViewModel(PendingPaymentRepo(), activityRepo, lightningRepo, paykitPaymentProofRepo)
+            val vm = SendPendingViewModel(
+                PendingPaymentRepo(),
+                activityRepo,
+                lightningRepo,
+                paykitPaymentProofRepo,
+                OnchainReadiness(),
+                { error("No cancel is offered here") },
+            )
             val settings = SettingsViewModel(
                 context,
                 settingsStore,

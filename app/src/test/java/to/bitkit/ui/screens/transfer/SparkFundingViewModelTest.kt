@@ -34,7 +34,9 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.WalletScope
 import to.bitkit.models.formatToModernDisplay
 import to.bitkit.onchain.OnchainBalance
+import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainWalletPhase
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.repositories.HwRetainedSend
@@ -73,6 +75,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
     private val currencyRepo = mock<CurrencyRepo>()
     private val hwWalletRepo = mock<HwWalletRepo>()
     private val hwRetainedSendRepo = mock<HwRetainedSendRepo>()
+    private val onchainReadiness = OnchainReadiness()
     private val feeRates = FeeRates(fast = 5u, mid = 3u, slow = 1u)
     private val attemptUpdates = MutableStateFlow(0L)
     private val sparkState = MutableStateFlow(SparkState())
@@ -87,6 +90,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
             currencyRepo,
             hwWalletRepo,
             hwRetainedSendRepo,
+            onchainReadiness,
         )
 
     @Before
@@ -359,6 +363,23 @@ class SparkFundingViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(sparkRepo).followDepositClaim("txid", SparkClaimSpeed.Instant, 1_350uL)
+    }
+
+    @Test
+    fun `a transfer from savings that are syncing says that the bitcoin is safe`() = test {
+        whenever(context.getString(R.string.wallet__error_sending_title)).thenReturn("Error Sending")
+        whenever(context.getString(R.string.wallet__onchain_catching_up)).thenReturn("Safe.")
+        whenever(context.getString(R.string.wallet__onchain_keep_open)).thenReturn("Keep open.")
+        whenever { lightningRepo.getOnchainBalance() }.thenReturn(Result.success(balances(0uL)))
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
+        val sut = createSut()
+        advanceUntilIdle()
+        assertEquals(0L, sut.uiState.value.maxSats)
+        sut.onAmountChange(50_000)
+
+        val toasts = collectToasts { sut.onAmountContinue() }
+
+        assertEquals("Error Sending" to "Safe.\nKeep open.", toasts.single().let { it.title to it.description })
     }
 
     @Test

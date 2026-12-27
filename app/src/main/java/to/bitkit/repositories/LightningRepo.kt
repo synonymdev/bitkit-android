@@ -3567,7 +3567,7 @@ class LightningRepo @Inject constructor(
 
     /** The on-chain and the Lightning balances of one reading. */
     suspend fun getBalanceReading(): Result<OnchainBalanceReading> = executeWhenNodeRunning("getBalanceReading") {
-        onchainReader.balanceReading()?.let { Result.success(it) }
+        onchainReader.balanceReading()?.let { Result.success(it.copy(onchain = it.onchain.sendable())) }
             ?: Result.failure(AppError("Balances not available"))
     }
 
@@ -3577,8 +3577,12 @@ class LightningRepo @Inject constructor(
     }
 
     suspend fun getOnchainBalance(): Result<OnchainBalance> = executeWhenNodeRunning("getOnchainBalance") {
-        Result.success(onchainBackend.balance())
+        Result.success(onchainBackend.balance().sendable())
     }
+
+    /** Nothing can be spent while the wallet refuses every send, see [OnchainReadinessState.canSend]. */
+    private fun OnchainBalance.sendable() =
+        if (onchainReadiness.state.value.canSend) this else copy(spendableSats = 0uL)
 
     suspend fun getChannelsAsync(): Result<List<ChannelDetails>> = executeWhenNodeRunning("getChannelsAsync") {
         lightningService.channels?.let { Result.success(it) }

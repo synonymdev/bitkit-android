@@ -32,7 +32,11 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.formatMoney
 import to.bitkit.models.formatToModernDisplay
 import to.bitkit.models.safe
+import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainWait
+import to.bitkit.onchain.refusalText
+import to.bitkit.onchain.waitAfter
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.HwRetainedSend
 import to.bitkit.repositories.HwRetainedSendRepo
@@ -70,6 +74,7 @@ class SparkFundingViewModel @Inject constructor(
     private val currencyRepo: CurrencyRepo,
     private val hwWalletRepo: HwWalletRepo,
     private val hwRetainedSendRepo: HwRetainedSendRepo,
+    private val onchainReadiness: OnchainReadiness,
 ) : ViewModel() {
     companion object {
         private const val TAG = "SparkFundingViewModel"
@@ -235,7 +240,7 @@ class SparkFundingViewModel @Inject constructor(
             }
             _uiState.update { it.copy(isLoading = false) }
             when {
-                !quote.isCovered -> toast(
+                !quote.isCovered -> toastSavingsRefused(
                     title = R.string.lightning__spending_amount__error_balance__title,
                     description = context.getString(R.string.lightning__spending_amount__error_balance__description),
                 )
@@ -302,7 +307,7 @@ class SparkFundingViewModel @Inject constructor(
             showQuote(quote)
             if (!quote.isCovered) {
                 Logger.info("Refused transfer that savings no longer cover", context = TAG)
-                toast(
+                toastSavingsRefused(
                     title = R.string.lightning__spending_amount__error_balance__title,
                     description = context.getString(R.string.lightning__spending_amount__error_balance__description),
                 )
@@ -414,9 +419,10 @@ class SparkFundingViewModel @Inject constructor(
             // Its dispatch started but its outcome is unknown, so it may already be on the network.
             if (it is OnchainSendPendingError && showRetainedFunding(quote, isThisSwipes = true)) return@onFailure
             if (it is OnchainSendBlockedError && showRetainedFunding(quote, isThisSwipes = false)) return@onFailure
-            toast(
+            toastSavingsRefused(
                 title = R.string.lightning__close_error,
                 description = context.getString(R.string.wallet__send_error_create_tx),
+                error = it,
             )
         }
         _uiState.update { it.copy(isSending = false) }
@@ -594,10 +600,19 @@ class SparkFundingViewModel @Inject constructor(
         type = Toast.ToastType.INFO,
     )
 
-    private fun toastQuoteError() = toast(
+    private fun toastQuoteError() = toastSavingsRefused(
         title = R.string.lightning__spending_confirm__quote_error_title,
         description = context.getString(R.string.lightning__spending_confirm__quote_error_text),
     )
+
+    /** Adds what savings that are not ready wait for. A hardware wallet does not wait for them. */
+    private fun toastSavingsRefused(title: Int, description: String, error: Throwable? = null) {
+        val wait = if (_uiState.value.hwWalletId == null) onchainReadiness.state.value.waitAfter(error) else null
+        toast(
+            title = if (wait == OnchainWait.CATCHING_UP) R.string.wallet__error_sending_title else title,
+            description = context.refusalText(description, wait),
+        )
+    }
 
     private fun toast(title: Int, description: String, type: Toast.ToastType = Toast.ToastType.WARNING) {
         viewModelScope.launch {

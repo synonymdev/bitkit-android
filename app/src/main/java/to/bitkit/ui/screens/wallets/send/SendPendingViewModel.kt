@@ -14,16 +14,26 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import to.bitkit.ext.rawId
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainError
 import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainScanHold
+import to.bitkit.onchain.OnchainScanRunning
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainWait
+import to.bitkit.onchain.OnchainWalletScanOwed
+import to.bitkit.onchain.OnchainWalletStarter
+import to.bitkit.onchain.waitAfter
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainRecoveryFeeRate
@@ -36,6 +46,7 @@ import to.bitkit.repositories.PendingPaymentResolution
 import to.bitkit.utils.Logger
 import to.bitkit.viewmodels.SanityWarning
 import javax.inject.Inject
+import javax.inject.Provider
 import kotlin.time.Duration.Companion.seconds
 
 @HiltViewModel
@@ -44,6 +55,8 @@ class SendPendingViewModel @Inject constructor(
     private val activityRepo: ActivityRepo,
     private val lightningRepo: LightningRepo,
     private val paykitPaymentProofRepo: PaykitPaymentProofRepo,
+    private val onchainReadiness: OnchainReadiness,
+    private val onchainWalletStarter: Provider<OnchainWalletStarter>,
 ) : ViewModel() {
 
     companion object {
@@ -59,6 +72,18 @@ class SendPendingViewModel @Inject constructor(
     private var recoveryPinJob: Job? = null
     private var isNextApprovalDeclined = false
     private var isInitialized = false
+    private var scanHold: AutoCloseable? = null
+
+    init {
+        viewModelScope.launch {
+            // An owed scan would refuse the cancel for as long as it runs
+            uiState.map { it.abandonableAttempt != null }.distinctUntilChanged().collect { offersCancel ->
+                scanHold?.close()
+                scanHold = null
+                if (offersCancel) scanHold = onchainWalletStarter.get().holdScan(OnchainScanHold.OFFERED_CANCEL)
+            }
+        }
+    }
 
     fun init(paymentHash: String, amount: Long) {
         if (isInitialized) return
@@ -151,10 +176,16 @@ class SendPendingViewModel @Inject constructor(
         val original = _uiState.value.recoveryAttempt ?: return
         if (_uiState.value.isRecovering) return
         if (!OnchainRecoveryFeeRate.isValid(feeRateSatsPerVByte)) {
-            _uiState.update { it.copy(invalidFeeRate = true, recoveryError = "invalid fee rate") }
+            _uiState.update { it.copy(invalidFeeRate = true, recoveryError = "invalid fee rate", retryRefusal = null) }
             return
         }
-        _uiState.update { it.copy(isRecovering = true, recoveryError = null, invalidFeeRate = false) }
+        if (onchainReadiness.state.value.isCatchingUp) {
+            _uiState.update { it.copy(retryRefusal = RetryRefusal(OnchainWait.CATCHING_UP), abandonError = null) }
+            return
+        }
+        _uiState.update {
+            it.copy(isRecovering = true, recoveryError = null, invalidFeeRate = false, retryRefusal = null)
+        }
         isNextApprovalDeclined = false
         viewModelScope.launch {
             try {
@@ -177,7 +208,7 @@ class SendPendingViewModel @Inject constructor(
                 }.onFailure { error ->
                     _uiState.update {
                         if (it.recoveredTxid == null && it.recoveredTransfer == null) {
-                            it.copy(recoveryError = error.message)
+                            it.copy(recoveryError = error.message, retryRefusal = refusalOf(error))
                         } else {
                             it
                         }
@@ -186,6 +217,16 @@ class SendPendingViewModel @Inject constructor(
             } finally {
                 _uiState.update { it.copy(isRecovering = false) }
             }
+        }
+    }
+
+    // Coins that cannot be spent say nothing about the payment: an earlier try can have paid already
+    private fun refusalOf(error: Throwable): RetryRefusal? {
+        val wait = onchainReadiness.state.value.waitAfter(error)
+        return when {
+            wait == OnchainWait.CATCHING_UP -> RetryRefusal(wait)
+            OnchainError.of(error) == OnchainError.CoinsChanged -> RetryRefusal(wait)
+            else -> null
         }
     }
 
@@ -239,6 +280,11 @@ class SendPendingViewModel @Inject constructor(
     fun abandonExpired(requiresPin: Boolean, useBiometrics: Boolean) {
         val attempt = _uiState.value.abandonableAttempt ?: return
         if (_uiState.value.isAbandoning) return
+        val wait = onchainReadiness.state.value.waitAfter()
+        if (wait != null && !_uiState.value.isSpentElsewhere) {
+            _uiState.update { it.copy(abandonError = wait.toAbandonError()) }
+            return
+        }
         _uiState.update { it.copy(isAbandoning = true, abandonError = null) }
         isNextApprovalDeclined = false
         viewModelScope.launch {
@@ -274,6 +320,8 @@ class SendPendingViewModel @Inject constructor(
                         is CancellationException -> null
                         is OnchainSendAbandonSyncError -> AbandonError.SyncUnavailable
                         is OnchainSendAbandonPendingError -> AbandonError.ReleasePending
+                        is OnchainScanRunning -> AbandonError.ScanRunning
+                        is OnchainWalletScanOwed -> AbandonError.CatchingUp
                         else -> AbandonError.MayStillConfirm
                     },
                 )
@@ -346,6 +394,7 @@ class SendPendingViewModel @Inject constructor(
 
     override fun onCleared() {
         recoveryApproval?.cancel()
+        scanHold?.close()
         pendingPaymentRepo.setActiveHash(null)
     }
 
@@ -390,6 +439,7 @@ data class SendPendingUiState(
     val recoveryApproval: RecoveryApproval? = null,
     val invalidFeeRate: Boolean = false,
     val recoveryError: String? = null,
+    val retryRefusal: RetryRefusal? = null,
     val currentTxid: String? = null,
     val recoveredTxid: String? = null,
     val recoveredTransfer: OnchainSendAttempt? = null,
@@ -409,7 +459,15 @@ data class SendPendingUiState(
         }
 }
 
-enum class AbandonError { MayStillConfirm, SyncUnavailable, ReleasePending }
+enum class AbandonError { MayStillConfirm, SyncUnavailable, ReleasePending, ScanRunning, CatchingUp }
+
+private fun OnchainWait.toAbandonError() = when (this) {
+    OnchainWait.CATCHING_UP -> AbandonError.CatchingUp
+    OnchainWait.SCANNING -> AbandonError.ScanRunning
+}
+
+/** The wallet refused a retry before it was sent. [wait]: what the wallet is busy with. */
+data class RetryRefusal(val wait: OnchainWait?)
 
 sealed interface RecoveryApproval {
     data class Fee(val receipt: OnchainPreparedReceipt) : RecoveryApproval

@@ -46,6 +46,7 @@ class SendConfirmApprovalTest {
     )
     private val opened = reviewed.copy(session = 1L, address = "bcrt1qopened")
     private var shown by mutableStateOf(reviewed)
+    private var isSavingsScanOwed by mutableStateOf(false)
     private var isNodeRunning by mutableStateOf(true)
     private val released = mutableListOf<SendUiState>()
     private val approvals = mutableListOf<Boolean>()
@@ -61,6 +62,26 @@ class SendConfirmApprovalTest {
         composeRule.waitForIdle()
 
         assertEquals(false, approvals.last())
+    }
+
+    @Test
+    fun `only a send of all savings says that a scan can still find more`() {
+        val max = reviewed.copy(payMethod = SendMethod.ONCHAIN, isMaxAmount = true)
+        shown = max
+        renderSend()
+        composeRule.onNodeWithTag("SendMaxStillScanning").assertDoesNotExist()
+
+        composeRule.runOnUiThread { isSavingsScanOwed = true }
+        composeRule.onNodeWithTag("SendMaxStillScanning").assertExists()
+
+        listOf(
+            max.copy(isMaxAmount = false),
+            max.copy(hardwareWalletId = "trezor"),
+            max.copy(payMethod = SendMethod.LIGHTNING),
+        ).forEach {
+            composeRule.runOnUiThread { shown = it }
+            composeRule.onNodeWithTag("SendMaxStillScanning").assertDoesNotExist()
+        }
     }
 
     @Test
@@ -161,6 +182,7 @@ class SendConfirmApprovalTest {
                         savedStateHandle = SavedStateHandle(),
                         uiState = shown,
                         isNodeRunning = isNodeRunning,
+                        isSavingsScanOwed = isSavingsScanOwed,
                         canAutoStart = false,
                         canGoBack = true,
                         onBack = {},

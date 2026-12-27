@@ -192,9 +192,15 @@ import to.bitkit.onchain.OnchainEventEffects
 import to.bitkit.onchain.OnchainEventNotice
 import to.bitkit.onchain.OnchainListedTransaction
 import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainUnavailableCause
 import to.bitkit.onchain.OnchainUtxo
+import to.bitkit.onchain.OnchainWait
+import to.bitkit.onchain.OnchainWalletPhase
+import to.bitkit.onchain.refusalText
 import to.bitkit.onchain.toListedTransaction
+import to.bitkit.onchain.waitAfter
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
@@ -402,7 +408,12 @@ class AppViewModel @Inject constructor(
     private val wakeRepo: WakeRepo,
     private val timeSource: TimeSource,
     private val sparkExitRepo: SparkExitRepo,
+    private val onchainReadiness: OnchainReadiness,
 ) : ViewModel() {
+    /** Whether a review of all savings says that a scan can still find more. */
+    val isSavingsScanOwed: StateFlow<Boolean> = onchainReadiness.state.map { it.scanOwed }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val healthState = healthRepo.healthState
 
     val isOnline = connectivityRepo.isOnline
@@ -968,6 +979,7 @@ class AppViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     init {
+        viewModelScope.launch { tellSavingsUnavailable() }
         viewModelScope.launch {
             // Cleared again on Starting: a sync from a stopping node can land after the stop cleared it.
             lightningRepo.lightningState.map { it.nodeLifecycleState }.distinctUntilChanged().collect {
@@ -4089,6 +4101,7 @@ class AppViewModel @Inject constructor(
                 titleRes = R.string.other__pay_insufficient_savings,
                 descriptionRes = R.string.other__pay_insufficient_savings_description,
                 testTag = "InsufficientSavingsToast",
+                wait = savingsWait(hardwareWalletId),
             )
             return
         }
@@ -4100,6 +4113,7 @@ class AppViewModel @Inject constructor(
                 descriptionRes = R.string.other__pay_insufficient_savings_amount_description,
                 descriptionArgs = mapOf("amount" to formatMoneyValue(shortfall)),
                 testTag = "InsufficientSavingsToast",
+                wait = savingsWait(hardwareWalletId),
             )
             return
         }
@@ -4234,6 +4248,7 @@ class AppViewModel @Inject constructor(
         @StringRes descriptionRes: Int,
         descriptionArgs: Map<String, String> = emptyMap(),
         testTag: String? = null,
+        wait: OnchainWait? = null,
     ) {
         _sendUiState.update { it.copy(isAddressInputValid = false) }
         var description = context.getString(descriptionRes)
@@ -4242,9 +4257,62 @@ class AppViewModel @Inject constructor(
         }
         toast(
             type = Toast.ToastType.ERROR,
-            title = context.getString(titleRes),
-            description = description,
+            title = context.getString(
+                if (wait == OnchainWait.CATCHING_UP) R.string.wallet__error_sending_title else titleRes
+            ),
+            description = context.refusalText(description, wait),
             testTag = testTag,
+        )
+    }
+
+    /** What a refused payment from savings waits for. A hardware wallet does not wait for the savings. */
+    private fun savingsWait(hardwareWalletId: String?, error: Throwable? = null): OnchainWait? =
+        if (hardwareWalletId == null) onchainReadiness.state.value.waitAfter(error) else null
+
+    /** [text] for a refused boost, with what the user has to know of savings that are not ready. */
+    fun savingsRefusalText(text: String): String = context.refusalText(text, savingsWait(hardwareWalletId = null))
+
+    private suspend fun toastInsufficientSavings(hardwareWalletId: String?, shortfall: ULong? = null) {
+        val wait = savingsWait(hardwareWalletId)
+        val text = if (shortfall == null) {
+            context.getString(R.string.other__pay_insufficient_savings_description)
+        } else {
+            context.getString(R.string.other__pay_insufficient_savings_amount_description)
+                .replace("{amount}", formatMoneyValue(shortfall))
+        }
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(
+                if (wait == OnchainWait.CATCHING_UP) {
+                    R.string.wallet__error_sending_title
+                } else {
+                    R.string.other__pay_insufficient_savings
+                }
+            ),
+            description = context.refusalText(text, wait),
+            testTag = "InsufficientSavingsToast",
+        )
+    }
+
+    /** Tells once per start of the app that the savings could not be opened, after a few more tries. */
+    private suspend fun tellSavingsUnavailable() {
+        var unavailable: OnchainWalletPhase.Unavailable? = null
+        while (unavailable == null) {
+            onchainReadiness.state.first { it.phase is OnchainWalletPhase.Unavailable }
+            delay(SAVINGS_UNAVAILABLE_DELAY)
+            unavailable = onchainReadiness.state.value.phase as? OnchainWalletPhase.Unavailable
+        }
+        toast(
+            type = Toast.ToastType.WARNING,
+            title = context.getString(R.string.wallet__savings__title),
+            description = context.getString(
+                if (unavailable.cause == OnchainUnavailableCause.STORAGE) {
+                    R.string.wallet__onchain_unavailable_storage
+                } else {
+                    R.string.wallet__onchain_unavailable
+                }
+            ),
+            testTag = "SavingsUnavailableToast",
         )
     }
 
@@ -6742,26 +6810,16 @@ class AppViewModel @Inject constructor(
                     maxSendOnchain
                 }
                 val shortfall = amount.safe() - maxSendable.safe()
-                toast(
-                    type = Toast.ToastType.ERROR,
-                    title = context.getString(
-                        if (isLightning) {
-                            R.string.other__pay_insufficient_spending
-                        } else {
-                            R.string.other__pay_insufficient_savings
-                        }
-                    ),
-                    description = context.getString(
-                        if (isLightning) {
-                            R.string.other__pay_insufficient_spending_amount_description
-                        } else {
-                            R.string.other__pay_insufficient_savings_amount_description
-                        }
-                    ).replace(
-                        "{amount}",
-                        formatMoneyValue(shortfall),
-                    ),
-                )
+                if (isLightning) {
+                    toast(
+                        type = Toast.ToastType.ERROR,
+                        title = context.getString(R.string.other__pay_insufficient_spending),
+                        description = context.getString(R.string.other__pay_insufficient_spending_amount_description)
+                            .replace("{amount}", formatMoneyValue(shortfall)),
+                    )
+                } else {
+                    toastInsufficientSavings(_sendUiState.value.hardwareWalletId, shortfall)
+                }
                 clearActiveContactPaymentContext(retryIncomingRequest = false)
                 return
             }
@@ -6808,12 +6866,7 @@ class AppViewModel @Inject constructor(
                 clearActiveContactPaymentContext()
                 return
             }
-            toast(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.other__pay_insufficient_savings),
-                description = context.getString(R.string.other__pay_insufficient_savings_description),
-                testTag = "InsufficientSavingsToast",
-            )
+            toastInsufficientSavings(_sendUiState.value.hardwareWalletId)
             clearActiveContactPaymentContext()
             return
         }
@@ -6825,13 +6878,7 @@ class AppViewModel @Inject constructor(
             _sendUiState.value.payMethod == SendMethod.ONCHAIN
         ) {
             val shortfall = invoice.amountSatoshis - maxSendOnchain
-            toast(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.other__pay_insufficient_savings),
-                description = context.getString(R.string.other__pay_insufficient_savings_amount_description)
-                    .replace("{amount}", formatMoneyValue(shortfall)),
-                testTag = "InsufficientSavingsToast",
-            )
+            toastInsufficientSavings(_sendUiState.value.hardwareWalletId, shortfall)
             clearActiveContactPaymentContext()
             return
         }
@@ -6906,12 +6953,7 @@ class AppViewModel @Inject constructor(
             _sendUiState.value.hardwareWalletId == null &&
             !selectHardwareFundingSourceForAmount(amount, walletGeneration)
         ) {
-            toast(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.other__pay_insufficient_savings),
-                description = context.getString(R.string.other__pay_insufficient_savings_description),
-                testTag = "InsufficientSavingsToast",
-            )
+            toastInsufficientSavings(_sendUiState.value.hardwareWalletId)
             clearActiveContactPaymentContext()
             return true
         }
@@ -8067,7 +8109,7 @@ class AppViewModel @Inject constructor(
                     toast(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.wallet__error_sending_title),
-                        description = outcome.reason,
+                        description = context.refusalText(outcome.reason, savingsWait(hardwareWalletId = null)),
                     )
                     showUnresolvedOnchainSend(
                         outcome.txid,
@@ -8232,7 +8274,10 @@ class AppViewModel @Inject constructor(
             toast(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(R.string.wallet__error_sending_title),
-                description = error.message ?: context.getString(R.string.common__error_body),
+                description = context.refusalText(
+                    error.message ?: context.getString(R.string.common__error_body),
+                    savingsWait(hardwareWalletId = null, error),
+                ),
             )
             if (isSendShown(session)) hideSheet()
         }
@@ -9819,13 +9864,7 @@ class AppViewModel @Inject constructor(
             it.copy(isAmountInputValid = isAmountInputValid)
         }
         if (state.amount <= max || generation != sendStateGeneration || _sendUiState.value.divergedFrom(state)) return
-        toast(
-            type = Toast.ToastType.ERROR,
-            title = context.getString(R.string.other__pay_insufficient_savings),
-            description = context.getString(R.string.other__pay_insufficient_savings_amount_description)
-                .replace("{amount}", formatMoneyValue(state.amount.safe() - max.safe())),
-            testTag = "InsufficientSavingsToast",
-        )
+        toastInsufficientSavings(hardwareWalletId = null, shortfall = state.amount.safe() - max.safe())
     }
 
     private fun SendUiState.hasOtherOnchainCostThan(shown: SendUiState) = payMethod == SendMethod.ONCHAIN &&
@@ -11813,6 +11852,7 @@ class AppViewModel @Inject constructor(
         private const val HW_SEND_FALLBACK_TX_VBYTES = 1_200uL
         private const val HW_SEND_FALLBACK_SATS_PER_VBYTE = 3uL
         private val SCREEN_TRANSITION_DELAY = TRANSITION_SCREEN_MS.milliseconds
+        private val SAVINGS_UNAVAILABLE_DELAY = 5.seconds
         private const val MIGRATION_LOADING_TIMEOUT_MS = 120_000L
         private const val POST_RESTORE_PRUNE_DELAY_MS = 30_000L
         private const val MIGRATION_AUTH_RESET_DELAY_MS = 500L

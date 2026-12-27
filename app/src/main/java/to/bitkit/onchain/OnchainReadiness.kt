@@ -42,6 +42,9 @@ data class OnchainReadinessState(
 ) {
     val isCatchingUp: Boolean get() = phase == OnchainWalletPhase.CatchingUp
 
+    /** Sends from savings are refused. */
+    val canSend: Boolean get() = phase == OnchainWalletPhase.Ready
+
     /** The balance is not final yet. */
     val isSyncing: Boolean get() = isCatchingUp || (phase == OnchainWalletPhase.Ready && scanOwed)
 }

@@ -917,6 +917,7 @@ fun SendSheet(
                         appViewModel.applyRetainedSendStatus(walletId, uiState.address, uiState.amount, status)
                     }
 
+                    val isSavingsScanOwed by appViewModel.isSavingsScanOwed.collectAsStateWithLifecycle()
                     // Leaving the review of a prepared fee cancels that send instead of editing it
                     BackHandler(enabled = uiState.isPreparedFeeReview) { appViewModel.hideSheet() }
                     SendConfirmScreen(
@@ -930,6 +931,7 @@ fun SendSheet(
                         ),
                         canAutoStart = !isOffline && !shouldShowSyncOverlay && !awaitsSavingsSync,
                         isAwaitingSavingsSync = awaitsSavingsSync,
+                        isSavingsScanOwed = isSavingsScanOwed,
                         syncNodeVariant = syncNodeVariant,
                         canGoBack = navController.previousBackStackEntry != null,
                         onBack = {

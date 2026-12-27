@@ -24,6 +24,10 @@ import to.bitkit.env.Env
 import to.bitkit.models.FeeRate
 import to.bitkit.models.Toast
 import to.bitkit.models.safe
+import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainWait
+import to.bitkit.onchain.refusalText
+import to.bitkit.onchain.waitAfter
 import to.bitkit.repositories.OnchainSendChangedError
 import to.bitkit.repositories.SparkExitBackgroundLimits
 import to.bitkit.repositories.SparkExitCancel
@@ -54,6 +58,7 @@ class SparkExitViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val sparkExitRepo: SparkExitRepo,
     private val sparkRepo: SparkRepo,
+    private val onchainReadiness: OnchainReadiness,
 ) : ViewModel() {
     companion object {
         /** How often the funding screen looks at the funding address while the user pays from another wallet. */
@@ -226,7 +231,7 @@ class SparkExitViewModel @Inject constructor(
                         )
                     } else if (it !is SparkExitStartCancelled) {
                         // A cancel during the start already said so on progress.
-                        ToastEventBus.send(it)
+                        toastRefusedPayment(it)
                     }
                     // The exit started but paying its fee funding failed: progress shows where to fund it.
                     if (sparkExitRepo.state.value.isExiting) _uiState.update { state -> state.copy(isStarted = true) }
@@ -291,7 +296,7 @@ class SparkExitViewModel @Inject constructor(
                         loadFeeBump()
                         return@launch
                     }
-                    ToastEventBus.send(it)
+                    toastRefusedPayment(it)
                 }
             _uiState.update { it.copy(feeBump = it.feeBump.copy(isPaying = false)) }
         }
@@ -360,7 +365,7 @@ class SparkExitViewModel @Inject constructor(
             // Never a price published after the tap: one below a fee refused since is refused before it goes out.
             val retry = shown
             if (state.isSavingsPaymentRefused || retry == null) {
-                sparkExitRepo.retrySavingsPayment().onFailure { ToastEventBus.send(it) }
+                sparkExitRepo.retrySavingsPayment().onFailure { toastRefusedPayment(it) }
             } else {
                 sparkExitRepo.paySavingsRefusal(retry).onFailure {
                     // Savings never pays more than the fee shown: progress shows the higher one to confirm.
@@ -370,13 +375,23 @@ class SparkExitViewModel @Inject constructor(
                             title = context.getString(R.string.lightning__spending_confirm__fees_changed_title),
                         )
                     } else {
-                        ToastEventBus.send(it)
+                        toastRefusedPayment(it)
                     }
                 }
                 loadSavingsRetry()
             }
             _uiState.update { it.copy(isRetryingSavingsPayment = false) }
         }
+    }
+
+    /** Says so when savings were not ready to pay. The start and a higher fee can fail for other reasons too. */
+    private suspend fun toastRefusedPayment(error: Throwable) {
+        if (onchainReadiness.state.value.waitAfter(error) != OnchainWait.CATCHING_UP) return ToastEventBus.send(error)
+        ToastEventBus.send(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.wallet__error_sending_title),
+            description = context.refusalText("", OnchainWait.CATCHING_UP),
+        )
     }
 
     fun refreshBackgroundLimits() {

@@ -74,6 +74,7 @@ import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.AddTagButton
 import to.bitkit.ui.components.BalanceHeaderView
 import to.bitkit.ui.components.BiometricsView
+import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BodySSB
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.ButtonSize
@@ -152,6 +153,7 @@ fun SendConfirmScreen(
     onApprovalChange: (Boolean) -> Unit = {},
     onSwipeRelease: (SendUiState) -> Boolean = { true },
     isAwaitingSavingsSync: Boolean = false,
+    isSavingsScanOwed: Boolean = false,
     syncNodeVariant: SyncNodeVariant = SyncNodeVariant.LIGHTNING,
     autoPayContent: (@Composable () -> Unit)? = null,
 ) {
@@ -244,6 +246,7 @@ fun SendConfirmScreen(
         canGoBack = canGoBack,
         isLocked = isLocked,
         isAwaitingSavingsSync = isAwaitingSavingsSync,
+        isSavingsScanOwed = isSavingsScanOwed,
         syncNodeVariant = syncNodeVariant,
         initialShowDetails = uiState.isInitialSubscriptionPayment && !uiState.shouldAutomaticallyPay,
         autoPayContent = autoPayContent,
@@ -329,6 +332,7 @@ internal fun SendConfirmContent(
     isLocked: Boolean = false,
     initialShowDetails: Boolean = false,
     isAwaitingSavingsSync: Boolean = false,
+    isSavingsScanOwed: Boolean = false,
     syncNodeVariant: SyncNodeVariant = SyncNodeVariant.LIGHTNING,
     autoPayContent: (@Composable () -> Unit)? = null,
     onBack: () -> Unit = {},
@@ -390,6 +394,7 @@ internal fun SendConfirmContent(
                     preparingContact = preparingContact,
                     initialShowDetails = initialShowDetails,
                     isAwaitingSavingsSync = isAwaitingSavingsSync,
+                    isSavingsScanOwed = isSavingsScanOwed,
                     // The payment's inputs stay as swiped while the swipe runs
                     onEvent = { if (!isLocked) onEvent(it) },
                     onClickAddTag = { if (!isLocked) onClickAddTag() },
@@ -450,6 +455,7 @@ private fun ContentRunning(
     preparingContact: PubkyProfile? = null,
     initialShowDetails: Boolean = false,
     isAwaitingSavingsSync: Boolean = false,
+    isSavingsScanOwed: Boolean = false,
     onEvent: (SendEvent) -> Unit = {},
     onClickAddTag: () -> Unit = {},
     onClickTag: (String) -> Unit = {},
@@ -493,6 +499,15 @@ private fun ContentRunning(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("ReviewAmount")
+            )
+        }
+
+        if (!isPreparing && isSavingsScanOwed && uiState.isMaxFromSavings()) {
+            VerticalSpacer(8.dp)
+            BodyS(
+                text = stringResource(R.string.wallet__send_max_still_scanning),
+                color = Colors.White64,
+                modifier = Modifier.testTag("SendMaxStillScanning")
             )
         }
 
@@ -635,6 +650,9 @@ private fun ContentRunning(
         VerticalSpacer(16.dp)
     }
 }
+
+private fun SendUiState.isMaxFromSavings() =
+    isMaxAmount && payMethod == SendMethod.ONCHAIN && hardwareWalletId == null
 
 @Composable
 private fun LnurlCommentSection(
