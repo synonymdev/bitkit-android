@@ -506,10 +506,11 @@ internal fun PaymentRequestActions(modifier: Modifier = Modifier, content: @Comp
 
 @Composable
 internal fun PaymentRequestRailIcon(request: PaymentRequestItem, size: Dp) {
+    val colors = request.paidWith.colors()
     CircularIcon(
         icon = painterResource(if (request.isIncoming) R.drawable.ic_sent else R.drawable.ic_received),
-        iconColor = request.railColor,
-        backgroundColor = request.railBackgroundColor,
+        iconColor = colors.icon,
+        backgroundColor = colors.background,
         size = size,
     )
 }

@@ -84,6 +84,9 @@ data class PaykitAllowance(
     /** This wallet never pays under it again, as one restored from its recovery phrase: only a new one pays. */
     val needsNewOne: Boolean get() = isAllower && !canPayHere && !isPaused
 
+    /** Whether this wallet pays under it, or may once it goes on. One that its contact still has to accept doesn't. */
+    val mayPay: Boolean get() = isAllower && !needsNewOne && lifecycle !in UNPAID
+
     val canEnd: Boolean
         get() = when (lifecycle) {
             AllowanceStatus.ACCEPTED -> true
@@ -113,6 +116,14 @@ data class PaykitAllowance(
 
     companion object {
         private const val MONTH = "month"
+
+        /** How an Allowance stands that pays nothing, unless its contact still accepts it. */
+        private val UNPAID = setOf(
+            AllowanceStatus.PROPOSED,
+            AllowanceStatus.REJECTED,
+            AllowanceStatus.ENDED,
+            AllowanceStatus.CONFLICTED,
+        )
 
         /**
          * Null for one Bitkit can't show truly: without bitcoin terms, or where this wallet would pay within other
@@ -211,6 +222,11 @@ data class PaykitAllowanceState(
      * see [PaykitAutomaticPayments.onReading].
      */
     val hasMissedLook: Boolean = false,
+    /**
+     * The open requests that were there before a read of the feed, or as another Allowance with their contact started
+     * anew, by key, each with the IDs of the Allowances that covered it by then: only these pay it.
+     */
+    val coveredBefore: Map<String, Set<String>> = emptyMap(),
 ) {
     /**
      * Since when this wallet pays under [allowance], null for one that starts only now, as after a stop. So does a new
@@ -231,6 +247,39 @@ data class PaykitAllowanceState(
     /** Whether [allowance] started and goes on, see [startOf]. */
     fun isPaying(allowance: PaykitAllowance): Boolean =
         startedAtMs[allowance.id] != null && startOf(allowance) != null
+
+    /**
+     * Whether [allowance] pays [request], for any amount: its contact asked for it after that started, by the contact's
+     * clock, and it wasn't there before without that, see [coveredBefore].
+     */
+    fun covers(allowance: PaykitAllowance, request: PaykitIncomingRequest): Boolean {
+        val start = startOf(allowance) ?: return false
+        return request.createdAtMs >= start && coveredBefore[request.key]?.contains(allowance.id) != false &&
+            PubkyPublicKeyFormat.matches(allowance.counterparty, request.payee)
+    }
+
+    /** Whether one of the [allowances] covers [request], also one that pays only once it goes on. */
+    fun isCovered(request: PaykitIncomingRequest, allowances: List<PaykitAllowance>): Boolean =
+        allowances.any { it.mayPay && covers(it, request) }
+
+    /**
+     * Notes that [requests] are there: only those of the [allowances] that cover one by now pay it, see
+     * [coveredBefore], and one without any is the user's. The Allowances [startingAnew] cover none of them.
+     */
+    fun withStored(
+        requests: List<PaykitIncomingRequest>,
+        allowances: List<PaykitAllowance>,
+        startingAnew: Set<String> = emptySet(),
+    ): PaykitAllowanceState {
+        val payers = allowances.filter { it.mayPay && it.id !in startingAnew }
+        val covering = requests.filter { it.key !in manualRequests }
+            .associate { request -> request.key to payers.filter { covers(it, request) }.map { it.id }.toSet() }
+        val (covered, uncovered) = covering.entries.partition { it.value.isNotEmpty() }
+        return copy(
+            manualRequests = manualRequests + uncovered.map { it.key },
+            coveredBefore = coveredBefore + covered.associate { it.toPair() },
+        )
+    }
 
     /** Whether [allowance] neither started nor stopped yet, so it starts with its acceptance. */
     fun isNew(allowance: PaykitAllowance): Boolean = allowance.id !in startedAtMs && startOf(allowance) != null

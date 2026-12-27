@@ -499,13 +499,15 @@ data class PaykitIncomingRequest(
  * the list has all of them again, or the wallet closes.
  */
 internal class PaykitLastListed<T>(
+    private val nowMs: () -> Long,
     /** Whether nothing has answered an entry, so that its deadline ends it. */
     private val isUnanswered: (T) -> Boolean,
     private val key: (T) -> String,
 ) {
     /**
      * The [entries], with when each was last in a complete list, and the [unread] ones that the list lacks. The time is
-     * 0 for one that wasn't in any, or that was answered by then and isn't in a later one that is behind.
+     * 0 for one that wasn't in any, that was answered by then and isn't in a later one that is behind, or whose list
+     * has a later time than now, as the clock was set back since.
      */
     data class Read<T>(val entries: List<T>, val readAtMs: Map<String, Long>, val unread: Set<String>)
 
@@ -522,9 +524,10 @@ internal class PaykitLastListed<T>(
         wallet: NativeWallet,
         atMs: Long,
     ): Read<T> {
-        // A clock set back since then would have what is still ahead expired, also once that time comes again.
+        // A read later than now was by a clock that was ahead, so nothing tells whether a deadline had passed by then.
+        val endMs = nowMs()
         val before = (if (from === wallet) kept else emptyMap())
-            .mapValues { (_, it) -> if (it.readAtMs > atMs) Kept(it.entry, atMs) else it }
+            .mapValues { (_, it) -> if (it.readAtMs > endMs) Kept(it.entry, readAtMs = 0L) else it }
         val read = listed.associate {
             val key = key(it)
             val readBeforeMs = before[key]?.takeIf { last -> isUnanswered(last.entry) }?.readAtMs
@@ -689,7 +692,7 @@ enum class PaykitFeedReadEnd {
 /** The sent [requests] as read from [atMs] on: only what expired before then can count as expired. */
 class PaykitSentRead(val requests: List<PaykitSentRequest>, val atMs: Long)
 
-/** All recurring [requests] as read at [atMs], which says the proposals that count as expired. */
+/** Recurring [requests] as read at [atMs], which says the proposals that count as expired. */
 class PaykitRecurringRead(val requests: List<PaykitIncomingRequest>, val atMs: Long)
 
 /** A request this identity sent: the host's own order, kept before Paykit sends it. */
@@ -1056,12 +1059,12 @@ enum class PaykitOutcomeRank {
 
     companion object {
         fun of(outcome: PaymentOutcome): PaykitOutcomeRank = when (outcome) {
-            is PaymentOutcome.Paid, is PaymentOutcome.PaidUnreported, is PaymentOutcome.RecordHeld -> PAID
+            // The method paid, also where Paykit still has to write that down.
+            is PaymentOutcome.Paid, is PaymentOutcome.PaidUnreported, is PaymentOutcome.RecordHeld,
+            is PaymentOutcome.PaidOutcomeUnwritten,
+            -> PAID
 
-            // An unwritten outcome is reported again once a later resume wrote it.
-            is PaymentOutcome.Uncertain, is PaymentOutcome.RecordDivergent, is PaymentOutcome.PaidOutcomeUnwritten,
-            -> NEEDS_CHECK
-
+            is PaymentOutcome.Uncertain, is PaymentOutcome.RecordDivergent -> NEEDS_CHECK
             is PaymentOutcome.Failed -> FAILED
             is PaymentOutcome.Pending, is PaymentOutcome.Resolved, is PaymentOutcome.Other -> OPEN
         }

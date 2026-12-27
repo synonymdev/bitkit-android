@@ -1157,6 +1157,7 @@
     <string name="subscriptions__proposal_queued_status">Propuesta en cola</string>
     <string name="subscriptions__proposal_queued_title">En cola</string>
     <string name="subscriptions__proposal_sent_description">Has enviado una propuesta de suscripción a</string>
+    <string name="subscriptions__proposal_sending_headline">Enviando\n&lt;accent&gt;propuesta&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_headline">Propuesta\n&lt;accent&gt;enviada&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Propuesta enviada</string>
     <string name="subscriptions__proposals">Propuestas</string>
@@ -1459,6 +1460,7 @@
     <string name="wallet__payment_request_send">Enviar solicitud de pago</string>
     <string name="wallet__payment_request_send_request">Enviar solicitud</string>
     <string name="wallet__payment_request_sending">Enviando solicitud</string>
+    <string name="wallet__payment_request_sending_headline">Enviando\n&lt;accent&gt;solicitud&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_description">Has enviado una solicitud de pago a</string>
     <string name="wallet__payment_request_sent_headline">Pago &lt;accent&gt;solicitado&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Enviado</string>
@@ -1803,9 +1805,9 @@
     <string name="other__contact_restart__nav_title">Reiniciar pagos a contactos</string>
     <string name="other__contact_restart__open_ring">Abrir Pubky Ring</string>
     <string name="other__contact_restart__success">Los pagos a contactos vuelven a funcionar</string>
-    <string name="other__contact_restart__text">El servidor de tus solicitudes de pago ha perdido datos. Tu dinero, tus contactos y tu historial están a salvo. Reinicia para volver a pagar a tus contactos y recibir solicitudes. Los pagos automáticos seguirán desactivados hasta que los reanudes. Es posible que haya que volver a conectar algunas tiendas.</string>
-    <string name="other__contact_restart__text_ring">El servidor de tus solicitudes de pago ha perdido datos. Tu dinero, tus contactos y tu historial están a salvo. Pubky Ring gestiona tu pubky: ábrelo allí y toca «Configurar de nuevo».</string>
-    <string name="other__contact_restart__title"><![CDATA[Pagos a contactos\n<accent>detenidos</accent>]]></string>
+    <string name="other__contact_restart__text">Tu dinero, tus contactos y tu historial están a salvo. Reinicia los pagos a contactos para continuar. Los pagos automáticos seguirán desactivados hasta que los reanudes.</string>
+    <string name="other__contact_restart__text_ring">Tu dinero, tus contactos y tu historial están a salvo. Pubky Ring gestiona tu pubky: ábrelo allí y toca «Configurar de nuevo».</string>
+    <string name="other__contact_restart__title"><![CDATA[Pagos a contactos <accent>detenidos</accent>]]></string>
     <string name="other__pay_self_invoice_description">Esta factura la creó tu propio monedero. Compártela con otra persona para recibir un pago.</string>
     <string name="other__pay_self_invoice_title">No puedes pagar tu propia factura</string>
     <string name="other__shop__categories__apparel">Ropa</string>
@@ -1970,7 +1972,7 @@
     <string name="settings__quickpay__settings__daily_label">Límite diario de QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Paga hasta ${limit} al día sin introducir tu PIN. Después, confirma cada pago.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">Esta actualización ha finalizado sus suscripciones y asignaciones anteriores. Configúrelas de nuevo. Las solicitudes de pago abiertas de antes ya no se pueden pagar.</string>
+    <string name="subscriptions__ended_by_update">Esta actualización ha finalizado sus suscripciones y asignaciones anteriores. Configúrelas de nuevo.</string>
     <string name="subscriptions__payment_due_description">Abre Bitkit para revisar el pago</string>
     <string name="subscriptions__payment_due_title">Pago de suscripción pendiente</string>
     <string name="subscriptions__phone_paused_description">Este monedero se ha restaurado en otro teléfono, por eso las solicitudes, las suscripciones y los pagos automáticos están en pausa aquí. Si usa este teléfono, se pausarán en el otro.</string>

@@ -877,7 +877,7 @@ internal fun PaymentRequestSentContent(
                     text = stringResource(
                         when {
                             isFailed -> R.string.settings__support__title_unsuccess
-                            isSending -> R.string.wallet__payment_request_sending
+                            isSending -> R.string.wallet__payment_request_sending_headline
                             else -> R.string.wallet__payment_request_sent_headline
                         }
                     ).withAccent(accentColor = Colors.Purple),

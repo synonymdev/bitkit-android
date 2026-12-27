@@ -56,7 +56,7 @@ class PaykitSharedReadTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a read during which the clock is set back counts as of then, and for who asks next`() = test {
+    fun `a read during which the clock is set back says nothing of what came since, nor to who asks next`() = test {
         var nowMs = 5L
         var reads = 0
         val wallet = mock<NativeWallet>()
@@ -66,7 +66,9 @@ class PaykitSharedReadTest : BaseUnitTest() {
         }
         repeat(2) {
             val read = sut.timed(wallet)
-            assertEquals(1 to 1L, read.value to read.atMs)
+            assertEquals(1 to 0L, read.value to read.atMs)
         }
+        val since = sut.timed(wallet, sinceMs = 1L)
+        assertEquals(2 to 1L, since.value to since.atMs)
     }
 }

@@ -88,7 +88,6 @@ import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitFirstPayment
-import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitRequestSender.Companion.ANSWER_WAIT
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSubscription
@@ -117,6 +116,7 @@ import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.scaffold.rememberChromeHazeStyle
+import to.bitkit.ui.screens.paymentrequests.colors
 import to.bitkit.ui.screens.wallets.activity.components.CircularIcon
 import to.bitkit.ui.screens.wallets.activity.components.CustomTabRowWithSpacing
 import to.bitkit.ui.screens.wallets.activity.components.TabItem
@@ -609,11 +609,7 @@ internal fun PaykitSubscription.payments(): List<PaykitBillingPeriod> =
 
 @Composable
 private fun SubscriptionPaymentCard(subscription: PaykitSubscription, period: PaykitBillingPeriod) {
-    val (iconColor, backgroundColor) = when (subscription.paidWith[period]) {
-        PaykitMethodAttempt.Rail.USDT -> Colors.Usdt to Colors.Usdt16
-        PaykitMethodAttempt.Rail.LIGHTNING -> Colors.Purple to Colors.Purple16
-        PaykitMethodAttempt.Rail.ONCHAIN, null -> Colors.Brand to Colors.Brand16
-    }
+    val colors = subscription.railOf(period).colors(isPaid = period in subscription.paidPeriods)
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.End),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -634,8 +630,8 @@ private fun SubscriptionPaymentCard(subscription: PaykitSubscription, period: Pa
         ) {
             CircularIcon(
                 icon = painterResource(if (subscription.isPayer) R.drawable.ic_sent else R.drawable.ic_received),
-                iconColor = iconColor,
-                backgroundColor = backgroundColor,
+                iconColor = colors.icon,
+                backgroundColor = colors.background,
                 size = 40.dp,
             )
             Column(modifier = Modifier.weight(1f)) {

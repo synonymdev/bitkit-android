@@ -43,7 +43,6 @@ import to.bitkit.ui.utils.sendDescribed
 import to.bitkit.utils.Logger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
-import kotlin.time.Clock
 
 /** The subscriptions this identity pays and created, reloaded when they change. */
 @HiltViewModel
@@ -143,13 +142,8 @@ class SubscriptionsViewModel @Inject constructor(
     // What the wallet has while it hasn't read all its records.
     private suspend fun showSoFar(store: Long, isCurrent: () -> Boolean) = runSuspendCatching {
         val recurring = requests.recurringSoFar()
-        // A received one shown as expired stays so. The sent ones have their own list, which says what expired.
-        val now = Clock.System.now()
-        val expired = uiState.value.subscriptions.filter { it.isExpired(now) }.map { it.id }.toSet()
-        val proposed = recurring.mapNotNull { it.toSubscription()?.run { copy(mayBeBehind = id !in expired) } }
-        val sent = requests.sentForLists()
-        val subscriptions = proposed + sent.requests.mapNotNull { it.toSubscription()?.asReadAt(sent.atMs) }
-        if (isCurrent()) show(recurring, subscriptions, hasLoaded = listedStore == store)
+        val subscriptions = subscriptionsOf(recurring, requests.sentForLists())
+        if (isCurrent()) show(recurring.requests, subscriptions, hasLoaded = listedStore == store)
     }.onFailure { Logger.warn("Failed to load the subscriptions there are so far", it, context = TAG) }
 
     private fun clear(hasLoaded: Boolean) {

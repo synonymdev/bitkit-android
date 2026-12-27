@@ -1155,6 +1155,7 @@
     <string name="subscriptions__proposal_queued_status">Proposta in coda</string>
     <string name="subscriptions__proposal_queued_title">In coda</string>
     <string name="subscriptions__proposal_sent_description">Hai inviato una proposta di abbonamento a</string>
+    <string name="subscriptions__proposal_sending_headline">Invio della\n&lt;accent&gt;proposta&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_headline">Proposta\n&lt;accent&gt;inviata&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Proposta inviata</string>
     <string name="subscriptions__proposals">Proposte</string>
@@ -1458,6 +1459,7 @@
     <string name="wallet__payment_request_send">Invia Richiesta di Pagamento</string>
     <string name="wallet__payment_request_send_request">Invia Richiesta</string>
     <string name="wallet__payment_request_sending">Invio della richiesta</string>
+    <string name="wallet__payment_request_sending_headline">Invio della\n&lt;accent&gt;richiesta&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_description">Hai inviato una richiesta di pagamento</string>
     <string name="wallet__payment_request_sent_headline">Pagamento &lt;accent&gt;Richiesto&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Inviato</string>
@@ -1808,9 +1810,9 @@
     <string name="other__contact_restart__nav_title">Riavvia i pagamenti ai contatti</string>
     <string name="other__contact_restart__open_ring">Apri Pubky Ring</string>
     <string name="other__contact_restart__success">I pagamenti ai contatti funzionano di nuovo</string>
-    <string name="other__contact_restart__text">Il server delle tue richieste di pagamento ha perso dei dati. Il tuo denaro, i tuoi contatti e la tua cronologia sono al sicuro. Riavvia per pagare di nuovo i contatti e ricevere richieste. I pagamenti automatici restano disattivati finché non li riprendi. Potrebbe essere necessario ricollegare alcuni negozi.</string>
-    <string name="other__contact_restart__text_ring">Il server delle tue richieste di pagamento ha perso dei dati. Il tuo denaro, i tuoi contatti e la tua cronologia sono al sicuro. Pubky Ring gestisce il tuo pubky: aprilo lì e tocca “Set up again”.</string>
-    <string name="other__contact_restart__title"><![CDATA[Pagamenti ai contatti\n<accent>interrotti</accent>]]></string>
+    <string name="other__contact_restart__text">Il tuo denaro, i tuoi contatti e la tua cronologia sono al sicuro. Riavvia i pagamenti ai contatti per continuare. I pagamenti automatici restano disattivati finché non li riprendi.</string>
+    <string name="other__contact_restart__text_ring">Il tuo denaro, i tuoi contatti e la tua cronologia sono al sicuro. Pubky Ring gestisce il tuo pubky: aprilo lì e tocca “Set up again”.</string>
+    <string name="other__contact_restart__title"><![CDATA[Pagamenti ai contatti <accent>interrotti</accent>]]></string>
     <string name="other__pay_self_invoice_description">Questa fattura è stata creata dal tuo stesso wallet. Condividila con qualcun altro per ricevere un pagamento.</string>
     <string name="other__pay_self_invoice_title">Impossibile Pagare la Propria Fattura</string>
     <string name="other__shop__categories__apparel">Abbigliamento</string>
@@ -1975,7 +1977,7 @@
     <string name="settings__quickpay__settings__daily_label">Limite giornaliero QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Paga fino a ${limit} al giorno senza inserire il PIN. Oltre tale limite, conferma ogni pagamento.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">Questo aggiornamento ha terminato i tuoi abbonamenti e plafond precedenti. Impostali di nuovo. Le richieste di pagamento aperte in precedenza non possono più essere pagate.</string>
+    <string name="subscriptions__ended_by_update">Questo aggiornamento ha terminato i tuoi abbonamenti e plafond precedenti. Impostali di nuovo.</string>
     <string name="subscriptions__payment_due_description">Apri Bitkit per controllare il pagamento</string>
     <string name="subscriptions__payment_due_title">Pagamento Abbonamento Dovuto</string>
     <string name="subscriptions__phone_paused_description">Questo wallet è stato ripristinato su un altro telefono, quindi richieste, abbonamenti e pagamenti automatici sono in pausa qui. Se usi questo telefono, andranno in pausa sull\'altro.</string>

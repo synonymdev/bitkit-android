@@ -16,7 +16,9 @@ import com.synonym.paykit.MethodOutcome
 import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
+import com.synonym.paykit.OneTimeRequestList
 import com.synonym.paykit.OneTimeRequestStatus
+import com.synonym.paykit.PayeeActivityList
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
 import com.synonym.paykit.PaymentDecision
@@ -3520,6 +3522,58 @@ class PaykitWalletRequestsTest {
         }
     }
 
+    /** Nothing is read while the clock is right again and the deadline still ahead, as with the app closed. */
+    @Test
+    fun `a request read by a clock that was ahead isn't expired once its deadline comes with nothing read between`() =
+        runTest {
+            var nowMs = 2_000L
+            val clock = object : Clock {
+                override fun now() = Instant.fromEpochMilliseconds(nowMs)
+            }
+            sut = createSut(clock = clock)
+            val whole = requestList(request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 1_000uL))
+            val incomplete = requestList(leftOut = 1uL)
+            whenever(wallet.requests()).thenReturn(whole)
+            assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.incomingRequests().single().status)
+
+            nowMs = 1_000L
+            whenever(wallet.requests()).thenReturn(incomplete)
+            sut.notifyChanged()
+
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status)
+        }
+
+    /** That read may have begun before the deadline. */
+    @Test
+    fun `a request doesn't stay expired by a read during which the clock was put right`() = runTest {
+        var nowMs = 0L
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(nowMs)
+        }
+        sut = createSut(clock = clock)
+        val whole = requestList(request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 1_000uL))
+        val incomplete = requestList(leftOut = 1uL)
+        var listed = whole
+        whenever(wallet.requests()).thenAnswer {
+            nowMs = 1_000L
+            listed
+        }
+        suspend fun status(list: OneTimeRequestList, isShared: Boolean, startMs: Long): PaykitIncomingRequest.Status {
+            listed = list
+            nowMs = startMs
+            sut.notifyChanged()
+            return sut.receivedRequests(isShared).single().status
+        }
+        for (isShared in listOf(true, false)) {
+            status(whole, isShared, startMs = 2_000L)
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, status(incomplete, isShared, startMs = 1_000L))
+
+            // One that had expired by a read before stays so.
+            status(whole, isShared, startMs = 1_000L)
+            assertEquals(PaykitIncomingRequest.Status.EXPIRED, status(incomplete, isShared, startMs = 2_000L))
+        }
+    }
+
     @Test
     fun `a clock set back while a whole list is read counts for its requests, and for when it is read again`() =
         runTest {
@@ -6885,6 +6939,30 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a sent request is read again as it expires though the clock was put right during the read before`() = runTest {
+        var aheadMs = 100_000L
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime + aheadMs)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val open = PaykitSentRequest("open", PAYER, 1uL, "", createdAtMs = 0, expiresAtMs = 60_000)
+        orders.save(listOf(open.copy(status = PaykitSentRequest.Status.REQUESTED)))
+        whenever(wallet.blockedCounterparties()).thenAnswer {
+            aheadMs = 0L
+            emptyList<ByteArray>()
+        }
+        val changes = changesSeen()
+
+        assertEquals(0L, sut.sentForLists().atMs)
+        advanceTimeBy(60.seconds)
+        assertTrue(changes.isEmpty())
+        runCurrent()
+
+        assertEquals(1, changes.size)
+        assertEquals(60_000L, sut.sentForLists().atMs)
+    }
+
+    @Test
     fun `an answer that comes while the records are read counts for the sent requests`() = runTest {
         stubSending()
         val sent = sut.sendRequest(PAYER, bitcoin(1_500uL), "coffee", expiresAtMs = 1_000L, listOf(invoice))
@@ -7044,6 +7122,43 @@ class PaykitWalletRequestsTest {
                 val request = sut.sentRequests().single()
                 assertEquals(isWaiting, request.isRecordUnloaded, "${order.id}, read $index")
             }
+        }
+    }
+
+    /** Before its deadline nothing asks for its record, so a clock that is right again changes nothing kept of it. */
+    @Test
+    fun `a sent request read by a clock that was ahead isn't expired by that once its deadline comes`() = runTest {
+        var nowMs = 0L
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(nowMs)
+        }
+        val once = PaykitSentRequest(
+            id = "once",
+            payer = PAYER,
+            sats = 1uL,
+            note = "coffee",
+            createdAtMs = 0L,
+            expiresAtMs = 1_000L,
+            requestHash = HASH.toHex(),
+            status = PaykitSentRequest.Status.REQUESTED,
+        )
+        for (order in listOf(once, once.copy(id = "monthly", frequency = SubscriptionFrequency.MONTHLY))) {
+            sut = createSut(clock = clock)
+            orders.save(listOf(order))
+            suspend fun isUnloaded(atMs: Long, activity: PayeeActivityList): Boolean {
+                nowMs = atMs
+                whenever(wallet.payeeActivity()).thenReturn(activity)
+                sut.expireReads()
+                return sut.sentRequests().single().isRecordUnloaded
+            }
+            val requested = activityList(payee(PayeeStatus.REQUESTED))
+            assertFalse(isUnloaded(atMs = 2_000L, requested), order.id)
+            assertFalse(isUnloaded(atMs = 500L, requested), order.id)
+
+            assertTrue(isUnloaded(atMs = 1_000L, activityList(leftOut = 1uL)), order.id)
+
+            assertFalse(isUnloaded(atMs = 1_000L, requested), order.id)
+            assertFalse(isUnloaded(atMs = 1_000L, activityList(leftOut = 1uL)), order.id)
         }
     }
 

@@ -1144,6 +1144,7 @@
     <string name="subscriptions__proposal_queued_status">Πρόταση σε αναμονή</string>
     <string name="subscriptions__proposal_queued_title">Σε αναμονή</string>
     <string name="subscriptions__proposal_sent_description">Έστειλες πρόταση συνδρομής σε</string>
+    <string name="subscriptions__proposal_sending_headline">Αποστολή\n&lt;accent&gt;πρότασης&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_headline">Η πρόταση\n&lt;accent&gt;στάλθηκε&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Η πρόταση στάλθηκε</string>
     <string name="subscriptions__proposals">Προτάσεις</string>
@@ -1446,6 +1447,7 @@
     <string name="wallet__payment_request_send">Αποστολή αιτήματος πληρωμής</string>
     <string name="wallet__payment_request_send_request">Αποστολή αιτήματος</string>
     <string name="wallet__payment_request_sending">Αποστολή αιτήματος</string>
+    <string name="wallet__payment_request_sending_headline">Αποστολή\n&lt;accent&gt;αιτήματος&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_description">Έστειλες αίτημα πληρωμής</string>
     <string name="wallet__payment_request_sent_headline">Η πληρωμή &lt;accent&gt;ζητήθηκε&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Στάλθηκε</string>
@@ -1788,9 +1790,9 @@
     <string name="other__contact_restart__nav_title">Επανεκκίνηση πληρωμών σε επαφές</string>
     <string name="other__contact_restart__open_ring">Άνοιγμα Pubky Ring</string>
     <string name="other__contact_restart__success">Οι πληρωμές σε επαφές λειτουργούν ξανά</string>
-    <string name="other__contact_restart__text">Ο διακομιστής για τα αιτήματα πληρωμής σας έχασε δεδομένα. Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Κάντε επανεκκίνηση για να πληρώνετε ξανά επαφές και να λαμβάνετε αιτήματα. Οι αυτόματες πληρωμές παραμένουν ανενεργές μέχρι να τις συνεχίσετε. Ορισμένα καταστήματα ίσως χρειαστεί να συνδεθούν ξανά.</string>
-    <string name="other__contact_restart__text_ring">Ο διακομιστής για τα αιτήματα πληρωμής σας έχασε δεδομένα. Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Το Pubky Ring διαχειρίζεται το pubky σας: ανοίξτε το εκεί και πατήστε «Set up again».</string>
-    <string name="other__contact_restart__title"><![CDATA[Οι πληρωμές σε επαφές\n<accent>σταμάτησαν</accent>]]></string>
+    <string name="other__contact_restart__text">Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Κάντε επανεκκίνηση των πληρωμών σε επαφές για να συνεχίσετε. Οι αυτόματες πληρωμές παραμένουν ανενεργές μέχρι να τις συνεχίσετε.</string>
+    <string name="other__contact_restart__text_ring">Τα χρήματα, οι επαφές και το ιστορικό σας είναι ασφαλή. Το Pubky Ring διαχειρίζεται το pubky σας: ανοίξτε το εκεί και πατήστε «Set up again».</string>
+    <string name="other__contact_restart__title"><![CDATA[Οι πληρωμές σε επαφές <accent>σταμάτησαν</accent>]]></string>
     <string name="other__pay_self_invoice_description">Αυτό το τιμολόγιο δημιουργήθηκε από το δικό σου πορτοφόλι. Μοιράσου το με κάποιον άλλον για να λάβεις πληρωμή.</string>
     <string name="other__pay_self_invoice_title">Δεν μπορείς να πληρώσεις δικό σου τιμολόγιο</string>
     <string name="other__shop__categories__apparel">Ένδυση</string>
@@ -1967,7 +1969,7 @@
     <string name="settings__quickpay__settings__daily_label">Ημερήσιο όριο QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Πλήρωσε έως ${limit} την ημέρα χωρίς να εισάγεις το PIN σου. Μετά από αυτό, επιβεβαίωσε κάθε πληρωμή.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">Αυτή η ενημέρωση τερμάτισε τις προηγούμενες συνδρομές και προεγκρίσεις σου. Ρύθμισέ τες ξανά. Τα ανοιχτά αιτήματα πληρωμής από πριν δεν μπορούν πλέον να πληρωθούν.</string>
+    <string name="subscriptions__ended_by_update">Αυτή η ενημέρωση τερμάτισε τις προηγούμενες συνδρομές και προεγκρίσεις σου. Ρύθμισέ τες ξανά.</string>
     <string name="subscriptions__payment_due_description">Άνοιξε το Bitkit για να ελέγξεις την πληρωμή</string>
     <string name="subscriptions__payment_due_title">Οφειλόμενη πληρωμή συνδρομής</string>
     <string name="subscriptions__phone_paused_description">Αυτό το πορτοφόλι επαναφέρθηκε σε άλλο τηλέφωνο, γι\' αυτό τα αιτήματα, οι συνδρομές και οι αυτόματες πληρωμές έχουν παυθεί εδώ. Αν χρησιμοποιήσεις αυτό το τηλέφωνο, θα παυθούν στο άλλο.</string>

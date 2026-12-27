@@ -148,6 +148,16 @@ data class PaykitSubscription(
     /** Whether the payee takes only USDT for it. */
     val takesOnlyUsdt: Boolean get() = acceptedEndpointIdentifiers == listOf(MethodId.UsdtArbitrum.rawValue)
 
+    /**
+     * The way a period of it went, for its colors: as this wallet noted it, else for a paid one this identity
+     * receives the one way its terms accept. Null where neither tells.
+     */
+    fun railOf(period: PaykitBillingPeriod): PaykitMethodAttempt.Rail? = paidWith[period]
+        ?: acceptedEndpointIdentifiers.takeIf { isCreatedByUser && period in paidPeriods }
+            ?.map { PaykitWalletPaymentMethod.rail(it) }
+            ?.distinct()
+            ?.singleOrNull()
+
     val isRecurrenceSupported: Boolean get() = recurrence.unit !in UNSUPPORTED_UNITS
 
     fun isProposalVisible(now: Instant): Boolean =

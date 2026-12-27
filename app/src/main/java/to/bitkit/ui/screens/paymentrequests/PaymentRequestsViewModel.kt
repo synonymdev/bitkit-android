@@ -99,7 +99,7 @@ class PaymentRequestsViewModel @Inject constructor(
             // Each period of a subscription is paid as a request of its own; Subscriptions shows the subscriptions.
             // They are read first: what was sent is kept in a file, and is shown only while a wallet is open or opens.
             read = { isSoFar ->
-                val recurring = if (isSoFar) requests.recurringSoFar() else requests.recurringRequests()
+                val recurring = if (isSoFar) requests.recurringSoFar().requests else requests.recurringRequests()
                 val periods = recurring.flatMap { it.duePayments() + it.paidPayments() }
                 val read = requests.sentForLists()
                 val sent = read.requests.filter { it.frequency == null }

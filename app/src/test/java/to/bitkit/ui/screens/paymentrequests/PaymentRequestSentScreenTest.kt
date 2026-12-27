@@ -46,8 +46,9 @@ class PaymentRequestSentScreenTest {
             composeRule.runOnIdle { sent = order }
 
             composeRule.onNodeWithText("Payment Request").assertExists()
-            // The headline, and the status on its card.
-            composeRule.onAllNodesWithText(sending, ignoreCase = true).assertCountEquals(2)
+            composeRule.onNodeWithText("Sending\nRequest", ignoreCase = true).assertExists()
+            // The status on its card.
+            composeRule.onAllNodesWithText(sending, ignoreCase = true).assertCountEquals(1)
             composeRule.onNodeWithTag("PaymentRequestSentHourglass").assertExists()
             composeRule.onNodeWithTag("PaymentRequestSentCheck").assertDoesNotExist()
             composeRule.onNodeWithText("Queued").assertDoesNotExist()
