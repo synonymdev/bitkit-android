@@ -407,6 +407,8 @@ class QuickPayRepo @Inject constructor(
         invoice: ResolvedInvoice,
         invoiceHash: String,
     ): PreparePayResult? {
+        // A closed screen leaves the payment to the one that is open
+        if (sessionFlows[session.id] == null) return PreparePayResult.REJECTED
         // The request can have got its payment on another screen while this invoice was fetched
         if (rejoinRequestLocked(session)) return PreparePayResult.LIVE
         val existing = opsByKey[invoiceHash]
