@@ -172,9 +172,9 @@ class PaykitStoreBackups internal constructor(
     }
 
     /**
-     * Uploads the store as it is now. Fails when Paykit can't back it up now, as once the wallet closed, or the server
-     * didn't take it: the change then still waits for its backup, and the next open of the wallet asks again. What is
-     * stored stays once its app left or stopped.
+     * Uploads the store as it is now. Fails when Paykit can't back it up now, as while the wallet closes, or the server
+     * didn't take it: the change then still waits for its backup, and the next open of the wallet asks again. Of a
+     * closed wallet there is nothing to upload until then. What is stored stays once its app left or stopped.
      */
     suspend fun upload() {
         awaitPayScreenClosed()
@@ -220,7 +220,9 @@ class PaykitStoreBackups internal constructor(
         }
         val result = runSuspendCatching { remote.save(identity, copy) }
         synchronized(readLock) {
-            isTooLarge = result.exceptionOrNull() is PaykitStoreTooLarge
+            // The store may be closed or gone by now, see [forgetReads].
+            isTooLarge = lastRead?.cursor?.appId == read.cursor.appId &&
+                result.exceptionOrNull() is PaykitStoreTooLarge
             // They moved after this copy was made.
             if (isTooLarge && historyMoves != movesBefore) onChanged()
         }

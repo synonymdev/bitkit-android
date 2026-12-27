@@ -22,7 +22,7 @@ interface PaykitStoreRestoreSteps<W> {
 
     /**
      * Reads the feed: whether the app was removed from the identity, or left it, also when an earlier read brought
-     * that. Null when it can't tell yet, as the feed has more to read.
+     * that. Null when it can't tell yet, as the feed has more to read or the server asked to wait.
      */
     suspend fun isRemoved(wallet: W): Boolean?
 
@@ -31,14 +31,18 @@ interface PaykitStoreRestoreSteps<W> {
 
 class PaykitSdkStoreRestoreSteps(
     private val host: WalletHost,
+    /** Whether the server may be asked now, as one that refused a read can have asked to wait. */
+    private val mayRead: () -> Boolean,
     /** Told why the first read of a restored store failed. */
     private val onFailed: (Throwable) -> Unit,
     private val onRead: suspend (NativeWallet, WalletReceiveReport) -> Unit,
 ) : PaykitStoreRestoreSteps<NativeWallet> {
     override suspend fun restore(copy: PaykitStoreCopy) = host.restore(copy.appId, copy.data)
 
-    override suspend fun isRemoved(wallet: NativeWallet) =
-        runSuspendCatching { wallet.isAppRemoved(onRead) }.onFailure(onFailed).getOrThrow()
+    override suspend fun isRemoved(wallet: NativeWallet): Boolean? {
+        if (!mayRead()) return null
+        return runSuspendCatching { wallet.isAppRemoved(onRead) }.onFailure(onFailed).getOrThrow()
+    }
 
     override suspend fun close(wallet: NativeWallet) = wallet.shutdown()
 }

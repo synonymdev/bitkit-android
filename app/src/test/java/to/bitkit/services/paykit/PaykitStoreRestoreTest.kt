@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import org.junit.Test
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
@@ -369,7 +370,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
             val host = mock<WalletHost>()
             whenever(host.restore(APP_ID, COPY.data)).thenReturn(wallet)
             val restore = PaykitStoreRestore(
-                steps = PaykitSdkStoreRestoreSteps(host, onFailed = { failures += it }) { _, _ -> },
+                steps = PaykitSdkStoreRestoreSteps(host, { true }, onFailed = { failures += it }) { _, _ -> },
                 stateStore = stateStore,
                 deleteStore = { markersAtDeletion += it.takeIf { stateStore.state === it } },
                 load = { COPY },
@@ -390,6 +391,29 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         assertEquals(2, markersAtDeletion.size)
     }
 
+    @Test
+    fun `a restored app that opens again is read only once the server may be asked`() = test {
+        val wallet = mock<NativeWallet>()
+        val host = mock<WalletHost>()
+        whenever(host.restore(APP_ID, COPY.data)).thenReturn(wallet)
+        whenever(wallet.receive()).thenAnswer { throw WalletException.NeedsUser(failure("app_removed")) }
+        var mayRead = false
+        val restore = PaykitStoreRestore(
+            steps = PaykitSdkStoreRestoreSteps(host, { mayRead }, onFailed = {}) { _, _ -> },
+            stateStore = stateStore,
+            deleteStore = {},
+            load = { COPY },
+            signerId = { null },
+        )
+
+        assertTrue(restore.isStillInstalled(checkNotNull(restore.restore(IDENTITY))))
+        assertEquals(true, stateStore.state?.isRestoredUnread)
+        verifyBlocking(wallet, never()) { receive() }
+
+        mayRead = true
+        assertFalse(restore.isStillInstalled(wallet))
+    }
+
     // What a deleted profile leaves in the wallet backup when its copy there isn't removed.
     @Test
     fun `a restore from the backup of an app that left drops it, so the identity enrolls`() = test {
@@ -398,7 +422,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         whenever(host.restore(APP_ID, COPY.data)).thenReturn(wallet)
         whenever(wallet.receive()).thenAnswer { throw WalletException.Recovery(failure("left")) }
         val restore = PaykitStoreRestore(
-            steps = PaykitSdkStoreRestoreSteps(host, onFailed = {}) { _, _ -> },
+            steps = PaykitSdkStoreRestoreSteps(host, { true }, onFailed = {}) { _, _ -> },
             stateStore = stateStore,
             deleteStore = { markersAtDeletion += it.takeIf { stateStore.state === it } },
             load = { COPY },

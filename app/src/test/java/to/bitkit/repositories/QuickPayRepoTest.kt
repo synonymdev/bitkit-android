@@ -1556,6 +1556,64 @@ class QuickPayRepoTest : BaseUnitTest() {
         verifyLnurlPayment(invoices = 1)
     }
 
+    @Test
+    fun `a payment that waits to be submitted isn't sent once its screen closed`() = test {
+        val submission = CompletableDeferred<Unit>()
+        val sends = holdSubmission(submission)
+        val session = QuickPaySession(requestId = "request")
+        sut.attach(session)
+        backgroundScope.launch { sut.payNow(session, testLnurlRequest()) }
+        advanceTimeBy(1)
+        assertTrue(sut.hasOpen(TEST_HASH))
+
+        sut.detach(session)
+        submission.complete(Unit)
+        advanceTimeBy(1)
+        assertEquals(listOf(false), sends)
+        assertFalse(sut.hasOpen(TEST_HASH))
+        assertEquals(0L, spentCents())
+
+        payOnNewScreen()
+        assertEquals(listOf(false, true), sends)
+        assertEquals(250L, spentCents())
+    }
+
+    @Test
+    fun `a payment that waits to be submitted goes out for the next screen of its request`() = test {
+        val submission = CompletableDeferred<Unit>()
+        val sends = holdSubmission(submission)
+        val (first, next) = List(2) { QuickPaySession(requestId = "request") }
+        sut.attach(first)
+        backgroundScope.launch { sut.payNow(first, testLnurlRequest()) }
+        advanceTimeBy(1)
+
+        sut.detach(first)
+        sut.attach(next).test {
+            submission.complete(Unit)
+            advanceTimeBy(1)
+            assertEquals(listOf(true), sends)
+            sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+            assertEquals(QuickPaySessionEvent.Success(TEST_HASH, amountWithFee = 500L), awaitItem())
+        }
+    }
+
+    /** Has each payment wait for [submission] before its last check. Returns for each whether it was sent. */
+    private fun holdSubmission(submission: CompletableDeferred<Unit>): List<Boolean> {
+        val sends = mutableListOf<Boolean>()
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }.thenReturn(testLnurlInvoices().first())
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer { invocation ->
+            val onBeforeSend = invocation.getArgument<suspend () -> Boolean>(3)
+            if (!onBeforeSend()) return@doSuspendableAnswer Result.failure(PaymentAbortedBeforeSend())
+            submission.await()
+            val isSent = invocation.getArgument<() -> Boolean>(2)()
+            sends += isSent
+            if (isSent) Result.success("pid") else Result.failure(AppError(ServiceError.PaymentStoppedAtSubmission()))
+        }
+        return sends
+    }
+
     /**
      * Pays a request on a screen that is closed while the spending is read right before the payment goes out, which
      * [onClosed] follows. Returns for each send whether it went out.
@@ -1737,6 +1795,30 @@ class QuickPayRepoTest : BaseUnitTest() {
         backgroundScope.launch { sut.payNow(retried, request) }
         advanceTimeBy(1)
         verify(lightningRepo, times(2)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `a screen that opens again shows how its payment failed before it may pay itself`() = test {
+        for (requestId in listOf("failed before", "fails after")) {
+            stubLnurlSends()
+            val (first, rebuilt) = List(2) { QuickPaySession(requestId = requestId) }
+            sut.attach(first)
+            backgroundScope.launch { sut.payNow(first, testLnurlRequest()) }
+            advanceTimeBy(1)
+            sut.detach(first)
+            advanceTimeBy(1)
+
+            if (requestId == "failed before") {
+                sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = false)
+            }
+            sut.attach(rebuilt).test {
+                if (requestId == "fails after") {
+                    sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = false)
+                }
+                val shown = assertIs<QuickPaySessionEvent.Error>(awaitItem(), requestId)
+                assertIs<QuickPayPaymentFailedError>(shown.error)
+            }
+        }
     }
 
     @Test
