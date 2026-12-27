@@ -2243,13 +2243,13 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a payment that isn't known to be paid, or that nobody looks at, is recorded before it is answered`() =
+    fun `a payment that failed or may have gone out, or that nobody looks at, is recorded before it is answered`() =
         runTest {
             val cases = listOf(
-                PaymentOutcome.Pending("pending") to true,
                 PaymentOutcome.Uncertain("uncertain") to true,
                 PaymentOutcome.Failed("failed", "no route") to true,
                 PaymentOutcome.Paid("paid", "message") to false,
+                PaymentOutcome.Pending("pending") to false,
             )
             for ((outcome, isShown) in cases) {
                 val sut = createSut()
@@ -2269,6 +2269,82 @@ class PaykitWalletRequestsTest {
                 isFree.complete(Unit)
                 assertEquals(PaykitPayResult.Outcome(outcome), pay.await())
             }
+        }
+
+    @Test
+    fun `a payment still open is answered at once, and a failure told before or after that frees its request`() =
+        runTest {
+            val open = request(1, OneTimeRequestStatus.OPEN)
+            val id = open.id
+            val pending = PaymentOutcome.Pending("attempt")
+            val failed = PaymentOutcome.Failed("attempt", "no route")
+            val entry = mock<PaymentEntry> {
+                on { attemptId } doReturn "attempt"
+                on { payee } doReturn id.payee
+                on { requestHash } doReturn id.requestHash
+            }
+            whenever(wallet.requests()).thenReturn(requestList(open))
+            for (isToldFirst in listOf(true, false)) {
+                folder.root.listFiles()?.forEach { it.delete() }
+                val sut = createSut()
+                val answer = CompletableDeferred<Unit>()
+                val isFree = CompletableDeferred<Unit>()
+                whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+                    stage.began("attempt")
+                    answer.await()
+                    PaymentResult(PaymentDecision.Outcome(pending), emptyList())
+                }
+                // As during a read of the feed, which has the wallet to itself.
+                whenever(wallet.payments()).doSuspendableAnswer {
+                    isFree.await()
+                    listOf(entry)
+                }
+                val pay = async(UnconfinedTestDispatcher(testScheduler)) { sut.pay(id, byHand) }
+                if (isToldFirst) sut.handleOutcomes(listOf(failed), wallet)
+
+                answer.complete(Unit)
+
+                assertTrue(pay.isCompleted, "Told first: $isToldFirst")
+                assertEquals(PaykitPayResult.Outcome(pending), pay.await())
+                isFree.complete(Unit)
+                if (!isToldFirst) {
+                    assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.incomingRequests().single().status)
+                    sut.handleOutcomes(listOf(failed), wallet)
+                }
+                assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status)
+            }
+        }
+
+    @Test
+    fun `a payment without an answer isn't kept waiting by another one that the wallet is too busy to record`() =
+        runTest {
+            val effects = mock<PaykitOutcomeEffects>()
+            val sut = createSut(effects = effects)
+            val isFree = CompletableDeferred<Unit>()
+            whenever(wallet.payRequest(any(), any())).doSuspendableAnswer { paid }
+            whenever(wallet.payments()).doSuspendableAnswer {
+                isFree.await()
+                emptyList()
+            }
+            assertEquals(PaykitPayResult.Outcome(paidOutcome), sut.pay(RequestId(PAYER_BYTES, HASH), byHand))
+
+            val attempt = lightningAttempt().copy(attemptId = "second", paymentHash = "second")
+            whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+                sut.journal.begin(attempt)
+                stage.began("second")
+                throw WalletException.OutcomeUnknown(failure("transport_no_answer"))
+            }
+            val second = async(UnconfinedTestDispatcher(testScheduler)) {
+                sut.pay(RequestId(PAYER_BYTES, OTHER_HASH), byHand)
+            }
+
+            val isAnswered = second.isCompleted
+            verify(effects, never()).keepUnanswered(any(), anyOrNull(), anyOrNull(), any())
+            isFree.complete(Unit)
+
+            assertTrue(isAnswered)
+            assertEquals(PaykitPayResult.Pending, second.await())
+            verify(effects).keepUnanswered(any(), eq(OTHER_HASH), anyOrNull(), eq(false))
         }
 
     @Test

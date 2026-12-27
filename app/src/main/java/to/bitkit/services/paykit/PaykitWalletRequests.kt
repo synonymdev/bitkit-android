@@ -1629,8 +1629,13 @@ class PaykitWalletRequests internal constructor(
         } finally {
             // Whatever its answer, Paykit may have kept the payment.
             onStoreChanged()
-            if (result !is PaykitPayResult.Outcome && payment in unanswered) record(result, payment, wallet)
-            if (result == null || result is PaykitPayResult.Pending) keepUnanswered(payment.attemptId, obligation)
+            val keeping = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                if (result !is PaykitPayResult.Outcome && payment in unanswered) record(result, payment, wallet)
+                if (result == null || result is PaykitPayResult.Pending) keepUnanswered(payment.attemptId, obligation)
+            }
+            // A user who looks on sees a pending one at once, also while a busy wallet has yet to record another.
+            val isShownAtOnce = result is PaykitPayResult.Pending && payment.isShown()
+            if (!isShownAtOnce) withContext(NonCancellable) { keeping.join() }
             journal.note(end)
         }
     }
@@ -1818,8 +1823,10 @@ class PaykitWalletRequests internal constructor(
                 Logger.info("Paykit answered a payment with '${rank.name}'", context = TAG)
                 val answer = PaykitPayResult.Outcome(decision.outcome)
                 val recording = scope.launch(start = CoroutineStart.UNDISPATCHED) { record(answer, payment, wallet) }
-                // Paykit has it as paid for good, so a user who looks on needn't wait for a wallet that is busy.
-                if (rank != PaykitOutcomeRank.PAID || !payment.isShown()) recording.join()
+                // Paykit has it as paid for good, or tells its end later, so a user who looks on needn't wait for a
+                // wallet that is busy.
+                val isShownAtOnce = rank == PaykitOutcomeRank.PAID || rank == PaykitOutcomeRank.OPEN
+                if (!isShownAtOnce || !payment.isShown()) recording.join()
                 answer
             }
 
