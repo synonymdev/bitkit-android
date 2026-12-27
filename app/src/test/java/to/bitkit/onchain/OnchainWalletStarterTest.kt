@@ -638,6 +638,43 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `an import that ends during a sync gets one more sync before the scan`() = starterTest {
+        val hold = Hold()
+        whenever { wallet.sync() }.doSuspendableAnswer {
+            calls += "sync"
+            // As the service: only a sync that began without a debt to the import finds the coins complete
+            val isComplete = !facts.importOwed
+            if (count("sync") == 1) hold.pass()
+            facts = facts.copy(syncedOnce = true, completeOnce = facts.completeOnce || isComplete)
+        }
+        calls.clear()
+        var couldSendAtScan = false
+        onScan = {
+            couldSendAtScan = facts.completeOnce
+            facts = DONE
+            true
+        }
+        givenStarted(OWING.copy(importOwed = true))
+        facts = facts.copy(importOwed = false)
+        hold.release()
+        settle()
+
+        assertEquals(listOf("open", "sync", "sync", "scan", "sync"), calls)
+        assertTrue(couldSendAtScan)
+    }
+
+    @Test
+    fun `an import that ended just before the scan goes into a sync first`() = starterTest {
+        whenever { wallet.waitForRunningImport() }.doSuspendableAnswer {
+            facts = facts.copy(importOwed = false)
+            false
+        }
+        givenStarted(OWING.copy(importOwed = true))
+
+        assertEquals(listOf("open", "sync", "sync", "scan", "sync"), calls)
+    }
+
+    @Test
     fun `an import that fails holds the scan back no longer`() = starterTest {
         val import = Hold().also { runningImport = it }
         givenStarted(OWING.copy(importOwed = true))

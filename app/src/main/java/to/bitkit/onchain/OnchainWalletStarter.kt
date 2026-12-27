@@ -389,6 +389,7 @@ class OnchainWalletStarter @Inject constructor(
         requestedReason = null
         requestAt = null
         val raisesBefore = raises.get()
+        val wasImportOwed = readiness.state.value.importOwed
         val result = runSuspendCatching { wallet.sync() }
         lastEndedAt = timeSource.markNow()
         val error = result.exceptionOrNull()
@@ -414,6 +415,10 @@ class OnchainWalletStarter @Inject constructor(
             }
         }
         refreshFacts()
+        val hasImported = wasImportOwed && !readiness.state.value.importOwed
+        // The import ended after this sync began, so its view of the coins does not count as complete. One more sync
+        // completes it, and sends do not wait for the scan.
+        if (hasImported && readiness.state.value.isCatchingUp) request(OnchainSyncReason.NODE_STARTED)
         // A floor that rose meanwhile is asked for at once. Else the account could not be revealed to its floor.
         owedSyncAt = if (raises.get() == raisesBefore) {
             timeSource.markNow() + RETRY_DELAYS.at(owedSyncTries++)
@@ -469,12 +474,14 @@ class OnchainWalletStarter @Inject constructor(
 
     private suspend fun runScan() {
         val importOwed = readiness.state.value.importOwed
-        if (wallet.waitForRunningImport()) {
-            refreshFacts()
+        val hasWaited = wallet.waitForRunningImport()
+        refreshFacts()
+        if (importOwed && !readiness.state.value.importOwed) {
             // One that was read late goes into a sync first: that is minutes earlier than the scan
-            if (importOwed && !readiness.state.value.importOwed) request(OnchainSyncReason.NODE_STARTED)
+            request(OnchainSyncReason.NODE_STARTED)
             return
         }
+        if (hasWaited) return
         isScanWanted = false
         readiness.update { it.copy(isScanRunning = true) }
         val result = runSuspendCatching { wallet.runOwedScan() }
