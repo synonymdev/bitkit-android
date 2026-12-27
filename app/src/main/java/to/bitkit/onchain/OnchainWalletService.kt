@@ -1041,9 +1041,19 @@ class OnchainWalletService @Inject constructor(
         // Before the wallet has the addresses, so that a death in between costs a scan and not an address. A scan
         // that runs now does not count for the account either, see scan.
         open.changed(account)
+        val scannedBefore = record(open).takeIf { account.floorKey() in it.scanned }
         updateRecord(open) { it.unscanned(account) }
-        // The wallet before the floor, so that an index it refuses becomes no floor
-        if (isLoaded) revealTo(open.wallet, account, index)
+        try {
+            // The wallet before the floor, so that an index it refuses becomes no floor
+            if (isLoaded) revealTo(open.wallet, account, index)
+        } catch (error: Throwable) {
+            // Nothing of it is handed out and the floor stays, so the scan the account had stands. A reveal that
+            // fails at every try would otherwise cost a scan each time.
+            withContext(NonCancellable) {
+                if (scannedBefore != null) updateRecord(open) { it.scannedStill(account, scannedBefore.requiredGap) }
+            }
+            throw error
+        }
         // Once the store has revealed the addresses, their floor is written whatever happens to the caller
         withContext(NonCancellable) { updateRecord(open) { then(it.raise(account, index)) } }
     }

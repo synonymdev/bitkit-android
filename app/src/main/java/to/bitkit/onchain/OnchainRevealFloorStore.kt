@@ -230,6 +230,10 @@ data class OnchainWalletFloors(
     /** No scan so far says anything about [account]. */
     fun unscanned(account: OnchainAccount): OnchainWalletFloors = copy(scanned = scanned - account.floorKey())
 
+    /** Takes [unscanned] back for a raise that came to nothing, unless a wider scan than [stopGap] is required now. */
+    fun scannedStill(account: OnchainAccount, stopGap: UInt?): OnchainWalletFloors =
+        if (requiredGap == stopGap) copy(scanned = scanned + account.floorKey()) else this
+
     /**
      * A part of what ldk-node stored for [account] cannot be true, so what it handed out is not known: the widest scan
      * stands in for it, also where one was done. The same answer again changes nothing, unless it [isNews].

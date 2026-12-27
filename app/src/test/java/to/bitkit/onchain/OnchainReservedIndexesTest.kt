@@ -476,6 +476,25 @@ class OnchainReservedIndexesTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a reveal of a watch-only account that fails costs no scan`() = test {
+        val account = OnchainAccount(AddressType.P2WPKH, 1u)
+        givenWallet()
+        sut.open(0)
+        sut.addAccount(account, "xpub-1")
+        syncAndScan()
+        val before = record()
+        wallet.revealErrors[account] = IllegalStateException("disk full")
+
+        repeat(2) { assertFailsWith<IllegalStateException> { sut.revealReceiveAddresses(account, 5u) } }
+
+        assertEquals(before, record())
+        assertFalse(sut.facts().scanOwed)
+        wallet.revealErrors.clear()
+        sut.revealReceiveAddresses(account, 5u)
+        assertTrue(record().isScanOwed(account))
+    }
+
+    @Test
     fun `a reveal of a watch-only account during the scan makes it owe another one`() = test {
         val account = OnchainAccount(AddressType.P2WPKH, 1u)
         givenWallet(OnchainAddressType.NATIVE_SEGWIT)
