@@ -2359,8 +2359,8 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
-     * The payment method of the wallet opened next, which lets that one pay until a stop. [usdt] follows the build: the
-     * user's USDT setting is checked when paying, so a toggle never reopens it.
+     * The payment method of the wallet opened next, which lets that one pay until a stop, and only while it is in use.
+     * [usdt] follows the build: the user's USDT setting is checked when paying, so a toggle never reopens it.
      */
     @VisibleForTesting
     internal fun paymentMethod(
@@ -2379,7 +2379,8 @@ class PaykitWalletService @Inject constructor(
                     ?.let { usdtContacts.get().set(received.transfer, it, proof.payee) }
             },
             onVerified = { attemptId, payments, usdt -> requests.get().onPaymentVerified(attemptId, payments, usdt) },
-            isWalletOpen = { closes.get() == closesBefore },
+            // One that is no longer in use can stay open for a while, as for the store's last backup.
+            isWalletOpen = { isInUse && closes.get() == closesBefore },
         )
     }
 
