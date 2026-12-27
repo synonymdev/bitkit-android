@@ -1650,6 +1650,17 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `no backup waits for a wallet that a sign-out closed, but for one that opens again`() = test {
+        runningWallet()
+        sut.shutdown()
+        verify(storeBackups, never()).forgetReads()
+
+        runningWallet()
+        sut.close()
+        verify(storeBackups).forgetReads()
+    }
+
+    @Test
     fun `a wipe stops the wallet and deletes its store`() = test {
         val wallet = runningWallet()
 
@@ -1657,7 +1668,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(wallet) { shutdown() }
         verify(store).wipe()
-        verify(storeBackups).forgetReads()
+        verify(storeBackups, atLeastOnce()).forgetReads()
         verify(contactLists).reload()
         verify(requests).forgetPayments()
         assertNull(sut.nativeWallet)

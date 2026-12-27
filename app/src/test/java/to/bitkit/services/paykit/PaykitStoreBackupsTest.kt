@@ -138,18 +138,27 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
     @Test
     fun `a new receive key read by a wallet closed since is backed up by the next one, where nothing new was read`() =
         test {
+            val stored = mutableListOf<List<Byte>>()
+            whenever(remote.save(any(), any())).thenAnswer {
+                stored.add(it.getArgument<PaykitStoreCopy>(1).data.toList())
+            }
             sut.onRead(wallet(), report(4uL))
+            sut.upload()
             val wake = wallet()
             whenever(wake.backup()).thenAnswer { throw WalletException.Closed() }
             val rotated = WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Key(KeyEvent.Rotated(2uL)))
 
             assertEquals(true, isAsked { sut.onRead(wake, report(4uL, events = listOf(rotated))) })
-            sut.upload()
-            verifyBlocking(remote, never()) { save(any(), any()) }
+            // The stored copy is still the one without the new key, so the change must not count as backed up.
+            assertFailsWith<PaykitStoreNotBackedUp> { sut.upload() }
+            assertEquals(listOf(BYTES.toList()), stored)
 
-            assertEquals(true, isAsked { sut.onRead(wallet(), report(4uL)) })
+            val withNewKey = byteArrayOf(4)
+            val next = wallet()
+            whenever(next.backup()).thenReturn(withNewKey)
+            assertEquals(true, isAsked { sut.onRead(next, report(4uL)) })
             sut.upload()
-            verifyBlocking(remote) { save(any(), any()) }
+            assertEquals(listOf(BYTES.toList(), withNewKey.toList()), stored)
         }
 
     @Test
@@ -254,7 +263,7 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         val closed = wallet()
         sut.onRead(closed, report(4uL))
         whenever(closed.backup()).thenAnswer { throw WalletException.Closed() }
-        sut.upload()
+        assertFailsWith<PaykitStoreNotBackedUp> { sut.upload() }
 
         assertEquals(true, isAsked { sut.onRead(wallet(), report(4uL)) })
         verifyBlocking(remote, never()) { save(any(), any()) }
@@ -322,6 +331,17 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
 
             assertEquals(before + asks, sut.changes.value, "$error")
         }
+    }
+
+    @Test
+    fun `a store that was too large counts for nothing once another one took its place`() = test {
+        sut.onRead(wallet(), report(4uL))
+        whenever(remote.save(any(), any())).thenAnswer { throw PaykitStoreTooLarge(1) }
+        assertFailsWith<PaykitStoreTooLarge> { sut.upload() }
+
+        sut.forgetReads()
+
+        assertEquals(false, isAsked { sut.onHistoryMoved() })
     }
 
     @Test
