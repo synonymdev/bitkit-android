@@ -643,7 +643,7 @@ class PaykitAutomaticPayments internal constructor(
         }
         val wallet = wallet()?.takeIf { requests().isSynced && isReconciled(it) }
         val ready = covering.filter {
-            wallet != null && it.isReadyToPay && (kept.isPaying(it) || !it.awaitsMessage(wallet))
+            wallet != null && it.isReadyToPay && (kept.isPaying(it) || it.canStart(wallet))
         }
         val (beingPaid, waiting) = covered.partition { request ->
             !request.isUnread && ready.anyCovers(request, kept) && request.sats?.let(::canPay) == true &&
@@ -654,6 +654,9 @@ class PaykitAutomaticPayments internal constructor(
             waiting = waiting.map { it.key }.toSet(),
         )
     }
+
+    private suspend fun PaykitAllowance.canStart(wallet: NativeWallet): Boolean =
+        wallet.isContact(counterparty) == true && !awaitsMessage(wallet)
 
     private fun canPay(sats: ULong): Boolean = lightning.isReady(sats) && lightning.canSend(sats)
 

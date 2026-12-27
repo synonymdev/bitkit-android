@@ -478,6 +478,24 @@ class PaykitAutomaticPaymentsTest {
         }
 
     @Test
+    fun `a request under an allowance that can't start yet is shown while the wallet can't tell of its contact`() =
+        runTest {
+            entries.value = emptyList()
+            startPaying()
+            nowMs += MINUTE
+            keptPeer = KeptPeer.UNKNOWN
+            entries.value = listOf(allowance(acceptedAtMs = nowMs))
+            val request = receive(1)
+            sut.afterReceive()
+            assertNull(journal.read().startedAtMs[ALLOWANCE])
+            assertAwaited(request)
+
+            keptPeer = KeptPeer.KEPT
+            repeat(2) { sut.afterReceive() }
+            assertEquals(listOf(request), paid.map { it.first })
+        }
+
+    @Test
     fun `no limit is told while the wallet can't tell whether the payee is a contact`() = runTest {
         val events = events()
         startPaying()
