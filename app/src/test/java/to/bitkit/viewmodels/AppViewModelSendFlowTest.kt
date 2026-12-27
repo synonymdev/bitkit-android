@@ -10619,10 +10619,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertNoNodeMessage(OnchainSendNotDispatchedError(ServiceError.NodeNotSetup()))
     }
 
-    private suspend fun TestScope.assertNoNodeMessage(failure: Throwable) {
+    @Test
+    fun `a node error wrapped in another error keeps its text on an onchain send`() = test {
+        val failure = IllegalStateException("Wrapped failure", ServiceError.NodeNotSetup())
+
+        assertOnchainFailureText(failure, "Wrapped failure")
+    }
+
+    private suspend fun TestScope.assertNoNodeMessage(failure: Throwable) =
+        assertOnchainFailureText(failure, "Please try again")
+
+    private suspend fun TestScope.assertOnchainFailureText(failure: Throwable, text: String) {
         val address = "bcrt1qstoppednode"
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
-        whenever(context.getString(R.string.wallet__payment_failed_description)).thenReturn("Payment failed")
+        whenever(context.getString(R.string.other__try_again)).thenReturn("Please try again")
         stubOnchainSend(address, 1_000uL, Result.failure(failure), invokeBeforeSendAttempt = false)
         setSendState(
             SendUiState(
@@ -10639,7 +10649,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         val toast = argumentCaptor<Toast>()
         verify(toastManager).enqueue(toast.capture())
-        assertEquals("Payment failed", toast.firstValue.description)
+        assertEquals(text, toast.firstValue.description)
     }
 
     @Test

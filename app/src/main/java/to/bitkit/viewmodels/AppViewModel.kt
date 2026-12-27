@@ -6712,12 +6712,12 @@ class AppViewModel @Inject constructor(
         }
         Logger.error("Error sending onchain payment", error, context = TAG)
         // A node that isn't running speaks in developer messages; they stay in the log.
-        val isNodeUnavailable = generateSequence(error) { it.cause }.any { it.isNodeUnavailable() }
+        val nodeError = if (error is OnchainSendNotDispatchedError) error.cause else error
         toast(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.wallet__error_sending_title),
-            description = if (isNodeUnavailable) {
-                context.getString(R.string.wallet__payment_failed_description)
+            description = if (nodeError?.isNodeUnavailable() == true) {
+                context.getString(R.string.other__try_again)
             } else {
                 error.message ?: context.getString(R.string.common__error_body)
             },
