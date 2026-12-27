@@ -84,6 +84,33 @@ class PaykitPaymentResumesTest {
     }
 
     @Test
+    fun `how a payment ended is asked for at once also while paykit makes another one`() = runTest {
+        payments = listOf(payment("first", PaymentStage.PAYING), payment("second", PaymentStage.PAYING))
+        follow()
+        advanceTimeBy(10.seconds)
+        resumed()
+        news.update { it.begun() }
+        runCurrent()
+        assertEquals(emptyList(), resumed(), "Nothing says that one ended")
+
+        news.update { it.copy(results = mapOf("first" to PaykitMethodAttempt.State.PAID)) }
+        runCurrent()
+        assertEquals(listOf(10L), resumed())
+        // One that also began since ended before the other one.
+        news.update { it.begun().ended(isDecided = false) }
+        runCurrent()
+        assertEquals(listOf(10L), resumed())
+
+        payments = listOf(payment("first", PaymentStage.FINISHED, isPaid = true), payment("second"), payment("third"))
+        news.update { it.copy(results = it.results + ("third" to PaykitMethodAttempt.State.PAID)) }
+        advanceTimeBy(30.seconds)
+        assertEquals(emptyList(), resumed(), "Its own call tells of it")
+        news.update { it.ended(isDecided = true) }
+        runCurrent()
+        assertEquals(1, resumed().size)
+    }
+
+    @Test
     fun `every stage but the last two counts as open`() = runTest {
         val open = PaymentStage.entries - PaymentStage.FINISHED - PaymentStage.ABANDONED
         for (stage in PaymentStage.entries) {
