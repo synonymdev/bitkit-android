@@ -1816,7 +1816,7 @@ class PaykitWalletService @Inject constructor(
             val isUpToDate = read.getOrNull() == PaykitFeedReadEnd.COMPLETE
             val isAppGone = error != null && isRemoved(error)
             // Neither an app Ring removed nor an account its Dispatch lost can read the feed any more.
-            if (!isUpToDate && !isAppGone && !hasLostData(wallet.accountLoss())) {
+            if (!isUpToDate && !isAppGone && !isAccountLost(wallet)) {
                 throw PaykitRequestsError.NotUpToDate(error)
             }
             requireNoActiveSubscription()
@@ -1825,20 +1825,20 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Whether the last read of the feed found that the Dispatch lost the account. Its allow list went with it, so there
-     * is none to take contacts out of. The wallet of an app Ring removed tells of no loss.
+     * is none to take contacts out of.
      */
     suspend fun isAccountLost(): Boolean = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            deleting {
-                runSuspendCatching { hasLostData(wallet.accountLoss()) }
-                    .getOrElse { if (isRemoved(it)) false else throw it }
-            }
+            deleting { isAccountLost(wallet) }
         }
     }
 
-    // One that only shows other data than before can still have the contacts and subscriptions.
-    private fun hasLostData(loss: AccountLoss?): Boolean = loss?.reason == AccountLossReason.DATA_LOST
+    // One that only shows other data than before can still have the contacts and subscriptions. The wallet of an app
+    // Ring removed, which can be since the last read, tells of no loss.
+    private suspend fun isAccountLost(wallet: NativeWallet): Boolean =
+        runSuspendCatching { wallet.accountLoss()?.reason == AccountLossReason.DATA_LOST }
+            .getOrElse { if (isRemoved(it)) false else throw it }
 
     /**
      * Deletes a contact: its payment list is withdrawn and both reasons it was admitted go, so it can't write first
@@ -1865,17 +1865,21 @@ class PaykitWalletService @Inject constructor(
     fun onDeletionEnded() = contactLists.get().onDeletionEnded()
 
     /**
-     * Deletes every contact, as deleting the profile does. It goes on for as long as the server answers, and fails with
-     * [PaykitRequestsError.DeletionTimeout] once that stays silent.
+     * Deletes every contact, as deleting the profile does. It goes on for as long as the server answers, and once that
+     * stays silent it ends with [PaykitRequestsError.DeletionTimeout]. Whatever ends it, it fails with
+     * [PaykitRequestsError.PartlyDeleted], which has that as its cause.
      */
     suspend fun deleteAllContacts() = withContext(ioDispatcher) {
-        whileOpen {
-            val wallet = openWallet()
-            val peers = deleting { allowList(wallet) }.peers.filter { it.kept }.map { it.pubky }
-            withTimeoutOrNull(MARKING_LIMIT) { markRequestsShown(peers) }
-                ?: Logger.warn("Gave up marking the requests of deleted contacts as shown", context = TAG)
-            removePeers(peers) { deleting { removePeer(wallet, it) } }
-        }
+        val begun = mutableSetOf<String>()
+        runSuspendCatching {
+            whileOpen {
+                val wallet = openWallet()
+                val peers = deleting { allowList(wallet) }.peers.filter { it.kept }.map { it.pubky }
+                withTimeoutOrNull(MARKING_LIMIT) { markRequestsShown(peers) }
+                    ?: Logger.warn("Gave up marking the requests of deleted contacts as shown", context = TAG)
+                removePeers(peers) { peer -> deleting { removePeer(wallet, peer) { begun += it } } }
+            }
+        }.getOrElse { throw PaykitRequestsError.PartlyDeleted(begun, it) }
     }
 
     private suspend fun <T : Any> deleting(step: suspend () -> T): T =
@@ -1894,11 +1898,19 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // Calls only what the peer holds: removing a reason it lacks isn't documented as a no-op.
-    private suspend fun removePeer(wallet: NativeWallet, peer: ByteArray) = contactsMutex.withLock {
-        contactLists.get().removing(wallet, checkNotNull(PubkyPublicKeyFormat.fromBytes(peer))) {
+    // Calls only what the peer holds: removing a reason it lacks isn't documented as a no-op. [onRemoving] comes right
+    // before the first call that can remove it.
+    private suspend fun removePeer(
+        wallet: NativeWallet,
+        peer: ByteArray,
+        onRemoving: (String) -> Unit = {},
+    ) = contactsMutex.withLock {
+        val publicKey = checkNotNull(PubkyPublicKeyFormat.fromBytes(peer))
+        contactLists.get().removing(wallet, publicKey) {
             requireStillOpen(wallet)
             val allowed = allowList(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }
+            requireStillOpen(wallet)
+            onRemoving(publicKey)
             noting(wallet, peer) {
                 if (allowed?.reply != null) wallet.removeReply(peer)
                 requireStillOpen(wallet)

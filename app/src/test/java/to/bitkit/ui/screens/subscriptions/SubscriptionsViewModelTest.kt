@@ -278,10 +278,10 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         val sut = createSut()
         fun expired() = sut.uiState.value.subscriptions.map { it.isExpired(Clock.System.now()) }
         advanceUntilIdle()
-        assertEquals(listOf(false, false), expired())
+        assertEquals(listOf(false, true), expired())
         requestChanges.emit(Unit)
         advanceUntilIdle()
-        assertEquals(listOf(false, false), expired())
+        assertEquals(listOf(false, true), expired())
 
         doReturn(listOf(received)).whenever(requests).recurringRequests()
         requestChanges.emit(Unit)
@@ -294,7 +294,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         assertEquals(listOf(true, true), expired())
     }
 
-    /** A record still to come may say that it was accepted. */
+    /** A record still to come may say that it was accepted. One the user sent has its own list. */
     @Test
     fun `a proposal kept from before its expiry doesn't look expired before a whole list since`() = test {
         val received = proposal.copy(expiresAtMs = 1L)
@@ -309,7 +309,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
             val sut = createSut()
             advanceUntilIdle()
             val now = Clock.System.now()
-            assertEquals(listOf(isExpired, isExpired), sut.uiState.value.subscriptions.map { it.isExpired(now) })
+            assertEquals(listOf(isExpired, true), sut.uiState.value.subscriptions.map { it.isExpired(now) })
         }
     }
 
@@ -319,19 +319,25 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         val sent = sentSubscription.copy(expiresAtMs = 1L)
         doReturn(PaykitRecurringRead(emptyList(), atMs = 1L)).whenever(requests).recurringForLists()
         doReturn(PaykitSentRead(listOf(sent), atMs = 0L)).whenever(requests).sentForLists()
-        val sut = createSut()
-        fun shown() = sut.uiState.value.subscriptions.single()
-        advanceUntilIdle()
-        val now = Clock.System.now()
-        assertFalse(shown().isExpired(now), "Read before that")
-        assertFalse(shown().canCancel(now))
-
-        val reads = listOf(sent.copy(isRecordUnloaded = true) to false, sent to true)
-        for ((read, isExpired) in reads) {
-            doReturn(PaykitSentRead(listOf(read), atMs = 1L)).whenever(requests).sentForLists()
-            requestChanges.emit(Unit)
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        val notListed = notListedError()
+        for (isListWhole in listOf(true, false)) {
+            if (!isListWhole) doAnswer { throw notListed }.whenever(requests).recurringForLists()
+            doReturn(PaykitSentRead(listOf(sent), atMs = 0L)).whenever(requests).sentForLists()
+            val sut = createSut()
+            fun shown() = sut.uiState.value.subscriptions.single()
             advanceUntilIdle()
-            assertEquals(isExpired, shown().isExpired(now))
+            val now = Clock.System.now()
+            assertFalse(shown().isExpired(now), "Read before that, whole: $isListWhole")
+            assertFalse(shown().canCancel(now))
+
+            val reads = listOf(sent.copy(isRecordUnloaded = true) to false, sent to true)
+            for ((read, isExpired) in reads) {
+                doReturn(PaykitSentRead(listOf(read), atMs = 1L)).whenever(requests).sentForLists()
+                requestChanges.emit(Unit)
+                advanceUntilIdle()
+                assertEquals(isExpired, shown().isExpired(now), "Whole: $isListWhole")
+            }
         }
     }
 

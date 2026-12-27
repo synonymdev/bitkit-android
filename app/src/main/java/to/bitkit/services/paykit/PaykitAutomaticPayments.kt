@@ -454,6 +454,7 @@ class PaykitAutomaticPayments internal constructor(
         val (ended, open) = received.partition { it.hasEnded }
         val early = open.uncovered(wallet, listed)
         val answered = requests().triedRequests() + settled + early
+        val over = ended.filterNot { it.isUnread }.keys
         val nowMs = clock.nowMs()
         val kept = journal.update { kept ->
             val starts = ready.filter { !kept.isPaying(it) }.associateWith { kept.startOf(it).takeUnless { hasMissed } }
@@ -462,9 +463,9 @@ class PaykitAutomaticPayments internal constructor(
             val noted = kept.withStored(stored, listed, startingAnew = anew.ids)
             noted.copy(
                 startedAtMs = kept.startedAtMs + starts.map { (allowance, atMs) -> allowance.id to (atMs ?: nowMs) },
-                // One that isn't listed, as while its payee is blocked, can come back.
-                manualRequests = noted.manualRequests - ended.keys + open.keys.intersect(answered),
-                coveredBefore = noted.coveredBefore - ended.keys,
+                // One that isn't listed, as while its payee is blocked, or that couldn't be read now, can come back.
+                manualRequests = noted.manualRequests - over + open.keys.intersect(answered),
+                coveredBefore = noted.coveredBefore - over,
             )
         }
         return active.filter { kept.isPaying(it) }
@@ -489,8 +490,9 @@ class PaykitAutomaticPayments internal constructor(
         return new.filterNot { kept.isCovered(it, now.entries) }.keys
     }
 
-    // One whose end Paykit only kept can be open again, also after a restart.
-    private val PaykitIncomingRequest.hasEnded: Boolean get() = status in ENDED && !isEndKept
+    // One whose end Paykit only kept can be open again, also after a restart, and one that expired only by this phone's
+    // clock once that is set right.
+    private val PaykitIncomingRequest.hasEnded: Boolean get() = status in ENDED && !isEndKept && !isExpiredHere
 
     private suspend fun findUnstarted(): List<PaykitAllowance> {
         val kept = journal.read()

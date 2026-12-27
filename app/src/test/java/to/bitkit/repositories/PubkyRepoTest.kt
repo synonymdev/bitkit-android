@@ -6933,6 +6933,43 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a deletion that ends early keeps as deleted only whose removal was sent`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.contacts()).thenReturn(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        fun deleted() = store().deletedContacts[VALID_SELF_KEY].orEmpty()
+        val kept = mock<WalletFailure> {
+            on { code() } doReturn "transport_no_answer"
+            on { keptBatch() } doReturn ByteArray(1)
+        }
+        var end = PaykitRequestsError.PartlyDeleted(emptySet(), PaykitRequestsError.DeletionTimeout())
+        val noted = mutableListOf<Set<String>>()
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer {
+            noted += deleted()
+            throw end
+        }
+        for (error in listOf(PaykitRequestsError.DeletionTimeout(), WalletException.OutcomeUnknown(kept))) {
+            for (begun in listOf(emptySet(), setOf(VALID_CONTACT_KEY_A))) {
+                pubkyStore.update { it.copy(deletedContacts = emptyMap()) }
+                end = PaykitRequestsError.PartlyDeleted(begun, error)
+                val backupVersion = sut.backupStateVersion.value
+
+                assertEquals(error, sut.deleteProfileWithSessionRetry().exceptionOrNull())
+
+                assertEquals(begun, deleted(), "$error")
+                assertEquals(backupVersion + 2, sut.backupStateVersion.value, "Noted, and taken back")
+            }
+        }
+        assertEquals(List(4) { setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B) }, noted)
+
+        // Whether one that failed for good went is known by the wallet, which still has both here.
+        end = PaykitRequestsError.PartlyDeleted(setOf(VALID_CONTACT_KEY_A), TestAppError("offline"))
+        pubkyStore.update { it.copy(deletedContacts = emptyMap()) }
+        assertEquals("offline", sut.deleteProfileWithSessionRetry().exceptionOrNull()?.message)
+        assertTrue(deleted().isEmpty())
+    }
+
+    @Test
     fun `contacts stay deleted once the wallet can't say whether it has them after a deletion failed`() = test {
         val store = stubRingStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)

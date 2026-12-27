@@ -143,12 +143,12 @@ class SubscriptionsViewModel @Inject constructor(
     // What the wallet has while it hasn't read all its records.
     private suspend fun showSoFar(store: Long, isCurrent: () -> Boolean) = runSuspendCatching {
         val recurring = requests.recurringSoFar()
-        // One shown as expired stays so.
+        // A received one shown as expired stays so. The sent ones have their own list, which says what expired.
         val now = Clock.System.now()
         val expired = uiState.value.subscriptions.filter { it.isExpired(now) }.map { it.id }.toSet()
-        val sent = requests.sentForLists().requests
-        val subscriptions = (recurring.mapNotNull { it.toSubscription() } + sent.mapNotNull { it.toSubscription() })
-            .map { it.copy(mayBeBehind = it.id !in expired) }
+        val proposed = recurring.mapNotNull { it.toSubscription()?.run { copy(mayBeBehind = id !in expired) } }
+        val sent = requests.sentForLists()
+        val subscriptions = proposed + sent.requests.mapNotNull { it.toSubscription()?.asReadAt(sent.atMs) }
         if (isCurrent()) show(recurring, subscriptions, hasLoaded = listedStore == store)
     }.onFailure { Logger.warn("Failed to load the subscriptions there are so far", it, context = TAG) }
 
