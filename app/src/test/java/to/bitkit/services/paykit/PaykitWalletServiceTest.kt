@@ -74,6 +74,7 @@ import kotlinx.coroutines.completeWith
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
@@ -156,6 +157,7 @@ import to.bitkit.services.PubkySessionIdentityError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestsViewModel
 import to.bitkit.ui.screens.subscriptions.WalletUnreachedViewModel
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
@@ -1348,6 +1350,53 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(allowances).reload()
         assertSame(wallet, sut.nativeWallet)
         verify(wallet, never()).shutdown()
+    }
+
+    @Test
+    fun `payments of 3_2 stay off the list while the wallet of a sign-out is open for its last backup`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val storeVersion = MutableStateFlow(0L)
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        whenever(requests.storeVersion).thenReturn(storeVersion)
+        whenever(requests.changes).thenReturn(changes)
+        whenever(requests.paying).thenReturn(MutableStateFlow(emptySet()))
+        whenever(requests.onStoreReplaced()).thenAnswer { storeVersion.value++ }
+        whenever(requests.notifyChanged()).thenAnswer { changes.tryEmit(Unit) }
+        whenever(requests.isWalletExpected()).doSuspendableAnswer { service.isWalletExpected() }
+        whenever(requests.incomingRequests()).doSuspendableAnswer {
+            if (service.listedWallet == null) throw PaykitWalletClosedError()
+            emptyList()
+        }
+        whenever(requests.recurringRequests()).doSuspendableAnswer {
+            if (service.listedWallet == null) throw PaykitWalletClosedError()
+            emptyList()
+        }
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(allowances.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.namedContacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.contactsLoadVersion).thenReturn(MutableStateFlow(0L))
+        val payment = LegacyPaykitPayment("pubkypayee", "5", "usd", 1L, LegacyPaykitPayment.Kind.PAID)
+        val lateRead = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever(pubkyRepo.legacyPayments()).doSuspendableAnswer {
+            if (++reads == 2) lateRead.await()
+            mapOf("old" to payment)
+        }
+        val wallet = runningWallet(service) { whenever(it.identity()).thenReturn(ByteArray(32) { 7 }) }
+        val list = PaymentRequestsViewModel(mock(), requests, allowances, service, pubkyRepo, Clock.System)
+        runCurrent()
+        assertEquals(listOf("old"), list.uiState.value.items.map { it.key })
+
+        service.endLists()
+        runCurrent()
+        assertTrue(list.uiState.value.items.isEmpty())
+        lateRead.complete(Unit)
+        runCurrent()
+
+        assertEquals(2, reads)
+        assertSame(wallet, service.nativeWallet)
+        assertTrue(list.uiState.value.items.isEmpty())
     }
 
     @Test

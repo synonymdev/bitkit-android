@@ -170,10 +170,30 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
 
         whenever(requests.incomingRequests()).thenAnswer { throw PaykitWalletClosedError() }
         whenever(requests.sentRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        whenever(walletService.warnedPayments()).thenAnswer { throw PaykitWalletClosedError() }
         changes.emit(Unit)
         advanceUntilIdle()
 
         assertTrue(sut.uiState.value.items.isEmpty())
+    }
+
+    @Test
+    fun `payments of 3_2 are listed or still to come though the requests can't be read`() = test {
+        val changes = MutableSharedFlow<Unit>()
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenAnswer { throw WalletException.RetryLater(mock<WalletFailure>()) }
+        val payment = LegacyPaykitPayment("pubkypayee", "5", "usd", 1L, LegacyPaykitPayment.Kind.PAID)
+        whenever(pubkyRepo.legacyPayments()).thenReturn(mapOf("old" to payment))
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertEquals(listOf("old"), sut.uiState.value.items.map { it.key })
+
+        whenever(pubkyRepo.legacyPayments()).thenReturn(null)
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoadingScreen)
     }
 
     @Test
@@ -212,6 +232,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
 
         whenever(requests.sentRequests()).thenAnswer { throw PaykitWalletClosedError() }
         whenever(requests.incomingRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        whenever(walletService.warnedPayments()).thenAnswer { throw PaykitWalletClosedError() }
         changes.emit(Unit)
         advanceUntilIdle()
         assertFalse(sut.uiState.value.isLoadingScreen, "Signed out")
@@ -438,6 +459,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
 
         whenever(requests.incomingRequests()).thenAnswer { throw PaykitWalletClosedError() }
         whenever(requests.sentRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        whenever(walletService.warnedPayments()).thenAnswer { throw PaykitWalletClosedError() }
         changes.emit(Unit)
         advanceUntilIdle()
         assertTrue(sut.uiState.value.isLoadingScreen)
@@ -466,6 +488,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(sut.uiState.value.isLoadingScreen, "The wallet opens again")
 
         whenever(requests.sentRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        whenever(walletService.warnedPayments()).thenAnswer { throw PaykitWalletClosedError() }
         whenever(pubkyRepo.lacksSignIn).thenReturn(true)
         storeVersion.value++
         changes.emit(Unit)
@@ -479,8 +502,11 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(requests.changes).thenReturn(changes)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         val check = PaykitPaymentCheck(attemptId = "a", requestHash = "ab")
-        whenever(walletService.warnedPayments()).thenReturn(listOf(check))
         var isClosed = false
+        whenever(walletService.warnedPayments()).doSuspendableAnswer {
+            if (isClosed) throw PaykitWalletClosedError()
+            listOf(check)
+        }
         whenever(requests.sentRequests()).thenReturn(listOf(SENT))
         whenever(requests.incomingRequests()).doSuspendableAnswer {
             if (isClosed) throw PaykitWalletClosedError()
@@ -514,6 +540,10 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         var error: Throwable? = PaykitWalletClosedError()
         whenever(requests.incomingRequests()).doSuspendableAnswer { error?.let { throw it } ?: emptyList() }
         whenever(requests.recurringRequests()).doSuspendableAnswer { error?.let { throw it } ?: emptyList() }
+        whenever(walletService.warnedPayments()).doSuspendableAnswer {
+            (error as? PaykitWalletClosedError)?.let { throw it }
+            emptyList()
+        }
         whenever(requests.sentRequests()).thenReturn(emptyList())
         val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
         advanceUntilIdle()

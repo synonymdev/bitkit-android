@@ -98,17 +98,22 @@ class PaymentRequestsViewModel @Inject constructor(
             read = {
                 val periods = requests.recurringRequests().flatMap { it.duePayments() + it.paidPayments() }
                 val sent = requests.sentRequests().filter { it.frequency == null }
-                Triple(periods, sent, pubkyRepo.legacyPayments()) to openChecks()
+                Triple(periods, sent, openChecks())
             },
-            change = { (lists, checks) ->
-                val (periods, sent, legacyPayments) = lists
+            change = { (periods, sent, checks) ->
                 copy(
                     incoming = incoming(incoming.filter { it.period == null }, periods),
                     sent = sent.toImmutableList(),
-                    legacyPayments = legacyPayments.orEmpty().toImmutableMap(),
-                    awaitsLegacyPayments = legacyPayments == null,
                     checks = checks,
                 )
+            },
+        ),
+        ListPart(
+            // What keeps the requests from being read says nothing about the payments of 3.2. Those too are shown only
+            // while a wallet is open or opens, which the checks tell.
+            read = { pubkyRepo.legacyPayments().also { openChecks() } },
+            change = {
+                copy(legacyPayments = it.orEmpty().toImmutableMap(), awaitsLegacyPayments = it == null)
             },
         ),
     )
