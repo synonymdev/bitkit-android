@@ -831,14 +831,16 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The recurring requests and the sent ones as last read, null before that. It is for a screen that opens while the
-     * wallet, which takes one call at a time, waits for its server: its lists can take as long as that call.
+     * wallet, which takes one call at a time, waits for its server: its lists can take as long as that call. What was
+     * read later than now, as before the clock was set back, tells nothing of what expired.
      */
     suspend fun lastSubscriptions(): Pair<PaykitRecurringRead, PaykitSentRead>? =
         withContext(ioDispatcher) {
             val recurring = lastRecurring.value ?: return@withContext null
             val blocked = lastBlocked.value ?: return@withContext null
             val nowMs = clock.nowMs()
-            val answers = lastAnswers.value
+            if (recurring.atMs > nowMs) return@withContext null
+            val answers = lastAnswers.value?.takeIf { it.atMs <= nowMs }
             recurring to PaykitSentRead(sentRequests(blocked).map { it.checkedBy(answers, nowMs) }, nowMs)
         }
 
@@ -2559,6 +2561,9 @@ class PaykitWalletRequests internal constructor(
         private val read: PaykitSharedRead.Timed<PayeeActivityList>,
         private val listed: PaykitLastListed.Read<PayeeRequest>,
     ) {
+        /** When the read of the records began. */
+        val atMs: Long get() = read.atMs
+
         private val records = listed.entries.associateBy { it.requestHash?.toHex() }
 
         /** Whether [request], which expired unanswered, may have been answered in time all the same. */

@@ -1712,6 +1712,34 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `what was read by a clock that was ahead isn't shown as read last`() = runTest {
+        withDays {
+            val open = subscription(acceptedAtMs = null)
+                .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open))
+            orders.save(listOf(created().copy(status = PaykitSentRequest.Status.REQUESTED, expiresAtMs = DAY)))
+            whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.REQUESTED)))
+            suspend fun lastSent(): PaykitSubscription {
+                val sent = assertNotNull(sut.lastSubscriptions()).second
+                return assertNotNull(sent.requests.single().toSubscription()).asReadAt(sent.atMs)
+            }
+            nowMs = 2 * DAY
+            sut.recurringRequests()
+            sut.sentForLists()
+            assertTrue(lastSent().isExpired(Instant.fromEpochMilliseconds(nowMs)))
+
+            nowMs = DAY
+            assertNull(sut.lastSubscriptions())
+
+            // The received ones are read again, and the records of the sent ones are not.
+            sut.recurringRequests()
+            assertFalse(lastSent().isExpired(Instant.fromEpochMilliseconds(nowMs)))
+            sut.sentForLists()
+            assertTrue(lastSent().isExpired(Instant.fromEpochMilliseconds(nowMs)))
+        }
+    }
+
+    @Test
     fun `a subscription whose caller is gone once it was accepted still tells screens and reminders`() = runTest {
         var reschedules = 0
         val sut = createSut(scheduleReminders = {
