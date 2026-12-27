@@ -23,7 +23,9 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.test.LocalRegtest
 import to.bitkit.test.annotations.CoreServiceIntegration
 import to.bitkit.test.annotations.DeviceIntegration
-import to.bitkit.test.awaitSpendableDeposits
+import to.bitkit.test.awaitReleasedDeposits
+import to.bitkit.test.releasedNewAddress
+import to.bitkit.test.releasedPrepareSend
 import java.io.File
 import javax.inject.Inject
 
@@ -107,11 +109,11 @@ class PreparedOnchainRecoveryFixtureTest {
         try {
             lightningService.start()
             lightningService.sync()
-            val depositAddress = lightningService.newAddress()
+            val depositAddress = lightningService.releasedNewAddress()
             LocalRegtest.mine(1u)
             val fundingTxId = LocalRegtest.deposit(depositAddress, 100_000uL)
             LocalRegtest.mine(6u)
-            lightningService.awaitSpendableDeposits(mapOf(fundingTxId to 100_000uL))
+            lightningService.awaitReleasedDeposits(mapOf(fundingTxId to 100_000uL))
             val recipient = "bcrt1qs04g2ka4pr9s3mv73nu32tvfy7r3cxd27wkyu8"
             val isMax = InstrumentationRegistry.getArguments().getString("recoveryMode") == "max"
             val original = store.admit(
@@ -119,10 +121,10 @@ class PreparedOnchainRecoveryFixtureTest {
                 amountSats = 1_000uL, isMaxAmount = isMax, feeRateSatsPerVByte = 1uL,
                 isTransfer = false, channelId = null, tags = emptyList(), beforeSendAttempt = {},
             )
-            val prepared = lightningService.prepareOnchainSend(recipient, 1_000uL, 1uL, isMaxAmount = isMax)
-            store.retainPreparedReceipt(original.attemptId, 0, prepared.receipt, false)
+            val receipt = lightningService.releasedPrepareSend(recipient, 1_000uL, 1uL, isMax)
+            store.retainPreparedReceipt(original.attemptId, 0, receipt, false)
             // No original broadcast: this seeds the uncertainty UI using actual native receipt provenance.
-            val pending = store.recordOutcome(original.attemptId, OnchainSendOutcome.Unknown(prepared.receipt.txid), 0)
+            val pending = store.recordOutcome(original.attemptId, OnchainSendOutcome.Unknown(receipt.txid), 0)
             File(context.getExternalFilesDir(null), "recovery-original-native-receipt.json")
                 .writeText(Json.encodeToString(pending))
         } finally {
