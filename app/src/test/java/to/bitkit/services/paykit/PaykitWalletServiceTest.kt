@@ -2010,6 +2010,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.leave(ALICE)
 
         verify(requests).forgetPayments()
+        verify(automaticPayments).forgetRemovals()
         verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
     }
 

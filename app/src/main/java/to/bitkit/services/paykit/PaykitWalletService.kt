@@ -2056,6 +2056,8 @@ class PaykitWalletService @Inject constructor(
         forgetWallet()
         allowSignerRestore()
         if (state == null) return@endSignIn
+        // Also when the store can't be deleted: no identity goes on with it.
+        automaticPayments.get().forgetRemovals()
         // Before the store, with which this phone forgets how far it read.
         if (hasLeft) removeStoreBackup(state)
         runSuspendCatching { removeStore { store.delete() } }
