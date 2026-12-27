@@ -144,11 +144,12 @@ class ActivityRepo @Inject constructor(
         var cancellation: CancellationException? = null
         val result = try {
             runSuspendCatching {
-                syncLdkNodePayments().getOrThrow()
-                boostPendingActivities()
+                val lightning = syncLdkNodePayments()
+                // Without the node its payments are missing, and the on-chain ones still get what is owed to them
+                boostPendingActivities(canSyncAgain = lightning.isSuccess)
                 transferRepo.syncTransferStates().getOrThrow()
                 getAllAvailableTags().getOrNull()
-                Unit
+                lightning.getOrThrow()
             }.onFailure { Logger.error("Failed to sync activities", it, context = TAG) }
         } catch (e: CancellationException) {
             cancellation = e
@@ -596,9 +597,8 @@ class ActivityRepo @Inject constructor(
         walletId: String = WalletScope.default,
     ): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
-            if (syncLdkPayments) {
-                syncLdkNodePayments().getOrThrow()
-            }
+            // Without the node the activities that are stored already get their contact all the same
+            if (syncLdkPayments) syncLdkNodePayments()
 
             val normalizedKey = PubkyPublicKeyFormat.normalized(contactPublicKey) ?: contactPublicKey
             val activity = findActivityForPaymentId(forPaymentId, syncLdkPayments, walletId)
@@ -630,9 +630,8 @@ class ActivityRepo @Inject constructor(
         walletId: String = WalletScope.default,
     ): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
-            if (syncLdkPayments) {
-                syncLdkNodePayments().getOrThrow()
-            }
+            // Without the node the activities that are stored already get their contact all the same
+            if (syncLdkPayments) syncLdkNodePayments()
 
             val activity = findActivityForPaymentId(forPaymentId, syncLdkPayments, walletId)
             if (activity == null) {
@@ -793,13 +792,14 @@ class ActivityRepo @Inject constructor(
         }
     }
 
-    private suspend fun boostPendingActivities() = withContext(bgDispatcher) {
+    private suspend fun boostPendingActivities(canSyncAgain: Boolean) = withContext(bgDispatcher) {
         cacheStore.data.first().pendingBoostActivities.map { pendingBoostActivity ->
             async {
                 findActivityByPaymentId(
                     paymentHashOrTxId = pendingBoostActivity.txId,
                     type = ActivityFilter.ONCHAIN,
-                    txType = PaymentType.SENT
+                    txType = PaymentType.SENT,
+                    retry = canSyncAgain,
                 ).onSuccess { activityToUpdate ->
                     Logger.debug("boostPendingActivities = Activity found: ${activityToUpdate.rawId()}", context = TAG)
 

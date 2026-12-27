@@ -944,6 +944,29 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact is set and cleared, and the rest of a sync is done, while the node does not answer`() = test {
+        val failure = Exception("Node stopped")
+        whenever { lightningRepo.getPayments() }.thenReturn(Result.failure(failure))
+        val stored = createOnchainActivity(id = "id", txId = "txid")
+        whenever(coreService.activity.getActivity("id", WalletScope.default)).thenReturn(stored)
+        val contact = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+        assertTrue(sut.setContact(contact, "id").isSuccess)
+        verify(coreService.activity).update(eq("id"), argThat { (this as Activity.Onchain).v1.contact == contact })
+
+        whenever(coreService.activity.getActivity("id", WalletScope.default))
+            .thenReturn(Activity.Onchain(stored.v1.copy(contact = contact)))
+        assertTrue(sut.clearContact("id").isSuccess)
+        verify(coreService.activity).update(eq("id"), argThat { (this as Activity.Onchain).v1.contact == null })
+
+        assertEquals(failure, sut.syncActivities().exceptionOrNull())
+        verify(transferRepo).syncTransferStates()
+        verify(coreService.activity).allPossibleTags()
+
+        assertTrue(sut.setContact(contact, "unknown").isFailure, "a payment only the node knows")
+    }
+
+    @Test
     fun `setContact propagates contact to replacement transaction`() = test {
         val contactPublicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         val replacedTxId = "replaced_tx_id"
