@@ -2460,6 +2460,7 @@ class PaykitAutomaticPaymentsTest {
         runTest {
             startPaying()
             entries.value = emptyList()
+            isListWhole = false
             val request = receive(1)
             sut.afterReceive()
             assertLeftToUser(request)
@@ -2468,6 +2469,7 @@ class PaykitAutomaticPaymentsTest {
             assertEquals(emptyList(), paid)
 
             entries.value = listOf(allowance())
+            isListWhole = true
             restarted.afterReceive()
 
             assertEquals(listOf(request), paid.map { it.first })
@@ -2479,12 +2481,14 @@ class PaykitAutomaticPaymentsTest {
         entries.value = listOf(ended, allowance())
         startPaying()
         entries.value = listOf(ended)
+        isListWhole = false
         val restarted = createSut()
         val request = receive(1)
         restarted.afterReceive()
         assertEquals(emptyList(), paid)
 
         entries.value = listOf(ended, allowance())
+        isListWhole = true
         restarted.afterReceive()
 
         assertEquals(listOf(request), paid.map { it.first })
@@ -2836,6 +2840,55 @@ class PaykitAutomaticPaymentsTest {
 
             assertPaysOnlyLater(earlier, later = 2)
         }
+
+    @Test
+    fun `what was there before its contact had an allowance stays the user's, also with a clock ahead`() = runTest {
+        requests.onSynced()
+        val proposed = allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED)
+        val before = listOf(emptyList(), listOf(proposed), listOf(allowance().copy(lifecycle = AllowanceStatus.ENDED)))
+        // A message of another contact that waits, and leaves the read incomplete, changes nothing.
+        unjudged += OTHER_PAYEE
+        for ((index, listed) in before.withIndex()) {
+            paid.clear()
+            received.clear()
+            nowMs += 60 * MINUTE
+            entries.value = listed
+            // As far ahead as a clock may be.
+            val earlier = receive(seed = 2 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
+            sut.onReceived(isAtEnd = true, mayStart = false)
+            restart()
+
+            entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "0$index"))
+            assertPaysOnlyLater(earlier, later = 2 * index + 2)
+        }
+    }
+
+    @Test
+    fun `what a contact asks for while their acceptance may still wait is paid once it is there`() = runTest {
+        val accepted = allowance(acceptedAtMs = nowMs)
+        val waits = mapOf(
+            "message" to { unjudged += PAYEE },
+            "record" to { isListWhole = false },
+            "look" to { onListed = { entries.value = listOf(accepted) } },
+        )
+        requests.onSynced()
+        for ((index, wait) in waits.entries.withIndex()) {
+            paid.clear()
+            received.clear()
+            entries.value = emptyList()
+            wait.value()
+            val request = receive(index)
+            sut.onReceived(isAtEnd = true, mayStart = false)
+
+            unjudged.clear()
+            isListWhole = true
+            onListed = {}
+            entries.value = listOf(accepted)
+            restart()
+            sut.afterReceive()
+            assertEquals(listOf(request), paid.map { it.first }, wait.key)
+        }
+    }
 
     // By a clock ahead of this phone's, which made the acceptance.
     @Test
