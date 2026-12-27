@@ -3455,6 +3455,21 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `the lists are told at once when the moment they are to reload just passed`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val changes = changesSeen()
+        advanceTimeBy(60.seconds)
+
+        sut.reloadAt(60_000)
+        advanceTimeBy(1.seconds)
+
+        assertEquals(1, changes.size)
+    }
+
+    @Test
     fun `the lists are told once after a while of what couldn't be read beside them`() = runTest {
         sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
         val changes = changesSeen()

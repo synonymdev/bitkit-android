@@ -3353,7 +3353,11 @@ class PaykitWalletRequests internal constructor(
     }
 
     /** Tells the request lists to reload at [atMs], as nothing arrives when what they show besides changes then. */
-    fun reloadAt(atMs: Long) = askedReload.schedule(listOf(atMs), clock.nowMs())
+    fun reloadAt(atMs: Long) {
+        val nowMs = clock.nowMs()
+        // It can have passed since it was asked for.
+        askedReload.schedule(listOf(atMs.coerceAtLeast(nowMs + 1)), nowMs)
+    }
 
     /** Tells the request lists to reload after a while, as what they show besides couldn't be read. */
     fun reloadLater() {
