@@ -2970,6 +2970,22 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `what a contact asked for by the look that has their new allowance wait is the user's at once`() = runTest {
+        requests.onSynced()
+        isListWhole = false
+        requests.receive(nativeWallet)
+        isListWhole = true
+        nowMs = 60 * MINUTE
+        entries.value = listOf(allowance(acceptedAtMs = nowMs))
+        val request = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+
+        requests.receive(nativeWallet)
+
+        assertEquals(setOf(request), journal.read().manualRequests)
+        assertPaysOnlyLater(request, later = 2)
+    }
+
+    @Test
     fun `a new allowance starts also while paykit leaves out another one that may still open`() = runTest {
         isListWhole = false
         nowMs = 60 * MINUTE
