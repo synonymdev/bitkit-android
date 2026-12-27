@@ -2179,14 +2179,18 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     @Test
     fun `revealing receive addresses writes the floor and the owed sync before the wallet reveals`() = test {
         val wallet = wallet()
-        var atReveal: OnchainWalletFloors? = null
+        val atReveals = mutableListOf<OnchainWalletFloors?>()
         whenever(wallet.revealReceiveAddressesToAccount(OnchainAddressType.NATIVE_SEGWIT, 0u, 12u))
-            .doSuspendableAnswer { atReveal = floors() }
+            .doSuspendableAnswer {
+                atReveals += floors()
+                Unit
+            }
         stubOpen(wallet)
         sut.open(0)
 
         sut.revealReceiveAddresses(SEGWIT, 12u)
 
+        val atReveal = atReveals.single()
         assertEquals(12u, atReveal?.floorOf(SEGWIT))
         assertEquals(setOf(SEGWIT.floorKey()), atReveal?.syncOwed)
         assertEquals(atReveal, floors())
