@@ -6888,7 +6888,8 @@ class PaykitWalletRequestsTest {
         assertEquals(ids.take(1), asked)
         answer.complete(pendingPayment())
         payments.awaitAll()
-        assertEquals(ids.toSet(), asked.toSet())
+        // Paykit itself refuses a request that is paid or being paid already.
+        assertEquals(ids.groupingBy { it }.eachCount(), asked.groupingBy { it }.eachCount())
     }
 
     @Test
