@@ -22,6 +22,7 @@ import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.PeriodView
 import com.synonym.paykit.Receipt
 import com.synonym.paykit.RecurringRequest
+import com.synonym.paykit.RecurringRequestList
 import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestConversion
@@ -97,6 +98,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -1024,6 +1026,34 @@ class PaykitWalletSubscriptionsTest {
                 whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal))
                 sut.notifyChanged()
                 assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.recurringRequests().single().status)
+            }
+        }
+    }
+
+    /** Its record may say that it was accepted. */
+    @Test
+    fun `a proposal Paykit can't open right now expires only once its record was read since`() = runTest {
+        withDays {
+            val open = subscription(acceptedAtMs = null)
+                .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+            suspend fun shown(list: RecurringRequestList): PaykitSubscription {
+                whenever(wallet.recurringRequests()).thenReturn(list)
+                sut.notifyChanged()
+                val read = sut.recurringForLists()
+                return assertNotNull(read.requests.single().toSubscription()).asReadAt(read.atMs)
+            }
+            nowMs = DAY / 2
+            assertFalse(shown(recurringRequestList(open)).isExpired(Instant.fromEpochMilliseconds(nowMs)))
+
+            nowMs = DAY
+            val now = Instant.fromEpochMilliseconds(nowMs)
+            val kept = shown(recurringRequestList(leftOut = 1uL))
+            assertFalse(kept.isExpired(now))
+            assertTrue(kept.isProposalVisible(now))
+            assertFalse(kept.isProposalActionable(now))
+
+            for (list in listOf(recurringRequestList(open), recurringRequestList(leftOut = 1uL))) {
+                assertTrue(shown(list).isExpired(now))
             }
         }
     }

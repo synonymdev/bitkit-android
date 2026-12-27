@@ -3096,7 +3096,7 @@ class PaykitWalletRequestsTest {
             repeat(2) {
                 sut.notifyChanged()
                 val unread = sut.incomingRequests().last()
-                assertEquals(listed.copy(isUnread = true), unread)
+                assertEquals(listed.copy(isUnread = true, mayBeBehind = true), unread)
                 assertFalse(unread.isPayable)
             }
 
@@ -3250,22 +3250,35 @@ class PaykitWalletRequestsTest {
         assertEquals(emptyList(), sut.incomingRequests())
     }
 
+    /** Its record may say that it was paid. */
     @Test
-    fun `a request Paykit can't open right now still expires`() = runTest {
+    fun `a request Paykit can't open right now expires only once its record was read since`() = runTest {
         var nowMs = 1L
         val clock = object : Clock {
             override fun now() = Instant.fromEpochMilliseconds(nowMs)
         }
-        val sut = createSut(clock = clock)
         val request = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 1_000uL)
-        whenever(wallet.requests()).thenReturn(requestList(request))
-        sut.incomingRequests()
+        for (isWhole in listOf(true, false)) {
+            nowMs = 1L
+            val sut = createSut(clock = clock)
+            whenever(wallet.requests()).thenReturn(requestList(request, complete = isWhole))
+            if (!isWhole) nowMs = 1_000L
+            assertTrue((if (isWhole) sut.incomingRequests() else sut.receivedSoFar()).single().isOpen)
+            nowMs = 1_000L
 
-        whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
-        assertTrue(sut.incomingRequests().single().isOpen)
-        nowMs = 1_000L
+            whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
+            sut.expireReads()
+            val kept = sut.incomingRequests().single()
+            assertTrue(kept.isOpen, "$isWhole")
+            assertFalse(kept.isPayable)
+            assertEquals(kept, kept.shown(nowMs, isBeingPaid = false))
 
-        assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.incomingRequests().single().status)
+            for (list in listOf(requestList(request), requestList(leftOut = 1uL))) {
+                whenever(wallet.requests()).thenReturn(list)
+                sut.expireReads()
+                assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.incomingRequests().single().status)
+            }
+        }
     }
 
     @Test

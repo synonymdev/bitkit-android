@@ -695,14 +695,16 @@ class PaykitWalletRequests internal constructor(
         val rails = readPaymentRails(wallet)
         val askedAt = news.get()
         val list = read()
-        val listed = listedRequests.complete(list.entries, hasAll = list.complete && list.leftOut == 0uL, wallet)
+        val listed = listedRequests.complete(list.entries, list.complete, list.leftOut, wallet, nowMs)
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
         val ended = shownEnded(list.entries.map { PaykitIncomingRequest.key(it.id) }.takeIf { list.complete }, askedAt)
         val received = listed.entries.filter { it.status != OneTimeRequestStatus.BLOCKED }.mapNotNull { request ->
             PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let {
                 val key = PaykitIncomingRequest.key(request.id)
-                PaykitIncomingRequest.from(request, it, nowMs, isBeingPaid = key in beingPaid)
-                    .copy(isUnread = isWalletPaused || key in listed.unread)
+                // One the list lacks expires only once it is read again, as its record may say that it was paid.
+                val unreadSinceMs = listed.unreadSinceMs[key]
+                PaykitIncomingRequest.from(request, it, unreadSinceMs ?: nowMs, isBeingPaid = key in beingPaid)
+                    .copy(isUnread = isWalletPaused || unreadSinceMs != null, mayBeBehind = unreadSinceMs != null)
             }
         }
         val inDoubt = inDoubtSinceLoss(received.filterNot { it.id.payee.toHex() in blocked }, wallet)
@@ -760,7 +762,7 @@ class PaykitWalletRequests internal constructor(
         askedAt: Long,
         nowMs: Long,
     ): List<PaykitIncomingRequest> {
-        val listed = listedRecurring.complete(list.entries, hasAll = list.complete && list.leftOut == 0uL, wallet)
+        val listed = listedRecurring.complete(list.entries, list.complete, list.leftOut, wallet, nowMs)
         if (listed.entries.isEmpty()) return emptyList()
         val blocked = blockedRead.of(wallet)
         val dismissedPeriods = dismissedPeriods(wallet)
@@ -771,6 +773,7 @@ class PaykitWalletRequests internal constructor(
             val payee = PubkyPublicKeyFormat.fromBytes(entry.id.payee) ?: return@mapNotNull null
             val key = PaykitIncomingRequest.key(entry.id)
             val request = if (key in ended) PaykitIncomingRequest.ended(entry) else entry
+            val unreadSinceMs = listed.unreadSinceMs[key]
             PaykitIncomingRequest.from(
                 request = request,
                 payee = payee,
@@ -781,7 +784,8 @@ class PaykitWalletRequests internal constructor(
                     rails[PaykitIncomingRequest.key(request.id, view.billingPeriod)]?.let { view.billingPeriod to it }
                 }.toMap(),
                 isWhole = list.complete,
-            ).copy(isUnread = isWalletPaused || key in listed.unread)
+                readAtMs = unreadSinceMs ?: nowMs,
+            ).copy(isUnread = isWalletPaused || unreadSinceMs != null, mayBeBehind = unreadSinceMs != null)
                 .takeUnless { isBlocked(request, blocked) && it.unclearPeriods.isEmpty() }
                 ?.let {
                     // One the user ended asks for nothing any more.

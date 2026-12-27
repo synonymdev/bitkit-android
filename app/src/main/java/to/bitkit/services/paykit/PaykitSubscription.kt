@@ -116,7 +116,7 @@ data class PaykitSubscription(
     val isAmountSupported: Boolean = true,
     /** The payee may have canceled it after the backup this wallet was restored from. */
     val isHeldAfterRestore: Boolean = false,
-    /** No whole list was read since its proposal expired, so a record still to come may say that it was accepted. */
+    /** Its record wasn't read since its proposal expired, so one still to come may say that it was accepted. */
     val mayBeBehind: Boolean = false,
     /** The ways to pay the payee chose; empty when it takes any. */
     val acceptedEndpointIdentifiers: List<String> = emptyList(),
@@ -190,9 +190,9 @@ data class PaykitSubscription(
         PaykitBillingPeriods.upcoming(recurrence, emptyList(), now.toEpochMilliseconds()).firstOrNull()
             ?.toPaykitBillingPeriod()
 
-    /** As a whole list read at [atMs] has it. */
+    /** As a whole list read at [atMs] has it, which can lack its record. */
     fun asReadAt(atMs: Long): PaykitSubscription =
-        copy(mayBeBehind = !isPast(proposalExpiresAt, Instant.fromEpochMilliseconds(atMs)))
+        copy(mayBeBehind = mayBeBehind || !isPast(proposalExpiresAt, Instant.fromEpochMilliseconds(atMs)))
 
     private fun isPast(date: Instant?, now: Instant): Boolean = date != null && date <= now
 }
@@ -227,6 +227,7 @@ fun PaykitIncomingRequest.toSubscription(isUsdtEnabled: Boolean = Env.isUsdtEnab
         isUnavailable = isSubscribed && status == PaykitIncomingRequest.Status.UNAVAILABLE,
         isAmountSupported = isAmountSupported(isUsdtEnabled),
         isHeldAfterRestore = held != null,
+        mayBeBehind = mayBeBehind,
         acceptedEndpointIdentifiers = acceptedEndpointIdentifiers,
         paidPeriods = paidPeriods.map { it.toPaykitBillingPeriod() },
         paidWith = periodsPaidWith.mapKeys { (period, _) -> period.toPaykitBillingPeriod() },

@@ -109,7 +109,7 @@ data class PaykitIncomingRequest(
      * until that changes.
      */
     val isUnread: Boolean = false,
-    /** The last list wasn't complete: a record still to come may say that it was paid or ended. */
+    /** The last list wasn't complete or lacked it: a record still to come may say that it was paid or ended. */
     val mayBeBehind: Boolean = false,
     /** The endpoints all periods of a subscription are paid to; null when the payee names none for all. */
     val sharedEndpoints: List<String>? = null,
@@ -219,7 +219,8 @@ data class PaykitIncomingRequest(
          * that starts. Subscribing schedules nothing: each period since the acceptance that the user neither paid nor
          * dismissed is due while it can be paid, and the user pays it. This wallet is paying those of [attempted] too,
          * though Paykit may not know it yet. Unless the list [isWhole], a record still to come may say that a period
-         * was paid, so only one that money may have gone out for is told.
+         * was paid, so only one that money may have gone out for is told. A proposal expired only if it had by
+         * [readAtMs], when its record was last read, as that may have been accepted since.
          */
         fun from(
             request: RecurringRequest,
@@ -229,6 +230,7 @@ data class PaykitIncomingRequest(
             attempted: Set<BillingPeriod> = emptySet(),
             paidWith: Map<BillingPeriod, PaykitMethodAttempt.Rail> = emptyMap(),
             isWhole: Boolean = true,
+            readAtMs: Long = nowMs,
         ): PaykitIncomingRequest {
             val paidPeriods = request.periods.filter { it.paid }.map { it.billingPeriod }
             val isSubscribed = isSubscribed(request)
@@ -258,7 +260,7 @@ data class PaykitIncomingRequest(
             } else {
                 status(
                     status = request.status,
-                    hasPayablePeriod = first != null && expiresAtMs?.let { it <= nowMs } != true ||
+                    hasPayablePeriod = first != null && expiresAtMs?.let { it <= readAtMs } != true ||
                         open.any { it !in unclear },
                     hasUnclearPeriod = open.any { it in unclear },
                 )
@@ -480,18 +482,31 @@ data class PaykitIncomingRequest(
  * the list has all of them again, or the wallet closes.
  */
 internal class PaykitLastListed<T>(private val key: (T) -> String) {
-    data class Read<T>(val entries: List<T>, val unread: Set<String>)
+    /** The [entries], with when each one the list lacks was last in a complete one, 0 for one that never was. */
+    data class Read<T>(val entries: List<T>, val unreadSinceMs: Map<String, Long>)
+
+    private class Kept<T>(val entry: T, val readAtMs: Long)
 
     private var from: NativeWallet? = null
-    private var kept = emptyMap<String, T>()
+    private var kept = emptyMap<String, Kept<T>>()
 
     @Synchronized
-    fun complete(listed: List<T>, hasAll: Boolean, wallet: NativeWallet): Read<T> {
-        val read = listed.associateBy(key)
-        val unread = if (!hasAll && from === wallet) kept - read.keys else emptyMap()
+    fun complete(
+        listed: List<T>,
+        isComplete: Boolean,
+        leftOut: ULong,
+        wallet: NativeWallet,
+        nowMs: Long,
+    ): Read<T> {
+        val before = if (from === wallet) kept else emptyMap()
+        val read = listed.associate {
+            val key = key(it)
+            key to Kept(it, readAtMs = if (isComplete) nowMs else before[key]?.readAtMs ?: 0L)
+        }
+        val unread = if (isComplete && leftOut == 0uL) emptyMap() else before - read.keys
         from = wallet
         kept = read + unread
-        return Read(listed + unread.values, unread.keys)
+        return Read(listed + unread.values.map { it.entry }, unread.mapValues { it.value.readAtMs })
     }
 }
 
