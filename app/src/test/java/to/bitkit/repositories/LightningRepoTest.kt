@@ -7006,6 +7006,9 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex))
             .doSuspendableAnswer { attempt = attempt.copy(localFollowupComplete = true) }
         val handler = startNodeAndCaptureEvents()
+        // The tries that belong to the start of the node are over: the one that counts comes from the event
+        testScheduler.advanceTimeBy(4_001)
+        runCurrent()
         handler(Event.OnchainTransactionReceived(txid = txid, details = mock()))
         verify(onchainSendAttemptStore, never()).markLocalFollowupComplete(any(), any())
         whenever(activityService.getOnchainActivityByTxId(txid, attempt.walletId)).thenReturn(mock())

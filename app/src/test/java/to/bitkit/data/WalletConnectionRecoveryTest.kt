@@ -683,16 +683,21 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
             val change = launch { runCatching { run { withContext(NonCancellable) { release.await() } } } }
             runCurrent()
             var hasWiped = false
-            val wipe = async { runCatching { sut.takeOverIdentity(30.seconds) { hasWiped = true } } }
-            advanceTimeBy(29.seconds)
-            assertFalse(wipe.isCompleted)
-            advanceTimeBy(2.seconds)
+            try {
+                val wipe = async { runCatching { sut.takeOverIdentity(30.seconds) { hasWiped = true } } }
+                advanceTimeBy(29.seconds)
+                assertFalse(wipe.isCompleted)
+                advanceTimeBy(2.seconds)
 
-            assertIs<WalletChangeStillRunning>(wipe.await().exceptionOrNull())
-            assertFalse(hasWiped)
+                assertTrue(wipe.isCompleted)
+                assertIs<WalletChangeStillRunning>(wipe.await().exceptionOrNull())
+                assertFalse(hasWiped)
+            } finally {
+                // Also after a failed check, or the test would wait for the change without an end
+                release.complete(Unit)
+            }
 
             // The next try has its turn once the other ended
-            release.complete(Unit)
             change.join()
             sut.takeOverIdentity(30.seconds) { hasWiped = true }
             assertTrue(hasWiped)
