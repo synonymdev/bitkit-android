@@ -92,7 +92,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import org.junit.Rule
 import org.junit.Test
@@ -1845,12 +1844,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 // While this phone still knows how far it has read.
                 if (hasLeft) verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
                 // While this phone still knows what it stored.
-                if (!isTakenOver) verifyBlocking(storeBackups) { onProfileDeleted() }
+                if (!isTakenOver) verifyBlocking(storeBackups) { onProfileDeleted("0102") }
                 verify(store).delete()
             }
             if (isTakenOver) {
                 verify(requests, never()).onAppRemoved(any(), anyOrNull(), any(), any())
-                verifyBlocking(storeBackups, never()) { onProfileDeleted() }
+                verifyBlocking(storeBackups, never()) { onProfileDeleted(anyOrNull()) }
             }
             // Another phone may need it while the app didn't leave.
             if (!hasLeft) verifyBlocking(storeBackups, never()) { remove(any(), any()) }
@@ -1909,7 +1908,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             service.leave(ALICE)
 
             verifyBlocking(backedUpRecords) { keep() }
-            verifyBlocking(storeBackups, times(if (outcome == LeaveOutcome.PENDING) 1 else 0)) { onProfileDeleted() }
+            verifyBlocking(storeBackups, times(if (outcome == LeaveOutcome.PENDING) 1 else 0)) {
+                onProfileDeleted("0102")
+            }
             if (outcome == LeaveOutcome.PENDING) {
                 verify(requests).onAppRemoved("0102", wallet = null, endsUnknown = true, endsSent = false)
                 verifyBlocking(backedUpRecords) { keep(ALICE_BYTES) }
@@ -1929,10 +1930,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)).doSuspendableAnswer { keepEnrollment(null) }
         for ((name, stored, isWiped) in cases) {
             val noted = mutableMapOf<String, String>()
-            val sent = PaykitJsonFile(folder.newFile(), ListSerializer(String.serializer())) { emptyList() }
             val backups = PaykitStoreBackups(
                 storeBackupStore,
-                sent,
+                PaykitStoreBackups.sentFile(File(folder.newFolder(), "backed-up.json")),
                 memoryKeychain(noted),
                 StandardTestDispatcher(testScheduler),
             )
@@ -1972,6 +1972,42 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             }
             service.shutdown()
         }
+    }
+
+    @Test
+    fun `an identity's app comes back after the deletion of the one that signed in with ring after it`() = feedTest {
+        val keys = mutableMapOf<String, String>()
+        val backups = PaykitStoreBackups(
+            storeBackupStore,
+            PaykitStoreBackups.sentFile(File(folder.newFolder(), "backed-up.json")),
+            memoryKeychain(keys),
+            StandardTestDispatcher(testScheduler),
+        )
+        // The one before signed out, so its store is still here.
+        backups.onRestored(OWN_COPY)
+        stubRingIdentity()
+        whenever(store.exists).thenReturn(true)
+        whenever(store.hasFiles).thenReturn(true)
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(true)
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        keepEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, BOB))
+        whenever(keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)).doSuspendableAnswer { keepEnrollment(null) }
+        stubRingSignIn(sessionSecret = "new_session")
+        val service = createSut(StandardTestDispatcher(testScheduler), storeBackups = backups)
+        val approved = openWallet()
+        whenever(approved.leaveDispatch(any())).thenReturn(LeaveOutcome.LEFT)
+        withHost(onLoad = { error("It isn't the one that signed in") }, enrolled = approved) { _, _ ->
+            assertNull(service.tryStart(DISPATCH_ORIGIN))
+        }
+        assertSame(approved, service.nativeWallet)
+        assertEquals("0304", savedEnrollment()?.appId)
+        verify(store, never()).delete()
+
+        service.leave(ALICE)
+
+        verify(store).delete()
+        assertFalse(backups.isOfDeletedProfile(OWN_COPY))
     }
 
     @Test
@@ -2115,7 +2151,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.tearingDown { service.leave(ALICE) }
 
         verifyBlocking(wallet) { leaveDispatch(any()) }
-        verifyBlocking(storeBackups, never()) { onProfileDeleted() }
+        verifyBlocking(storeBackups, never()) { onProfileDeleted(anyOrNull()) }
     }
 
     @Test
@@ -2135,13 +2171,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             service.tearingDown { service.leave(ALICE) }
 
             verifyBlocking(wallet, times(1).description(name)) { leaveDispatch(any()) }
-            verifyBlocking(storeBackups, never().description(name)) { onProfileDeleted() }
+            verifyBlocking(storeBackups, never().description(name)) { onProfileDeleted(anyOrNull()) }
             assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value, name)
 
             // What was found of that account says nothing of the next one.
             whenever(installedWallet(service).leaveDispatch(any())).thenReturn(LeaveOutcome.PENDING)
             service.leave(ALICE)
-            verifyBlocking(storeBackups, times(1).description(name)) { onProfileDeleted() }
+            verifyBlocking(storeBackups, times(1).description(name)) { onProfileDeleted("0102") }
             clearInvocations(storeBackups)
         }
     }
@@ -2157,7 +2193,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             service.leave(ALICE)
         }
 
-        verifyBlocking(storeBackups, times(2)) { onProfileDeleted() }
+        verifyBlocking(storeBackups, times(2)) { onProfileDeleted("0102") }
     }
 
     @Test

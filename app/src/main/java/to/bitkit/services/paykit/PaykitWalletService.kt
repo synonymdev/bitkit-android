@@ -2026,7 +2026,7 @@ class PaykitWalletService @Inject constructor(
         if (state == null) return@endSignIn
         // Before the store, with which this phone forgets how far it read and what it stored.
         if (hasLeft) removeStoreBackup(state)
-        if (isAppOver) storeBackups.onProfileDeleted()
+        if (isAppOver) storeBackups.onProfileDeleted(state.appId)
         runSuspendCatching { removeStore { store.delete() } }
             // No identity opens what is left, and the next one to sign in deletes it.
             .onFailure { Logger.warn("Failed to delete the store of a deleted profile", it, context = TAG) }
