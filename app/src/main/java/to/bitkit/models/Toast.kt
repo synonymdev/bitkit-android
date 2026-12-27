@@ -27,7 +27,11 @@ data class Toast(
         ): String? {
             if (unit == null) return null
             val amount = sats?.takeIf { it > 0uL }?.let { "$BITCOIN_SYMBOL ${it.formatMoney(unit, locale)}" }
-            val name = publicKey?.let(contactName)?.lineSequence()?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            val name = publicKey?.let { key ->
+                contactName(key)?.lineSequence()?.firstOrNull()?.trim()?.takeUnless {
+                    it.isEmpty() || it == PubkyPublicKeyFormat.display(key) || PubkyPublicKeyFormat.matches(it, key)
+                }
+            }
             return listOfNotNull(amount, name).joinToString(" · ").ifEmpty { null }
         }
 

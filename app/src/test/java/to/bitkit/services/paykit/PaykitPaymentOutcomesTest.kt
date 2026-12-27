@@ -25,6 +25,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.toHex
 import to.bitkit.models.BitcoinDisplayUnit
+import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PendingPaymentRepo
@@ -310,6 +311,8 @@ class PaykitPaymentOutcomesTest {
                 assertEquals(Toast.EarlierPayment(IDENTITY, 1_000u), earlier)
                 val name = { key: String -> if (key == IDENTITY) "Pia" else null }
                 assertEquals("₿ 1 000 · Pia", earlier.label(BitcoinDisplayUnit.MODERN, Locale.US, name))
+                val offline = PubkyProfile.forDisplay(IDENTITY, name = null, imageUrl = null)
+                assertEquals("₿ 1 000", earlier.label(BitcoinDisplayUnit.MODERN, Locale.US) { offline.name })
                 assertEquals("₿ 0.00001000 · Pia", earlier.label(BitcoinDisplayUnit.CLASSIC, Locale.US, name))
                 assertEquals(null, earlier.label(null) { error("Hidden payments must not look up a name") })
             }

@@ -1674,9 +1674,9 @@ class AppViewModel @Inject constructor(
             val isOfSend = failedByEvent.put(paymentHash, true) == false
             refreshPaymentActivity(paymentHash)
             if (pendingPaymentRepo.isPending(paymentHash)) {
-                pendingPaymentRepo.resolve(PendingPaymentResolution.Failure(paymentHash, event.reason))
+                val contact = pendingPaymentRepo.resolve(PendingPaymentResolution.Failure(paymentHash, event.reason))
                 if (shouldNotifyPendingResolution(paymentHash)) {
-                    notifyPendingPaymentFailed()
+                    notifyPendingPaymentFailed(contact)
                 }
                 return
             }
@@ -1697,11 +1697,11 @@ class AppViewModel @Inject constructor(
     /** Tells the end of a followed payment that Paykit reports first, as the payment's own event would. */
     private fun observePaymentsEndedByPaykit() {
         viewModelScope.launch {
-            pendingPaymentRepo.endedByPaykit.collect {
-                if (!shouldNotifyPendingResolution(it.paymentHash)) return@collect
-                when (it) {
-                    is PendingPaymentResolution.Success -> notifyPendingPaymentSucceeded(it.paymentHash)
-                    is PendingPaymentResolution.Failure -> notifyPendingPaymentFailed()
+            pendingPaymentRepo.endedByPaykit.collect { (result, contact) ->
+                if (!shouldNotifyPendingResolution(result.paymentHash)) return@collect
+                when (result) {
+                    is PendingPaymentResolution.Success -> notifyPendingPaymentSucceeded(result.paymentHash, contact)
+                    is PendingPaymentResolution.Failure -> notifyPendingPaymentFailed(contact)
                 }
             }
         }
@@ -1803,14 +1803,14 @@ class AppViewModel @Inject constructor(
             return
         }
         val amountWithFeeSats = quickPaySettledAmountSats(paymentHash, quickPay.wasQuickPay, event.feePaidMsat)
-        pendingPaymentRepo.resolve(
+        val contact = pendingPaymentRepo.resolve(
             PendingPaymentResolution.Success(
                 paymentHash = paymentHash,
                 amountWithFeeSats = amountWithFeeSats,
             ),
         )
         if (shouldNotifyPendingResolution(paymentHash)) {
-            notifyPendingPaymentSucceeded(paymentHash)
+            notifyPendingPaymentSucceeded(paymentHash, contact)
         }
     }
 
@@ -1970,23 +1970,30 @@ class AppViewModel @Inject constructor(
 
     // As for the others that tell how a payment ended whose screen is gone, a message about another one waits, also one
     // with the same words.
-    private fun notifyPendingPaymentSucceeded(payment: String?) = PendingPaymentNotification.success(context).let {
+    private fun notifyPendingPaymentSucceeded(
+        payment: String?,
+        contact: Toast.EarlierPayment? = null,
+    ) = PendingPaymentNotification.success(context).let {
         toast(
             type = Toast.ToastType.LIGHTNING,
             title = it.title,
             description = it.body,
             testTag = "PendingPaymentSucceededToast",
+            earlierPayment = contact,
             replaceKey = payment,
             interruptible = false,
         )
     }
 
-    private fun notifyPendingPaymentFailed() = PendingPaymentNotification.error(context).let {
+    private fun notifyPendingPaymentFailed(
+        contact: Toast.EarlierPayment? = null,
+    ) = PendingPaymentNotification.error(context).let {
         toast(
             type = Toast.ToastType.ERROR,
             title = it.title,
             description = it.body,
             testTag = "PendingPaymentFailedToast",
+            earlierPayment = contact,
         )
     }
 
@@ -3912,7 +3919,10 @@ class AppViewModel @Inject constructor(
             }
             // Only a Lightning payment, a swap's hold payment included, reports its end to the pending screen.
             val isObserved = !isOnchain && paymentId.isNotEmpty()
-            if (isObserved) pendingPaymentRepo.track(paymentId, attempt?.attemptId)
+            if (isObserved) {
+                val contact = Toast.EarlierPayment(payment.publicKey, state.amount)
+                pendingPaymentRepo.track(paymentId, attempt?.attemptId, contact)
+            }
             setSendEffect(
                 SendEffect.NavigateToPending(
                     paymentHash = paymentId,

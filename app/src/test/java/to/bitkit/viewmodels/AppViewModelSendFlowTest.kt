@@ -18176,7 +18176,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 expectMostRecentItem(),
             )
         }
-        verify(pendingPaymentRepo).track("010203", "attempt")
+        verify(pendingPaymentRepo).track("010203", "attempt", Toast.EarlierPayment(testPublicKey, 2_000u))
     }
 
     @Test
@@ -18239,7 +18239,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         if (isScreenOpen) pending.setActiveHash("010203") else sut.hideSheet()
         advanceUntilIdle()
         clearInvocations(toastManager)
-        whenever(toastManager.enqueue(any())).thenAnswer { told += it.getArgument<Toast>(0).testTag.orEmpty() }
+        val notices = mutableListOf<Toast>()
+        whenever(toastManager.enqueue(any())).thenAnswer { notices += it.getArgument<Toast>(0) }
 
         val event = if (isPaid) {
             Event.PaymentSuccessful("010203", "010203", paymentPreimage = null, feePaidMsat = null)
@@ -18254,6 +18255,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         if (!isEventFirst) emitNodeEvent(event)
         advanceUntilIdle()
 
+        notices.forEach {
+            assertEquals(Toast.EarlierPayment(testPublicKey, 2_000u), it.earlierPayment)
+            told += it.testTag.orEmpty()
+        }
         assertNotNull(pending.consumeResolution("010203"), "The pending screen takes it")
         if (sut.transactionSheet.value != NewTransactionSheetDetails.EMPTY) told += "sheet"
         return told
