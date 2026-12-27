@@ -6318,6 +6318,32 @@ class PaykitWalletRequestsTest {
         assertEquals("damaged", file.readText())
     }
 
+    /** A list that failed is read again once a moment came, which here would go on without end. */
+    @Test
+    fun `a damaged file isn't read again and again once a request expired`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val expiring = listOf(60_000uL, 180_000uL).mapIndexed { index, expiresAtMs ->
+            request((index + 1).toByte(), OneTimeRequestStatus.OPEN, expiresAtMs = expiresAtMs)
+        }
+        whenever(wallet.requests()).thenReturn(requestList(*expiring.toTypedArray()))
+        File(folder.root, "sent.json").writeText("damaged")
+        val changes = changesSeen()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            sut.changes.onStart { emit(Unit) }.collect {
+                sut.incomingRequests()
+                sut.sentForLists()
+            }
+        }
+
+        advanceTimeBy(179.seconds)
+        assertEquals(1, changes.size)
+        advanceTimeBy(5.minutes)
+        assertEquals(2, changes.size, "A later moment still counts")
+    }
+
     /** Its record is looked for only when it is past its expiry as the read begins, so the next read does. */
     @Test
     fun `a sent request that expires while the list is read isn't told expired before the next read`() = runTest {

@@ -1031,10 +1031,12 @@ class PaykitWalletRequests internal constructor(
 
         private fun onReadFailed(error: Throwable) = synchronized(this) {
             nextMs?.takeIf { it <= clock.nowMs() }?.let(::onDue)
+            // A damaged file reads the same each time, also once a moment came.
+            if (error is SerializationException) return@synchronized
             // The lists are told once one that isn't complete yet is, and once a wallet opens after one that closed.
-            // Of any other failure nothing tells the end, but a damaged file reads the same each time.
+            // Of any other failure nothing tells the end.
             val isTold = error.isListIncomplete() || error is WalletException.Closed
-            hasFailed = readRetry.start(isOwed = !isTold && error !is SerializationException) || hasFailed
+            hasFailed = readRetry.start(isOwed = !isTold) || hasFailed
         }
 
         // Each moment counts once, or a list that keeps failing after it would have the others read on and on.
