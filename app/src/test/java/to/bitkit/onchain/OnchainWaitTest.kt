@@ -60,6 +60,9 @@ class OnchainWaitTest {
         assertFalse(opening.isCatchingUp)
         assertFalse(opening.isSyncing)
         assertFalse(opening.isFirstSyncOver)
+        // Nor does what an earlier session left end the wait
+        assertFalse(opening.copy(syncedOnce = true).isFirstSyncOver)
+        assertFalse(opening.copy(isLastSyncFailed = true).isFirstSyncOver)
         assertFalse(opening.isHistoryComplete)
         assertEquals(OnchainWait.CATCHING_UP, opening.waitAfter())
         assertEquals(OnchainAddressWait.LOADING, opening.addressWait())
