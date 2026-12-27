@@ -622,6 +622,43 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.viewModelScope.cancel()
     }
 
+    /** The headings of the days go by the last read of any part, and what was sent expires only once it is read. */
+    @Test
+    fun `the day of the list moves on with each part that is read, whatever fails beside it`() = test {
+        val changes = MutableSharedFlow<Unit>()
+        nowMs = 1_000L
+        whenever(requests.changes).thenReturn(changes)
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests())
+            .thenReturn(listOf(SENT.copy(status = PaykitSentRequest.Status.REQUESTED, expiresAtMs = 2_000L)))
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertEquals(1_000L, sut.uiState.value.loadedAtMs)
+
+        nowMs = 3_000L
+        doSuspendableAnswer { throw WalletException.RetryLater(mock<WalletFailure>()) }
+            .whenever(requests).recurringRequests()
+        changes.emit(Unit)
+        advanceUntilIdle()
+
+        assertEquals(3_000L, sut.uiState.value.loadedAtMs)
+        assertEquals(
+            listOf(R.string.wallet__payment_request_waiting),
+            sut.uiState.value.items.map { it.statusRes },
+            "It may have been paid",
+        )
+
+        // Of the next store only the received requests are read so far.
+        nowMs = 5_000L
+        doSuspendableAnswer { awaitCancellation() }.whenever(requests).recurringRequests()
+        storeVersion.value++
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(5_000L, sut.uiState.value.loadedAtMs)
+    }
+
     @Test
     fun `what a whole list already gave as expired stays so while a later one isn't whole`() = test {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)

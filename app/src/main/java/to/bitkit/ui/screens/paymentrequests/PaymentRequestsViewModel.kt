@@ -120,7 +120,7 @@ class PaymentRequestsViewModel @Inject constructor(
                     // A record still to come may say that a period was paid, so none is offered until then.
                     incoming = incoming.map { if (it.period != null) it.behind().copy(isUnread = true) else it }
                         .toImmutableList(),
-                    sent = sent.map { it.behind(loadedAtMs) }.toImmutableList(),
+                    sent = sent.map { it.behind(sentLoadedAtMs) }.toImmutableList(),
                 )
             },
         ),
@@ -236,8 +236,11 @@ class PaymentRequestsViewModel @Inject constructor(
         private fun showRead(list: T, store: Long) {
             val readAtMs = clock.nowMs()
             show(store) {
-                val loadedAtMs = if (hasSent || it.loadedAtMs == 0L) readAtMs else it.loadedAtMs
-                it.change(list).copy(hasLoaded = hasLists(store), loadedAtMs = loadedAtMs)
+                it.change(list).copy(
+                    hasLoaded = hasLists(store),
+                    loadedAtMs = readAtMs,
+                    sentLoadedAtMs = if (hasSent) readAtMs else it.sentLoadedAtMs,
+                )
             }
         }
     }
@@ -340,8 +343,10 @@ data class PaymentRequestsUiState(
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
     /** The payments that may already have been made and need checking, null while they can't all be read. */
     val checks: ImmutableList<PaykitPaymentCheck>? = persistentListOf(),
-    /** When the sent requests were read, which says the ones expired by then and on which day each was sent. */
+    /** When a part of the list was last read, which says under which heading each payment belongs. */
     val loadedAtMs: Long = 0,
+    /** When the sent requests were last read, which says the ones expired by then. */
+    val sentLoadedAtMs: Long = 0,
 ) {
     /** Whether the list shows only its loading state. */
     val isLoadingScreen: Boolean
@@ -356,7 +361,7 @@ data class PaymentRequestsUiState(
                     needsCheck = checks?.any { it.isFor(request) } ?: request.isOpen,
                     isBusy = request.key in busyKeys,
                 )
-            } + sent.map { PaymentRequestItem.from(it, loadedAtMs) } +
+            } + sent.map { PaymentRequestItem.from(it, sentLoadedAtMs) } +
                 legacyPayments.map { (id, payment) -> PaymentRequestItem.from(id, payment) }
             ).toImmutableList()
 
