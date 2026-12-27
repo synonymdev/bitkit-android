@@ -128,6 +128,24 @@ class LegacyPaykitPaymentTest {
     }
 
     @Test
+    fun `an unresolved attempt beside the one that went through is no payment, whatever a receipt says`() {
+        val open = LegacyPaykitPaymentOutcome.UNRESOLVED
+        for (period in listOf(null, JUNE)) {
+            val attempts = listOf(
+                legacyAttempt("automatic", ALICE, "r", period, outcome = open, isAutomatic = true),
+                legacyAttempt("by hand", ALICE, "r", period),
+            )
+            for (receipts in listOf(emptyArray(), arrayOf(legacyReceipt("receipt", ALICE, "r", period)))) {
+                val payments = state(attempts, *receipts).payments()
+
+                assertEquals(setOf("by hand"), payments.keys)
+                assertEquals(LegacyPaykitPayment.Kind.PAID, payments["by hand"]?.kind)
+                assertEquals(false, payments["by hand"]?.isAutoPaid)
+            }
+        }
+    }
+
+    @Test
     fun `a receipt is a payment received, or one made that no attempt tells of`() {
         val old = state(
             listOf(legacyAttempt("a", ALICE, "r"), legacyAttempt("failed", BOB, "f", outcome = FAILED)),

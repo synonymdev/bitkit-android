@@ -70,11 +70,16 @@ data class LegacyPaykitImportState(
 
 /**
  * The payments by their IDs: each attempt, each receipt written here, and each one a payee sent for a payment without
- * an attempt that didn't fail. A payee's receipt also tells that an unresolved attempt went through.
+ * an attempt that didn't fail. A payee's receipt also tells that an unresolved attempt went through. One beside an
+ * attempt that succeeded for the same is left out.
  */
 internal fun LegacyPaykitBackup.payments(): Map<String, LegacyPaykitPayment> {
     val confirmed = receipts.filterNot { it.preparedLocally }.mapNotNull { it.occasion() }.toSet()
-    val attempts = paymentAttempts.mapNotNull { attempt ->
+    val succeeded = paymentAttempts.filter { it.outcome == LegacyPaykitPaymentOutcome.SUCCEEDED }
+        .map { it.occasion() }.toSet()
+    val attempts = paymentAttempts.filterNot {
+        it.outcome == LegacyPaykitPaymentOutcome.UNRESOLVED && it.occasion() in succeeded
+    }.mapNotNull { attempt ->
         val kind = when {
             attempt.outcome == LegacyPaykitPaymentOutcome.FAILED -> LegacyPaykitPayment.Kind.FAILED
             attempt.outcome == LegacyPaykitPaymentOutcome.SUCCEEDED -> LegacyPaykitPayment.Kind.PAID
