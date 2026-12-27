@@ -59,6 +59,7 @@ import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -2088,6 +2089,21 @@ class PaykitWalletAllowancesTest {
                 assertEquals(emptySet(), journal.read().endingAllowances)
             }
         }
+
+    @Test
+    fun `an allowance goes on as it is when the user ends it before the list is complete`() = runTest {
+        val accepted = allowance(AllowanceStatus.ACCEPTED)
+        whenever(wallet.allowances()).thenReturn(allowanceList(accepted, complete = false))
+        sut.refresh()
+
+        assertIs<PaykitRequestsError.RecordsNotListed>(sut.end(RECORD.toHex()).exceptionOrNull())
+        assertEquals(PaykitAllowanceState(), journal.read())
+        verify(wallet, never()).endAllowance(any())
+
+        whenever(wallet.allowances()).thenReturn(allowanceList(accepted))
+        assertTrue(sut.end(RECORD.toHex()).isSuccess)
+        verify(wallet).endAllowance(RECORD)
+    }
 
     @Test
     fun `an end that may have gone out is made again, also once the user's second one surely didn't`() = runTest {

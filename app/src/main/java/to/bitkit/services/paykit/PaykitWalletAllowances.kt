@@ -772,8 +772,9 @@ class PaykitWalletAllowances internal constructor(
         return isResumed
     }
 
-    private fun entry(id: String, isAllowed: (PaykitAllowance) -> Boolean): PaykitAllowance =
-        _entries.value?.firstOrNull { it.id == id && isAllowed(it) } ?: throw PaykitAllowanceError.Unavailable
+    // Fails while the list isn't complete: Paykit changes none then, so nothing here is to change for it either.
+    private suspend fun entry(id: String, isAllowed: (PaykitAllowance) -> Boolean): PaykitAllowance =
+        current().firstOrNull { it.id == id && isAllowed(it) } ?: throw PaykitAllowanceError.Unavailable
 
     /** A sign-out or wipe ends this identity's Allowances on the device: what was held for them goes. */
     fun reset() {
