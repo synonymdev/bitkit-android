@@ -534,14 +534,17 @@ class PaykitWalletRequests internal constructor(
     }
 
     private val listedRequests =
-        PaykitLastListed<OneTimeRequest>({ it.status in UNANSWERED && it.receipt == null }) {
+        PaykitLastListed<OneTimeRequest>(clock::nowMs, { it.status in UNANSWERED && it.receipt == null }) {
             PaykitIncomingRequest.key(it.id)
         }
     private val listedRecurring = PaykitLastListed<RecurringRequest>(
+        nowMs = clock::nowMs,
         isUnanswered = { it.status in UNANSWERED_RECURRING && !PaykitIncomingRequest.isSubscribed(it) },
     ) { PaykitIncomingRequest.key(it.id) }
     private val listedActivity =
-        PaykitLastListed<PayeeRequest>({ it.status == PayeeStatus.REQUESTED }) { it.requestHash?.toHex().orEmpty() }
+        PaykitLastListed<PayeeRequest>(clock::nowMs, { it.status == PayeeStatus.REQUESTED }) {
+            it.requestHash?.toHex().orEmpty()
+        }
 
     // The requests and periods that a wallet said are in doubt only since the server lost the account. Each read of the
     // feed begins it anew.
@@ -684,7 +687,7 @@ class PaykitWalletRequests internal constructor(
             val read = if (isShared) {
                 oneTimeRead.timed(wallet)
             } else {
-                PaykitSharedRead.Timed(wallet.requests(), minOf(nowMs, clock.nowMs()))
+                PaykitSharedRead.Timed(wallet.requests(), readTimeMs(nowMs, clock.nowMs()))
             }
             read.also { it.value.whole(wallet) }
         }
@@ -2518,9 +2521,9 @@ class PaykitWalletRequests internal constructor(
 
     private suspend fun readSent(): PaykitSentRead = sentExpiry.reading {
         val wallet = wallet()
-        val nowMs = clock.nowMs()
+        val startedMs = clock.nowMs()
         val blocked = wallet?.let { blockedRead.of(it) }.orEmpty()
-        val expiredAtMs = sentRequests(blocked).filter { it.isOverdue(nowMs) && !it.isSendUnclear }
+        val expiredAtMs = sentRequests(blocked).filter { it.isOverdue(startedMs) && !it.isSendUnclear }
             .mapNotNull { it.expiresAtMs }.maxOrNull()
         val answers = if (wallet == null || expiredAtMs == null) {
             null
@@ -2529,14 +2532,15 @@ class PaykitWalletRequests internal constructor(
         }
         // Last, so that what a read of the feed brings meanwhile counts, such as an acceptance.
         val sent = sentRequests(blocked)
-        sentExpiry.schedule(sent.filter { it.isUnanswered }.mapNotNull { it.expiresAtMs }, nowMs)
         val endMs = clock.nowMs()
+        val atMs = readTimeMs(startedMs, endMs)
+        sentExpiry.schedule(sent.filter { it.isUnanswered }.mapNotNull { it.expiresAtMs }, atMs)
         val requests = sent.map {
             // Of one that expired meanwhile the next read, which is due now, looks for the record.
-            val expiredMeanwhile = !it.isOverdue(nowMs) && it.isOverdue(endMs)
-            if (expiredMeanwhile) it.copy(isRecordUnloaded = true) else it.checkedBy(answers, nowMs)
+            val expiredMeanwhile = !it.isOverdue(atMs) && it.isOverdue(endMs)
+            if (expiredMeanwhile) it.copy(isRecordUnloaded = true) else it.checkedBy(answers, atMs)
         }
-        PaykitSentRead(requests, nowMs)
+        PaykitSentRead(requests, atMs)
     }
 
     private fun PaykitSentRequest.isOverdue(nowMs: Long) = isUnanswered && isPastExpiry(nowMs)

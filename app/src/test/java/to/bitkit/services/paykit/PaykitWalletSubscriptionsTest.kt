@@ -1113,6 +1113,38 @@ class PaykitWalletSubscriptionsTest {
         }
     }
 
+    /** That read may have begun before the deadline. */
+    @Test
+    fun `a proposal doesn't expire by a read during which the clock was put right, and is read again at once`() =
+        runTest {
+            withDays {
+                val dispatcher = UnconfinedTestDispatcher(testScheduler)
+                sut = createSut(ioDispatcher = dispatcher)
+                var changes = 0
+                backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+                val open = subscription(acceptedAtMs = null)
+                    .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+                whenever(wallet.recurringRequests()).thenAnswer {
+                    nowMs = DAY
+                    recurringRequestList(open)
+                }
+                suspend fun isExpired(): Boolean {
+                    val read = sut.recurringForLists()
+                    val shown = assertNotNull(read.requests.single().toSubscription()).asReadAt(read.atMs)
+                    return shown.isExpired(Instant.fromEpochMilliseconds(nowMs))
+                }
+                nowMs = 2 * DAY
+
+                assertFalse(isExpired())
+
+                advanceTimeBy(1.seconds)
+                assertEquals(1, changes)
+                assertTrue(isExpired())
+                advanceTimeBy(1.seconds)
+                assertEquals(1, changes)
+            }
+        }
+
     @Test
     fun `an accepted proposal isn't expired by a list that isn't complete and is behind its record`() = runTest {
         withDays {

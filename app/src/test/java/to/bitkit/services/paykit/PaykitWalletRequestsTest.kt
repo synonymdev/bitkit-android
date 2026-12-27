@@ -16,6 +16,7 @@ import com.synonym.paykit.MethodOutcome
 import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
+import com.synonym.paykit.OneTimeRequestList
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PayeeActivityList
 import com.synonym.paykit.PayeeRequest
@@ -3316,6 +3317,37 @@ class PaykitWalletRequestsTest {
 
             assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status)
         }
+
+    /** That read may have begun before the deadline. */
+    @Test
+    fun `a request doesn't stay expired by a read during which the clock was put right`() = runTest {
+        var nowMs = 0L
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(nowMs)
+        }
+        sut = createSut(clock = clock)
+        val whole = requestList(request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 1_000uL))
+        val incomplete = requestList(leftOut = 1uL)
+        var listed = whole
+        whenever(wallet.requests()).thenAnswer {
+            nowMs = 1_000L
+            listed
+        }
+        suspend fun status(list: OneTimeRequestList, isShared: Boolean, startMs: Long): PaykitIncomingRequest.Status {
+            listed = list
+            nowMs = startMs
+            sut.notifyChanged()
+            return sut.receivedRequests(isShared).single().status
+        }
+        for (isShared in listOf(true, false)) {
+            status(whole, isShared, startMs = 2_000L)
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, status(incomplete, isShared, startMs = 1_000L))
+
+            // One that had expired by a read before stays so.
+            status(whole, isShared, startMs = 1_000L)
+            assertEquals(PaykitIncomingRequest.Status.EXPIRED, status(incomplete, isShared, startMs = 2_000L))
+        }
+    }
 
     @Test
     fun `a clock set back while a whole list is read counts for its requests, and for when it is read again`() =
@@ -6679,6 +6711,30 @@ class PaykitWalletRequestsTest {
         whenever(wallet.payeeActivity()).thenReturn(activityList())
         sut.expireReads()
         assertEquals(listOf(false), sut.sentRequests().map { it.isRecordUnloaded })
+    }
+
+    @Test
+    fun `a sent request is read again as it expires though the clock was put right during the read before`() = runTest {
+        var aheadMs = 100_000L
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime + aheadMs)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val open = PaykitSentRequest("open", PAYER, 1uL, "", createdAtMs = 0, expiresAtMs = 60_000)
+        orders.save(listOf(open.copy(status = PaykitSentRequest.Status.REQUESTED)))
+        whenever(wallet.blockedCounterparties()).thenAnswer {
+            aheadMs = 0L
+            emptyList<ByteArray>()
+        }
+        val changes = changesSeen()
+
+        assertEquals(0L, sut.sentForLists().atMs)
+        advanceTimeBy(60.seconds)
+        assertTrue(changes.isEmpty())
+        runCurrent()
+
+        assertEquals(1, changes.size)
+        assertEquals(60_000L, sut.sentForLists().atMs)
     }
 
     @Test
