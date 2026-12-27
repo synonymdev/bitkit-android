@@ -142,6 +142,26 @@ class PaykitPaymentResumesTest {
     }
 
     @Test
+    fun `the late end of an earlier payment is asked for also when the payments don't load as another is made`() =
+        runTest {
+            payments = listOf(payment("first"))
+            follow()
+            advanceTimeBy(10.seconds)
+            resumed()
+            news.update { it.begun().began("second") }
+
+            // Paid after all, which Paykit shows as failed.
+            payments = null
+            news.update { it.copy(results = mapOf("first" to PaykitMethodAttempt.State.PAID)) }
+            runCurrent()
+            assertEquals(listOf(10L), resumed())
+            payments = listOf(payment("first", isPaid = true), payment("second"))
+            news.update { it.ended(isDecided = true, "second") }
+            advanceTimeBy(1.hours)
+            assertEquals(listOf(70L), resumed(), "Once more, as nothing told what was open")
+        }
+
+    @Test
     fun `every stage but the last two counts as open`() = runTest {
         val open = PaymentStage.entries - PaymentStage.FINISHED - PaymentStage.ABANDONED
         for (stage in PaymentStage.entries) {

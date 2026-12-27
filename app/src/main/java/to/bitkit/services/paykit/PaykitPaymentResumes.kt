@@ -187,13 +187,14 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
             if (next.payments == seen.payments) return false
             val results = next.lateResults.filter { seen.results[it.key] != it.value }
             val known = open.orEmpty()
-            val entries = payments()
+            // Which ones are open can't be told then, so any of them may be.
+            val entries = payments() ?: return true
             // The one Paykit makes is open too, and isn't asked for before its call ended.
-            if (next.isPaying) return entries.orEmpty().any { it.isBehind(results) }
+            if (next.isPaying) return entries.any { it.isBehind(results) }
             // After a question that failed it stays unknown, or nothing would ask that again.
-            if (open != null) open = entries?.open()
+            if (open != null) open = entries.open()
             // A payment Paykit began without asking the payment method is open too, and refused until it is asked.
-            return entries.orEmpty().any { it.isOpen && it.attemptId !in known || it.isBehind(results) }
+            return entries.any { it.isOpen && it.attemptId !in known || it.isBehind(results) }
         }
 
         private fun isSettled(news: PaykitPaymentNews) = settled == Settled(wallet, news.payments)
