@@ -3,7 +3,6 @@ package to.bitkit.onchain
 import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.ConfirmationStatus
-import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
@@ -11,11 +10,9 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.TxInput
 import org.lightningdevkit.ldknode.TxOutput
-import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
-import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
@@ -48,21 +45,9 @@ class LdkOnchainReaderTest : BaseUnitTest() {
     @Test
     fun `nothing is read without a node`() = test {
         assertEquals(OnchainBalanceReading(node = null, onchain = null), sut.balanceReading())
-        assertNull(sut.lastSyncTime(null))
         assertNull(sut.walletTxids())
         assertNull(sut.confirmationHeights(listOf("aa")))
         assertNull(sut.transactionDetails("aa", 0))
-    }
-
-    @Test
-    fun `the last sync time is that of the node's on-chain wallet`() {
-        val status = mock<NodeStatus> {
-            on { latestOnchainWalletSyncTimestamp } doReturn 5uL
-            on { latestLightningWalletSyncTimestamp } doReturn 9uL
-        }
-
-        assertEquals(5uL, sut.lastSyncTime(status))
-        verifyNoInteractions(lightningService)
     }
 
     @Test

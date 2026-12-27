@@ -2,7 +2,6 @@ package to.bitkit.onchain
 
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.ConfirmationStatus
-import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.TransactionDetails
 import to.bitkit.models.WalletScope
@@ -18,8 +17,6 @@ import com.synonym.bitkitcore.TxOutput as BitkitCoreTxOutput
 class LdkOnchainReader @Inject constructor(
     private val lightningService: LightningService,
 ) : OnchainReader {
-    override fun lastSyncTime(nodeStatus: NodeStatus?): ULong? = nodeStatus?.latestOnchainWalletSyncTimestamp
-
     override suspend fun balanceReading(): OnchainBalanceReading =
         lightningService.balances?.toReading() ?: OnchainBalanceReading()
 

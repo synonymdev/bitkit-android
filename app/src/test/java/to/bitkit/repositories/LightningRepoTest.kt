@@ -4543,7 +4543,7 @@ class LightningRepoTest : BaseUnitTest() {
         verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
     }
 
-    private suspend fun readyChannelWithInbound(sats: ULong) {
+    private fun readyChannelWithInbound(sats: ULong) {
         val channel = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = sats * 1_000uL)
         whenever(lightningService.channels).thenReturn(listOf(channel))
         sut.syncState()
@@ -4897,19 +4897,15 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the state holds the balances and the last on-chain sync only while the node runs`() = test {
-        val nodeStatus = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1_700_000_000uL }
-        whenever(lightningService.status).thenReturn(nodeStatus)
+    fun `the support log gets the balances only while the node runs`() = test {
         whenever(lightningService.balances).thenReturn(spendableBalance(80_000uL))
-
-        sut.syncState()
-        assertNull(sut.lightningState.value.balances)
-        assertNull(sut.lightningState.value.lastOnchainSyncTime)
+        assertNull(sut.getSupportBalances())
 
         startNodeForTesting()
-        sut.syncState()
-        assertEquals(spendableBalance(80_000uL).toReading(), sut.lightningState.value.balances)
-        assertEquals(1_700_000_000uL, sut.lightningState.value.lastOnchainSyncTime)
+        assertEquals(spendableBalance(80_000uL).toReading(), sut.getSupportBalances())
+
+        whenever(lightningService.balances).thenReturn(null)
+        assertNull(sut.getSupportBalances())
     }
 
     @Test

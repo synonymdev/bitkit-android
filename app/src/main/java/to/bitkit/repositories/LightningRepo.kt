@@ -1424,7 +1424,6 @@ class LightningRepo @Inject constructor(
                 _lightningState.update {
                     LightningState(
                         nodeStatus = it.nodeStatus,
-                        lastOnchainSyncTime = it.lastOnchainSyncTime,
                         nodeLifecycleState = it.nodeLifecycleState,
                     )
                 }
@@ -3421,16 +3420,13 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    suspend fun syncState() {
+    fun syncState() {
         _lightningState.update {
-            val status = getStatus()
             it.copy(
                 nodeId = getNodeId().orEmpty(),
-                nodeStatus = status,
-                lastOnchainSyncTime = getLastOnchainSyncTime(status),
+                nodeStatus = getStatus(),
                 peers = getPeers().orEmpty().toImmutableList(),
                 channels = getChannels().orEmpty().toImmutableList(),
-                balances = getBalances(),
             )
         }
         if (_lightningState.value.nodeLifecycleState.isRunning()) scheduleOrdinaryFollowupRetry()
@@ -3559,13 +3555,11 @@ class LightningRepo @Inject constructor(
             runCatching { requireNotNull(lightningService.nodeId) { "Node id not available" } }
         }.getOrNull()?.also { lastKnownNodeId = it }
 
-    private suspend fun getBalances(): OnchainBalanceReading? {
-        if (!_lightningState.value.nodeLifecycleState.isRunning()) return null
-        return onchainReader.balanceReading().takeIf { it.node != null || it.onchain != null }
+    /** The balances for a support log. Null while the node does not run. */
+    suspend fun getSupportBalances(): OnchainBalanceReading? = withContext(bgDispatcher) {
+        if (!_lightningState.value.nodeLifecycleState.isRunning()) return@withContext null
+        onchainReader.balanceReading().takeIf { it.node != null || it.onchain != null }
     }
-
-    private fun getLastOnchainSyncTime(status: NodeStatus?): ULong? =
-        if (_lightningState.value.nodeLifecycleState.isRunning()) onchainReader.lastSyncTime(status) else null
 
     /** The on-chain and the Lightning balances of one reading. The node's are always in it, the wallet's can miss. */
     suspend fun getBalanceReading(): Result<OnchainBalanceReading> = executeWhenNodeRunning("getBalanceReading") {
@@ -4279,10 +4273,6 @@ data class LightningState(
     val nodeLifecycleState: NodeLifecycleState = NodeLifecycleState.Stopped,
     val peers: ImmutableList<PeerDetails> = persistentListOf(),
     val channels: ImmutableList<ChannelDetails> = persistentListOf(),
-    val balances: OnchainBalanceReading? = null,
-
-    /** When the on-chain wallet last synced, on an earlier run too, in seconds since 1970. */
-    val lastOnchainSyncTime: ULong? = null,
     val isSyncingWallet: Boolean = false,
 
     /** Whether the node, built already, is starting: this is when it first connects to Electrum. */
@@ -4312,7 +4302,7 @@ data class LightningState(
      */
     val hasSavingsHistory: Boolean
         get() = nodeLifecycleState.isRunning() &&
-            (lastSuccessfulSyncAt != null || lastOnchainSyncTime != null)
+            (lastSuccessfulSyncAt != null || nodeStatus?.latestOnchainWalletSyncTimestamp != null)
 }
 
 data class ProbeDispatch(

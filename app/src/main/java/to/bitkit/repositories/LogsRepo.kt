@@ -19,6 +19,7 @@ import to.bitkit.ext.toBase64
 import to.bitkit.ext.utcDateFormatterOf
 import to.bitkit.models.ChatwootMessage
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.onchain.OnchainBalanceReading
 import to.bitkit.utils.BatterySettingsSnapshot
 import to.bitkit.utils.LogSource
 import to.bitkit.utils.Logger
@@ -144,13 +145,14 @@ class LogsRepo @Inject constructor(
                 allLogs.take(limit)
             }
 
-            return@runCatching createZipBase64(logsToZip, maxEncodedBytes, ::createSupportSnapshot)
+            val balances = lightningRepo.getSupportBalances()
+            return@runCatching createZipBase64(logsToZip, maxEncodedBytes) { createSupportSnapshot(balances) }
         }.onFailure {
             Logger.error("Failed to zip logs", it, context = TAG)
         }
     }
 
-    private fun createSupportSnapshot(): String {
+    private fun createSupportSnapshot(balances: OnchainBalanceReading?): String {
         val state = lightningRepo.lightningState.value
         val snapshot = SupportSnapshot(
             generatedAt = currentLogTimestamp(),
@@ -186,7 +188,7 @@ class LogsRepo @Inject constructor(
                     inboundCapacityMsat = it.inboundCapacityMsat.toString(),
                 )
             },
-            balances = state.balances?.let {
+            balances = balances?.let {
                 SupportBalanceSnapshot(
                     totalOnchainBalanceSats = it.onchain?.totalSats.toString(),
                     spendableOnchainBalanceSats = it.onchain?.spendableSats.toString(),

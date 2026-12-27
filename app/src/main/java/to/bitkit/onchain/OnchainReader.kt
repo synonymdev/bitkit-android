@@ -2,19 +2,12 @@ package to.bitkit.onchain
 
 import com.synonym.bitkitcore.TransactionDetails
 import org.lightningdevkit.ldknode.BalanceDetails
-import org.lightningdevkit.ldknode.NodeStatus
 
 /**
  * What the app reads of the on-chain wallet apart from the calls of [OnchainBackend]. The binding in `OnchainModule`
  * names where it comes from.
  */
 interface OnchainReader {
-    /**
-     * When the wallet last synced, in seconds since 1970, kept across restarts. Null for one that never did. A wallet
-     * inside ldk-node answers from [nodeStatus], so that the caller's status and this time are of one moment.
-     */
-    fun lastSyncTime(nodeStatus: NodeStatus?): ULong?
-
     /** What the balance is derived from, read at once. A part that cannot be read now is missing in it. */
     suspend fun balanceReading(): OnchainBalanceReading
 
