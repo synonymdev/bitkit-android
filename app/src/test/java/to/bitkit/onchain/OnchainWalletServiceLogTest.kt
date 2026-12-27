@@ -171,6 +171,7 @@ class OnchainWalletServiceLogTest {
         sut.sync()
         sut.importLdkIndexes()
         sut.sync()
+        sut.runOwedScan()
         val address = sut.newAddress()
 
         val output = ShadowLog.getLogs().joinToString("\n") { "${it.msg} ${it.throwable}" } + result

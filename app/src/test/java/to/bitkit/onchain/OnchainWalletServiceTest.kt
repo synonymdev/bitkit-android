@@ -18,8 +18,8 @@ import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.OnchainWalletInterface
 import com.synonym.bitkitcore.OnchainWalletStatus
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -152,6 +153,12 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val result = sut.open(0)
         sut.importLdkIndexes()
         return result.copy(importPending = false)
+    }
+
+    /** What the app does for a wallet that owes a scan: a sync, then the scan. */
+    private suspend fun syncAndScan() {
+        sut.sync()
+        sut.runOwedScan()
     }
 
     private suspend fun wallet(
@@ -657,7 +664,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertEquals(OnchainBalance(totalSats = 5uL, spendableSats = 4uL), sut.balance())
         assertEquals("bcrt1q3", sut.addressAt(SEGWIT, OnchainKeychain.RECEIVE, 3u).address)
 
-        sut.sync()
+        syncAndScan()
 
         inOrder(wallet) {
             verify(wallet).sync()
@@ -666,7 +673,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertNull(owedGap())
         assertEquals("bcrt1q0", sut.newAddress().address)
 
-        sut.sync()
+        syncAndScan()
 
         verify(wallet, times(2)).sync()
         verify(wallet, times(1)).fullScan(anyOrNull())
@@ -681,13 +688,13 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), wallet)
         sut.open(0)
 
-        assertSame(error, assertFailsWith<OnchainWalletException.Timeout> { sut.sync() })
+        assertSame(error, assertFailsWith<OnchainWalletException.Timeout> { syncAndScan() })
 
         assertEquals(WIDEST_STOP_GAP, owedGap())
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
         verify(wallet, never()).stop()
 
-        sut.sync()
+        syncAndScan()
 
         assertEquals("bcrt1q0", sut.newAddress().address)
     }
@@ -707,24 +714,19 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a full scan asked for is never narrower than the required gap and a wider one is kept`() = test {
+    fun `an owed scan runs with the gap the record requires, once`() = test {
         val wallet = wallet()
         stubOpen(wallet)
         stores += STORE_PATH
         givenFloors(floors = OnchainWalletFloors(isStoreCreated = true, requiredGap = 50u))
         sut.open(0)
 
-        sut.fullScan()
+        assertTrue(sut.runOwedScan())
 
         verify(wallet).fullScan(50u)
         assertNull(owedGap())
-
-        sut.fullScan(30u)
-        sut.fullScan(200u)
-
-        verify(wallet, times(2)).fullScan(50u)
-        verify(wallet).fullScan(200u)
-        verify(wallet, times(3)).fullScan(anyOrNull())
+        assertFalse(sut.runOwedScan())
+        verify(wallet, times(1)).fullScan(anyOrNull())
     }
 
     @Test
@@ -747,7 +749,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         )
         sut.open(0)
 
-        val scan = async { runCatching { sut.sync() } }
+        val scan = async { runCatching { syncAndScan() } }
         scanning.await()
         sut.open(0)
         release.complete(Unit)
@@ -778,7 +780,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         )
         sut.open(0)
 
-        val scan = async { sut.fullScan(WIDEST_STOP_GAP) }
+        val scan = async { sut.runOwedScan() }
         scanning.await()
         sut.open(0)
         release.complete(Unit)
@@ -857,7 +859,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), wallet)
 
         val result = sut.open(0)
-        sut.sync()
+        syncAndScan()
 
         assertEquals(WIDEST_STOP_GAP, result.owedScanStopGap)
         verify(wallet).fullScan(WIDEST_STOP_GAP)
@@ -924,7 +926,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val wallet = wallet()
         stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), dying)
         sut.open(0)
-        assertFailsWith<IllegalStateException> { sut.sync() }
+        assertFailsWith<IllegalStateException> { syncAndScan() }
 
         sut = service()
         stubOpen(wallet)
@@ -942,7 +944,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         sut.open(0)
         doAnswer { throw IOException("disk") }.whenever(floorStore).update(eq(0), any())
 
-        assertFailsWith<IOException> { sut.sync() }
+        assertFailsWith<IOException> { syncAndScan() }
 
         assertEquals(WIDEST_STOP_GAP, owedGap())
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
@@ -951,7 +953,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     private suspend fun assertOwedScanIsPaidBySync(wallet: OnchainWalletInterface, stopGap: UInt = WIDEST_STOP_GAP) {
         verify(wallet).revealReceiveAddressesToAccount(OnchainAddressType.NATIVE_SEGWIT, 0u, 7u)
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
-        sut.sync()
+        syncAndScan()
         verify(wallet).fullScan(stopGap)
         verify(wallet).sync()
         assertEquals(7u, floors()?.floorOf(SEGWIT))
@@ -999,7 +1001,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertEquals(OnchainWalletOpenResult(owedScanStopGap = WIDEST_STOP_GAP), result)
         assertEquals(result, reopened)
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
-        sut.sync()
+        syncAndScan()
         verify(wallet).fullScan(WIDEST_STOP_GAP)
         assertEquals("bcrt1q0", sut.newAddress().address)
     }
@@ -1016,36 +1018,143 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertNull(floors()?.floorOf(SEGWIT))
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
 
-        sut.sync()
+        syncAndScan()
         sut.revealReceiveAddresses(SEGWIT, 30u)
 
         verify(wallet).revealReceiveAddressesToAccount(OnchainAddressType.NATIVE_SEGWIT, 0u, 30u)
         assertEquals(30u, floors()?.floorOf(SEGWIT))
     }
 
-    @Test
-    fun `two syncs with a scan owed run one scan`() = test {
+    @Test(timeout = 30_000)
+    fun `while a scan runs a sync is refused at once and no second scan starts`() = test {
         val wallet = wallet()
-        val scanning = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
+        val scanning = Hold()
         whenever(wallet.fullScan(WIDEST_STOP_GAP)).doSuspendableAnswer {
-            scanning.complete(Unit)
-            release.await()
+            scanning.pass()
+            fullScanResult()
+        }
+        stubOpen(wallet)
+        openImported()
+        clearInvocations(wallet)
+
+        val scan = async { sut.runOwedScan() }
+        scanning.reached.await()
+
+        assertFailsWith<OnchainScanRunning> { sut.sync() }
+        assertFalse(sut.runOwedScan())
+        verify(wallet, never()).sync()
+        scanning.release()
+        assertTrue(scan.await())
+
+        verify(wallet, times(1)).fullScan(WIDEST_STOP_GAP)
+        assertNull(owedGap())
+        sut.sync()
+        verify(wallet).sync()
+    }
+
+    @Test(timeout = 30_000)
+    fun `no scan starts while a sync or a server change is on the network`() = test {
+        val wallet = wallet()
+        val syncing = Hold()
+        var isHeld = true
+        whenever(wallet.sync()).doSuspendableAnswer {
+            if (isHeld) syncing.pass()
             fullScanResult()
         }
         stubOpen(wallet)
         openImported()
 
-        val first = async { sut.sync() }
-        scanning.await()
-        val second = async { sut.sync() }
-        release.complete(Unit)
-        first.await()
-        second.await()
+        val syncs = List(2) { async { sut.sync() } }
+        syncing.reached.await()
+        assertFalse(sut.runOwedScan())
+        // Its caller is gone and bitkit-core's call is not
+        syncs[0].cancelAndJoin()
+        syncs[1].cancelAndJoin()
+        assertFalse(sut.runOwedScan())
+        isHeld = false
+        syncing.release()
 
-        verify(wallet, times(1)).fullScan(WIDEST_STOP_GAP)
-        verify(wallet, times(2)).sync()
-        assertNull(owedGap())
+        val changing = Hold()
+        whenever(wallet.setElectrumServer(OTHER_URL)).doSuspendableAnswer { changing.pass() }
+        val change = async { sut.setElectrumServer(OTHER_URL) }
+        changing.reached.await()
+        assertFalse(sut.runOwedScan())
+        verify(wallet, never()).fullScan(anyOrNull())
+        changing.release()
+        change.await()
+
+        assertTrue(sut.runOwedScan())
+    }
+
+    @Test(timeout = 30_000)
+    fun `a sync during the drain of a scan is not refused`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        openImported()
+        val draining = Hold()
+        var drains = 0
+        whenever(pump.drain(any(), any(), any())).doSuspendableAnswer {
+            if (++drains == 1) draining.pass()
+            OnchainEventDrainResult()
+        }
+        val scan = async { sut.runOwedScan() }
+        draining.reached.await()
+
+        sut.sync()
+
+        draining.release()
+        assertTrue(scan.await())
+    }
+
+    @Test(timeout = 30_000)
+    fun `the flag of a scan does not hold back the wallet that is opened after a stop`() = test {
+        val first = wallet()
+        val second = wallet()
+        val scanning = Hold()
+        whenever(first.fullScan(WIDEST_STOP_GAP)).doSuspendableAnswer {
+            // bitkit-core ends a scan at its next request, whatever its caller does
+            withContext(NonCancellable) { scanning.pass() }
+            fullScanResult()
+        }
+        stubOpen(first, second)
+        openImported()
+        val scan = async { runCatching { sut.runOwedScan() } }
+        scanning.reached.await()
+
+        sut.stop()
+        sut.open(0)
+        sut.sync()
+
+        verify(second).sync()
+        assertTrue(sut.runOwedScan())
+        scanning.release()
+        assertTrue(scan.await().exceptionOrNull() is OnchainWalletNotOpen)
+    }
+
+    @Test(timeout = 30_000)
+    fun `a server change during a scan ends it and syncs itself, and the same server changes nothing`() = test {
+        val wallet = wallet()
+        val scanning = Hold()
+        whenever(wallet.fullScan(WIDEST_STOP_GAP)).doSuspendableAnswer {
+            scanning.pass()
+            throw OnchainWalletException.SyncSuperseded()
+        }
+        whenever(wallet.setElectrumServer(OTHER_URL)).doSuspendableAnswer { scanning.release() }
+        stubOpen(wallet)
+        openImported()
+        val scan = async { runCatching { sut.runOwedScan() } }
+        scanning.reached.await()
+        clearInvocations(wallet)
+
+        sut.setElectrumServer(ELECTRUM_URL)
+        verify(wallet, never()).setElectrumServer(any())
+        verify(wallet, never()).sync()
+
+        sut.setElectrumServer(OTHER_URL)
+
+        verify(wallet).sync()
+        assertTrue(scan.await().exceptionOrNull() is OnchainWalletException.SyncSuperseded)
+        assertEquals(WIDEST_STOP_GAP, owedGap())
     }
 
     @Test
@@ -1063,7 +1172,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         )
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
 
-        sut.sync()
+        syncAndScan()
 
         verify(wallet).fullScan(WIDEST_STOP_GAP)
         assertEquals("bcrt1q0", sut.newAddress().address)
@@ -1104,8 +1213,8 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), wallet, wallet)
         sut.open(0)
 
-        assertFailsWith<OnchainWalletException.Timeout> { sut.sync() }
-        assertFailsWith<OnchainWalletException.Timeout> { sut.fullScan(20u) }
+        assertFailsWith<OnchainWalletException.Timeout> { syncAndScan() }
+        assertFailsWith<OnchainWalletException.Timeout> { sut.runOwedScan() }
         sut = service()
 
         assertEquals(WIDEST_STOP_GAP, sut.open(0).owedScanStopGap)
@@ -1121,7 +1230,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         sut.revealReceiveAddresses(SEGWIT, 5u)
         floorData.updateData { OnchainRevealFloorData() }
 
-        sut.sync()
+        syncAndScan()
 
         assertEquals(SEED_TAG, floorStore.load(0)?.walletTag)
         assertEquals(5u, floors()?.floorOf(SEGWIT))
@@ -1245,19 +1354,6 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a gap bitkit-core would refuse is brought into its range`() = test {
-        val wallet = wallet()
-        stubOpen(wallet)
-        sut.open(0)
-
-        sut.fullScan(0u)
-        sut.fullScan(UInt.MAX_VALUE)
-
-        verify(wallet).fullScan(1u)
-        verify(wallet).fullScan(WIDEST_STOP_GAP)
-    }
-
-    @Test
     fun `an address type made primary during the scan is not handed out unscanned`() = test {
         val wallet = wallet()
         val scanning = CompletableDeferred<Unit>()
@@ -1270,7 +1366,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(wallet)
         openImported()
 
-        val sync = async { sut.sync() }
+        val sync = async { syncAndScan() }
         scanning.await()
         sut.setPrimaryAddressType(AddressType.P2TR)
         whenever(wallet.listMonitoredAddressTypes())
@@ -1285,13 +1381,13 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an address type added after the scan owes one, and the next sync runs it`() = test {
+    fun `an address type added after the scan owes one, and the next scan covers it`() = test {
         val wallet = wallet()
         whenever(wallet.newAddressInfoForAccount(OnchainAddressType.TAPROOT, 0u))
             .thenReturn(OnchainAddressInfo(0u, "bcrt1p0", OnchainKeychainKind.EXTERNAL))
         stubOpen(wallet)
         openImported()
-        sut.sync()
+        syncAndScan()
         assertNull(owedGap())
 
         sut.addMonitoredAddressType(AddressType.P2TR)
@@ -1301,10 +1397,10 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress(TAPROOT) }
         assertEquals("bcrt1q0", sut.newAddress(SEGWIT).address)
-        sut.sync()
+        syncAndScan()
         verify(wallet, times(2)).fullScan(WIDEST_STOP_GAP)
         assertEquals("bcrt1p0", sut.newAddress(TAPROOT).address)
-        sut.sync()
+        syncAndScan()
         verify(wallet, times(3)).sync()
         verify(wallet, times(2)).fullScan(anyOrNull())
     }
@@ -1314,7 +1410,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val wallet = wallet()
         stubOpen(wallet)
         openImported()
-        sut.sync()
+        syncAndScan()
 
         sut.setPrimaryAddressType(AddressType.P2WPKH)
 
@@ -1334,7 +1430,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         assertEquals("bcrt1p0", sut.newAddress(TAPROOT).address)
         assertEquals("bcrt1q0", sut.newAddress(SEGWIT).address)
-        sut.sync()
+        syncAndScan()
         verify(wallet).sync()
         verify(wallet, never()).fullScan(anyOrNull())
     }
@@ -1352,7 +1448,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(wallet)
         openImported()
 
-        val sync = async { sut.sync() }
+        val sync = async { syncAndScan() }
         scanning.await()
         assertFailsWith<OnchainWalletScanOwed> { sut.revealReceiveAddresses(SEGWIT, 30u) }
         release.complete(Unit)
@@ -1363,25 +1459,29 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a reveal by the caller during a scan that was asked for keeps the account unscanned`() = test {
+    fun `a reveal by the caller during the scan of another account keeps its account unscanned`() = test {
+        val both = listOf(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
         val wallet = wallet()
         stubOpen(wallet)
         openImported()
-        sut.sync()
+        syncAndScan()
+        sut.addMonitoredAddressType(AddressType.P2TR)
+        whenever(wallet.listMonitoredAddressTypes()).thenReturn(both)
         val scanning = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         whenever(wallet.fullScan(WIDEST_STOP_GAP)).doSuspendableAnswer {
             scanning.complete(Unit)
             release.await()
-            fullScanResult()
+            fullScanResult(both.map { OnchainWalletAccount(it, 0u) })
         }
 
-        val scan = async { sut.fullScan(WIDEST_STOP_GAP) }
+        val scan = async { sut.runOwedScan() }
         scanning.await()
         sut.revealReceiveAddresses(SEGWIT, 30u)
         release.complete(Unit)
         scan.await()
 
+        assertNull(owedGap(TAPROOT))
         assertEquals(WIDEST_STOP_GAP, owedGap())
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
     }
@@ -1391,12 +1491,12 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val wallet = wallet()
         stubOpen(wallet)
         openImported()
-        sut.sync()
+        syncAndScan()
 
         sut.revealReceiveAddresses(SEGWIT, 30u)
 
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
-        sut.sync()
+        syncAndScan()
         verify(wallet, times(2)).fullScan(WIDEST_STOP_GAP)
         assertEquals("bcrt1q0", sut.newAddress().address)
     }
@@ -1408,7 +1508,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
             .thenAnswer { throw IllegalStateException("died") }
         stubOpen(wallet, wallet)
         openImported()
-        sut.sync()
+        syncAndScan()
 
         assertFailsWith<IllegalStateException> { sut.revealReceiveAddresses(SEGWIT, 30u) }
         sut = service()
@@ -1445,7 +1545,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         assertEquals(OnchainWalletOpenResult(owedScanStopGap = WIDEST_STOP_GAP), result)
         assertEquals(12_000u, revealed())
-        sut.sync()
+        syncAndScan()
         assertEquals(12_001u, sut.newAddress().index)
     }
 
@@ -1481,14 +1581,14 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         whenever(wallet.listMonitoredAddressTypes()).thenReturn(both)
         whenever(wallet.fullScan(WIDEST_STOP_GAP)).thenReturn(fullScanResult(both.map { OnchainWalletAccount(it, 0u) }))
 
-        sut.sync()
+        syncAndScan()
 
         assertNull(owedGap(SEGWIT))
         assertEquals(WIDEST_STOP_GAP, owedGap(TAPROOT))
         verify(wallet, times(2)).revealReceiveAddressesToAccount(OnchainAddressType.TAPROOT, 0u, 200u)
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress(TAPROOT) }
         verify(wallet, never()).newAddressInfoForAccount(OnchainAddressType.TAPROOT, 0u)
-        sut.sync()
+        syncAndScan()
         assertNull(owedGap(TAPROOT))
     }
 
@@ -1504,7 +1604,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
             assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
             verify(wallet, never()).newAddressInfoForAccount(any(), any())
 
-            sut.sync()
+            syncAndScan()
             verify(wallet).fullScan(WIDEST_STOP_GAP)
             assertEquals("bcrt1q0", sut.newAddress().address)
             assertEquals(WIDEST_STOP_GAP, floors()?.requiredGap)
@@ -1519,7 +1619,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         floorData.updateData { OnchainRevealFloorData() }
 
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
-        sut.sync()
+        syncAndScan()
 
         verify(wallet).fullScan(WIDEST_STOP_GAP)
         // The floors this session knew are back in the record
@@ -1528,27 +1628,27 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an owed scan that fails does not keep the sync from running`() = test {
+    fun `a scan that failed does not keep the next sync from running`() = test {
         val wallet = wallet()
         whenever(wallet.fullScan(WIDEST_STOP_GAP)).thenAnswer { throw OnchainWalletException.Timeout() }
         stubOpen(wallet)
         openImported()
 
-        assertFailsWith<OnchainWalletException.Timeout> { sut.sync() }
-        assertFailsWith<OnchainWalletException.Timeout> { sut.sync() }
+        assertFailsWith<OnchainWalletException.Timeout> { syncAndScan() }
+        assertFailsWith<OnchainWalletException.Timeout> { syncAndScan() }
 
         verify(wallet, times(2)).sync()
         assertEquals(WIDEST_STOP_GAP, owedGap())
     }
 
     @Test
-    fun `a store that turns corrupt after a scan wider than required owes the widest scan`() = test {
+    fun `a store that turns corrupt after a narrower scan owes the widest scan`() = test {
         val wallet = wallet()
         stubOpen(wallet, OnchainWalletException.StoreCorrupt("bad"), wallet)
         stores += STORE_PATH
         givenFloors(floors = OnchainWalletFloors(isStoreCreated = true, requiredGap = 20u))
         sut.open(0)
-        sut.fullScan(200u)
+        sut.runOwedScan()
         assertNull(owedGap())
 
         val result = sut.open(0)
@@ -1563,7 +1663,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(wallet)
         openImported()
 
-        sut.sync()
+        syncAndScan()
 
         assertNull(owedGap(SEGWIT))
         assertEquals(WIDEST_STOP_GAP, owedGap(TAPROOT))
@@ -1577,7 +1677,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(wallet)
         openImported()
 
-        sut.sync()
+        syncAndScan()
 
         assertEquals(WIDEST_STOP_GAP, owedGap())
     }
@@ -1598,7 +1698,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(wallet)
         openImported()
 
-        val sync = async { sut.sync() }
+        val sync = async { syncAndScan() }
         scanning.await()
         sut.addAccount(account, XPUB_A)
         whenever(wallet.listOnchainWalletAccounts()).thenReturn(listOf(coreAccount))
@@ -1606,7 +1706,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         sync.await()
 
         assertNull(owedGap(SEGWIT))
-        // The account came after the import of this sync: it owes its own, and the scan
+        // The account came after the import: it owes its own, and the scan
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress(account) }
         sut.importLdkIndexes()
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress(account) }
@@ -1672,7 +1772,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val wallet = wallet()
         stubOpen(wallet, OnchainWalletException.StoreCorrupt("bad"), wallet)
         openImported()
-        sut.sync()
+        syncAndScan()
         verify(wallet).fullScan(WIDEST_STOP_GAP)
         assertNull(owedGap())
 
@@ -1687,7 +1787,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val wallet = wallet()
         stubOpen(wallet, wallet)
         openImported()
-        sut.sync()
+        syncAndScan()
         stores -= STORE_PATH
 
         sut = service()
@@ -1737,9 +1837,9 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val wallet = wallet()
         stubOpen(wallet)
         openImported()
-        sut.sync()
+        syncAndScan()
         sut.revealReceiveAddresses(SEGWIT, 30u)
-        sut.sync()
+        syncAndScan()
         assertNull(owedGap())
 
         sut.revealReceiveAddresses(SEGWIT, 30u)
@@ -1751,68 +1851,30 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertEquals("bcrt1q0", sut.newAddress().address)
     }
 
-    @Test
-    fun `syncs that wait for an owed scan share its failure`() = test {
-        val wallet = wallet()
-        val scanning = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        whenever(wallet.fullScan(WIDEST_STOP_GAP)).doSuspendableAnswer {
-            scanning.complete(Unit)
-            release.await()
-            throw OnchainWalletException.Timeout()
-        }
-        stubOpen(wallet)
-        openImported()
-
-        val first = async { runCatching { sut.sync() } }
-        scanning.await()
-        val second = async { runCatching { sut.sync() } }
-        val third = async { runCatching { sut.sync() } }
-        release.complete(Unit)
-
-        listOf(first, second, third).forEach {
-            assertTrue(it.await().exceptionOrNull() is OnchainWalletException.Timeout)
-        }
-        verify(wallet, times(1)).fullScan(WIDEST_STOP_GAP)
-        assertEquals(WIDEST_STOP_GAP, owedGap())
-    }
-
     @Test(timeout = 30_000)
-    fun `an owed scan goes on when its first caller gives up and the syncs that wait share it`() = test {
+    fun `an owed scan goes on when its caller gives up`() = test {
         val wallet = wallet()
-        val scanning = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        var scans = 0
+        val scanning = Hold()
         whenever(wallet.fullScan(WIDEST_STOP_GAP)).doSuspendableAnswer {
-            scans += 1
-            if (scans == 1) {
-                scanning.complete(Unit)
-                release.await()
-                throw OnchainWalletException.Timeout()
-            }
+            scanning.pass()
             fullScanResult()
         }
         stubOpen(wallet)
         openImported()
 
-        val syncs = List(4) { async { runCatching { sut.sync() } } }
-        scanning.await()
-        syncs[0].cancel()
-        syncs[2].cancel()
-        release.complete(Unit)
+        val scan = async { sut.runOwedScan() }
+        scanning.reached.await()
+        scan.cancelAndJoin()
+        assertFailsWith<OnchainScanRunning> { sut.sync() }
+        scanning.release()
 
-        assertTrue(syncs[1].await().exceptionOrNull() is OnchainWalletException.Timeout)
-        assertTrue(syncs[3].await().exceptionOrNull() is OnchainWalletException.Timeout)
-        assertEquals(1, scans)
-        assertEquals(WIDEST_STOP_GAP, owedGap())
-
-        sut.sync()
-        assertEquals(2, scans)
         assertNull(owedGap())
+        sut.sync()
+        verify(wallet, times(1)).fullScan(anyOrNull())
     }
 
     @Test(timeout = 30_000)
-    fun `a stop ends the owed scan and the sync that waits for it`() = test {
+    fun `a stop ends the owed scan and the caller that waits for it`() = test {
         val wallet = wallet()
         val scanning = CompletableDeferred<Unit>()
         var isScanEnded = false
@@ -1826,7 +1888,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         }
         stubOpen(wallet)
         openImported()
-        val sync = async { runCatching { sut.sync() } }
+        val sync = async { runCatching { syncAndScan() } }
         scanning.await()
 
         sut.stop()
@@ -1870,7 +1932,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
             stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), wallet)
             sut.open(0)
 
-            val sync = async { sut.sync() }
+            val sync = async { syncAndScan() }
             scanning.await()
             sut.addMonitoredAddressType(AddressType.P2TR)
             sync.await()
@@ -1882,7 +1944,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
-    fun `a sync reveals an account to its floor again so that one scan pays for it`() = test {
+    fun `a sync and a scan reveal an account to its floor again so that one scan pays for it`() = test {
         givenUsedWallet()
         val wallet = wallet()
         whenever(wallet.revealReceiveAddressesToAccount(OnchainAddressType.NATIVE_SEGWIT, 0u, 7u))
@@ -1891,8 +1953,8 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), wallet)
         sut.open(0)
 
-        sut.sync()
-        sut.sync()
+        syncAndScan()
+        syncAndScan()
 
         verify(wallet, times(1)).fullScan(WIDEST_STOP_GAP)
         assertNull(owedGap(SEGWIT))
@@ -1932,7 +1994,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val wallet = wallet()
         stubOpen(wallet, wallet)
         openImported()
-        sut.sync()
+        syncAndScan()
 
         sut = service()
         val result = sut.open(0)
@@ -2124,7 +2186,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         verify(wallet, times(1)).stop()
         assertFailsWith<OnchainWalletNotOpen> { sut.balance() }
         assertFailsWith<OnchainWalletNotOpen> { sut.newAddress() }
-        assertFailsWith<OnchainWalletNotOpen> { sut.sync() }
+        assertFailsWith<OnchainWalletNotOpen> { syncAndScan() }
     }
 
     @Test
@@ -2202,24 +2264,23 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test(timeout = 30_000)
-    fun `a sync of a wallet that was stopped starts no owed scan`() = test {
+    fun `a wallet that was stopped starts no owed scan`() = test {
         val wallet = wallet()
-        val syncing = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        whenever(wallet.sync()).doSuspendableAnswer {
-            syncing.complete(Unit)
-            release.await()
-            fullScanResult()
-        }
+        val exporting = Hold()
         stubOpen(wallet)
         openImported()
-        val sync = async { runCatching { sut.sync() } }
-        syncing.await()
+        // The wallet stops after the scan was found owed
+        whenever(wallet.listMonitoredAddressTypes()).doSuspendableAnswer {
+            exporting.pass()
+            listOf(OnchainAddressType.NATIVE_SEGWIT)
+        }
+        val scan = async { runCatching { sut.runOwedScan() } }
+        exporting.reached.await()
 
         sut.stop()
-        release.complete(Unit)
+        exporting.release()
 
-        assertTrue(sync.await().exceptionOrNull() is OnchainWalletNotOpen)
+        assertEquals(false, scan.await().getOrNull())
         verify(wallet, never()).fullScan(any())
     }
 
@@ -2379,7 +2440,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val wallet = wallet()
         stubOpen(wallet)
         openImported()
-        sut.sync()
+        syncAndScan()
         val txid = "cd".repeat(32)
         val bump = mock<CorePrepared>().also {
             whenever(it.txid()).thenReturn(txid)
@@ -2398,7 +2459,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val wallet = wallet()
         stubOpen(wallet)
         openImported()
-        sut.sync()
+        syncAndScan()
         clearInvocations(wallet)
         whenever(wallet.listPendingBroadcasts()).thenReturn(emptyList())
         whenever(wallet.listTransactions()).thenReturn(emptyList())
@@ -2447,13 +2508,13 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sync applies the events before the scan it owes and after it`() = test {
+    fun `a sync and a scan each apply their events`() = test {
         val wallet = wallet()
         stubOpen(wallet)
         openImported()
         clearInvocations(pump)
 
-        sut.sync()
+        syncAndScan()
 
         inOrder(wallet, pump) {
             verify(wallet).sync()
@@ -2471,7 +2532,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         clearInvocations(pump)
         whenever(wallet.sync()).thenAnswer { throw OnchainWalletException.Timeout() }
 
-        assertFailsWith<OnchainWalletException.Timeout> { sut.sync() }
+        assertFailsWith<OnchainWalletException.Timeout> { syncAndScan() }
 
         verify(pump).drain(eq(wallet), eq(0), any())
     }
@@ -2484,7 +2545,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         clearInvocations(pump)
         whenever(wallet.fullScan(anyOrNull())).thenAnswer { throw OnchainWalletException.Timeout() }
 
-        assertFailsWith<OnchainWalletException.Timeout> { sut.fullScan() }
+        assertFailsWith<OnchainWalletException.Timeout> { sut.runOwedScan() }
 
         verify(pump).drain(eq(wallet), eq(0), any())
         verify(pump, never()).hideUnlisted(any())
@@ -2514,8 +2575,8 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val error = IllegalStateException("event")
         whenever { pump.drain(any(), any(), any()) }.thenAnswer { throw error }
 
-        sut.sync()
-        sut.fullScan()
+        syncAndScan()
+        sut.runOwedScan()
         sut.setElectrumServer(OTHER_URL)
 
         assertNull(owedGap())
@@ -2537,7 +2598,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         clearInvocations(pump)
 
         assertFailsWith<OnchainWalletNotOpen> { sut.drainEvents() }
-        assertFailsWith<OnchainWalletNotOpen> { sut.sync() }
+        assertFailsWith<OnchainWalletNotOpen> { syncAndScan() }
         verify(pump, never()).drain(any(), any(), any())
     }
 
@@ -2572,7 +2633,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
             if (++drains == 2) hold.pass()
             OnchainEventDrainResult()
         }
-        val syncing = async { sut.sync() }
+        val syncing = async { syncAndScan() }
         hold.reached.await()
 
         verify(wallet).fullScan(WIDEST_STOP_GAP)
@@ -2702,7 +2763,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         openImported()
         verify(pump, never()).hideUnlisted(any())
 
-        sut.sync()
+        syncAndScan()
 
         inOrder(wallet, pump) {
             verify(wallet).fullScan(WIDEST_STOP_GAP)
@@ -2710,11 +2771,11 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         }
         assertEquals(true, floorStore.load(0)?.unlistedHidden)
 
-        sut.sync()
-        sut.fullScan()
+        syncAndScan()
+        sut.runOwedScan()
         sut = service()
         sut.open(0)
-        sut.sync()
+        syncAndScan()
 
         verify(pump, times(1)).hideUnlisted(any())
     }
@@ -2725,8 +2786,8 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(wallet)
         sut.open(0)
 
-        sut.sync()
-        sut.fullScan()
+        syncAndScan()
+        sut.runOwedScan()
 
         verify(pump, never()).hideUnlisted(any())
         assertEquals(false, floorStore.load(0)?.unlistedHidden)
@@ -2743,58 +2804,46 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         }
         openImported()
 
-        sut.sync()
+        syncAndScan()
 
         assertNull(owedGap())
         assertEquals("bcrt1q0", sut.newAddress().address)
         assertEquals(false, floorStore.load(0)?.unlistedHidden)
 
-        sut.sync()
-        sut.sync()
+        syncAndScan()
+        syncAndScan()
 
         assertEquals("bcrt1q0", sut.newAddress().address)
         verify(wallet, times(1)).fullScan(anyOrNull())
-        // Once per sync, at its end
+        // At the end of each sync and of the scan. The first sync ended before anything was scanned.
         verify(pump, times(3)).hideUnlisted(wallet)
 
         isFailing = false
-        sut.sync()
+        syncAndScan()
 
         assertEquals(true, floorStore.load(0)?.unlistedHidden)
         verify(wallet, times(1)).fullScan(anyOrNull())
     }
 
     @Test
-    fun `a sync that joined a scan does not wait for the look, which is taken once`() = test {
+    fun `a sync does not wait for the look another sync takes, which is taken once`() = test {
         val wallet = wallet()
-        val scanning = Hold()
         val looking = Hold()
-        var isScanHeld = true
-        whenever(wallet.fullScan(WIDEST_STOP_GAP)).doSuspendableAnswer {
-            if (isScanHeld) scanning.pass()
-            fullScanResult()
-        }
         whenever(pump.hideUnlisted(any())).doSuspendableAnswer {
             looking.pass()
             emptyList()
         }
         stubOpen(wallet)
         openImported()
-        val syncs = listOf(async { sut.sync() }, async { sut.sync() })
-        scanning.reached.await()
-        isScanHeld = false
-
-        scanning.release()
+        val scan = async { sut.runOwedScan() }
         looking.reached.await()
 
-        // One takes the look and the other is back
-        assertEquals(1, syncs.count { it.isCompleted })
-        looking.release()
-        syncs.awaitAll()
         sut.sync()
-        sut.fullScan()
 
-        verify(wallet, times(2)).fullScan(WIDEST_STOP_GAP)
+        assertFalse(scan.isCompleted)
+        looking.release()
+        scan.await()
+        syncAndScan()
         verify(pump, times(1)).hideUnlisted(any())
     }
 
@@ -2808,15 +2857,14 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(wallet)
         openImported()
 
-        sut.sync()
+        syncAndScan()
 
-        // One scan per sync: the import had ended before the scan began, so the account it left out waits for the
-        // next sync and costs no second scan in this one
+        // The account the scan left out waits for the next one
         verify(wallet, times(1)).fullScan(WIDEST_STOP_GAP)
         assertEquals(WIDEST_STOP_GAP, owedGap(TAPROOT))
         verify(pump, never()).hideUnlisted(any())
 
-        sut.sync()
+        syncAndScan()
 
         verify(wallet, times(2)).fullScan(WIDEST_STOP_GAP)
         assertNull(owedGap(TAPROOT))
@@ -2835,14 +2883,14 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         createdMark.delete(0)
         sut.open(0)
 
-        sut.sync()
+        syncAndScan()
 
         verify(wallet).fullScan(WIDEST_STOP_GAP)
         verify(pump, never()).hideUnlisted(any())
 
         isServerDown = false
         sut.importLdkIndexes()
-        sut.sync()
+        syncAndScan()
 
         verify(pump).hideUnlisted(wallet)
         verify(wallet, times(1)).fullScan(anyOrNull())
@@ -2861,13 +2909,13 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(wallet)
         sut.open(0)
 
-        sut.sync()
+        syncAndScan()
 
         assertNull(owedGap())
         verify(pump, never()).hideUnlisted(any())
 
         whenever(watchOnlyAccountStore.load()).thenReturn(emptyList())
-        sut.sync()
+        syncAndScan()
 
         verify(pump).hideUnlisted(wallet)
     }
@@ -2887,13 +2935,13 @@ class OnchainWalletServiceTest : BaseUnitTest() {
             emptyList<WatchOnlyAccountRecord>()
         }
 
-        sut.sync()
+        syncAndScan()
 
         verify(pump, never()).hideUnlisted(any())
         assertEquals("bcrt1q0", sut.newAddress().address)
 
         isUnreadable = false
-        sut.sync()
+        syncAndScan()
 
         verify(pump).hideUnlisted(wallet)
     }
@@ -2903,7 +2951,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val wallet = wallet()
         stubOpen(wallet, wallet)
         openImported()
-        sut.sync()
+        syncAndScan()
         stores -= STORE_PATH
         sut = service()
         sut.open(0)
@@ -2911,7 +2959,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertEquals(false, floorStore.load(0)?.unlistedHidden)
         verify(pump, times(1)).hideUnlisted(any())
 
-        sut.sync()
+        syncAndScan()
 
         verify(pump, times(2)).hideUnlisted(wallet)
         assertEquals(true, floorStore.load(0)?.unlistedHidden)
@@ -2930,7 +2978,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         stubOpen(wallet)
         sut.open(0)
 
-        sut.sync()
+        syncAndScan()
 
         verify(wallet).fullScan(WIDEST_STOP_GAP)
         assertNull(owedGap())

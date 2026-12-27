@@ -22,7 +22,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -127,9 +127,12 @@ class OnchainWalletNotOpen : AppError("On-chain wallet is not open")
  * The seed was used before this store existed, or a store of it was lost, and the wallet has not looked everywhere
  * since. Asked for an address: no full scan has covered the account, and its next address could be one that was handed
  * out, or paid, before. Asked for a send: the wallet's coins were never complete, see
- * [OnchainWalletFloors.completeOnce]. [OnchainWalletService.sync] runs the scan.
+ * [OnchainWalletFloors.completeOnce]. [OnchainWalletService.runOwedScan] runs the scan.
  */
 class OnchainWalletScanOwed : AppError("On-chain wallet has not looked for its earlier payments yet")
+
+/** A full scan runs, which can take minutes, and a sync would wait for its end. */
+class OnchainScanRunning : AppError("A full scan of the on-chain wallet is running")
 
 class OnchainRevealLimitError : AppError("Reveal index is out of reach")
 
@@ -201,12 +204,6 @@ class OnchainWalletService @Inject constructor(
         /** One open, and one more after each of: a deleted corrupt store, a store in use, accounts left out. */
         private const val MAX_OPEN_ATTEMPTS = 4
 
-        /** The stop gap of a full scan in bitkit-core when none is given. */
-        private const val DEFAULT_STOP_GAP = 20u
-
-        /** The smallest stop gap bitkit-core takes. */
-        private const val NARROWEST_STOP_GAP = 1u
-
         /**
          * The widest scan bitkit-core runs, required after every loss: of the store, which knew payments above the
          * floors because a sync reveals in the store alone, or of the record with the floors.
@@ -222,7 +219,7 @@ class OnchainWalletService @Inject constructor(
         /** How long the import waits for the VSS server. */
         val LDK_IMPORT_TIMEOUT = 30.seconds
 
-        /** How long a sync's full scan waits for the import. */
+        /** How long a sync waits for the import. */
         val LDK_IMPORT_GRACE = 3.seconds
 
         /**
@@ -257,11 +254,8 @@ class OnchainWalletService @Inject constructor(
     @Volatile
     private var opened: OpenedWallet? = null
 
-    // Two syncs that both find a scan owed run one scan: the second waits and finds it paid
-    private val owedScanTurn = Mutex()
-
-    // The owed scan runs here and not in the caller that finds it owed, so that it outlives that caller and the
-    // callers that wait for it do not start another. A stop ends it.
+    // Syncs, the owed scan and the import run here and not in the caller, so that they outlive a caller that gives up:
+    // bitkit-core finishes a call it began, and what it was for is written down. A stop ends the scan.
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     private val send = OnchainCoreSend(scope, clock) { pump.storedTransaction(it) }
@@ -344,44 +338,60 @@ class OnchainWalletService @Inject constructor(
     }
 
     /**
-     * Brings the store up to date with the Electrum server. A call made while a sync runs joins it. While a loaded
-     * account owes a scan this runs that full scan after the sync, so the app's usual syncs pay the debt. A full scan
-     * that fails is thrown and stays owed; the sync before it stands.
+     * Brings the store up to date with the Electrum server. A call made while a sync runs joins it.
      *
-     * It can return while an account still owes a scan: one that was loaded, or revealed by the caller, while the
-     * scan ran. The next call scans again.
+     * In this order: accounts whose reveal failed are revealed again; the import of ldk-node's indexes is tried while
+     * it is owed, and waited for [LDK_IMPORT_GRACE] at most, so that the sync covers what it reveals and a wallet
+     * without the VSS server still shows its balance; bitkit-core's sync; what it says about the wallet; the events.
+     * A failed import does not fail the sync, and goes on after it when it takes longer.
      *
-     * While the import of ldk-node's indexes is pending it is tried between the two, so that the scan covers what it
-     * reveals. The scan waits [LDK_IMPORT_GRACE] for it and no longer: a restored wallet shows its balance without the
-     * VSS server. An import that ends during the scan leaves its accounts owing a scan, which this sync runs after
-     * it; one that ends later leaves them to the next sync. A failed import does not fail the sync, and a failed sync
-     * does not keep the import from being tried.
-     *
-     * One call runs one owed scan of its own. It looks again only after a scan that may have begun before the import
-     * revealed: one that another call had started, each time, and once after its own when the import was still
-     * running as that began.
+     * It runs no scan, see [runOwedScan], and waits for none: it throws [OnchainScanRunning] at once while one runs.
+     * A caller that gives up ends its wait and not the sync.
      */
     suspend fun sync() {
         val open = requireOpen()
-        // Also with a scan owed, so that the addresses the wallet knows show their payments whatever the scan does
-        val synced = syncCore(open)
-        // Also after a sync that failed: it may have stored events before it did, and earlier ones may be left
-        drain(open)
-        val importing = importDuringSync(open)
-        synced.getOrThrow()
-        // An import that has ended is covered by the scan that starts now. One that goes on may reveal during it.
-        var importMayReveal = importing?.isActive == true
-        do {
-            val paid = payOwedScan(open)
-            // A scan of another caller may have begun before this sync's import revealed, and then does not count
-            // for what it revealed: look again after each. Its own scan that began after the import is the last one:
-            // an account that still owes a scan then, which bitkit-core did not cover, would cost a second scan in
-            // every sync. One more look after its own scan that the import may have revealed during, and no further.
-            val lookAgain = paid == OwedScan.JOINED || (paid == OwedScan.STARTED && importMayReveal)
-            if (paid == OwedScan.STARTED) importMayReveal = false
-        } while (lookAgain)
-        // Here and not in the scan, which other syncs join: they would wait for the look and its reads too
+        if (!open.calls.beginSync()) throw OnchainScanRunning()
+        val syncing = scope.async {
+            val synced = try {
+                importDuringSync(open)
+                syncCore(open)
+            } finally {
+                open.calls.endSync()
+            }
+            // Also after a sync that failed: it may have stored events before it did, and earlier ones may be left
+            drain(open)
+            synced
+        }
+        syncing.await().getOrThrow()
         hideUnlistedOnce(open)
+    }
+
+    /**
+     * Runs the full scan a loaded account owes, with the gap the wallet requires. True when a scan ran to its end,
+     * false when none is owed or a sync, a scan or a server change is running. A scan that fails is thrown and stays
+     * owed. An account that was loaded, or revealed by the caller, while the scan ran still owes one afterwards.
+     *
+     * A caller that gives up ends its wait and not the scan. A stop, a wipe and a server change end it.
+     */
+    suspend fun runOwedScan(): Boolean {
+        val open = requireOpen()
+        val stopGap = owedScanStopGap(open) ?: return false
+        val scanning = scope.async(start = CoroutineStart.LAZY) { runSuspendCatching { scan(open, stopGap) } }
+        if (!open.calls.beginScan(scanning)) {
+            scanning.cancel()
+            return false
+        }
+        scanning.start()
+        val scanned = try {
+            scanning.await()
+        } catch (_: CancellationException) {
+            // This caller gave up, or the wallet was stopped and the scan with it
+            currentCoroutineContext().ensureActive()
+            throw OnchainWalletNotOpen()
+        }
+        scanned.getOrThrow()
+        hideUnlistedOnce(open)
+        return true
     }
 
     // One sync of bitkit-core, and what it says about the wallet: written before the drain, so that a death in the
@@ -410,56 +420,19 @@ class OnchainWalletService @Inject constructor(
         return synced
     }
 
-    // Callers that find a scan owed at the same time share one scan and its result, also when it fails. The scan
-    // goes on when the caller that started it gives up. A scan that has ended is never joined: it is taken off the
-    // wallet before its result is there.
-    private suspend fun payOwedScan(open: OpenedWallet): OwedScan {
-        val stopGap = owedScanStopGap(open) ?: return OwedScan.NONE
-        var paid = OwedScan.JOINED
-        val shared = owedScanTurn.withLock {
-            // Not for a wallet that was stopped meanwhile: its stop has looked for a scan to end already
-            if (opened !== open) throw OnchainWalletNotOpen()
-            open.owedScan ?: scope.async {
-                try {
-                    runSuspendCatching { scan(open, stopGap) }
-                } finally {
-                    withContext(NonCancellable) { owedScanTurn.withLock { open.owedScan = null } }
-                }
-            }.also {
-                open.owedScan = it
-                paid = OwedScan.STARTED
-            }
-        }
-        val result = try {
-            shared.await()
-        } catch (_: CancellationException) {
-            // This caller gave up, or the wallet was stopped and the scan with it
-            currentCoroutineContext().ensureActive()
-            throw OnchainWalletNotOpen()
-        }
-        result.getOrThrow()
-        return paid
-    }
-
-    /**
-     * Scans every account again until [stopGap] unused addresses in a row: 20 when null, brought into the 1 to 1000
-     * bitkit-core takes, and never less than the gap the wallet requires.
-     */
-    suspend fun fullScan(stopGap: UInt? = null) {
-        val open = requireOpen()
-        val requested = (stopGap ?: DEFAULT_STOP_GAP).coerceIn(NARROWEST_STOP_GAP, WIDEST_STOP_GAP)
-        scan(open, maxOf(requested, record(open).requiredGap ?: 0u))
-        hideUnlistedOnce(open)
-    }
-
     /**
      * Moves the open wallet to another Electrum server and syncs with it. When that sync fails the wallet goes back to
      * the server it had. The caller saves the setting after this returns, so that the next [open] names the server
      * the wallet closed with.
+     *
+     * A scan that runs is ended by it, at its next request. The address already in use would end nothing, and the
+     * sync would wait for the whole scan: then this returns at once.
      */
     suspend fun setElectrumServer(url: String) = serverChange.withLock {
-        val wallet = wallet()
+        val open = requireOpen()
+        val wallet = open.wallet
         val previousUrl = wallet.status().electrumUrl
+        if (!open.calls.beginServerChange(isSameServer = url == previousUrl)) return@withLock
         var isSynced = false
         try {
             // bitkit-core finishes this call whatever happens to the caller, so the caller's cancellation is looked
@@ -467,7 +440,7 @@ class OnchainWalletService @Inject constructor(
             withContext(NonCancellable) { wallet.setElectrumServer(url) }
             currentCoroutineContext().ensureActive()
             val synced = runSuspendCatching { wallet.sync() }
-            storeTurn.withLock { opened?.takeIf { it.wallet === wallet } }?.let { drain(it) }
+            drain(open)
             synced.getOrThrow()
             isSynced = true
         } finally {
@@ -477,6 +450,7 @@ class OnchainWalletService @Inject constructor(
                         .onFailure { Logger.error("Failed to restore Electrum server: ${redacted(it)}", context = TAG) }
                 }
             }
+            open.calls.endServerChange()
         }
     }
 
@@ -947,14 +921,14 @@ class OnchainWalletService @Inject constructor(
         withContext(NonCancellable) { updateRecord(open) { then(it.raise(account, index)) } }
     }
 
-    // Starts the import for a wallet with an account that owes it and waits a short time for it. Null for a wallet
-    // without one: it starts nothing, and so waits for no other wallet's read. The import and its read of VSS run in
+    // Starts the import for a wallet with an account that owes it and waits a short time for it. For a wallet
+    // without one it starts nothing, and so waits for no other wallet's read. The import and its read of VSS run in
     // the service scope, tied to no caller: the read may not end when it is cancelled, and the import goes on after
     // the sync that started it has stopped waiting. A cancelled caller stops waiting at once. Both end at the
     // import's deadline.
-    private suspend fun importDuringSync(open: OpenedWallet): Job? {
+    private suspend fun importDuringSync(open: OpenedWallet) {
         val pending = runSuspendCatching { accountsToImport(open, reread = false) }.getOrDefault(emptyList())
-        if (pending.isEmpty()) return null
+        if (pending.isEmpty()) return
         val importing = scope.launch {
             runSuspendCatching {
                 open.importTurn.withLock {
@@ -968,7 +942,6 @@ class OnchainWalletService @Inject constructor(
             }
         }
         withTimeoutOrNull(LDK_IMPORT_GRACE) { importing.join() }
-        return importing
     }
 
     // A time further away than the pause comes from a clock that was set back
@@ -1208,16 +1181,27 @@ class OnchainWalletService @Inject constructor(
     }
 
     private suspend fun scan(open: OpenedWallet, stopGap: UInt) {
-        // bitkit-core plans a scan's accounts some time after this point, once earlier syncs are through. An account
-        // that is loaded or revealed by the caller from here on, or that is below its floor now, may be in that plan
-        // as it was before, so the scan does not count for it.
+        val scanned = try {
+            scanAndRecord(open, stopGap)
+        } finally {
+            // From here on syncs are not refused any more: the drain is no part of the scan
+            open.calls.endScan()
+        }
+        // Also after a scan that failed: it may have stored events before it did
+        drain(open)
+        scanned.getOrThrow()
+    }
+
+    private suspend fun scanAndRecord(open: OpenedWallet, stopGap: UInt): Result<OnchainSyncResult> {
+        // An account that is loaded or revealed by the caller from here on, or that is below its floor now, may be in
+        // bitkit-core's plan as it was before, so the scan does not count for it.
         val (changesBefore, belowFloorBefore) = storeTurn.withLock {
             // An account whose reveal failed is tried again first, so that this scan can count for it
             open.belowFloor.toList().forEach { revealToFloor(open, it) }
             open.changes.toMap() to open.belowFloor.toSet()
         }
         val scanned = runSuspendCatching { open.wallet.fullScan(stopGap) }
-        // The record first: dying in the drain then repeats no scan and holds back no address
+        // Before the drain: dying in it then repeats no scan and holds back no address
         withContext(NonCancellable) {
             storeTurn.withLock {
                 // Only for the wallet that was scanned: a store replaced meanwhile needs a scan of its own
@@ -1232,9 +1216,7 @@ class OnchainWalletService @Inject constructor(
                 Logger.info("Ran full scan with stop gap '$stopGap' of '${covered.size}' accounts", context = TAG)
             }
         }
-        // Also after a scan that failed: it may have stored events before it did
-        drain(open)
-        scanned.getOrThrow()
+        return scanned
     }
 
     // Applies the wallet's pending events. A failure is logged and returned: the events stay in the store, and the
@@ -1258,12 +1240,10 @@ class OnchainWalletService @Inject constructor(
             .onFailure { Logger.warn("Failed to apply on-chain events: ${redacted(it)}", context = TAG) }
     }
 
-    // Runs after the full scan a caller asked for and at the end of every sync, never inside the scan itself. Takes
-    // storeTurn, so it must not be called with it held.
+    // Runs at the end of every sync and of every owed scan. Takes storeTurn, so it must not be called with it held.
     private suspend fun hideUnlistedOnce(open: OpenedWallet) {
         val isOwed = runSuspendCatching { record(open).isUnlistedOwed() }.getOrDefault(false)
-        // A caller that finds the look being taken leaves it to that one: a sync that joined a scan returns without
-        // waiting for the look of the sync that started it
+        // A caller that finds the look being taken leaves it to that one and does not wait for it
         if (!isOwed || !unlistedLook.tryLock()) return
         try {
             storeTurn.withLock { hideUnlistedLocked(open) }
@@ -1334,9 +1314,7 @@ class OnchainWalletService @Inject constructor(
     private suspend fun stopLocked(): Result<Unit> {
         val current = opened ?: return Result.success(Unit)
         opened = null
-        // In the turn in which an owed scan starts, so that none starts unseen. No holder of that turn waits for the
-        // store turn, which this call holds.
-        owedScanTurn.withLock { current.owedScan?.cancel() }
+        current.calls.close()
         return stopHandle(current.wallet)
     }
 
@@ -1389,16 +1367,14 @@ private class OpenedWallet(
      */
     val importTurn = Mutex()
 
+    val calls = OnchainNetworkCalls()
+
     /** Set when an import failed: the syncs before this time do not try again. `importLdkIndexes` does. */
     @Volatile
     var importRetryAtMs: Long? = null
 
     /** How often an account was loaded or revealed by the caller. Guarded by the service's store turn. */
     val changes = mutableMapOf<OnchainAccount, Int>()
-
-    /** The owed scan that runs now, with its result for the callers that wait. Guarded by the owed scan turn. */
-    @Volatile
-    var owedScan: Deferred<Result<Unit>>? = null
 
     fun changed(account: OnchainAccount) {
         changes[account] = (changes[account] ?: 0) + 1
@@ -1422,8 +1398,61 @@ private class OpenedWallet(
         record.withFloors(floors).copy(walletTag = tag).also { floors = it.floors }
 }
 
-/** What a sync did about an owed scan: found none owed, started one, or waited for one another call had started. */
-private enum class OwedScan { NONE, STARTED, JOINED }
+/**
+ * The calls of one open wallet that use the network, so that a sync never waits for a scan. bitkit-core lets the one
+ * wait for the other, and a scan can take minutes. Each is over when bitkit-core's call has ended. On the wallet and
+ * not on the service: after a stop a scan ends only at its next request, and the next wallet does not wait for that.
+ */
+private class OnchainNetworkCalls {
+    private var syncs = 0
+    private var scan: Job? = null
+    private var isServerChanging = false
+    private var isClosed = false
+
+    @Synchronized
+    fun beginSync(): Boolean {
+        if (scan != null) return false
+        syncs++
+        return true
+    }
+
+    @Synchronized
+    fun endSync() {
+        syncs--
+    }
+
+    @Synchronized
+    fun beginScan(job: Job): Boolean {
+        if (isClosed || scan != null || syncs > 0 || isServerChanging) return false
+        scan = job
+        return true
+    }
+
+    @Synchronized
+    fun endScan() {
+        scan = null
+    }
+
+    /** A change to another server is never refused: it ends the scan. */
+    @Synchronized
+    fun beginServerChange(isSameServer: Boolean): Boolean {
+        if (isSameServer && scan != null) return false
+        isServerChanging = true
+        return true
+    }
+
+    @Synchronized
+    fun endServerChange() {
+        isServerChanging = false
+    }
+
+    /** The wallet was stopped: the scan ends for the caller that waits, and no other one starts. */
+    @Synchronized
+    fun close() {
+        isClosed = true
+        scan?.cancel()
+    }
+}
 
 private class OpenedStore(
     val wallet: OnchainWalletInterface,
