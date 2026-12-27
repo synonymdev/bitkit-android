@@ -836,6 +836,34 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a payment of a running subscription may have gone out until its period is shown as paid`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        suspend fun mayBePaid(vararg periods: PeriodView): Boolean {
+            val request = subscription().copy(periods = periods.toList())
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(request))
+            sut.notifyChanged()
+            return sut.runningSubscriptions().subscriptions.single().mayBePaid
+        }
+        withDays {
+            nowMs = DAY + 1
+            val paid = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message")), emptyList())
+            var isUnderWay = false
+            whenever(wallet.payPeriod(any(), any(), any())).doSuspendableAnswer {
+                isUnderWay = mayBePaid(periodView(day(0)))
+                paid
+            }
+
+            sut.payPeriod(duePeriod(day(1)), plan, reviewed) { true }
+
+            assertTrue(isUnderWay)
+            assertTrue(mayBePaid(periodView(day(0))))
+            assertFalse(mayBePaid(periodView(day(0)), periodView(day(1))))
+            assertTrue(mayBePaid(periodView(day(0)), periodView(day(1)), beingPaid(day(2))))
+            assertTrue(mayBePaid(periodView(day(1)), beingPaid(day(2)).copy(beingPaidHere = false)))
+        }
+    }
+
+    @Test
     fun `a subscription this identity created runs until it is canceled, also with a blocked payer`() = runTest {
         whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
         val runs = PaykitRunningSubscription("id")
@@ -937,7 +965,7 @@ class PaykitWalletSubscriptionsTest {
             MessageDelivery.CertificateNotCurrent(1uL, 1uL) to true,
             MessageDelivery.Other to true,
             MessageDelivery.Accepted(1uL) to false,
-            MessageDelivery.Failed("expired", 1uL) to false,
+            MessageDelivery.Failed("expired", 1uL) to true,
             null to false,
         )
         for ((delivery, isOnItsWay) in deliveries) {
@@ -948,6 +976,42 @@ class PaykitWalletSubscriptionsTest {
             // One just sent has to arrive.
             val hasArrived = delivery is MessageDelivery.Accepted
             assertEquals(!hasArrived, opened.isCancelOnItsWay(wallet, justSent = setOf("message")), "$delivery")
+        }
+    }
+
+    @Test
+    fun `a cancel that failed for good is on its way until 30 days after it was made`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenReturn("message")
+        orders.save(listOf(created()))
+        val canceledAtMs = 100 * DAY
+        nowMs = canceledAtMs
+        sut.cancelSubscription("id")
+        // Paykit takes no second one, so that doesn't count.
+        nowMs += DAY
+        whenever(wallet.cancelSentRequest(any(), anyOrNull()))
+            .thenAnswer { throw WalletException.Permanent(failure("cancelled")) }
+        assertFailsWith<PaykitRequestsError.Unavailable> { sut.cancelSubscription("id") }
+
+        // One saved without its time counts from when it failed.
+        val failedAtMs = canceledAtMs + 10 * DAY
+        whenever(wallet.messageDelivery("message")).thenReturn(MessageDelivery.Failed("refused", failedAtMs.toULong()))
+        val saved = orders.load().single()
+        for ((order, sinceMs) in listOf(saved to canceledAtMs, saved.copy(cancelSentAtMs = null) to failedAtMs)) {
+            orders.save(listOf(order))
+            // The clock can be set back.
+            val expected = listOf(
+                0L to true,
+                sinceMs - 1 to true,
+                sinceMs to true,
+                sinceMs + 30 * DAY - 1 to true,
+                sinceMs + 30 * DAY to false,
+            )
+            for ((atMs, isOnItsWay) in expected) {
+                nowMs = atMs
+                assertEquals(isOnItsWay, sut.isCancelOnItsWay(wallet), "$atMs, since $sinceMs")
+                assertEquals(isOnItsWay, sut.isCancelOnItsWay(wallet, justSent = setOf("message")), "Just sent, $atMs")
+            }
         }
     }
 
@@ -985,10 +1049,11 @@ class PaykitWalletSubscriptionsTest {
         orders.save(listOf(canceled))
         val file = File(folder.root, "sent.json")
         assertFalse("cancelMsgId" in file.readText())
+        assertFalse("cancelSentAtMs" in file.readText())
         fun load() = PaykitJsonFile(file, ListSerializer(PaykitSentRequest.serializer())) { emptyList() }.load()
         assertEquals(listOf(canceled), load())
 
-        val sent = canceled.copy(cancelMsgId = "message")
+        val sent = canceled.copy(cancelMsgId = "message", cancelSentAtMs = DAY)
         orders.save(listOf(sent))
         assertEquals(listOf(sent), load())
 
@@ -999,6 +1064,7 @@ class PaykitWalletSubscriptionsTest {
         whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.CANCELLED)))
         sut.followOrders(wallet)
         assertEquals("message", orders.load().single().cancelMsgId)
+        assertEquals(DAY, orders.load().single().cancelSentAtMs)
     }
 
     @Test

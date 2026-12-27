@@ -103,6 +103,7 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
@@ -263,6 +264,12 @@ class PaykitWalletRequests internal constructor(
 
         /** Tells the payer's app, in the same words from every Bitkit, why a request that was paid is closed. */
         private const val PAID_OUTSIDE_REASON = "Paid outside Paykit"
+
+        /**
+         * How long after a cancel its payer may still pay the subscription without having heard of it: by then the last
+         * payment list it got has run out. Paykit gives up on a message after as long.
+         */
+        private val UNHEARD_CANCEL_LIMIT = 30.days
 
         /** How long after the feed was read to its end a payment needs no read of its own. */
         private val FRESH_READ = 5.seconds
@@ -1028,11 +1035,8 @@ class PaykitWalletRequests internal constructor(
                 } else {
                     entry
                 }
-                PaykitIncomingRequest.from(request, payee, nowMs).toSubscription()?.running(shown)?.copy(
-                    received = entry.id,
-                    mayBePaid = entry.periods.any { it.mayBePaid || it.beingPaidHere } ||
-                        beingPaid.any { PaykitIncomingRequest.isOf(it, PaykitIncomingRequest.key(entry.id)) },
-                )
+                PaykitIncomingRequest.from(request, payee, nowMs).toSubscription()?.running(shown)
+                    ?.copy(received = entry.id, mayBePaid = mayBePaid(entry, beingPaid))
             }
         val created = synchronized(ordersLock) { orders.load() }.mapNotNull { it.toSubscription()?.running(shown) }
         val records = runSuspendCatching { activityRead.of(wallet) }.onFailure {
@@ -1045,6 +1049,14 @@ class PaykitWalletRequests internal constructor(
     private fun PaykitSubscription.running(shown: Set<String>): PaykitRunningSubscription? =
         takeIf { it.state == PaykitSubscription.State.ACTIVE }
             ?.let { PaykitRunningSubscription(id = it.id, endsAt = it.endsAt, isShown = it.id in shown) }
+
+    // Whether a payment of the [request] is under way or unclear, also one of [beingPaid] that Paykit doesn't show yet.
+    private fun mayBePaid(request: RecurringRequest, beingPaid: Set<String>): Boolean {
+        val (paid, unpaid) = request.periods.partition { it.paid }
+        val open = beingPaid - paid.map { PaykitIncomingRequest.key(request.id, it.billingPeriod) }.toSet()
+        return unpaid.any { it.mayBePaid || it.beingPaidHere } ||
+            open.any { PaykitIncomingRequest.isOf(it, PaykitIncomingRequest.key(request.id)) }
+    }
 
     // Paykit names who canceled a request only once its server has recorded that.
     private fun isCancelUnrecorded(request: RecurringRequest): Boolean =
@@ -1068,24 +1080,33 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Whether a payer may still have to hear that this identity canceled a subscription, and could pay it until then:
-     * Paykit kept the cancel, or tries to send it, or can't say. One it gave up on doesn't count any more, nor does
-     * one it no longer knows, unless it is of [justSent].
+     * Paykit kept the cancel, or tries to send it, or can't say. One that failed for good counts for
+     * [UNHEARD_CANCEL_LIMIT], and one Paykit no longer knows only if it is of [justSent].
      */
     suspend fun isCancelOnItsWay(wallet: NativeWallet, justSent: Set<String> = emptySet()): Boolean =
         withContext(ioDispatcher) {
-            synchronized(ordersLock) { orders.load() }.any { order ->
-                order.isCancelKept || order.cancelMsgId?.let { isOnItsWay(it, wallet, it in justSent) } == true
-            }
+            synchronized(ordersLock) { orders.load() }
+                .any { it.isCancelKept || isCancelOnItsWay(it, wallet, justSent) }
         }
 
-    private suspend fun isOnItsWay(msgId: String, wallet: NativeWallet, isJustSent: Boolean): Boolean {
+    private suspend fun isCancelOnItsWay(
+        order: PaykitSentRequest,
+        wallet: NativeWallet,
+        justSent: Set<String>,
+    ): Boolean {
+        val msgId = order.cancelMsgId ?: return false
         val delivery = runSuspendCatching { wallet.messageDelivery(msgId) }.getOrElse {
             Logger.warn("Failed to look up a cancel: '${PaykitWalletService.describe(it)}'", context = TAG)
             return true
         }
         return when (delivery) {
             is MessageDelivery.Accepted -> false
-            is MessageDelivery.Failed, null -> isJustSent
+            is MessageDelivery.Failed -> {
+                // Below zero once the clock was set back, so it still counts then.
+                val sinceMs = clock.nowMs() - (order.cancelSentAtMs ?: delivery.failedAtMs.toLong())
+                sinceMs < UNHEARD_CANCEL_LIMIT.inWholeMilliseconds
+            }
+            null -> msgId in justSent
             else -> true
         }
     }
@@ -2928,6 +2949,7 @@ class PaykitWalletRequests internal constructor(
             status = PaykitSentRequest.Status.CANCELLED,
             isCancelKept = isKept,
             cancelMsgId = msgId ?: cancelMsgId,
+            cancelSentAtMs = if (msgId != null) clock.nowMs() else cancelSentAtMs,
         )
         fun markCancelled() = mutateOrders(wallet) { orders -> orders.map { if (it.id == id) it.cancelled() else it } }
         val hadEnded = ending(
