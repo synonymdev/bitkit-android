@@ -648,9 +648,9 @@ class OnchainEventPump internal constructor(
     private suspend fun announce(drain: Drain, found: Found, batch: Batch) {
         val txid = found.event.txid
         val activity = batch.byTxid[txid]
-        // One announced already took its part then, if it had one
         val isAnnounced = activity != null && (activity.seenAt != null || activity.id in batch.seen)
-        val alreadyTold = if (isAnnounced) 0uL else takeTold(drain, found) ?: return
+        // Also for one that was announced before: the screen can tell all that is at the address after that
+        val alreadyTold = takeTold(drain, found) ?: return
         if (activity == null) return
         // A payment whose own inputs were turned off since stays a payment, and the entry React Native made for the
         // CPFP of an incoming payment stays incoming: core decided, so the activity says which it is
@@ -675,7 +675,7 @@ class OnchainEventPump internal constructor(
             alreadyTold = alreadyTold,
         )
         val announces = OnchainEventRules.announces(receive, nowSecs = clock.nowMs() / MS_PER_SECOND)
-        val isTold = canBeMarked && alreadyTold > 0uL
+        val isTold = canBeMarked && alreadyTold > 0uL && found.transaction.amountSats <= alreadyTold.toLong()
         if (!announces && !replacesAnnounced && !isTold) {
             // A payment in a block was either announced or is never news: without the record a later block of the
             // same payment would announce it

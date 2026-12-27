@@ -1286,6 +1286,18 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment that was told in part and is not announced is not marked`() = pumpTest {
+        shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong() - 1uL))
+
+        // Not announced for another reason than what the screen told
+        activities.put(activity(TX).copy(isTransfer = true))
+        drain(received())
+
+        assertEquals(emptyList(), notices)
+        assertNull(stored().seenAt)
+    }
+
+    @Test
     fun `a silent payment takes its part of what was told`() = pumpTest {
         shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong()))
 
@@ -1297,13 +1309,13 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an announced payment and a payment out take nothing of what was told`() = pumpTest {
+    fun `an announced payment takes its part of what was told and a payment out takes nothing`() = pumpTest {
         activities.put(activity(TX, seenAt = 5uL))
         shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong()))
 
         drain(confirmed(TX), received(OTHER_TX, own = true), received(THIRD_TX, sats = -SATS))
 
-        assertEquals(emptyMap(), shown.value.told?.taken)
+        assertEquals(mapOf(TX to SATS.toULong()), shown.value.told?.taken)
         assertEquals(emptyList(), notices)
     }
 
