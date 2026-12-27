@@ -1269,7 +1269,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an index out of range after the recovery scan owes no second one`() = importTest {
+    fun `an index out of range after the recovery scan owes it once more and not after each read`() = importTest {
         givenRecord(
             OnchainWalletFloors(
                 isStoreCreated = true,
@@ -1285,11 +1285,42 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
 
         sut.importLdkIndexes()
 
-        assertTrue(SEGWIT.floorKey() in record().scanned)
         val account1 = OnchainAccount(AddressType.P2WPKH, 1u)
         assertEquals(mapOf(account1.floorKey() to 999u), record().floors)
-        sut.newAddress()
+        assertScanOwed()
         assertScanOwed(account1)
+        syncAndScan()
+        sut.newAddress()
+
+        // ldk-node's store still says so at the next start
+        sut.importLdkIndexes(reread = true)
+        assertEquals(keys(SEGWIT, account1), record().scanned)
+        sut.newAddress()
+
+        // Beside an index in range that is new it is news
+        ldkIndexes = listOf(index("native_segwit", 30u, unidentified = UInt.MAX_VALUE))
+        sut.importLdkIndexes(reread = true)
+        assertEquals(keys(account1), record().scanned)
+        assertEquals(30u, record().floorOf(SEGWIT))
+    }
+
+    @Test
+    fun `an index out of range that is read during the scan makes it count for nothing`() = importTest {
+        val wallet = openUsedSeed()
+        val hold = Hold()
+        wallet.scanHold = hold
+        sut.sync()
+        val scan = async { sut.runOwedScan() }
+        hold.reached.await()
+        ldkIndexes = listOf(index("native_segwit", UInt.MAX_VALUE))
+        sut.importLdkIndexes(reread = true)
+        wallet.scanHold = null
+        hold.release()
+        scan.await()
+
+        assertScanOwed()
+        assertTrue(sut.runOwedScan())
+        sut.newAddress()
     }
 
     @Test

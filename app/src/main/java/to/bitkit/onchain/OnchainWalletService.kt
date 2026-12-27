@@ -1218,19 +1218,24 @@ class OnchainWalletService @Inject constructor(
         // What ldk-node stored says which address is the next one, unless a part of it cannot be true
         val isKnown = inRange.isNotEmpty() && inRange.size == stored?.size
         var index = inRange.maxOrNull()
+        val floor = floors.floorOf(account)
         if (stored == null || inRange.size < stored.size) {
-            if (stored != null) {
+            // What ldk-node handed out is not known, so the widest scan stands in for it
+            if (stored == null) {
+                updateRecord(open) { it.requireGap(WIDEST_STOP_GAP).unindexed(account) }
+            } else {
                 // Not an index a wallet reaches. As a floor it would slow every later open, and it says nothing true
                 // about what was handed out. An index in range beside it still counts.
                 Logger.error("Refused the index ldk-node stored for '${account.floorKey()}'", context = TAG)
+                val isNews = index != null && (floor == null || index > floor)
+                // A scan that runs now began before this was known
+                open.changed(account)
+                updateRecord(open) { it.refused(account, isNews) }
             }
-            // What ldk-node handed out is not known, so the widest scan stands in for it
-            updateRecord(open) { it.requireGap(WIDEST_STOP_GAP).unindexed(account) }
             // Every account above 0 is a watch-only one, which released versions revealed that far in advance. The
             // account's own index says so, not the store of the watch-only accounts, which can fail to load.
             if (account.accountIndex > 0u) index = maxOf(index ?: 0u, WATCH_ONLY_PRE_REVEAL)
         }
-        val floor = floors.floorOf(account)
         if (index == null || (floor != null && index <= floor)) {
             // ldk-node revealed nothing of this account, or nothing above its floor, so no scan is owed for it
             updateRecord(open) { if (isKnown) it.imported(account).indexed(account) else it.imported(account) }
