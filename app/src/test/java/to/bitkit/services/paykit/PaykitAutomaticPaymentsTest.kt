@@ -2366,6 +2366,49 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request waits for as long as Paykit can't read its allowance, and is paid once after that`() = runTest {
+        val events = events()
+        startPaying()
+        val request = receive(1)
+        pay = { refused(WalletException.RetryLater(failure("dispatch_unavailable"))) }
+
+        repeat(4) {
+            sut.afterReceive()
+            assertEquals(it + 1, paid.size, "The same call goes out again")
+            nowMs += MINUTE
+            assertAwaited(request)
+        }
+        assertEquals(emptySet(), journal.read().manualRequests)
+        assertEquals(emptyList(), events)
+        verify(nativeWallet, never()).payRequest(any(), any())
+
+        pay = { paidResult(it) }
+        repeat(2) { sut.afterReceive() }
+        assertEquals(5, paid.size)
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+    }
+
+    @Test
+    fun `a payment that is still open is made once, and shows as paid once Paykit resumed it`() = runTest {
+        startPaying()
+        val request = receive(1)
+        pay = {
+            attempt(it, PaykitMethodAttempt.State.SUBMITTING)
+            PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")), emptyList())
+        }
+
+        repeat(3) { sut.afterReceive() }
+        assertEquals(1, paid.size)
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, status(request))
+
+        paidResult(received.single().id)
+        requests.handleOutcomes(listOf(PaymentOutcome.Paid("attempt", "message")), nativeWallet)
+        sut.afterReceive()
+        assertEquals(1, paid.size)
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+    }
+
+    @Test
     fun `payment details that take longer than a minute show the request, and still pay it once they arrive`() =
         runTest {
             startPaying()
