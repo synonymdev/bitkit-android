@@ -396,6 +396,11 @@ class PubkyRepo @Inject constructor(
     // Teardowns running, so a write failing during one reads as its end; one can run inside another.
     private val teardowns = AtomicInteger(0)
 
+    /** Whether an identity signs out, from before its store's last backup on. Until it ends no wallet opens. */
+    @Volatile
+    var isSigningOut = false
+        private set
+
     // Sign-ins whose profile deletion is under way: a contact written meanwhile would outlive the deleted profile.
     private val profileDeletions = MutableStateFlow<List<PubkySignIn?>>(emptyList())
     private val storedIdentityRevision = AtomicLong(0L)
@@ -1267,8 +1272,7 @@ class PubkyRepo @Inject constructor(
                 // Whole: the backup ends the wallet's lists first, and a stop after that would leave an identity still
                 // signed in without them.
                 withContext(NonCancellable) {
-                    finishPaykitStoreBackup()
-                    tearingDown {
+                    signingOut {
                         stopPaykitWallet()
                         runSuspendCatching { pubkyService.clearSessionAccess() }
                             .onFailure { Logger.warn("Failed to clear adopted session access", it, context = TAG) }
@@ -3910,10 +3914,9 @@ class PubkyRepo @Inject constructor(
                 return@withInitializedLock Result.failure(PubkyContactError.SignInChanged)
             }
             val publicKey = _publicKey.value
-            // First, as the wallet closes once the sign-in has ended. A deletion removes the backup.
-            if (publicKey != null && !isProfileDeleted) finishPaykitStoreBackup()
             runSuspendCatching {
-                tearingDown {
+                // A deletion removes the backup.
+                signingOut(hasLastBackup = publicKey != null && !isProfileDeleted) {
                     var isRemovalOwed = publicKey != null
                     if (isProfileDeleted) leavePaykit(publicKey)
                     // Both before the session they write through is revoked, and side by side, so that neither takes
@@ -3942,6 +3945,18 @@ class PubkyRepo @Inject constructor(
                 }
             }
         }
+
+    // As [tearingDown], after the store's last backup, as the wallet closes once the sign-in has ended. No other wallet
+    // opens meanwhile: it would go on for the identity that leaves.
+    private suspend fun <T> signingOut(hasLastBackup: Boolean = true, block: suspend () -> T): T {
+        isSigningOut = true
+        return try {
+            if (hasLastBackup) finishPaykitStoreBackup()
+            tearingDown(block)
+        } finally {
+            isSigningOut = false
+        }
+    }
 
     // The next identity to sign in deletes this one's store, which only the open wallet can back up. While the wallet
     // is paused, the backup is the other phone's.
@@ -3973,8 +3988,7 @@ class PubkyRepo @Inject constructor(
             withInitializedLock {
                 if (_publicKey.value != null) return@withInitializedLock false
                 // The wallet can be open all the same, as at launch it doesn't wait for the session.
-                finishPaykitStoreBackup()
-                tearingDown {
+                signingOut {
                     stopPaykitWallet()
                     pubkyService.clearSessionAccess()
                     endRingRequests()
