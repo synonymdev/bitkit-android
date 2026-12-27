@@ -1122,6 +1122,22 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the list is told of payments that a later try brings after its wait ended`() = test {
+        reader.server = { CURRENT.copy(paymentAttempts = emptyList(), receipts = emptyList()) }
+        list.beforeChange = { if (it == SAVED) throw AppError("cut short") }
+        assertFailsWith<AppError> { sut.run(list) }
+        assertEquals(emptyMap(), sut.payments(ACCOUNT))
+        verify(requests).notifyChanged()
+
+        list.beforeChange = {}
+        reader.server = { CURRENT }
+        assertTrue(sut.run(list))
+
+        assertEquals(setOf("a1", "a2"), sut.payments(ACCOUNT)?.keys)
+        verify(requests, times(2)).notifyChanged()
+    }
+
+    @Test
     fun `the day the list waits also counts from a failure after the old data was read`() = test {
         reader.server = { CURRENT }
         list.onDeletedRead = {

@@ -460,7 +460,9 @@ class PaykitLegacyImport @Inject constructor(
             walletBackup.update {
                 it.withLegacyNames(identity, wanted, blocked = before.blocked).withLegacyRows(identity, rows)
             }
-            if (source.isOutdated && rows.isNotEmpty()) requests.get().notifyChanged()
+            // Else the end of the wait below tells the lists.
+            val isWaitToEnd = !source.isOutdated && open != blockedOpen
+            if (rows.isNotEmpty() && !isWaitToEnd) requests.get().notifyChanged()
         }
         if (!source.isOutdated) endWait(open)
         contacts.reload()
