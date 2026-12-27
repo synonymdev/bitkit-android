@@ -1274,6 +1274,23 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an index that turns out of range on a wallet updated in place holds back the next address`() = importTest {
+        ldkNodeRan = true
+        ldkIndexes = listOf(index("native_segwit", 6u))
+        openUsedSeed()
+        sut.importLdkIndexes()
+        assertEquals(7u, sut.newAddress().index)
+
+        ldkIndexes = listOf(index("native_segwit", MAX_REVEAL_INDEX + 1u))
+        sut.importLdkIndexes(reread = true)
+
+        assertEquals(mapOf(SEGWIT.floorKey() to 7u), record().floors)
+        assertScanOwed()
+        syncAndScan()
+        assertEquals(8u, sut.newAddress().index)
+    }
+
+    @Test
     fun `an index in range beside one out of range still becomes the floor`() = importTest {
         ldkIndexes = listOf(index("native_segwit", 30u, unidentified = 150_000u))
         val wallet = openUsedSeed()

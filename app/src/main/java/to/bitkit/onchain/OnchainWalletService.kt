@@ -1172,7 +1172,7 @@ class OnchainWalletService @Inject constructor(
                 Logger.error("Refused the index ldk-node stored for '${account.floorKey()}'", context = TAG)
             }
             // What ldk-node handed out is not known, so the widest scan stands in for it
-            updateRecord(open) { it.requireGap(WIDEST_STOP_GAP) }
+            updateRecord(open) { it.requireGap(WIDEST_STOP_GAP).unindexed(account) }
             // Every account above 0 is a watch-only one, which released versions revealed that far in advance. The
             // account's own index says so, not the store of the watch-only accounts, which can fail to load.
             if (account.accountIndex > 0u) index = maxOf(index ?: 0u, WATCH_ONLY_PRE_REVEAL)

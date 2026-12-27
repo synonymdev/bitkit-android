@@ -219,6 +219,9 @@ data class OnchainWalletFloors(
     fun indexed(account: OnchainAccount): OnchainWalletFloors =
         if (nodeIndexCurrent) copy(indexed = indexed + account.floorKey()) else this
 
+    /** The last index ldk-node handed out of [account] is not known any more. */
+    fun unindexed(account: OnchainAccount): OnchainWalletFloors = copy(indexed = indexed - account.floorKey())
+
     /** After a scan was recorded: the view is complete once none of the [loaded] accounts owes one. */
     fun completeWhenScanned(loaded: Collection<OnchainAccount>): OnchainWalletFloors =
         if (loaded.none(::isScanOwed)) copy(completeOnce = true) else this
