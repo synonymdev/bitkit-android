@@ -173,7 +173,7 @@ class OnchainEffectsRouter @Inject constructor(
                 val settled = lightningRepo.get().invalidatePaidReceiveAddress(addresses)
                 if (settled != null) walletRepo.get().replacePaidReceiveAddress(settled)
             }.onFailure { Logger.warn("Failed to replace the paid receive address", it, context = TAG) }
-            val new = transactions.filter { !it.isHistory && !it.isConfirmed }.flatMap { it.outputAddresses }.distinct()
+            val new = transactions.filter { !it.isHistory }.flatMap { it.outputAddresses }.distinct()
             // Without addresses this call would look at all reserved ones
             if (new.isEmpty()) return@launch
             runSuspendCatching { privatePaykitRepo.get().handleOnchainActivity(new).getOrThrow() }

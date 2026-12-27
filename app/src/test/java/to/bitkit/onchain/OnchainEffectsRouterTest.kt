@@ -186,15 +186,18 @@ class OnchainEffectsRouterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a new payment replaces the contact's address it paid, one that confirmed or is history does not`() = test {
+    fun `a new payment replaces the contact's address it paid, also from a block, and history does not`() = test {
         sut.effects.listed(listOf(listed("tx1"), listed("tx2", isConfirmed = true), listed("tx3", isHistory = true)))
         finish()
-        assertEquals(listOf("paykit []", "paykit [to-tx1]"), calls.filter { it.startsWith("paykit") }.sorted())
+        assertEquals(
+            listOf("paykit []", "paykit [to-tx1, to-tx2]"),
+            calls.filter { it.startsWith("paykit") }.sorted(),
+        )
 
         calls.clear()
         sut.effects.listed(listOf(listed("tx4", isConfirmed = true)))
         finish()
-        assertEquals(emptyList(), calls.filter { it.startsWith("paykit") })
+        assertEquals(listOf("paykit [to-tx4]"), calls.filter { it.startsWith("paykit") })
     }
 
     @Test
