@@ -180,7 +180,10 @@ class OnchainWalletStarter @Inject constructor(
         override fun close() = onClose(this)
     }
 
-    /** To be called once, before anything can open the wallet: an open gives out what an earlier process left. */
+    /**
+     * To be called once, before anything can open the wallet: an open gives out what an earlier process left. Until
+     * then every other call here leaves the wallet alone.
+     */
     fun start(effects: OnchainEventEffects) {
         if (!isStarted.compareAndSet(false, true)) return
         wallet.setEventEffects(effects)
@@ -288,7 +291,8 @@ class OnchainWalletStarter @Inject constructor(
 
     private fun walletExists(): Boolean = walletRepo.get().walletState.value.walletExists
 
-    private fun isGateUp(): Boolean = isWiping || keychain.isWipePendingOrUnreadable()
+    // Nothing before the start either: its caller decides that the savings are in this wallet
+    private fun isGateUp(): Boolean = !isStarted.get() || isWiping || keychain.isWipePendingOrUnreadable()
 
     /** Raised before a wipe begins and taken down when it ended. Behind it nothing opens, syncs or scans. */
     fun setWiping(enabled: Boolean) {
@@ -323,6 +327,7 @@ class OnchainWalletStarter @Inject constructor(
      * restore did not know of it. It removes nothing. To be called after each restore of a backup; each open does it.
      */
     suspend fun reconcileWithSettings() {
+        if (!isStarted.get()) return
         val walletIndex = wallet.openWalletIndex ?: return
         val added = runSuspendCatching { addMissing(walletIndex) }
             .onFailure { Logger.error("Failed to load what the settings name: ${redacted(it)}", context = TAG) }
@@ -386,6 +391,7 @@ class OnchainWalletStarter @Inject constructor(
 
     /** The user's retry: opens the wallet if it is closed, reads ldk-node's indexes, syncs, and lets a scan start. */
     suspend fun retry(): Result<Unit> {
+        if (!isStarted.get()) return Result.failure(OnchainWalletNotOpen())
         ensureOpen()
         if (readiness.state.value.importOwed) {
             runSuspendCatching { wallet.importLdkIndexes() }
@@ -402,7 +408,8 @@ class OnchainWalletStarter @Inject constructor(
     fun watchAddress(address: String): Flow<ULong> = flow {
         var last: ULong? = null
         while (true) {
-            runSuspendCatching { wallet.addressBalanceSats(address) }.getOrNull()?.let { sats ->
+            val found = if (isStarted.get()) runSuspendCatching { wallet.addressBalanceSats(address) } else null
+            found?.getOrNull()?.let { sats ->
                 if (sats != (last ?: 0uL)) requestSync(OnchainSyncReason.ADDRESS_PAID)
                 if (sats != last) emit(sats)
                 last = sats
@@ -598,6 +605,7 @@ class OnchainWalletStarter @Inject constructor(
     }
 
     private fun onLane(block: suspend () -> Unit) {
+        if (!isStarted.get()) return
         scope.launch {
             block()
             wake()

@@ -6,6 +6,7 @@ import com.google.android.gms.tasks.Task
 import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,6 +14,8 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -25,6 +28,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
@@ -45,8 +49,11 @@ import to.bitkit.repositories.SparkExitState
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WalletRepo
+import to.bitkit.repositories.WalletState
+import to.bitkit.services.AppForeground
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.OnchainService
 import to.bitkit.services.PaykitSdkService
 import to.bitkit.services.RNKeychain
@@ -59,10 +66,12 @@ import to.bitkit.test.idleOnchainEventPump
 import to.bitkit.usecases.SaveWalletSeedUseCase
 import to.bitkit.usecases.WipeWalletUseCase
 import java.io.File
+import java.lang.reflect.Modifier
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.ExperimentalTime
 
 /**
@@ -147,6 +156,63 @@ class OnchainBeforeSwitchTest : BaseUnitTest() {
     }
 
     @Test
+    fun `whatever is asked of the starter before it was started leaves the wallet alone`() = test {
+        val wallet = mock<OnchainWalletService>()
+        val readiness = OnchainReadiness()
+        val before = readiness.state.value
+        val walletState = MutableStateFlow(WalletState(walletExists = true))
+        val lane = StandardTestDispatcher(testScheduler)
+        val starter = starter(lane, wallet, readiness, mock { on { this.walletState } doReturn walletState })
+        val asked = mutableSetOf("start", "getRounds")
+        suspend fun ask(name: String, call: suspend () -> Unit) {
+            asked += name
+            call()
+        }
+
+        ask("ensureOpen") { starter.ensureOpen() }
+        ask("retry") { assertTrue(starter.retry().isFailure) }
+        ask("sync") { assertTrue(starter.sync(OnchainSyncReason.PULL_TO_REFRESH).isFailure) }
+        ask("requestSync") { starter.requestSync(OnchainSyncReason.PULL_TO_REFRESH) }
+        ask("scanSoon") { starter.scanSoon() }
+        ask("afterNodeStarted") { starter.afterNodeStarted() }
+        ask("reconcileWithSettings") { starter.reconcileWithSettings() }
+        ask("holdScan") { starter.holdScan(OnchainScanHold.RECEIVE_ADDRESS).close() }
+        ask("watchAddress") { withTimeoutOrNull(1.minutes) { starter.watchAddress("address").collect {} } }
+        ask("setWiping") {
+            starter.setWiping(true)
+            starter.setWiping(false)
+        }
+
+        testScheduler.advanceUntilIdle()
+        verifyNoInteractions(wallet)
+        assertEquals(before, readiness.state.value)
+        val callable = OnchainWalletStarter::class.java.declaredMethods
+            .filter { Modifier.isPublic(it.modifiers) && '$' !in it.name }.map { it.name.substringBefore('-') }
+        assertEquals(callable.toSet(), asked)
+    }
+
+    private fun starter(
+        dispatcher: CoroutineDispatcher,
+        wallet: OnchainWalletService,
+        readiness: OnchainReadiness,
+        walletRepo: WalletRepo,
+    ) = OnchainWalletStarter(
+        bgDispatcher = dispatcher,
+        wallet = wallet,
+        readiness = readiness,
+        walletRepo = { walletRepo },
+        backupRepo = { backupRepo },
+        migrationService = { mock() },
+        connectivityRepo = mock(),
+        appForeground = AppForeground(),
+        nodeServiceFgState = NodeServiceFgState(),
+        keychain = keychain,
+        settingsStore = settingsStore,
+        watchOnlyAccountStore = mock(),
+        clock = Clock.System,
+    )
+
+    @Test
     fun `nothing that starts the app or the node knows the wallet of bitkit-core`() {
         val main = File("src/main/java/to/bitkit")
         val names = Regex("OnchainWalletService|OnchainWalletStarter|OnchainCreatedMark|OnchainWalletCore\\b")
@@ -154,7 +220,7 @@ class OnchainBeforeSwitchTest : BaseUnitTest() {
             .filter { names.containsMatchIn(it.readText()) }.map { it.nameWithoutExtension }.toSet()
 
         assertEquals(
-            // Stores and deletes files, and holds a scan back. None of them opens the wallet.
+            // Stores and deletes files, holds a scan back, and asks a starter that nothing starts
             setOf("SaveWalletSeedUseCase", "WipeWalletUseCase", "SendPendingViewModel", "OnchainReceiveViewModel"),
             users,
         )
