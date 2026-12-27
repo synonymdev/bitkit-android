@@ -500,6 +500,10 @@ class PaykitWalletService @Inject constructor(
     @Volatile
     private var endingWallet: NativeWallet? = null
 
+    // Whether the server had lost its account, or its signer had stopped, as far as this phone knew when that began.
+    @Volatile
+    private var isEndingLost = false
+
     private val _signInId = MutableStateFlow(0L)
 
     /**
@@ -674,7 +678,7 @@ class PaykitWalletService @Inject constructor(
             ringPubky == null && keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name) == null -> false
             !isSignedElsewhere -> true
             // An app this wallet had before, here or on another phone, goes on while another one signs.
-            else -> loadStoreBackup(peer(publicKey)) != null
+            else -> loadRestorable(peer(publicKey)) != null
         }
     }
 
@@ -1977,6 +1981,7 @@ class PaykitWalletService @Inject constructor(
         stop {
             closeLocked()
             accountLoss.reset()
+            isEndingLost = false
             if (hasSignInEnded) _isPaused.update { false }
         }
     }
@@ -1997,8 +2002,9 @@ class PaykitWalletService @Inject constructor(
     /**
      * The profile of [identity] is deleted: beside what a sign-out takes back, its app leaves the Dispatch for good,
      * and its enrollment and store go, whatever the Dispatch answered. Its backup goes only once the app left, as until
-     * then another phone may go on with it. Without one the next sign-in enrolls a new app. The store and enrollment of
-     * another identity, which signed out here before, stay for its next sign-in: this one's wallet never opened then.
+     * then another phone may go on with it. The next sign-in here enrolls a new app all the same, unless that phone
+     * made the backup or the server had lost the account. The store and enrollment of another identity, which signed
+     * out here before, stay for its next sign-in: this one's wallet never opened then.
      */
     suspend fun leave(identity: String?) = endSignIn {
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
@@ -2013,11 +2019,14 @@ class PaykitWalletService @Inject constructor(
         // Only now, as the leave can be the first to find another phone, which goes on with the open requests.
         if (state != null && !isPaused.value) endRequests(state, hasLeft)
         state?.ringSession?.let { ringSignIn.revoke(it) }
+        // A lost account starts again only from its app, and no new one can be enrolled until then.
+        val isAppOver = !isPaused.value && !isEndingLost
         forgetWallet()
         allowSignerRestore()
         if (state == null) return@endSignIn
-        // Before the store, with which this phone forgets how far it read.
+        // Before the store, with which this phone forgets how far it read and what it stored.
         if (hasLeft) removeStoreBackup(state)
+        if (isAppOver) storeBackups.onProfileDeleted(state.appId)
         runSuspendCatching { removeStore { store.delete() } }
             // No identity opens what is left, and the next one to sign in deletes it.
             .onFailure { Logger.warn("Failed to delete the store of a deleted profile", it, context = TAG) }
@@ -2032,7 +2041,8 @@ class PaykitWalletService @Inject constructor(
         keepRecords(identity)
     }
 
-    // One that stays, as while its server can't be reached, does no harm: a restore from it finds that the app left.
+    // One that stays, as while its server can't be reached, does no harm: this phone never restores it, and another one
+    // finds that the app left.
     private suspend fun removeStoreBackup(state: PaykitEnrollmentState) {
         val identity = state.identity?.let(PubkyPublicKeyFormat::toBytes) ?: return
         val appId = state.appId?.fromHex() ?: return
@@ -2053,6 +2063,7 @@ class PaykitWalletService @Inject constructor(
 
     private fun forgetWallet() {
         accountLoss.reset()
+        isEndingLost = false
         // What a start or a read found is of the identity it was for.
         isOpenRefused = false
         isSignedElsewhere = false
@@ -2087,7 +2098,11 @@ class PaykitWalletService @Inject constructor(
     // A leave closes the wallet too, whatever it answers. One that another phone goes on with never leaves. Returns
     // whether its app left.
     private suspend fun closeWallet(wallet: NativeWallet, leaves: Boolean): Boolean {
-        if (leaves && !isPaused.value) return leaveDispatch(wallet)
+        if (leaves && !isPaused.value) {
+            // The deletion itself can be the first to find it.
+            if (knowsLoss(wallet)) isEndingLost = true
+            return leaveDispatch(wallet)
+        }
         wallet.shutdown()
         return false
     }
@@ -2166,6 +2181,12 @@ class PaykitWalletService @Inject constructor(
             }.onFailure { Logger.warn("Failed to open Paykit for a withdrawal: '${describe(it)}'", context = TAG) }
                 .getOrNull()
         }
+
+    // Its store alone tells, without asking anybody.
+    private suspend fun knowsLoss(wallet: NativeWallet): Boolean = runSuspendCatching { wallet.accountLoss() }
+        .onFailure {
+            Logger.warn("Failed to read whether the Paykit account was lost: '${describe(it)}'", context = TAG)
+        }.getOrNull() != null
 
     private fun enrollmentToWithdraw(): PaykitEnrollmentState? {
         val enrollment = installedEnrollment() ?: return null
@@ -2258,6 +2279,7 @@ class PaykitWalletService @Inject constructor(
             isTearingDown = false
             // One that failed before it closed the wallet leaves it to go on.
             endingWallet = null
+            isEndingLost = false
         }
     }
 
@@ -2265,6 +2287,8 @@ class PaykitWalletService @Inject constructor(
     private fun beginIdentityEnd() {
         identityEnds.incrementAndGet()
         endingWallet = nativeWallet
+        // A wipe or deletion begins twice, and the first time already forgets the loss.
+        if (accountLoss.offered.value != State.None) isEndingLost = true
         accountLoss.reset()
     }
 
@@ -2519,11 +2543,12 @@ class PaykitWalletService @Inject constructor(
                 host,
                 mayRead = { mayReadAt.get().remaining() == Duration.ZERO },
                 onFailed = ::noteWait,
+                onRestored = storeBackups::onRestored,
                 onRead = storeBackups::onRead,
             ),
             stateStore = stateStore,
             deleteStore = ::dropRemoved,
-            load = ::loadStoreBackup,
+            load = ::loadRestorable,
             signerId = { if (key.ringPubky == null) walletBackup.load().signerId(it) else null },
         )
         val own = state?.takeUnless { it.isRemoved }
@@ -2562,9 +2587,21 @@ class PaykitWalletService @Inject constructor(
                 keepUnfinishedOfReplaced()
                 bringBackRecords()
             }
+        } catch (error: WalletException.NotSigner) {
+            if (key.ringPubky == null) endRefused(identity)
+            throw error
         } finally {
             identitySecret.fill(0)
         }
+    }
+
+    // Another phone signs for [identity], and its copy of the wallet can be stored later. Without a marker the next
+    // start looks for that copy again, and first deletes what this enrollment left in the store.
+    private suspend fun endRefused(identity: String) = withContext(NonCancellable) {
+        runSuspendCatching {
+            val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+            if (stateStore.load()?.let { it.isFor(identity) && it.isFirst } == true) stateStore.delete()
+        }.onFailure { Logger.warn("Failed to end a refused Paykit enrollment: '${describe(it)}'", context = TAG) }
     }
 
     /** Begins a sign-in through Ring, see [PaykitRingSignIn.begin]. */
@@ -2702,6 +2739,10 @@ class PaykitWalletService @Inject constructor(
         keychain.requireWalletRestoreComplete()
         return storeBackupStore.load(identity)
     }
+
+    // The app that a phone without one goes on with. One whose profile the user deleted on this phone is over for it.
+    private suspend fun loadRestorable(identity: ByteArray): PaykitStoreCopy? =
+        loadStoreBackup(identity)?.takeUnless(storeBackups::isOfDeletedProfile)
 
     // The backup of the store doesn't bring back the signer of an identity created in Bitkit. The app works without it,
     // so nothing waits for it, and one that can't be restored now is tried again at a later open. Paykit finishes the
