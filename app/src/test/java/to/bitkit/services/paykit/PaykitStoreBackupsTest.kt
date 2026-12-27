@@ -345,6 +345,18 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a store found too large once its wallet closed counts for nothing in the next one`() = test {
+        sut.onRead(wallet(), report(4uL))
+        whenever(remote.save(any(), any())).thenAnswer {
+            sut.forgetReads()
+            throw PaykitStoreTooLarge(1)
+        }
+        assertFailsWith<PaykitStoreTooLarge> { sut.upload() }
+
+        assertEquals(false, isAsked { sut.onHistoryMoved() })
+    }
+
+    @Test
     fun `a store found too large after older payments moved out of it is backed up again once`() = test {
         val wallet = wallet()
         sut.onRead(wallet, report(4uL))

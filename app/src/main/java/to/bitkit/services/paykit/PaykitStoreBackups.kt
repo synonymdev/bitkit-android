@@ -220,7 +220,9 @@ class PaykitStoreBackups internal constructor(
         }
         val result = runSuspendCatching { remote.save(identity, copy) }
         synchronized(readLock) {
-            isTooLarge = result.exceptionOrNull() is PaykitStoreTooLarge
+            // The store may be closed or gone by now, see [forgetReads].
+            isTooLarge = lastRead?.cursor?.appId == read.cursor.appId &&
+                result.exceptionOrNull() is PaykitStoreTooLarge
             // They moved after this copy was made.
             if (isTooLarge && historyMoves != movesBefore) onChanged()
         }
