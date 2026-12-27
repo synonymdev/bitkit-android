@@ -9,6 +9,7 @@ import com.synonym.bitkitcore.PaymentType
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -68,11 +69,12 @@ class SendPendingViewModel @Inject constructor(
         isInitialized = true
         pendingPaymentRepo.setActiveHash(paymentHash)
         _uiState.update { it.copy(amount = amount) }
+        // Before the look at what is saved, so none that arrives in between is missed.
+        observeResolution(paymentHash)
         pendingPaymentRepo.consumeResolution(paymentHash)?.let { resolution ->
             _uiState.update { it.copy(resolution = resolution) }
         }
         findActivity(paymentHash)
-        observeResolution(paymentHash)
     }
 
     // Local activity is only a Details target; it cannot resolve or acknowledge an on-chain send.
@@ -395,7 +397,7 @@ class SendPendingViewModel @Inject constructor(
     }
 
     private fun observeResolution(paymentHash: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             pendingPaymentRepo.resolution
                 .filter { it.paymentHash == paymentHash }
                 .collect { resolution ->

@@ -177,7 +177,7 @@ class PaykitPaymentOutcomesTest {
             PaykitOutcomeRank.NEEDS_CHECK,
             PaykitOutcomeRank.of(PaymentOutcome.RecordDivergent("a", byteArrayOf(1))),
         )
-        assertEquals(PaykitOutcomeRank.NEEDS_CHECK, PaykitOutcomeRank.of(PaymentOutcome.PaidOutcomeUnwritten("a")))
+        assertEquals(PaykitOutcomeRank.PAID, PaykitOutcomeRank.of(PaymentOutcome.PaidOutcomeUnwritten("a")))
         assertEquals(PaykitOutcomeRank.FAILED, PaykitOutcomeRank.of(PaymentOutcome.Failed("a", "r")))
         assertEquals(PaykitOutcomeRank.PAID, PaykitOutcomeRank.of(PaymentOutcome.PaidUnreported("a")))
         assertEquals(PaykitOutcomeRank.PAID, PaykitOutcomeRank.of(PaymentOutcome.RecordHeld("a")))
@@ -289,7 +289,7 @@ class PaykitPaymentOutcomesTest {
     )
 
     @Test
-    fun `a payment whose outcome isn't written stays a check until it is`() = runTest {
+    fun `a payment that was made counts as paid from then on, also before its outcome is written`() = runTest {
         val checks = PaykitPaymentChecks(
             PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
                 emptyList()
@@ -303,13 +303,27 @@ class PaykitPaymentOutcomesTest {
         )
         val outcomes = PaykitPaymentOutcomes(ledger, apply = { effects.apply(it, null, null) }, acknowledge = {})
 
-        outcomes.handle(listOf(PaymentOutcome.Uncertain("a1"), PaymentOutcome.PaidOutcomeUnwritten("a1")))
+        outcomes.handle(listOf(PaymentOutcome.Uncertain("a1"), PaymentOutcome.Failed("a2", "no route")))
         assertEquals(listOf("a1"), checks.all().map { it.attemptId })
-        assertEquals(listOf(PaykitAppOutcomeEffects.Notice.NEEDS_CHECK), notices)
+        notices.clear()
 
-        outcomes.handle(listOf(PaymentOutcome.Paid("a1", "message")))
+        val attempts = listOf("a1", "a2")
+        outcomes.handle(attempts.map { PaymentOutcome.PaidOutcomeUnwritten(it) })
         assertTrue(checks.all().isEmpty())
-        assertEquals(PaykitAppOutcomeEffects.Notice.PAID, notices.last())
+        assertEquals(attempts.map { PaykitAppOutcomeEffects.Notice.PAID }, notices)
+
+        outcomes.handle(
+            attempts.flatMap {
+                listOf(
+                    PaymentOutcome.Uncertain(it),
+                    PaymentOutcome.Failed(it, "no route"),
+                    PaymentOutcome.PaidOutcomeUnwritten(it),
+                    PaymentOutcome.Paid(it, "message"),
+                )
+            },
+        )
+        assertTrue(checks.all().isEmpty())
+        assertEquals(attempts.size, notices.size)
     }
 
     @Test
@@ -344,7 +358,7 @@ class PaykitPaymentOutcomesTest {
             )
             val attempt = sent.copy(state = state)
 
-            effects.apply(PaymentOutcome.PaidOutcomeUnwritten("a1"), payment = null, attempt = attempt)
+            effects.apply(PaymentOutcome.Uncertain("a1"), payment = null, attempt = attempt)
             assertEquals(warnings, notices, "$state, told $isTold")
             assertEquals(listOf("a1"), checks.all().map { it.attemptId }, "$state, told $isTold")
 
