@@ -3433,6 +3433,37 @@ class PaykitWalletRequestsTest {
         assertEquals(6, reads)
     }
 
+    /** The change that came due has them all read again at once only one more time. */
+    @Test
+    fun `a list that fails after a change came due doesn't have the others read on and on`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val expiring = requestList(request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 60_000uL))
+        whenever(wallet.requests()).thenReturn(expiring)
+        val reads = listOf<suspend () -> Any>(sut::incomingRequests, sut::recurringRequests, sut::recurringRequests)
+        for (read in reads) {
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                sut.changes.onStart { emit(Unit) }.collect { runSuspendCatching { read() } }
+            }
+        }
+        runCurrent()
+        doAnswer { throw WalletException.RetryLater(failure("transport")) }.whenever(wallet).requests()
+        var recurringReads = 0
+        doAnswer {
+            recurringReads++
+            // It ends in any case, so that this fails and doesn't hang.
+            if (recurringReads % 2 == 1 && recurringReads < 20) throw WalletException.RetryLater(failure("transport"))
+            recurringRequestList()
+        }.whenever(wallet).recurringRequests()
+
+        advanceTimeBy(61.seconds)
+        assertEquals(4, recurringReads)
+        advanceTimeBy(30.seconds)
+        assertEquals(6, recurringReads)
+    }
+
     @Test
     fun `the lists are told at the moment they are to reload, unless the wallet closed`() = runTest {
         val clock = object : Clock {

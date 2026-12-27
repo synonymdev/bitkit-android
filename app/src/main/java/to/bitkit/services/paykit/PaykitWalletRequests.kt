@@ -1006,7 +1006,7 @@ class PaykitWalletRequests internal constructor(
                     scope.launch {
                         // From now, as reading the list can take a while.
                         delay((it - clock.nowMs()).milliseconds)
-                        readRetry.onChangeDue()
+                        onDue(it)
                         notifyChanged()
                     }
                 }
@@ -1024,11 +1024,18 @@ class PaykitWalletRequests internal constructor(
         }
 
         private fun onReadFailed(error: Throwable) = synchronized(this) {
-            if (nextMs?.let { it <= clock.nowMs() } == true) readRetry.onChangeDue()
+            nextMs?.takeIf { it <= clock.nowMs() }?.let(::onDue)
             // The lists are told once one that isn't complete yet is, and once a wallet opens after one that closed.
             // Of any other failure nothing tells the end.
             val isTold = error.isListIncomplete() || error is WalletException.Closed
             hasFailed = readRetry.start(isOwed = !isTold) || hasFailed
+        }
+
+        // Each moment counts once, or a list that keeps failing after it would have the others read on and on.
+        private fun onDue(atMs: Long) = synchronized(this) {
+            if (nextMs != atMs) return@synchronized
+            nextMs = null
+            readRetry.onChangeDue()
         }
 
         fun reset() = synchronized(this) {
