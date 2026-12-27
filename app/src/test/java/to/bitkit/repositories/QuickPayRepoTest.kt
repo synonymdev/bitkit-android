@@ -1366,6 +1366,25 @@ class QuickPayRepoTest : BaseUnitTest() {
         assertEquals(250L, spentCents())
     }
 
+    @Test
+    fun `a request that fails while another of its screens waits for an invoice shows its failure there`() = test {
+        stubLnurlSends()
+        val fetches = holdLnurlInvoices()
+        val sessions = List(2) { QuickPaySession(requestId = "request") }
+        val events = sessions.map { sut.attach(it) }
+        sessions.forEach { backgroundScope.launch { sut.payNow(it, testLnurlRequest()) } }
+        fetches[0].complete(Unit)
+        advanceTimeBy(1)
+        sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = false)
+
+        events[1].test {
+            fetches[1].complete(Unit)
+            assertIs<QuickPayPaymentFailedError>(assertIs<QuickPaySessionEvent.Error>(awaitItem()).error)
+        }
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        assertEquals(0L, spentCents())
+    }
+
     /** Holds each invoice of [testLnurlInvoices] back until its fetch is completed. */
     private fun holdLnurlInvoices(): List<CompletableDeferred<Unit>> {
         val fetches = List(2) { CompletableDeferred<Unit>() }
