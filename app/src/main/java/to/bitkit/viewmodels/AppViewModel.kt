@@ -6447,16 +6447,13 @@ class AppViewModel @Inject constructor(
             return
         }
 
-        val amount = _sendUiState.value.amount
-
-        val lnurl = _sendUiState.value.lnurl
-
-        if (_sendUiState.value.paysLnurl && lnurl is LnurlParams.LnurlPay) {
-            val amountMsats = lnurl.data.callbackAmountMsats(amount)
+        val reviewed = _sendUiState.value
+        if (reviewed.paysLnurl && reviewed.lnurl is LnurlParams.LnurlPay) {
+            if (asksToReviewAgain(reviewed)) return
             lightningRepo.fetchLnurlInvoice(
-                data = lnurl.data,
-                amountMsats = amountMsats,
-                comment = _sendUiState.value.comment.takeIf { it.isNotEmpty() },
+                data = reviewed.lnurl.data,
+                amountMsats = reviewed.lnurl.data.callbackAmountMsats(reviewed.amount),
+                comment = reviewed.comment.takeIf { it.isNotEmpty() },
             ).also {
                 if (session != sendSession) return
             }.onSuccess { invoice ->
@@ -6471,26 +6468,30 @@ class AppViewModel @Inject constructor(
         // Read before the session is checked, as a link opened meanwhile replaces the state.
         val send = _sendUiState.value
         if (session != sendSession) return
-        if (send.differsFromSwiped()) {
-            Logger.info("Asking to review a send whose amount or balance changed", context = TAG)
-            confirmedSendSession = null
-            setSendEffect(SendEffect.ReviewAgain)
-            return
-        }
+        if (asksToReviewAgain(send)) return
         when (send.payMethod) {
             SendMethod.ONCHAIN -> proceedWithOnchainPayment(
                 send,
-                amount,
+                send.amount,
                 reviewedOnchainFeeSats,
                 session,
             )
 
             SendMethod.LIGHTNING -> proceedWithLightningPayment(
                 send,
-                amount,
+                send.amount,
                 session,
             )
         }
+    }
+
+    /** Asks to review [send] again when it isn't what the swipe approved. Returns whether it did. */
+    private fun asksToReviewAgain(send: SendUiState): Boolean {
+        if (!send.differsFromSwiped()) return false
+        Logger.info("Asking to review a send whose amount or balance changed", context = TAG)
+        confirmedSendSession = null
+        setSendEffect(SendEffect.ReviewAgain)
+        return true
     }
 
     /** Whether the LNURL to be paid doesn't accept the amount. A fixed one accepts only its own, in whole sats. */
@@ -8120,6 +8121,7 @@ class AppViewModel @Inject constructor(
             sendStateGeneration++
             // A closed send is over: a swap failing for it later gives no contact back to whatever comes next.
             endSendSession()
+            begunSendSheet = null
             cancelPreparedFeeReview()
             activeContactPayment = null
             isContactPaymentUnderWay = false

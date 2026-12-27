@@ -8497,6 +8497,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send sheet that closed starts an empty send when it is opened again`() = test {
+        val sheet = Sheet.Send()
+        sut.showSheet(sheet)
+        advanceUntilIdle()
+        assertTrue(sut.beginSend(hardwareWalletId = null))
+        setSendState(SendUiState(amount = 1_000u))
+
+        sut.hideSheet()
+        sut.showSheet(sheet)
+        advanceUntilIdle()
+
+        assertTrue(sut.beginSend(hardwareWalletId = null))
+        assertEquals(0uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
     fun `trying a failed QuickPay again makes it a new request for the same payment`() = test {
         val bolt11 = "lnbcrt1quickpayagain"
         enableQuickPay()
@@ -12520,6 +12536,37 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             verify(lightningRepo).fetchLnurlInvoice(eq(lnurl), eq(amountMsats), anyOrNull())
         }
         verify(lightningRepo, times(accepted.size)).payInvoice(any(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `an LNURL whose amount is another one after the swipe is reviewed again before it is paid`() = test {
+        val invoice = lightningInvoice("lnbcrt1swiped", 1_000u)
+        val lnurl = lnurlWithin(minSendable = 1_000_000u, maxSendable = 3_000_000u)
+        whenever(context.getString(any())).thenReturn("text")
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        val changesAmount = { setSendState(sut.sendUiState.value.copy(amount = 2_000u)) }
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }.doSuspendableAnswer {
+            changesAmount()
+            Result.success(invoice)
+        }
+        for (isChangedBefore in listOf(true, false)) {
+            setSendState(lnurlReview(lnurl, amount = 1_000u))
+            swipeToPay()
+            advanceUntilIdle()
+            acceptWarnings()
+
+            sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.PayConfirmed)
+                runCurrent()
+                if (isChangedBefore) changesAmount()
+                advanceUntilIdle()
+                assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+            }
+            val fetches = if (isChangedBefore) 0 else 1
+            verify(lightningRepo, times(fetches)).fetchLnurlInvoice(any(), any(), anyOrNull())
+        }
+        verify(lightningRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), any())
     }
 
     private fun lnurlWithin(minSendable: ULong, maxSendable: ULong) = LnurlPayData(

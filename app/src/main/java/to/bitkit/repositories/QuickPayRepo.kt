@@ -1,11 +1,13 @@
 package to.bitkit.repositories
 
 import androidx.compose.runtime.Immutable
+import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlPayData
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
@@ -87,6 +89,9 @@ class QuickPayRepo @Inject constructor(
 
     /** The latest payment, open or ended, so its request never gets another one. */
     private var latestOp: InFlightOp? = null
+
+    /** The invoice of the latest LNURL request, asked for or received, so all its screens pay the same one. */
+    private var latestInvoice: RequestedInvoice? = null
     private val unsentRefunds = mutableMapOf<String, UnsentRefund>()
     private val sessionFlows = ConcurrentHashMap<String, MutableSharedFlow<QuickPaySessionEvent>>()
     private val unackedFailures = ConcurrentHashMap<String, Throwable>()
@@ -143,6 +148,8 @@ class QuickPayRepo @Inject constructor(
             opsByKey.values.forEach { it.job?.cancel() }
             opsByKey.clear()
             latestOp = null
+            latestInvoice?.answer?.cancel()
+            latestInvoice = null
             unsentRefunds.clear()
             unackedFailures.clear()
             sessionFlows.clear()
@@ -301,7 +308,7 @@ class QuickPayRepo @Inject constructor(
         request: QuickPayPayRequest,
         canDispatch: () -> Boolean = { true },
     ) {
-        if (mutex.withLock { rejoinRequestLocked(session) }) return
+        if (mutex.withLock { sessionFlows[session.id] == null || rejoinRequestLocked(session) }) return
         if (request is QuickPayPayRequest.LnurlPay && !admitsLnurlFetch(session, request, canDispatch)) return
         val invoice = resolveInvoice(session, request) ?: return
         val invoiceHash = invoiceHashOrEmit(session, invoice) ?: return
@@ -630,10 +637,7 @@ class QuickPayRepo @Inject constructor(
                 parseError = null,
             )
             is QuickPayPayRequest.LnurlPay -> {
-                lightningRepo.fetchLnurlInvoice(
-                    data = request.data,
-                    amountMsats = request.data.callbackAmountMsats(request.amountSats),
-                ).fold(
+                requestInvoice(session.requestId, request).fold(
                     onSuccess = { ResolvedInvoice(it.bolt11, request.amountSats, null) },
                     onFailure = {
                         if (sessionFlows[session.id] != null) {
@@ -648,6 +652,24 @@ class QuickPayRepo @Inject constructor(
             }
         }
     }
+
+    /** Asks for the invoice of [requestId] once, for all screens of it. One that fails is asked for again. */
+    private suspend fun requestInvoice(
+        requestId: String,
+        request: QuickPayPayRequest.LnurlPay,
+    ): Result<LightningInvoice> = mutex.withLock {
+        latestInvoice?.takeIf { it.requestId == requestId } ?: RequestedInvoice(
+            requestId = requestId,
+            answer = scope.async {
+                lightningRepo.fetchLnurlInvoice(
+                    data = request.data,
+                    amountMsats = request.data.callbackAmountMsats(request.amountSats),
+                ).onFailure {
+                    mutex.withLock { if (latestInvoice?.requestId == requestId) latestInvoice = null }
+                }
+            },
+        ).also { latestInvoice = it }
+    }.answer.await()
 
     private suspend fun handleDispatchError(
         op: InFlightOp,
@@ -1109,6 +1131,8 @@ class QuickPayRepo @Inject constructor(
         var outcome: QuickPaySessionEvent? = null,
         val settled: CompletableDeferred<Unit> = CompletableDeferred(),
     )
+
+    private class RequestedInvoice(val requestId: String, val answer: Deferred<Result<LightningInvoice>>)
 
     private data class UnsentRefund(val reservation: QuickPayLedgerRecord, val outcome: QuickPaySessionEvent)
 

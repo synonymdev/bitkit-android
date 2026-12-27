@@ -103,6 +103,7 @@ import to.bitkit.ui.utils.navigationWithDefaultTransitions
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.LnurlParams
 import to.bitkit.viewmodels.QuickPayData
+import to.bitkit.viewmodels.QuickPayRequest
 import to.bitkit.viewmodels.SendEffect
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
@@ -347,6 +348,19 @@ internal fun NavController.navigateOverSendApproval(route: SendRoute, leavesAmou
     if (leavesAmount) popBackStack(SendRoute.Amount, inclusive = true)
     if (route == SendRoute.QuickPay) leavePayableScreens()
     replaceSendConfirmation(route)
+}
+
+/**
+ * The request that the QuickPay of [entry] shows, also once it is over. The one on top takes the [latest], and one that
+ * leaves keeps its own.
+ */
+@Composable
+internal fun NavController.shownQuickPayRequest(entry: NavBackStackEntry, latest: QuickPayRequest?): QuickPayRequest? {
+    var shown by remember { mutableStateOf(latest) }
+    LaunchedEffect(latest) {
+        if (latest != null && currentBackStackEntry?.id == entry.id) shown = latest
+    }
+    return shown
 }
 
 /** Leaves every screen that can pay, as what QuickPay pays is paid by QuickPay alone. */
@@ -964,11 +978,8 @@ fun SendSheet(
                 }
                 composableWithDefaultTransitions<SendRoute.QuickPay> {
                     val quickPayRequest by appViewModel.quickPayData.collectAsStateWithLifecycle()
-                    var displayedRequest by remember { mutableStateOf(quickPayRequest) }
-                    LaunchedEffect(quickPayRequest) {
-                        if (quickPayRequest != null) displayedRequest = quickPayRequest
-                    }
-                    val request = displayedRequest ?: return@composableWithDefaultTransitions
+                    val request = navController.shownQuickPayRequest(it, quickPayRequest)
+                        ?: return@composableWithDefaultTransitions
                     key(request.id) {
                         SendQuickPayScreen(
                             requestId = request.id,
