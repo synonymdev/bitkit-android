@@ -1310,9 +1310,7 @@ class OnchainWalletService @Inject constructor(
     }
 
     private fun trackedAccounts(records: List<WatchOnlyAccountRecord>, walletIndex: Int): List<OnchainAccount> =
-        enabledWatchOnlyAccounts(records, walletIndex)
-            .filter { it.addressType == WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE && it.accountIndex > 0 }
-            .map { OnchainAccount(AddressType.P2WPKH, it.accountIndex.toUInt()) }
+        trackedWatchOnlyAccounts(records, walletIndex).keys.toList()
 
     // One account's part of the import. `stored` is what ldk-node stored for it, and null when the store has no
     // answer. Every step is written when it is done, so an import that dies or fails half way goes on from there, and
@@ -1847,6 +1845,14 @@ internal fun enabledWatchOnlyAccounts(
     .filter {
         it.setupState == WatchOnlyAccountSetupState.Active || it.setupState == WatchOnlyAccountSetupState.Authorizing
     }
+
+/** The watch-only accounts of [records] this wallet can load. */
+internal fun trackedWatchOnlyAccounts(
+    records: List<WatchOnlyAccountRecord>,
+    walletIndex: Int,
+): Map<OnchainAccount, WatchOnlyAccountRecord> = enabledWatchOnlyAccounts(records, walletIndex)
+    .filter { it.addressType == WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE && it.accountIndex > 0 }
+    .associateBy { OnchainAccount(AddressType.P2WPKH, it.accountIndex.toUInt()) }
 
 internal fun AddressType.toOnchainAddressType(): OnchainAddressType = when (this) {
     AddressType.P2PKH -> OnchainAddressType.LEGACY

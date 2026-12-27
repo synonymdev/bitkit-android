@@ -1,0 +1,597 @@
+package to.bitkit.onchain
+
+import com.synonym.bitkitcore.OnchainWalletException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import to.bitkit.async.appScope
+import to.bitkit.data.SettingsStore
+import to.bitkit.data.WatchOnlyAccountStore
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.isWipePendingOrUnreadable
+import to.bitkit.di.BgDispatcher
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.repositories.BackupRepo
+import to.bitkit.repositories.ConnectivityRepo
+import to.bitkit.repositories.ConnectivityState
+import to.bitkit.repositories.WalletRepo
+import to.bitkit.services.AppForeground
+import to.bitkit.services.MigrationService
+import to.bitkit.services.NodeServiceFgState
+import to.bitkit.utils.Logger
+import to.bitkit.utils.ServiceError
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import javax.inject.Inject
+import javax.inject.Provider
+import javax.inject.Singleton
+import kotlin.time.Clock
+import kotlin.time.ComparableTimeMark
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.ExperimentalTime
+import kotlin.time.TimeSource
+
+/** Who asked for a sync. For the log. */
+enum class OnchainSyncReason {
+    OPEN, NODE_STARTED, TIMER, NETWORK_BACK, FOREGROUND, PULL_TO_REFRESH, ADDRESS_PAID, SYNC_OWED, SCAN_ENDED,
+    ACCOUNT_ADDED, RETRY, SEND_REFUSED,
+}
+
+/** A screen under which no scan starts, see [OnchainWalletStarter.holdScan]. */
+enum class OnchainScanHold {
+    /** The receive screen shows an on-chain address. */
+    RECEIVE_ADDRESS,
+
+    /** The pending screen offers a cancel, which a scan would refuse. It holds nothing while no cancel can be built. */
+    OFFERED_CANCEL,
+}
+
+/**
+ * Opens bitkit-core's on-chain wallet and decides when it syncs and scans. It is the one caller of
+ * [OnchainWalletService.open], [OnchainWalletService.sync], [OnchainWalletService.runOwedScan],
+ * [OnchainWalletService.importLdkIndexes] and [OnchainWalletService.setEventEffects].
+ *
+ * Its state is only touched on [lane], one step at a time. One loop starts the syncs that are due and the owed scan, so
+ * the two never wait for each other; [sync] is for a caller that wants to know how it ended.
+ */
+@OptIn(ExperimentalTime::class, ExperimentalCoroutinesApi::class)
+@Singleton
+@Suppress("TooManyFunctions", "LongParameterList")
+class OnchainWalletStarter @Inject constructor(
+    @BgDispatcher bgDispatcher: CoroutineDispatcher,
+    private val wallet: OnchainWalletService,
+    private val readiness: OnchainReadiness,
+    private val walletRepo: Provider<WalletRepo>,
+    private val backupRepo: Provider<BackupRepo>,
+    private val migrationService: Provider<MigrationService>,
+    private val connectivityRepo: ConnectivityRepo,
+    private val appForeground: AppForeground,
+    private val nodeServiceFgState: NodeServiceFgState,
+    private val keychain: Keychain,
+    private val settingsStore: SettingsStore,
+    private val watchOnlyAccountStore: WatchOnlyAccountStore,
+    private val clock: Clock,
+) {
+    companion object {
+        private const val TAG = "OnchainWalletStarter"
+
+        /** Counted from the end of the last sync or scan, so that syncs never run back to back. */
+        val SYNC_INTERVAL_IN_FRONT = 10.seconds
+
+        /** With nothing on screen and the node's foreground service running. */
+        val SYNC_INTERVAL_SERVICE = 120.seconds
+
+        val ADDRESS_POLL_INTERVAL = 5.seconds
+
+        /** How long screens can hold an owed scan back in all, per start of the app. */
+        val SCAN_HOLD_LIMIT = 10.minutes
+
+        /** How long an open waits for a restore, as the start of the node does. */
+        val RESTORE_WAIT = 30.seconds
+
+        /** A rotation takes the app off the screen for less than this. */
+        val BACKGROUND_DELAY = 1.seconds
+
+        private val RETRY_DELAYS = listOf(1.seconds, 2.seconds, 4.seconds, 8.seconds, 16.seconds, 30.seconds)
+        private val SCAN_RETRY_DELAYS = listOf(1.minutes, 2.minutes, 4.minutes, 8.minutes, 10.minutes)
+
+        /** When a scan could not begin beside a sync, a server change or the import. */
+        private val SCAN_BUSY_DELAY = 1.seconds
+    }
+
+    private val lane = bgDispatcher.limitedParallelism(1)
+    private val scope = appScope(lane, TAG)
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val isStarted = AtomicBoolean(false)
+
+    /** Does not stand still or jump when the user sets the clock. */
+    internal var timeSource: TimeSource.WithComparableMarks = TimeSource.Monotonic
+
+    @Volatile
+    private var isWiping = false
+
+    // Opening. Only on the lane.
+    private var opening: Job? = null
+    private var retrying: Job? = null
+    private var openFailures = 0
+    private var isOpenHopeless = false
+    private var movedStoreAside = false
+
+    // Syncing. Only on the lane.
+    private var isInFront = false
+    private var isOnline = false
+    private var syncing: Deferred<Result<Unit>>? = null
+    private var requestedReason: OnchainSyncReason? = null
+    private var requestAt: ComparableTimeMark? = null
+    private var owedSyncAt: ComparableTimeMark? = null
+    private var owedSyncTries = 0
+    private var syncFailures = 0
+    private var lastEndedAt: ComparableTimeMark? = null
+    private val raises = AtomicInteger(0)
+
+    // Scanning. Only on the lane.
+    private var syncedSinceFresh = false
+    private var isScanWanted = false
+    private var scanAt: ComparableTimeMark? = null
+    private var scanFailures = 0
+    private var heldFor = Duration.ZERO
+    private val holds: MutableSet<ScanHoldHandle> = ConcurrentHashMap.newKeySet()
+
+    private class ScanHoldHandle(val hold: OnchainScanHold, private val onClose: (ScanHoldHandle) -> Unit) :
+        AutoCloseable {
+        override fun close() = onClose(this)
+    }
+
+    /** To be called once, before anything can open the wallet: an open gives out what an earlier process left. */
+    fun start(effects: OnchainEventEffects) {
+        if (!isStarted.compareAndSet(false, true)) return
+        wallet.setEventEffects(effects)
+        wallet.setSyncOwedHandler {
+            raises.incrementAndGet()
+            onLane {
+                refreshFacts()
+                owedSyncAt = null
+                owedSyncTries = 0
+            }
+        }
+        scope.launch { observeWalletExists() }
+        scope.launch { observeForeground() }
+        scope.launch { observeConnectivity() }
+        scope.launch { nodeServiceFgState.isRunning.collect { wake() } }
+        scope.launch { runDue() }
+    }
+
+    // region open
+
+    /**
+     * Opens the wallet unless it is open, and joins an open that runs. It returns when that one try ended. It never
+     * fails: the node starts without the on-chain wallet, and [OnchainReadiness] says that it is not there.
+     */
+    suspend fun ensureOpen(walletIndex: Int = 0) {
+        withContext(lane) { openOrJoin(walletIndex) }?.join()
+    }
+
+    private fun openOrJoin(walletIndex: Int): Job? {
+        if (isGateUp() || wallet.openWalletIndex == walletIndex) return null
+        opening?.takeIf { it.isActive }?.let { return it }
+        retrying?.cancel()
+        retrying = null
+        return scope.launch { open(walletIndex) }.also { opening = it }
+    }
+
+    private suspend fun open(walletIndex: Int) {
+        awaitRestore()
+        if (isGateUp()) return
+        runSuspendCatching { openMovingAside(walletIndex) }
+            .onSuccess { onOpened() }
+            .onFailure { onOpenFailed(walletIndex, it) }
+    }
+
+    /** A store of another seed is moved out of the way once. A fault in the comparison would find one every time. */
+    private suspend fun openMovingAside(walletIndex: Int): OnchainWalletOpenResult = try {
+        wallet.open(walletIndex)
+    } catch (error: OnchainWalletOpenError.StoreOfAnotherWallet) {
+        if (movedStoreAside) throw error
+        wallet.moveStoreAside(walletIndex)
+        movedStoreAside = true
+        wallet.open(walletIndex)
+    }
+
+    private suspend fun onOpened() {
+        openFailures = 0
+        isOpenHopeless = false
+        reconcileWithSettings()
+        readiness.update { it.copy(isLastSyncFailed = false, isLastScanFailed = false) }
+        refreshFacts()
+        lookAgain(OnchainSyncReason.OPEN)
+    }
+
+    private fun onOpenFailed(walletIndex: Int, error: Throwable) {
+        Logger.error("Failed to open on-chain wallet '$walletIndex': ${redacted(error)}", context = TAG)
+        readiness.update { it.copy(phase = OnchainWalletPhase.Unavailable(error.unavailableCause())) }
+        isOpenHopeless = error is OnchainWalletOpenError.AppUpdateRequired ||
+            error is OnchainWalletOpenError.StoreOfAnotherWallet || error is ServiceError.MnemonicNotFound
+        if (isOpenHopeless || !walletExists()) return
+        val wait = RETRY_DELAYS.at(openFailures++)
+        retrying = scope.launch {
+            delay(wait)
+            retrying = null
+            if (walletExists()) openOrJoin(walletIndex)
+        }
+    }
+
+    private suspend fun awaitRestore() {
+        val ended = withTimeoutOrNull(RESTORE_WAIT) { backupRepo.get().restoreInProgress.first { !it } }
+        if (ended != null) return
+        // This one has the channel state, and the node's start waits for it without a limit too
+        migrationService.get().isRestoringFromRNRemoteBackup.first { !it }
+        Logger.warn("Opened the on-chain wallet before the restore ended", context = TAG)
+    }
+
+    private fun walletExists(): Boolean = walletRepo.get().walletState.value.walletExists
+
+    private fun isGateUp(): Boolean = isWiping || keychain.isWipePendingOrUnreadable()
+
+    /** Raised before a wipe begins and taken down when it ended. Behind it nothing opens, syncs or scans. */
+    fun setWiping(enabled: Boolean) {
+        isWiping = enabled
+        onLane {
+            if (enabled) {
+                retrying?.cancel()
+                retrying = null
+                // A wipe deletes the store that was moved, so there is room for another one
+                movedStoreAside = false
+            } else if (walletExists()) {
+                openOrJoin(walletIndex = 0)
+            }
+        }
+    }
+
+    private suspend fun observeWalletExists() =
+        walletRepo.get().walletState.map { it.walletExists }.distinctUntilChanged().collect { exists ->
+            isOpenHopeless = false
+            openFailures = 0
+            if (exists) {
+                openOrJoin(walletIndex = 0)
+            } else {
+                retrying?.cancel()
+                retrying = null
+                readiness.update { OnchainReadinessState() }
+            }
+        }
+
+    /**
+     * Loads what the settings and the records name and the open wallet lacks: an open that went ahead of a slow
+     * restore did not know of it. It removes nothing. To be called after each restore of a backup; each open does it.
+     */
+    suspend fun reconcileWithSettings() {
+        val walletIndex = wallet.openWalletIndex ?: return
+        val added = runSuspendCatching { addMissing(walletIndex) }
+            .onFailure { Logger.error("Failed to load what the settings name: ${redacted(it)}", context = TAG) }
+            .getOrDefault(true)
+        runSuspendCatching { wallet.applyReservations() }
+            .onFailure { Logger.error("Failed to apply the reservations: ${redacted(it)}", context = TAG) }
+        if (added) scanSoon()
+    }
+
+    private suspend fun addMissing(walletIndex: Int): Boolean {
+        var hasAdded = false
+        suspend fun add(name: String, load: suspend () -> Unit) {
+            // An account that is loaded although its reveal failed is one more too
+            hasAdded = true
+            runSuspendCatching { load() }
+                .onFailure { Logger.error("Failed to load '$name': ${redacted(it)}", context = TAG) }
+        }
+
+        val config = onchainWalletConfig(settingsStore.data.first())
+        val primary = config.addressType.toBitkitAddressType()
+        val loaded = wallet.monitoredAddressTypes()
+        config.addressTypesToMonitor.map { it.toBitkitAddressType() }.filter { it != primary && it !in loaded }
+            .forEach { add(it.toString()) { wallet.addMonitoredAddressType(it) } }
+        if (primary !in loaded) {
+            add(primary.toString()) { wallet.setPrimaryAddressType(primary) }
+        } else if (loaded.first() != primary) {
+            wallet.setPrimaryAddressType(primary)
+        }
+        val accounts = wallet.accounts()
+        trackedWatchOnlyAccounts(watchOnlyAccountStore.load(), walletIndex)
+            .filterKeys { it !in accounts }
+            .forEach { (account, record) -> add(account.floorKey()) { wallet.addAccount(account, record.xpub) } }
+        return hasAdded
+    }
+
+    // endregion
+
+    // region sync
+
+    /**
+     * Syncs now, or joins the sync that runs, and tells how it ended. Fails at once with [OnchainScanRunning] during a
+     * scan and with [OnchainWalletNotOpen] while the wallet is closed.
+     */
+    suspend fun sync(reason: OnchainSyncReason): Result<Unit> = withContext(lane) { syncOrJoin(reason) }.await()
+
+    /** Asks for a sync and does not wait for it. It runs after the one that runs now, or after the scan. */
+    fun requestSync(reason: OnchainSyncReason) = onLane { request(reason) }
+
+    /**
+     * To be called each time the node started: it can have handed out addresses since the last read. The next sync has
+     * to know of them, so the import goes first.
+     */
+    fun afterNodeStarted() = onLane {
+        scope.launch {
+            runSuspendCatching { wallet.importLdkIndexes(reread = true) }
+                .onFailure { Logger.warn("Failed to read ldk-node's indexes: ${redacted(it)}", context = TAG) }
+            refreshFacts()
+            sync(OnchainSyncReason.NODE_STARTED)
+        }
+    }
+
+    /** The user's retry: opens the wallet if it is closed, reads ldk-node's indexes, syncs, and lets a scan start. */
+    suspend fun retry(): Result<Unit> {
+        ensureOpen()
+        if (readiness.state.value.importOwed) {
+            runSuspendCatching { wallet.importLdkIndexes() }
+                .onFailure { Logger.warn("Failed to read ldk-node's indexes: ${redacted(it)}", context = TAG) }
+        }
+        withContext(lane) { lookAgain(OnchainSyncReason.RETRY) }
+        return sync(OnchainSyncReason.RETRY)
+    }
+
+    /**
+     * What the server has at [address], asked every 5 seconds and told when it changes. A change asks for a sync, which
+     * finds the payment. A failed request tells nothing. It ends with its collector.
+     */
+    fun watchAddress(address: String): Flow<ULong> = flow {
+        var last: ULong? = null
+        while (true) {
+            runSuspendCatching { wallet.addressBalanceSats(address) }.getOrNull()?.let { sats ->
+                if (sats != (last ?: 0uL)) requestSync(OnchainSyncReason.ADDRESS_PAID)
+                if (sats != last) emit(sats)
+                last = sats
+            }
+            delay(ADDRESS_POLL_INTERVAL)
+        }
+    }
+
+    private fun request(reason: OnchainSyncReason) {
+        requestedReason = reason
+        requestAt = timeSource.markNow()
+    }
+
+    private fun syncOrJoin(reason: OnchainSyncReason): Deferred<Result<Unit>> {
+        if (isGateUp()) return CompletableDeferred(Result.failure(OnchainWalletNotOpen()))
+        if (readiness.state.value.isScanRunning) return CompletableDeferred(Result.failure(OnchainScanRunning()))
+        syncing?.takeIf { it.isActive }?.let { return it }
+        return scope.async { runSync(reason) }.also { syncing = it }
+    }
+
+    private suspend fun runSync(reason: OnchainSyncReason): Result<Unit> {
+        // What is asked for from here on may come too late for this sync
+        val requested = requestedReason
+        requestedReason = null
+        requestAt = null
+        val raisesBefore = raises.get()
+        val result = runSuspendCatching { wallet.sync() }
+        lastEndedAt = timeSource.markNow()
+        val error = result.exceptionOrNull()
+        if (error == null) {
+            syncFailures = 0
+            syncedSinceFresh = true
+            runSuspendCatching { wallet.extendWatchOnlyLookAhead() }
+                .onFailure { Logger.warn("Failed to reveal further: ${redacted(it)}", context = TAG) }
+        } else {
+            Logger.warn("Failed to sync on-chain wallet for '$reason': ${redacted(error)}", context = TAG)
+            val wait = RETRY_DELAYS.at(syncFailures++)
+            if (requested != null && requestedReason == null) {
+                requestedReason = requested
+                requestAt = timeSource.markNow() + wait
+            }
+        }
+        if (error !is OnchainScanRunning) {
+            readiness.update {
+                it.copy(
+                    isLastSyncFailed = error != null,
+                    lastSyncAt = if (error == null) clock.now() else it.lastSyncAt,
+                )
+            }
+        }
+        refreshFacts()
+        // A floor that rose meanwhile is asked for at once. Else the account could not be revealed to its floor.
+        owedSyncAt = if (raises.get() == raisesBefore) {
+            timeSource.markNow() + RETRY_DELAYS.at(owedSyncTries++)
+        } else {
+            null
+        }
+        if (!readiness.state.value.syncOwed) owedSyncTries = 0
+        wake()
+        return result
+    }
+
+    private fun OnchainReadinessState.nextSyncIn(): Duration? {
+        val interval = if (isInFront) SYNC_INTERVAL_IN_FRONT else SYNC_INTERVAL_SERVICE
+        return listOfNotNull(
+            requestAt?.timeLeft(),
+            if (syncOwed) owedSyncAt?.timeLeft() ?: Duration.ZERO else null,
+            lastEndedAt?.let { (it + interval).timeLeft() } ?: Duration.ZERO,
+        ).minOrNull()
+    }
+
+    // endregion
+
+    // region scan
+
+    /** Somebody waits for an address of an account that owes its scan: one that was just added, or the only one. */
+    fun scanSoon() = onLane { lookAgain(OnchainSyncReason.ACCOUNT_ADDED) }
+
+    /**
+     * No owed scan starts until the handle is closed. All screens together hold it back for [SCAN_HOLD_LIMIT] per start
+     * of the app, and only the time counts in which a scan that could start is really held.
+     */
+    fun holdScan(hold: OnchainScanHold): AutoCloseable {
+        val handle = ScanHoldHandle(hold) { holds.remove(it).also { wake() } }
+        holds += handle
+        wake()
+        return handle
+    }
+
+    // The next scan starts right after the next sync that succeeds, whatever failed before
+    private fun lookAgain(reason: OnchainSyncReason) {
+        syncedSinceFresh = false
+        scanFailures = 0
+        scanAt = null
+        isScanWanted = true
+        request(reason)
+        wake()
+    }
+
+    private fun isScanHeld(): Boolean = heldFor < SCAN_HOLD_LIMIT && holds.any {
+        // While catching up no cancel can be built, and the scan can be what makes one possible
+        it.hold != OnchainScanHold.OFFERED_CANCEL || !readiness.state.value.isCatchingUp
+    }
+
+    private suspend fun runScan() {
+        val importOwed = readiness.state.value.importOwed
+        if (wallet.waitForRunningImport()) {
+            refreshFacts()
+            // One that was read late goes into a sync first: that is minutes earlier than the scan
+            if (importOwed && !readiness.state.value.importOwed) request(OnchainSyncReason.NODE_STARTED)
+            return
+        }
+        isScanWanted = false
+        readiness.update { it.copy(isScanRunning = true) }
+        val result = runSuspendCatching { wallet.runOwedScan() }
+        readiness.update { it.copy(isScanRunning = false) }
+        lastEndedAt = timeSource.markNow()
+        refreshFacts()
+        val error = result.exceptionOrNull()
+        val isOver = result.getOrNull() == true
+        when {
+            // The server was changed during the scan, and the next one asks the new one
+            error is OnchainWalletException.SyncSuperseded -> request(OnchainSyncReason.SCAN_ENDED)
+            error is OnchainWalletNotOpen -> Unit
+            error == null && !isOver -> scanAt = timeSource.markNow() + SCAN_BUSY_DELAY
+            else -> onScanEnded(error)
+        }
+    }
+
+    private fun onScanEnded(error: Throwable?) {
+        error?.let { Logger.warn("Failed to scan on-chain wallet: ${redacted(it)}", context = TAG) }
+        readiness.update { it.copy(isLastScanFailed = error != null) }
+        request(OnchainSyncReason.SCAN_ENDED)
+        val isCovered = error == null && !readiness.state.value.scanOwed
+        if (isCovered) scanFailures = 0
+        // An account that was added during the scan gets its own at once. One that owes it still for no such reason
+        // cannot be revealed to its floor, and would cost a scan after each sync.
+        scanAt = if (isCovered || isScanWanted) null else timeSource.markNow() + SCAN_RETRY_DELAYS.at(scanFailures++)
+    }
+
+    // endregion
+
+    // region loop
+
+    private suspend fun runDue() {
+        while (true) {
+            val wait = runStep()
+            if (wait == null) wake.receive() else if (wait.isPositive()) waitForWake(wait)
+        }
+    }
+
+    // Does what is due and answers zero, or how long nothing is due. Null for as long as nothing changes.
+    private suspend fun runStep(): Duration? {
+        if (wallet.openWalletIndex == null || isGateUp() || !isOnline) return null
+        if (!isInFront && !nodeServiceFgState.isForegroundServiceRunning) return null
+        val state = readiness.state.value
+        val nextSync = state.nextSyncIn()
+        if (nextSync != null && !nextSync.isPositive()) {
+            syncOrJoin(requestedReason ?: dueReason(state)).await()
+            return Duration.ZERO
+        }
+        if (!isInFront || !state.scanOwed || !syncedSinceFresh) return nextSync
+        val nextScan = scanAt?.timeLeft() ?: Duration.ZERO
+        if (nextScan.isPositive()) return listOfNotNull(nextSync, nextScan).min()
+        if (!isScanHeld()) {
+            runScan()
+            return Duration.ZERO
+        }
+        val began = timeSource.markNow()
+        waitForWake(listOfNotNull(nextSync, SCAN_HOLD_LIMIT - heldFor).min())
+        heldFor += began.elapsedNow()
+        return Duration.ZERO
+    }
+
+    private fun dueReason(state: OnchainReadinessState) =
+        if (state.syncOwed) OnchainSyncReason.SYNC_OWED else OnchainSyncReason.TIMER
+
+    private suspend fun waitForWake(limit: Duration) {
+        withTimeoutOrNull(limit) { wake.receive() }
+    }
+
+    private fun wake() {
+        wake.trySend(Unit)
+    }
+
+    private fun onLane(block: suspend () -> Unit) {
+        scope.launch {
+            block()
+            wake()
+        }
+    }
+
+    // endregion
+
+    private suspend fun observeForeground() = appForeground.isInFront
+        .transformLatest {
+            if (!it) delay(BACKGROUND_DELAY)
+            emit(it)
+        }
+        .distinctUntilChanged()
+        .collect { inFront ->
+            isInFront = inFront
+            if (inFront) {
+                if (walletExists() && !isOpenHopeless) openOrJoin(walletIndex = 0)
+                lookAgain(OnchainSyncReason.FOREGROUND)
+            }
+            wake()
+        }
+
+    private suspend fun observeConnectivity() {
+        connectivityRepo.isOnline.collect {
+            // Also on a network Android could not check: some phones never get further than that
+            isOnline = it != ConnectivityState.DISCONNECTED
+            if (isOnline) lookAgain(OnchainSyncReason.NETWORK_BACK)
+        }
+    }
+
+    private suspend fun refreshFacts() {
+        runSuspendCatching { wallet.facts() }.onSuccess { readiness.set(it) }
+    }
+
+    private fun ComparableTimeMark.timeLeft(): Duration = this - timeSource.markNow()
+
+    private fun List<Duration>.at(count: Int): Duration = this[count.coerceAtMost(lastIndex)]
+
+    private fun Throwable.unavailableCause(): OnchainUnavailableCause = when (this) {
+        is OnchainWalletOpenError.AppUpdateRequired -> OnchainUnavailableCause.UPDATE_REQUIRED
+        is OnchainWalletOpenError.StoreOfAnotherWallet -> OnchainUnavailableCause.OTHER_WALLET
+        is OnchainWalletException.Persistence, is IOException -> OnchainUnavailableCause.STORAGE
+        else -> OnchainUnavailableCause.OTHER
+    }
+}
