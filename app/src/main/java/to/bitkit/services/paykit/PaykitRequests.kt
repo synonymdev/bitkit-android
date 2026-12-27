@@ -506,7 +506,9 @@ internal class PaykitLastListed<T>(private val key: (T) -> String) {
         val unread = if (isComplete && leftOut == 0uL) emptyMap() else before - read.keys
         from = wallet
         kept = read + unread
-        return Read(listed + unread.values.map { it.entry }, unread.mapValues { it.value.readAtMs })
+        // A clock set back since then would have what is still ahead expired.
+        val unreadSinceMs = unread.mapValues { it.value.readAtMs.coerceAtMost(atMs) }
+        return Read(listed + unread.values.map { it.entry }, unreadSinceMs)
     }
 }
 

@@ -3106,6 +3106,23 @@ class PaykitWalletRequestsTest {
         }
 
     @Test
+    fun `a request Paykit can't open right now isn't expired by a clock that was ahead when it was read`() = runTest {
+        var nowMs = 2_000L
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(nowMs)
+        }
+        sut = createSut(clock = clock)
+        val open = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 1_000uL)
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.incomingRequests().single().status)
+
+        nowMs = 500L
+        whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
+        sut.notifyChanged()
+        assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status)
+    }
+
+    @Test
     fun `a restored wallet shows what it has before its first read, and all of it decides nothing until then`() =
         runTest {
             val waiting = PaykitIncomingRequest.Status.PAYABLE
@@ -6355,6 +6372,26 @@ class PaykitWalletRequestsTest {
         assertEquals(1, changes.size)
         advanceTimeBy(5.minutes)
         assertEquals(2, changes.size, "A later moment still counts")
+    }
+
+    /** No read of a wallet that another phone goes on with completes its list. */
+    @Test
+    fun `the lists of a paused wallet aren't read again and again once a request expired`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val expiring = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 60_000uL)
+        whenever(wallet.requests()).thenReturn(requestList(expiring))
+        val changes = changesSeen()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            sut.changes.onStart { emit(Unit) }.collect { runCatching { sut.incomingRequests() } }
+        }
+        whenever(wallet.requests()).thenReturn(requestList(complete = false))
+        whenever(wallet.paused()).thenReturn(mock<WalletPause>())
+
+        advanceTimeBy(5.minutes)
+        assertEquals(1, changes.size)
     }
 
     /** Its record is looked for only when it is past its expiry as the read begins, so the next read does. */

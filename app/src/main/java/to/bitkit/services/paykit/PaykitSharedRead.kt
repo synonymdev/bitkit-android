@@ -34,13 +34,15 @@ internal class PaykitSharedRead<T>(
      */
     suspend fun of(wallet: NativeWallet): T = timed(wallet).value
 
-    /** What [of] gives, with when it was read. */
-    suspend fun timed(wallet: NativeWallet): Timed<T> {
+    /** What [of] gives, with when it was read, which isn't before [sinceMs]. */
+    suspend fun timed(wallet: NativeWallet, sinceMs: Long = 0): Timed<T> {
         val caller = currentCoroutineContext()
         return scope.async {
             mutex.withLock {
                 val current = news()
-                last?.takeIf { it.wallet === wallet && it.news == current }?.let { return@withLock it.read }
+                // One dated later than now is from before the clock was set back.
+                last?.takeIf { it.wallet === wallet && it.news == current && it.read.atMs in sinceMs..nowMs() }
+                    ?.let { return@withLock it.read }
                 // Given up while it waited for its turn: nobody would get what it reads.
                 caller.ensureActive()
                 val atMs = nowMs()
