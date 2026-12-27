@@ -180,7 +180,7 @@ class PaykitLegacyImport @Inject constructor(
     /**
      * The user of [publicKey] adds [contacts], so they are none of 3.2 any more: no import blocks them, or shows the
      * names they had there. Called before they are saved, so nothing that ends in between leaves them as contacts of
-     * 3.2, and while no import can block anyone.
+     * 3.2, and while no import can block anyone. Fails while that can't be saved, and then nobody may be added.
      */
     suspend fun forget(publicKey: String, contacts: Set<String>) = changeAdded(publicKey) { saved, identity ->
         val isDone = saved.isLegacyImportDone(identity)
@@ -189,8 +189,12 @@ class PaykitLegacyImport @Inject constructor(
     }
 
     /** The [contacts] the user of [publicKey] was adding could not be saved, so they stay what they were on 3.2. */
-    suspend fun remember(publicKey: String, contacts: Set<String>) = changeAdded(publicKey) { saved, identity ->
-        saved.withoutLegacyAdded(identity, contacts)
+    suspend fun remember(publicKey: String, contacts: Set<String>) {
+        runSuspendCatching {
+            changeAdded(publicKey) { saved, identity -> saved.withoutLegacyAdded(identity, contacts) }
+        }.onFailure {
+            Logger.warn("Failed to save whom the user couldn't add: '${describe(it)}'", context = TAG)
+        }
     }
 
     private suspend fun changeAdded(
@@ -199,11 +203,12 @@ class PaykitLegacyImport @Inject constructor(
     ) = saving.withLock {
         // A closed wallet may be one that is being wiped, for which nothing is saved any more.
         if (wallet.openToken.value == 0L) return@withLock
-        runSuspendCatching {
-            val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
+        val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
+        try {
             walletBackup.update { change(it, identity) }
-        }.onFailure {
-            Logger.warn("Failed to save whom the user adds: '${describe(it)}'", context = TAG)
+        } catch (e: SerializationException) {
+            // No later try reads what is saved, and without it an import blocks no contact.
+            Logger.warn("Failed to decode whom the user added: '${describe(e)}'", context = TAG)
         }
     }
 

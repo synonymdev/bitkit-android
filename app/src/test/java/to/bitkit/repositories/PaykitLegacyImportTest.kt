@@ -32,6 +32,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mockingDetails
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.times
@@ -744,6 +745,19 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         sut.remember(ACCOUNT, setOf(REMOVED))
 
         assertEquals(mapOf(SAVED to "Alex", REMOVED to "Robin"), names())
+    }
+
+    /** An import would block them. */
+    @Test
+    fun `that the user adds someone fails while it can't be saved, unless what is saved is damaged`() = test {
+        whenever(keychain.loadString(any())).thenAnswer { throw AppError("locked") }
+        assertFailsWith<AppError> { sut.forget(ACCOUNT, setOf(REMOVED)) }
+        // It is only for the name they had, and what the user sees failed before.
+        sut.remember(ACCOUNT, setOf(REMOVED))
+
+        // No later try reads it, nor does an import.
+        doReturn("damaged").whenever(keychain).loadString(any())
+        sut.forget(ACCOUNT, setOf(REMOVED))
     }
 
     @Test

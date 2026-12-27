@@ -5530,6 +5530,21 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `nobody is added while it can't be saved that the user did`() = test {
+        val stored = stubRingStore(RingContact(VALID_CONTACT_KEY_A, ""))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever { paykitLegacyImport.forget(any(), any()) }.thenAnswer { throw TestAppError("locked") }
+        openWallet()
+        sut.importLegacyContacts()
+        assertEquals(1, stored().ringContacts[VALID_SELF_KEY]?.size, "The next load moves it")
+        verify(paykitWalletService, never()).importContacts(any())
+
+        val profile = PubkyProfile.placeholder(VALID_CONTACT_KEY_B)
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_B, existingProfile = profile).isFailure)
+        verify(paykitWalletService, never()).keepContacts(any())
+    }
+
+    @Test
     fun `the import from 3_2 blocks no ring contact that couldn't move to the wallet`() = test {
         stubRingStore(RingContact(VALID_CONTACT_KEY_A, ""))
         authenticateForTesting(publicKey = VALID_SELF_KEY)
