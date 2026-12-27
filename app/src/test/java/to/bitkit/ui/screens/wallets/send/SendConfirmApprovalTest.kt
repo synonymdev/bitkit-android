@@ -204,6 +204,30 @@ class SendConfirmApprovalTest {
     }
 
     @Test
+    fun `the late opening of a send leaves the loading of its swipe on`() {
+        val handle = SavedStateHandle()
+        renderSend(handle = handle)
+        swipeToTheEnd()
+
+        composeRule.runOnUiThread { handle.resetSendConfirm(isOpening = true) }
+        composeRule.waitForIdle()
+
+        assertEquals(true, isLocked)
+    }
+
+    @Test
+    fun `a swipe that failed or left for another screen takes another one`() {
+        val handle = SavedStateHandle()
+        renderSend(handle = handle)
+        swipeToTheEnd()
+
+        composeRule.runOnUiThread { handle.resetSendConfirm() }
+        composeRule.waitForIdle()
+
+        assertEquals(false, isLocked)
+    }
+
+    @Test
     fun `a swipe on one send does not stop the first payment of the next from going out by itself`() {
         releaseSwipe()
         composeRule.mainClock.autoAdvance = true
@@ -216,6 +240,13 @@ class SendConfirmApprovalTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("AutoPay").assertExists()
+    }
+
+    private fun swipeToTheEnd() {
+        dragPastThreshold()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitUntil { events.isNotEmpty() }
+        assertEquals(true, isLocked)
     }
 
     private fun releaseSwipe() {
@@ -237,7 +268,7 @@ class SendConfirmApprovalTest {
         }
     }
 
-    private fun renderSend(asksForBiometrics: Boolean = false) {
+    private fun renderSend(asksForBiometrics: Boolean = false, handle: SavedStateHandle = SavedStateHandle()) {
         val settings = mock<SettingsViewModel> {
             on { isPinEnabled } doReturn MutableStateFlow(asksForBiometrics)
             on { isPinForPaymentsEnabled } doReturn MutableStateFlow(asksForBiometrics)
@@ -254,7 +285,7 @@ class SendConfirmApprovalTest {
             ) {
                 AppThemeSurface {
                     SendConfirmScreen(
-                        savedStateHandle = SavedStateHandle(),
+                        savedStateHandle = handle,
                         uiState = shown,
                         isNodeRunning = isNodeRunning,
                         canAutoStart = false,

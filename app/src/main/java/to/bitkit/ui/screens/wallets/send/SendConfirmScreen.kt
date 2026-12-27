@@ -123,15 +123,22 @@ internal val SWIPE_IDLE_RELEASE = 1.seconds
 /** Characters of a swap provider's pubky shown on the confirm screen. */
 private const val PROVIDER_KEY_LENGTH = 12
 const val SEND_CONFIRM_RESET_RESULT_KEY = "SEND_CONFIRM_RESET_RESULT_KEY"
+private const val SEND_CONFIRM_OPENING_RESULT_KEY = "SEND_CONFIRM_OPENING_RESULT_KEY"
+
+/** Resets the confirmation. [isOpening] marks the reset that comes with the opening of its send. */
+internal fun SavedStateHandle.resetSendConfirm(isOpening: Boolean = false) {
+    set(SEND_CONFIRM_OPENING_RESULT_KEY, isOpening)
+    set(SEND_CONFIRM_RESET_RESULT_KEY, true)
+}
 
 /**
  * Calls [onReset] for each reset [SEND_CONFIRM_RESET_RESULT_KEY] carries. The key goes back to false rather than
  * away, since removing it detaches this collector from any later reset.
  */
-internal suspend fun SavedStateHandle.collectConfirmResets(onReset: () -> Unit) {
+internal suspend fun SavedStateHandle.collectConfirmResets(onReset: (isOpening: Boolean) -> Unit) {
     getStateFlow(SEND_CONFIRM_RESET_RESULT_KEY, false).collect {
         if (!it) return@collect
-        onReset()
+        onReset(get<Boolean>(SEND_CONFIRM_OPENING_RESULT_KEY) == true)
         set(SEND_CONFIRM_RESET_RESULT_KEY, false)
     }
 }
@@ -192,10 +199,6 @@ fun SendConfirmScreen(
             }
     }
 
-    LaunchedEffect(savedStateHandle) {
-        savedStateHandle.collectConfirmResets { setLoading(false) }
-    }
-
     // Confirm with pin or bio if required
     LaunchedEffect(uiState.shouldConfirmPay) {
         if (!uiState.shouldConfirmPay) return@LaunchedEffect
@@ -227,6 +230,14 @@ fun SendConfirmScreen(
     }
 
     val isLocked = rememberConfirmLock(isLoading, isSwipeRunning, uiState, showBiometrics)
+    val isSwipeUnderWay by rememberUpdatedState(
+        isLocked || showBiometrics || uiState.showSanityWarningDialog != null
+    )
+
+    // The reset that opens a send can arrive once it is swiped already. It was meant for what was there before.
+    LaunchedEffect(savedStateHandle) {
+        savedStateHandle.collectConfirmResets { isOpening -> if (!isOpening || !isSwipeUnderWay) setLoading(false) }
+    }
 
     // A running swipe holds the sheet too, until it moves on or returns here
     DisposableEffect(isLocked) {
