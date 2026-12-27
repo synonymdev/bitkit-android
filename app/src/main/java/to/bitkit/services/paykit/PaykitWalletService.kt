@@ -1850,17 +1850,21 @@ class PaykitWalletService @Inject constructor(
     fun onDeletionEnded() = contactLists.get().onDeletionEnded()
 
     /**
-     * Deletes every contact, as deleting the profile does. It goes on for as long as the server answers, and fails with
-     * [PaykitRequestsError.DeletionTimeout] once that stays silent.
+     * Deletes every contact, as deleting the profile does. It goes on for as long as the server answers, and once that
+     * stays silent it ends with [PaykitRequestsError.DeletionTimeout]. Whatever ends it, it fails with
+     * [PaykitRequestsError.PartlyDeleted], which has that as its cause.
      */
     suspend fun deleteAllContacts() = withContext(ioDispatcher) {
-        whileOpen {
-            val wallet = openWallet()
-            val peers = deleting { allowList(wallet) }.peers.filter { it.kept }.map { it.pubky }
-            withTimeoutOrNull(MARKING_LIMIT) { markRequestsShown(peers) }
-                ?: Logger.warn("Gave up marking the requests of deleted contacts as shown", context = TAG)
-            removePeers(peers) { deleting { removePeer(wallet, it) } }
-        }
+        val begun = mutableSetOf<String>()
+        runSuspendCatching {
+            whileOpen {
+                val wallet = openWallet()
+                val peers = deleting { allowList(wallet) }.peers.filter { it.kept }.map { it.pubky }
+                withTimeoutOrNull(MARKING_LIMIT) { markRequestsShown(peers) }
+                    ?: Logger.warn("Gave up marking the requests of deleted contacts as shown", context = TAG)
+                removePeers(peers) { peer -> deleting { removePeer(wallet, peer) { begun += it } } }
+            }
+        }.getOrElse { throw PaykitRequestsError.PartlyDeleted(begun, it) }
     }
 
     private suspend fun <T : Any> deleting(step: suspend () -> T): T =
@@ -1879,11 +1883,19 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // Calls only what the peer holds: removing a reason it lacks isn't documented as a no-op.
-    private suspend fun removePeer(wallet: NativeWallet, peer: ByteArray) = contactsMutex.withLock {
-        contactLists.get().removing(wallet, checkNotNull(PubkyPublicKeyFormat.fromBytes(peer))) {
+    // Calls only what the peer holds: removing a reason it lacks isn't documented as a no-op. [onRemoving] comes right
+    // before the first call that can remove it.
+    private suspend fun removePeer(
+        wallet: NativeWallet,
+        peer: ByteArray,
+        onRemoving: (String) -> Unit = {},
+    ) = contactsMutex.withLock {
+        val publicKey = checkNotNull(PubkyPublicKeyFormat.fromBytes(peer))
+        contactLists.get().removing(wallet, publicKey) {
             requireStillOpen(wallet)
             val allowed = allowList(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }
+            requireStillOpen(wallet)
+            onRemoving(publicKey)
             if (allowed?.reply != null) wallet.removeReply(peer)
             requireStillOpen(wallet)
             // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
