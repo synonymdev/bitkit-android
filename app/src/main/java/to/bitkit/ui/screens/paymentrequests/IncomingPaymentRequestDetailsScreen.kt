@@ -151,14 +151,16 @@ internal fun IncomingPaymentRequestDetailsContent(
             VerticalSpacer(16.dp)
             HorizontalDivider(color = Colors.White10)
             VerticalSpacer(16.dp)
-            PaymentRequestTags(
-                tags = selectedTags,
-                onRemove = { selectedTags = (selectedTags - it).toImmutableList() },
-                onAdd = { isAddingTag = true },
-            )
-            VerticalSpacer(16.dp)
-            HorizontalDivider(color = Colors.White10)
-            VerticalSpacer(16.dp)
+            if (!request.isReadOnly) {
+                PaymentRequestTags(
+                    tags = selectedTags,
+                    onRemove = { selectedTags = (selectedTags - it).toImmutableList() },
+                    onAdd = { isAddingTag = true },
+                )
+                VerticalSpacer(16.dp)
+                HorizontalDivider(color = Colors.White10)
+                VerticalSpacer(16.dp)
+            }
             Caption13Up(text = stringResource(R.string.wallet__payment_request_note), color = Colors.White64)
             VerticalSpacer(8.dp)
             ZigzagDivider()
