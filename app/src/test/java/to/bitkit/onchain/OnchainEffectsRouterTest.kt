@@ -105,12 +105,7 @@ class OnchainEffectsRouterTest : BaseUnitTest(StandardTestDispatcher()) {
         val handler = NotifyPaymentReceivedHandler(
             ioDispatcher = testDispatcher,
             activityRepo = activityRepo,
-            backupRepo = mock(),
-            migrationService = mock(),
-            settingsStore = settingsStore,
-            clock = Clock.System,
             receivedNotificationContent = content,
-            sparkRepo = mock(),
         )
         sut = OnchainEffectsRouter(
             bgDispatcher = testDispatcher,

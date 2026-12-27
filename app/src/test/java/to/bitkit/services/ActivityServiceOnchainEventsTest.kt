@@ -55,8 +55,6 @@ class ActivityServiceOnchainEventsTest : BaseUnitTest() {
             mock(),
             cache,
             lightning,
-            mock(),
-            mock(),
             Provider { mock() },
         )
     }

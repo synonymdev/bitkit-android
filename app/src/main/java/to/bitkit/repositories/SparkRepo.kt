@@ -2380,20 +2380,6 @@ class SparkRepo @Inject constructor(
     /** The txids of the deposits the transfer flow sent that Spark has not claimed, also from an earlier process. */
     suspend fun sentDepositTxids(): Set<String> = sentDeposits.keys + cacheStore.data.first().sparkSentDeposits.keys
 
-    /**
-     * Marks the on-chain receive [txid] as a transfer from Spending when it is a Spark withdrawal, so it shows no
-     * Received sheet and reads as a transfer in Activity. Returns whether it is one.
-     */
-    suspend fun markWithdrawalAsTransfer(txid: String): Boolean = withContext(bgDispatcher) {
-        val isWithdrawal = txid in withdrawalTxids || _state.value.withdrawals.any { it.txid == txid }
-        if (!isWithdrawal) return@withContext false
-        val activities = activityRepo.get()
-        activities.getOnchainActivityByTxId(txid)?.takeUnless { it.isTransfer || it.txType == PaymentType.SENT }?.let {
-            activities.updateActivity(it.id, Activity.Onchain(it.copy(isTransfer = true)))
-        }
-        true
-    }
-
     private suspend fun markTransfers(payments: List<Payment>) {
         val activities = activityRepo.get()
         payments.filter { it.status != PaymentStatus.FAILED }

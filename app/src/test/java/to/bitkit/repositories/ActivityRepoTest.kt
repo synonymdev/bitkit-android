@@ -186,12 +186,10 @@ class ActivityRepoTest : BaseUnitTest() {
         val tagsBefore = sut.activityTagsChanged.value
         val pending = async { sut.publishRbfBoost("tx-a", "tx-b") }
         assertEquals(original, sut.resolvePublishedRbfActivity(original))
-        assertFalse(sut.isLocalRbfBoost("tx-a"))
         assertEquals(tagsBefore, sut.activityTagsChanged.value)
         published.complete(Unit)
         assertTrue(pending.await().isSuccess)
         assertEquals(replacement, sut.resolvePublishedRbfActivity(original))
-        assertTrue(sut.isLocalRbfBoost("tx-a"))
         assertTrue(sut.activityTagsChanged.value > tagsBefore)
         whenever(coreService.activity.publishRbfBoost("tx-b", "tx-c")).thenReturn(latest)
         sut.publishRbfBoost("tx-b", "tx-c").getOrThrow()
@@ -202,7 +200,6 @@ class ActivityRepoTest : BaseUnitTest() {
         assertEquals(foreign, sut.resolvePublishedRbfActivity(foreign))
         sut.resetState()
         assertEquals(original, sut.resolvePublishedRbfActivity(original))
-        assertFalse(sut.isLocalRbfBoost("tx-a"))
     }
 
     @Test
@@ -231,7 +228,8 @@ class ActivityRepoTest : BaseUnitTest() {
         sut.resetState()
         published.complete(Unit)
         assertTrue(pending.await().isFailure)
-        assertFalse(sut.isLocalRbfBoost("tx-a"))
+        val original = createOnchainActivity(txId = "tx-a", walletId = WalletScope.default)
+        assertEquals(original, sut.resolvePublishedRbfActivity(original))
     }
 
     @Test
@@ -243,7 +241,6 @@ class ActivityRepoTest : BaseUnitTest() {
         assertTrue(sut.publishRbfBoost("tx-a", "tx-b").isFailure)
         assertEquals(before, sut.activitiesChanged.value)
         assertEquals(original, sut.resolvePublishedRbfActivity(original))
-        assertFalse(sut.isLocalRbfBoost("tx-a"))
         assertFailsWith<CancellationException> { sut.publishRbfBoost("tx-a", "tx-b") }
         assertEquals(before, sut.activitiesChanged.value)
     }

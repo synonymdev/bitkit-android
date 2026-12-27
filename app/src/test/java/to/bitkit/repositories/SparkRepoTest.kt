@@ -1278,18 +1278,7 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `marks a withdrawal's arrival as a transfer by the txid its send returned`() = test {
-        val arrival = OnchainActivity.create(
-            id = "arrival",
-            txType = ActivityPaymentType.RECEIVED,
-            txId = "withdrawal",
-            value = 4_917uL,
-            fee = 0uL,
-            address = "bc1q",
-            timestamp = 1uL,
-        )
-        whenever { activityRepo.getOnchainActivityByTxId(eq("withdrawal"), any()) }.thenReturn(arrival)
-        whenever { activityRepo.updateActivity(any(), any(), any()) }.thenReturn(Result.success(Unit))
+    fun `a withdrawal is known by the txid its send returned, before Spark lists it`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         whenever { sparkService.getInfo() }.thenReturn(info(10_000uL))
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }
@@ -1301,14 +1290,10 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sent)
         val sut = createSut()
 
-        assertFalse(sut.markWithdrawalAsTransfer("withdrawal"))
+        assertFalse("withdrawal" in sut.knownWithdrawalTxids())
         sut.withdrawAll(ADDRESS, confirmedFeeSats = 500uL).getOrThrow()
 
-        assertTrue(sut.markWithdrawalAsTransfer("withdrawal"))
-        assertFalse(sut.markWithdrawalAsTransfer("other"))
-        val updated = argumentCaptor<Activity>()
-        verify(activityRepo).updateActivity(eq("arrival"), updated.capture(), any())
-        assertTrue((updated.firstValue as Activity.Onchain).v1.isTransfer)
+        assertEquals(setOf("withdrawal"), sut.knownWithdrawalTxids())
     }
 
     @Test
@@ -2356,7 +2341,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.listPayments() }.thenReturn(listOf(contactWithdrawal()))
         val sut = journaledSpark()
 
-        assertTrue(sut.markWithdrawalAsTransfer("withdrawal"))
+        assertTrue("withdrawal" in sut.knownWithdrawalTxids())
         verify(activityRepo, never()).updateActivity(any(), any(), any())
     }
 
