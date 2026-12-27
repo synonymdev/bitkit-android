@@ -6627,6 +6627,29 @@ class PaykitWalletRequestsTest {
         }
     }
 
+    /** As when the app was closed right after Paykit had it: the payer may have answered it since. */
+    @Test
+    fun `a sent request whose send ended unclear expires only once that is settled`() = runTest {
+        val once = PaykitSentRequest(
+            id = "once",
+            payer = PAYER,
+            sats = 1uL,
+            note = "coffee",
+            createdAtMs = 0L,
+            expiresAtMs = 1_000L,
+        )
+        for (order in listOf(once, once.copy(id = "monthly", frequency = SubscriptionFrequency.MONTHLY))) {
+            orders.save(listOf(order))
+            whenever(wallet.payeeActivity()).thenReturn(activityList())
+            sut.expireReads()
+            assertTrue(sut.sentRequests().single().isRecordUnloaded, order.id)
+
+            orders.save(listOf(order.neverSent()))
+            sut.expireReads()
+            assertFalse(sut.sentRequests().single().isRecordUnloaded, order.id)
+        }
+    }
+
     // As from the backup of an iPhone, which keeps one whose send ended unclear.
     @Test
     fun `an unclear send isn't told failed while its record may still be to load`() = runTest {

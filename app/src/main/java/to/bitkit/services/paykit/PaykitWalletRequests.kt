@@ -2483,7 +2483,8 @@ class PaykitWalletRequests internal constructor(
         val wallet = wallet()
         val nowMs = clock.nowMs()
         val blocked = wallet?.let { blockedRead.of(it) }.orEmpty()
-        val expiredAtMs = sentRequests(blocked).filter { it.isOverdue(nowMs) }.mapNotNull { it.expiresAtMs }.maxOrNull()
+        val expiredAtMs = sentRequests(blocked).filter { it.isOverdue(nowMs) && !it.isSendUnclear }
+            .mapNotNull { it.expiresAtMs }.maxOrNull()
         val answers = if (wallet == null || expiredAtMs == null) {
             null
         } else {
@@ -2501,13 +2502,13 @@ class PaykitWalletRequests internal constructor(
         PaykitSentRead(requests, nowMs)
     }
 
-    private fun PaykitSentRequest.isOverdue(nowMs: Long) =
-        requestHash != null && isUnanswered && isPastExpiry(nowMs)
+    private fun PaykitSentRequest.isOverdue(nowMs: Long) = isUnanswered && isPastExpiry(nowMs)
 
-    // Without the records a proposal doesn't count as expired, as its payer may have accepted it in time.
+    // Without the records a proposal doesn't count as expired, as its payer may have accepted it in time. Nor does a
+    // request whose send ended unclear: until that is settled nothing tells which record is its own.
     private fun PaykitSentRequest.checkedBy(answers: SentAnswers?, nowMs: Long): PaykitSentRequest {
         if (!isOverdue(nowMs)) return this
-        val isUnchecked = answers?.mayHoldOneFor(this) ?: (frequency != null)
+        val isUnchecked = isSendUnclear || answers?.mayHoldOneFor(this) ?: (frequency != null)
         return if (isUnchecked) copy(isRecordUnloaded = true) else this
     }
 
