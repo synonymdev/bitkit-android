@@ -4,6 +4,8 @@ import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.bitkitcore.OnchainWalletEvent
+import com.synonym.bitkitcore.OnchainWalletEventKind.Evicted
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.TransactionDetails
@@ -407,7 +409,9 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
 
         val resolvedOutputs = listOf(output("request-address"))
         details = mock { on { outputs }.thenReturn(resolvedOutputs) }
-        sut.handleOnchainTransactionConfirmed("transaction", mock())
+        sut.applyOnchainWalletEvents(
+            listOf(OnchainWalletEvent(1uL, "transaction", own = false, history = false, kind = Evicted)),
+        )
         assertTrue(sut.backfillPaykitContacts())
         assertEquals(2, activityReads)
     }

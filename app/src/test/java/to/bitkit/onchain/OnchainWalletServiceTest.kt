@@ -6,8 +6,10 @@ import com.synonym.bitkitcore.OnchainAccountSyncResult
 import com.synonym.bitkitcore.OnchainAddressInfo
 import com.synonym.bitkitcore.OnchainAddressType
 import com.synonym.bitkitcore.OnchainAddressTypeBalance
+import com.synonym.bitkitcore.OnchainCoinSelectionAlgorithm
 import com.synonym.bitkitcore.OnchainFeeRate
 import com.synonym.bitkitcore.OnchainKeychainKind
+import com.synonym.bitkitcore.OnchainOutPoint
 import com.synonym.bitkitcore.OnchainSendResult
 import com.synonym.bitkitcore.OnchainSyncKind
 import com.synonym.bitkitcore.OnchainSyncResult
@@ -17,6 +19,7 @@ import com.synonym.bitkitcore.OnchainWalletConfig
 import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.OnchainWalletInterface
 import com.synonym.bitkitcore.OnchainWalletStatus
+import com.synonym.bitkitcore.OnchainWalletUtxo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -73,6 +76,7 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
+import com.synonym.bitkitcore.OnchainSendAllQuote as CoreSendAllQuote
 import com.synonym.bitkitcore.PreparedOnchainSend as CorePrepared
 
 @OptIn(ExperimentalTime::class)
@@ -2526,6 +2530,106 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertEquals(OnchainBalance(9uL, 8uL), sut.balance(OnchainAccount(AddressType.P2WPKH, 2u)))
         assertEquals(listOf(AddressType.P2TR, AddressType.P2SH), sut.monitoredAddressTypes())
         assertEquals(77uL, sut.addressBalanceSats("addr"))
+    }
+
+    private fun utxo(byte: String, vout: UInt, sats: ULong) = OnchainWalletUtxo(
+        txid = byte.repeat(32),
+        vout = vout,
+        valueSats = sats,
+        address = "addr",
+        account = OnchainWalletAccount(OnchainAddressType.NATIVE_SEGWIT, 0u),
+        keychain = OnchainKeychainKind.EXTERNAL,
+        derivationIndex = 0u,
+        isConfirmed = true,
+        confirmationHeight = 1u,
+    )
+
+    @Test
+    fun `coin selection hands over the coins and every algorithm, and no list for the whole wallet`() = test {
+        val wallet = wallet()
+        val coin = OnchainOutpoint("11".repeat(32), 3u)
+        val coreCoin = OnchainOutPoint(coin.txid, coin.vout)
+        whenever(wallet.listSpendableOutputs()).thenReturn(listOf(utxo("11", 3u, 60_000uL), utxo("22", 0u, 1uL)))
+        whenever(wallet.selectUtxosWithAlgorithm(any(), any(), any(), anyOrNull()))
+            .thenReturn(listOf(utxo("11", 3u, 60_000uL)))
+        stubOpen(wallet)
+        sut.open(0)
+        val algorithms = mapOf(
+            OnchainCoinSelection.BRANCH_AND_BOUND to OnchainCoinSelectionAlgorithm.BRANCH_AND_BOUND,
+            OnchainCoinSelection.LARGEST_FIRST to OnchainCoinSelectionAlgorithm.LARGEST_FIRST,
+            OnchainCoinSelection.OLDEST_FIRST to OnchainCoinSelectionAlgorithm.OLDEST_FIRST,
+            OnchainCoinSelection.SINGLE_RANDOM_DRAW to OnchainCoinSelectionAlgorithm.SINGLE_RANDOM_DRAW,
+        )
+        assertEquals(OnchainCoinSelection.entries.toSet(), algorithms.keys)
+
+        assertEquals(
+            listOf(OnchainUtxo(coin, 60_000uL), OnchainUtxo(OnchainOutpoint("22".repeat(32), 0u), 1uL)),
+            sut.spendableOutputs(),
+        )
+        for ((algorithm, coreAlgorithm) in algorithms) {
+            val selected = sut.selectUtxos(40_000uL, 12uL, algorithm, listOf(coin))
+            assertEquals(listOf(OnchainUtxo(coin, 60_000uL)), selected)
+            verify(wallet)
+                .selectUtxosWithAlgorithm(40_000uL, OnchainFeeRate(3_000uL), coreAlgorithm, listOf(coreCoin))
+        }
+        sut.selectUtxos(1uL, 1uL, OnchainCoinSelection.LARGEST_FIRST, null)
+        verify(wallet)
+            .selectUtxosWithAlgorithm(1uL, OnchainFeeRate(250uL), OnchainCoinSelectionAlgorithm.LARGEST_FIRST, null)
+    }
+
+    @Test
+    fun `fee quotes hand over the picked coins and keep every number apart`() = test {
+        val wallet = wallet()
+        val coin = OnchainOutpoint("22".repeat(32), 1u)
+        val coins = listOf(OnchainOutPoint(coin.txid, coin.vout))
+        whenever(wallet.calculateTotalFee("addr", 50_000uL, OnchainFeeRate(750uL), coins)).thenReturn(610uL)
+        whenever(wallet.quoteSendAll("addr", OnchainFeeRate(750uL), coins)).thenReturn(
+            CoreSendAllQuote(feeSats = 330uL, recipientAmountSats = 9_000uL, leftOutInputs = 2u, leftOutSats = 400uL),
+        )
+        stubOpen(wallet)
+        sut.open(0)
+
+        assertEquals(610uL, sut.totalFee("addr", 50_000uL, 3uL, listOf(coin)))
+        assertEquals(
+            OnchainSendAllQuote(330uL, 9_000uL, leftOutInputs = 2u, leftOutSats = 400uL),
+            sut.quoteSendAll("addr", 3uL, listOf(coin)),
+        )
+    }
+
+    @Test
+    fun `address lookups keep the index and the keychain, and every address type has its own account`() = test {
+        val types = mapOf(
+            AddressType.P2PKH to OnchainAddressType.LEGACY,
+            AddressType.P2SH to OnchainAddressType.NESTED_SEGWIT,
+            AddressType.P2WPKH to OnchainAddressType.NATIVE_SEGWIT,
+            AddressType.P2TR to OnchainAddressType.TAPROOT,
+        )
+        val wallet = wallet(types.values.toList(), types.values.map { OnchainWalletAccount(it, 0u) })
+        val segwit = OnchainAddressType.NATIVE_SEGWIT
+        val external = OnchainKeychainKind.EXTERNAL
+        val internal = OnchainKeychainKind.INTERNAL
+        whenever(wallet.addressInfoForAccountAtIndex(segwit, 5u, external, 505u))
+            .thenReturn(OnchainAddressInfo(505u, "at", external))
+        whenever(wallet.addressInfosForAccount(segwit, 5u, internal, 200u, 2u)).thenReturn(
+            listOf(OnchainAddressInfo(200u, "change200", internal), OnchainAddressInfo(201u, "change201", internal)),
+        )
+        stubOpen(wallet)
+        sut.open(0)
+        val account = OnchainAccount(AddressType.P2WPKH, 5u)
+
+        assertEquals(
+            OnchainAddress("at", 505u, OnchainKeychain.RECEIVE),
+            sut.addressAt(account, OnchainKeychain.RECEIVE, 505u),
+        )
+        assertEquals(
+            listOf(
+                OnchainAddress("change200", 200u, OnchainKeychain.CHANGE),
+                OnchainAddress("change201", 201u, OnchainKeychain.CHANGE),
+            ),
+            sut.addresses(account, OnchainKeychain.CHANGE, 200u, 2u),
+        )
+        assertEquals(types.keys.map { OnchainAccount(it) }, sut.accounts())
+        assertEquals(types.keys.toList(), sut.monitoredAddressTypes())
     }
 
     private fun sendAttempt() = OnchainSendAttempt(

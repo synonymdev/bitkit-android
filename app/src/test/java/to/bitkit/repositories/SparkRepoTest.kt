@@ -30,6 +30,9 @@ import com.synonym.bitkitcore.AccountUtxo
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.bitkitcore.OnchainEventTransaction
+import com.synonym.bitkitcore.OnchainWalletEvent
+import com.synonym.bitkitcore.OnchainWalletEventKind
 import com.synonym.bitkitcore.PaykitEndpoint
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.ServiceRouteLeg
@@ -41,9 +44,11 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -93,6 +98,14 @@ import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.PaymentEvent
 import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.CoreOnchainEventActivities
+import to.bitkit.onchain.FakeEventActivities
+import to.bitkit.onchain.FakeEventStore
+import to.bitkit.onchain.FakeShownAddresses
+import to.bitkit.onchain.OnchainEventEffects
+import to.bitkit.onchain.OnchainEventFailureStore
+import to.bitkit.onchain.OnchainEventNotice
+import to.bitkit.onchain.OnchainEventPump
 import to.bitkit.services.CoreService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.OnchainService
@@ -124,6 +137,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlin.time.TestTimeSource
 import com.synonym.bitkitcore.PaymentType as ActivityPaymentType
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -1295,6 +1309,94 @@ class SparkRepoTest : BaseUnitTest() {
         val updated = argumentCaptor<Activity>()
         verify(activityRepo).updateActivity(eq("arrival"), updated.capture(), any())
         assertTrue((updated.firstValue as Activity.Onchain).v1.isTransfer)
+    }
+
+    @Test
+    fun `an arrival the wallet lists before its withdrawal returns is marked once Spark lists it`() = test {
+        val arrivals = FakeEventActivities()
+        val told = mutableListOf<OnchainEventNotice>()
+        val sut = createSut()
+        val pump = arrivalPump(sut, arrivals, told)
+        val sent = givenWithdrawAll()
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
+            pump.drain(arrivalEvents(), 0)
+            // The withdrawal has no txid yet, so the wallet takes its arrival for a payment
+            assertFalse(assertNotNull(arrivals.of("withdrawal")).isTransfer)
+            whenever { sparkService.listPayments() }.thenReturn(listOf(sent))
+            sent
+        }
+        // As OnchainWalletStarter follows the withdrawals
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            sut.state.map { state -> state.withdrawals.map { it.txid }.toSet() }.distinctUntilChanged().collect {
+                if (it.isNotEmpty()) pump.markSparkWithdrawals(sut.knownWithdrawalTxids())
+            }
+        }
+
+        sut.withdrawAll(ADDRESS, confirmedFeeSats = 500uL).getOrThrow()
+        runCurrent()
+
+        assertTrue(assertNotNull(arrivals.of("withdrawal")).isTransfer)
+        assertEquals(1, told.size)
+    }
+
+    @Test
+    fun `an arrival the wallet lists after its withdrawal returned is a transfer, also before Spark lists it`() = test {
+        val arrivals = FakeEventActivities()
+        val told = mutableListOf<OnchainEventNotice>()
+        val sut = createSut()
+        val pump = arrivalPump(sut, arrivals, told)
+        val sent = givenWithdrawAll()
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sent)
+
+        sut.withdrawAll(ADDRESS, confirmedFeeSats = 500uL).getOrThrow()
+        assertEquals(emptyList(), sut.state.value.withdrawals)
+        pump.drain(arrivalEvents(), 0)
+
+        assertTrue(assertNotNull(arrivals.of("withdrawal")).isTransfer)
+        assertEquals(emptyList(), told)
+    }
+
+    /** The pump of the wallet's events, which asks [sut] for the withdrawals the way the app does. */
+    private fun arrivalPump(
+        sut: SparkRepo,
+        arrivals: FakeEventActivities,
+        told: MutableList<OnchainEventNotice>,
+    ): OnchainEventPump {
+        val known = CoreOnchainEventActivities({ coreService }, { sut }, { mock() }, cacheStore)
+        arrivals.before["sparkWithdrawalTxids"] = { arrivals.spark = known.sparkWithdrawalTxids() }
+        val failures = OnchainEventFailureStore(testDispatcher) { File(tempFolder.root, "events/$it.json") }
+        return OnchainEventPump(arrivals, failures, FakeShownAddresses(), clock, TestTimeSource())
+            .also { it.setEffects(OnchainEventEffects(notice = { notice -> told += notice })) }
+    }
+
+    private fun arrivalEvents() = FakeEventStore().apply {
+        val arrival = OnchainEventTransaction(
+            amountSats = 4_917,
+            feeSats = null,
+            feeRate = null,
+            address = ADDRESS,
+            firstSeen = now.epochSeconds.toULong(),
+            inputs = emptyList(),
+            outputs = emptyList(),
+        )
+        pending += OnchainWalletEvent(
+            id = 1uL,
+            txid = "withdrawal",
+            own = false,
+            history = false,
+            kind = OnchainWalletEventKind.Received(arrival),
+        )
+    }
+
+    private fun givenWithdrawAll(): Payment {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenReturn(info(10_000uL))
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }
+            .thenReturn(withdrawal(expiresAt = now.epochSeconds.toULong() + 600uL))
+        return sentPayment(fees = 1_470).copy(
+            method = PaymentMethod.WITHDRAW,
+            details = PaymentDetails.Withdraw("withdrawal", 0u, ADDRESS),
+        )
     }
 
     @Test
