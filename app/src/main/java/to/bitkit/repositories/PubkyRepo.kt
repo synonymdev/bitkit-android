@@ -282,7 +282,7 @@ class PubkyRepo @Inject constructor(
         /** Most contacts a background refresh looks up at once, which leaves room for what the user opens. */
         internal const val CONTACT_REFRESH_LOOKUPS = 4
 
-        /** Longest a profile deletion waits for the wallet holding the identity's contacts to open. */
+        /** Longest a profile deletion waits for the wallet holding the identity's contacts to open, then for them. */
         internal val CONTACTS_WALLET_OPEN_TIMEOUT = 30.seconds
 
         /** Shortest time between two contact list updates of a background profile refresh. */
@@ -1913,7 +1913,8 @@ class PubkyRepo @Inject constructor(
         // nothing the wallet still waits for, as reading its feed takes none.
         val error = initialResult.exceptionOrNull()
         val isPaused = error != null && PaykitWalletService.isFromPause(error)
-        if (isPaused || error == PubkyContactError.ActiveSubscription || error is PaykitRequestsError.NotUpToDate) {
+        val isServerBehind = error is PaykitRequestsError.NotUpToDate || error is PaykitRequestsError.DeletionTimeout
+        if (isPaused || error == PubkyContactError.ActiveSubscription || isServerBehind) {
             return@withContext initialResult
         }
 
@@ -2155,11 +2156,7 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun deleteWalletContacts(signIn: PubkySignIn) {
         val canOpen = awaitWallet(signIn)
-        runSuspendCatching {
-            // The wallet's own list, as the one shown can still be loading.
-            val contacts = whileSignedIn(signIn) { paykitWalletService.contacts() }
-            notingDeletion(signIn, contacts) { whileSignedIn(signIn) { paykitWalletService.deleteAllContacts() } }
-        }.getOrElse {
+        runSuspendCatching { deleteListedContacts(signIn) }.getOrElse {
             if (it !is PaykitWalletClosedError) throw it
             // A teardown that closed the wallet ends this deletion, as for the other wallet writes.
             requireCurrentAfterFailure(signIn)
@@ -2167,6 +2164,15 @@ class PubkyRepo @Inject constructor(
             if (canOpen || paykitWalletService.mayHoldWallet(signIn.publicKey)) throw it
             Logger.debug("Skipped deleting contacts of a Paykit wallet that can't open", context = TAG)
         }
+    }
+
+    private suspend fun deleteListedContacts(signIn: PubkySignIn) {
+        // The wallet's own list, as the one shown can still be loading.
+        val contacts = whileSignedIn(signIn) {
+            withTimeoutOrNull(CONTACTS_WALLET_OPEN_TIMEOUT) { paykitWalletService.contacts() }
+                ?: throw PaykitRequestsError.DeletionTimeout()
+        }
+        notingDeletion(signIn, contacts) { whileSignedIn(signIn) { paykitWalletService.deleteAllContacts() } }
     }
 
     private suspend fun deleteAllContacts(signIn: PubkySignIn) = contactWriteMutex.withLock {
@@ -4620,8 +4626,8 @@ class PubkyRepo @Inject constructor(
     /**
      * Notes [publicKeys] as deleted before [delete] takes them out of the wallet, so a deletion the app doesn't see
      * end is known all the same, and no Allowance pays them any more. Nothing is deleted when that can't be noted. Once
-     * [delete] fails, whom the wallet still has is no longer noted, unless Paykit may send the removal again later: it
-     * can arrive after any look at the wallet's contacts.
+     * [delete] fails, whom the wallet still has is no longer noted, unless the removal may still arrive after any look
+     * at the wallet's contacts: as Paykit sends it again later, or its server gave no answer in time.
      */
     private suspend fun notingDeletion(signIn: PubkySignIn, publicKeys: List<String>, delete: suspend () -> Unit) {
         // Before they are noted, as the wallet still has them until the removal arrives.
@@ -4646,7 +4652,7 @@ class PubkyRepo @Inject constructor(
         // known as deleted here already: another phone that saved them again since made the last backup without them.
         notifyBackupStateChanged()
         runSuspendCatching { delete() }.onFailure {
-            if (it.leavesMessage()) throw it
+            if (it.leavesMessage() || it is PaykitRequestsError.DeletionTimeout) throw it
             val left = noted intersect runSuspendCatching { paykitWalletService.contacts() }.getOrDefault(emptyList())
             if (left.isEmpty()) throw it
             updateStoreWhile(signIn) { data ->

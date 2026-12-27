@@ -7881,6 +7881,48 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a server that stays silent keeps a profile in time, though the wallet answers nothing meanwhile`() = feedTest {
+        whenever(requests.bringUpToDate(any())).doSuspendableAnswer { awaitCancellation() }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        // It goes on with the read nobody waits for any more, and takes one call at a time.
+        val wallet = runningWallet(service)
+        whenever(wallet.paused()).doSuspendableAnswer { awaitCancellation() }
+
+        val deletion = async { runCatching { service.requireDeletableProfile() } }
+        advanceTimeBy(31.seconds)
+        assertTrue(deletion.isCompleted)
+        assertIs<PaykitRequestsError.NotUpToDate>(deletion.await().exceptionOrNull())
+    }
+
+    @Test
+    fun `deleting all contacts ends once the server gives no answer, however long those before took`() = feedTest {
+        val list = allowList(listOf(ALICE_BYTES, BOB_BYTES).map { AllowedPeer(it, kept = true, reply = null) })
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        var answers: suspend () -> Unit = { delay(20.seconds) }
+        val wallet = runningWallet(service) {
+            whenever(it.allowList()).thenReturn(list)
+            whenever(it.removeKeptPeer(any())).doSuspendableAnswer { answers() }
+        }
+
+        val slow = async { runCatching { service.deleteAllContacts() } }
+        advanceTimeBy(41.seconds)
+        assertTrue(slow.isCompleted)
+        assertTrue(slow.await().isSuccess)
+
+        answers = { awaitCancellation() }
+        val silent = async { runCatching { service.deleteAllContacts() } }
+        advanceTimeBy(31.seconds)
+        assertTrue(silent.isCompleted)
+        assertIs<PaykitRequestsError.DeletionTimeout>(silent.await().exceptionOrNull())
+
+        whenever(wallet.allowList()).doSuspendableAnswer { awaitCancellation() }
+        val unread = async { runCatching { service.deleteAllContacts() } }
+        advanceTimeBy(31.seconds)
+        assertTrue(unread.isCompleted)
+        assertIs<PaykitRequestsError.DeletionTimeout>(unread.await().exceptionOrNull())
+    }
+
+    @Test
     fun `a profile made in bitkit stays once its app was removed, and the feed makes way for a new one`() = feedTest {
         stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
         val service = createSut(StandardTestDispatcher(testScheduler))

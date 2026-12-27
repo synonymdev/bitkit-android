@@ -185,6 +185,12 @@ class PaykitWalletService @Inject constructor(
         /** How long a wallet that closes may take to say whether another phone goes on with it. */
         private val PAUSE_TIMEOUT = 1.seconds
 
+        /**
+         * How long a profile deletion waits for the feed that decides about it, and then for each step of deleting the
+         * contacts. On Bitkit 3.2 each request had as long.
+         */
+        private val DELETION_LIMIT = 30.seconds
+
         /** How long the app may take to leave the Dispatch, the most Paykit waits. */
         private val LEAVE_LIMIT = 5.seconds
 
@@ -1765,10 +1771,15 @@ class PaykitWalletService @Inject constructor(
     /**
      * Refuses a profile deletion while another phone goes on with the wallet, which uses the profile, or as
      * [requireNoActiveSubscription] does. What this phone last read can be old, so the feed is read anew first, and one
-     * that can't be read to its end refuses too, with [PaykitRequestsError.NotUpToDate] whatever kept it from that.
-     * Only where no read can end any more does what the wallet holds decide, as once Pubky Ring removed the app.
+     * that can't be read to its end in time refuses too, with [PaykitRequestsError.NotUpToDate] whatever kept it from
+     * that. Only where no read can end any more does what the wallet holds decide, as once Pubky Ring removed the app.
      */
     suspend fun requireDeletableProfile() = withContext(ioDispatcher) {
+        // All of it, as the wallet answers nothing else before the read it is at ends, also once nobody waits for that.
+        withTimeoutOrNull(DELETION_LIMIT) { checkDeletableProfile() } ?: throw PaykitRequestsError.NotUpToDate()
+    }
+
+    private suspend fun checkDeletableProfile() {
         whileOpen {
             val wallet = openWallet()
             val read = runSuspendCatching { requests.get().bringUpToDate(wallet) }
@@ -1815,19 +1826,30 @@ class PaykitWalletService @Inject constructor(
     /** The deletion of contacts ended, however it did. */
     fun onDeletionEnded() = contactLists.get().onDeletionEnded()
 
-    /** Deletes every contact, as deleting the profile does. */
+    /**
+     * Deletes every contact, as deleting the profile does. It goes on for as long as the server answers, and fails with
+     * [PaykitRequestsError.DeletionTimeout] once that stays silent.
+     */
     suspend fun deleteAllContacts() = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            removePeers(wallet, allowList(wallet).peers.filter { it.kept }.map { it.pubky })
+            val list = deleting { allowList(wallet) }
+            removePeers(wallet, list.peers.filter { it.kept }.map { it.pubky }) { deleting { removePeer(wallet, it) } }
         }
     }
 
+    private suspend fun <T : Any> deleting(step: suspend () -> T): T =
+        withTimeoutOrNull(DELETION_LIMIT) { step() } ?: throw PaykitRequestsError.DeletionTimeout()
+
     // What an Allowance would have paid is the user's from here on: it stays in the list, and doesn't ask by itself.
-    private suspend fun removePeers(wallet: NativeWallet, peers: List<ByteArray>) {
+    private suspend fun removePeers(
+        wallet: NativeWallet,
+        peers: List<ByteArray>,
+        remove: suspend (ByteArray) -> Unit = { removePeer(wallet, it) },
+    ) {
         requestPresenter.get().markRequestsShown(peers.mapNotNull(PubkyPublicKeyFormat::fromBytes).toSet())
         try {
-            peers.forEach { removePeer(wallet, it) }
+            peers.forEach { remove(it) }
         } finally {
             requests.get().notifyChanged()
         }
