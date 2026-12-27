@@ -8,6 +8,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
@@ -141,6 +142,23 @@ class PaymentRequestActionsTest {
         composeRule.onNodeWithText("Auto-paid", substring = true).assertDoesNotExist()
     }
 
+    @Test
+    fun `the details of a payment of 3_2 take no tags`() {
+        setContent(fontScale = 1f) { Details(PaymentRequestItem.from("old", OLD_PAYMENT)) }
+
+        composeRule.onNodeWithText(OLD_PAYMENT.note).assertExists()
+        composeRule.onNodeWithTag("PaymentRequestAddTag").assertDoesNotExist()
+        composeRule.onNodeWithText("Tags", ignoreCase = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `the details of a request take tags`() {
+        setContent(fontScale = 1f) { Details() }
+
+        composeRule.onNodeWithTag("PaymentRequestAddTag").assertExists()
+        composeRule.onNodeWithText("Tags", ignoreCase = true).assertExists()
+    }
+
     @Composable
     private fun History(request: PaymentRequestItem) =
         PaymentRequestCard(request = request, contact = CONTACT, subtitle = paymentRequestHistorySubtitle(request))
@@ -152,8 +170,8 @@ class PaymentRequestActionsTest {
     }
 
     @Composable
-    private fun Details() = IncomingPaymentRequestDetailsContent(
-        request = REQUEST,
+    private fun Details(request: PaymentRequestItem = REQUEST) = IncomingPaymentRequestDetailsContent(
+        request = request,
         contact = CONTACT,
         onBack = {},
         onPay = { _, _ -> },

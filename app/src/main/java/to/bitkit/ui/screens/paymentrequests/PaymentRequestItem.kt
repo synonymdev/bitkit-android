@@ -57,6 +57,8 @@ data class PaymentRequestItem(
     val stopReason: String? = null,
     /** An Allowance is paying it now, so there is nothing to decide and only its details show it. */
     val isUnlisted: Boolean = false,
+    /** A payment of Bitkit 3.2, which can only be looked at: tags chosen for it would go nowhere. */
+    val isReadOnly: Boolean = false,
 ) {
     companion object {
         fun from(id: String, payment: LegacyPaykitPayment): PaymentRequestItem {
@@ -76,6 +78,7 @@ data class PaymentRequestItem(
                 isUnconfirmed = isPending,
                 amountStatusRes = pendingRes.takeIf { isPending },
                 isAutoPaid = payment.isAutoPaid,
+                isReadOnly = true,
             )
         }
 
