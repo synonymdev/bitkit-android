@@ -962,12 +962,17 @@ class LightningRepo @Inject constructor(
     private suspend fun invalidateSettledReceiveAddress(
         transaction: OnchainListedTransaction,
     ): SettledReceiveAddress? {
+        return invalidatePaidReceiveAddress(transaction.outputAddresses)?.let { SettledReceiveAddress(it) }
+    }
+
+    /** Forgets the saved receive address when it is one of [paidAddresses], and returns it then. */
+    suspend fun invalidatePaidReceiveAddress(paidAddresses: Collection<String>): String? {
         val cachedAddress = runSuspendCatching {
             cacheStore.data.first().onchainAddress
         }.onFailure {
             Logger.error("Failed to read cached receive address", it, context = TAG)
         }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
-        if (cachedAddress !in transaction.outputAddresses) return null
+        if (cachedAddress !in paidAddresses) return null
 
         val invalidated = runSuspendCatching {
             cacheStore.invalidateReceiveOnchainAddress(expectedAddress = cachedAddress)
@@ -975,7 +980,7 @@ class LightningRepo @Inject constructor(
             Logger.error("Failed to invalidate settled receive address", it, context = TAG)
         }.getOrDefault(false)
 
-        return if (invalidated) SettledReceiveAddress(cachedAddress) else null
+        return cachedAddress.takeIf { invalidated }
     }
 
     fun setRecoveryMode(enabled: Boolean) = _isRecoveryMode.update { enabled }

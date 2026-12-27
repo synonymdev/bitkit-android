@@ -1464,7 +1464,7 @@ private class FixedClock(var instant: Instant) : Clock {
 }
 
 /** The shown addresses as the cache keeps them. */
-private class FakeShownAddresses : OnchainShownAddresses {
+internal class FakeShownAddresses : OnchainShownAddresses {
     var value = OnchainShown()
     var readError: Throwable? = null
     var writeError: Throwable? = null
@@ -1487,7 +1487,7 @@ private class FakeShownAddresses : OnchainShownAddresses {
 }
 
 /** The events and transactions of a wallet store. Every other call of the wallet is not expected. */
-private class FakeEventStore(
+internal class FakeEventStore(
     unused: OnchainWalletInterface = mock(),
 ) : OnchainWalletInterface by unused {
     val pending = mutableListOf<OnchainWalletEvent>()
@@ -1532,7 +1532,7 @@ private class FakeEventStore(
  * it: an activity is found by its txid whatever its id, a new one has its txid as id, and what the app stored on an
  * activity stays. One call is one transaction: an event that fails leaves the call's other events unapplied.
  */
-private class FakeEventActivities : OnchainEventActivities {
+internal class FakeEventActivities : OnchainEventActivities {
     override val walletId = FAKE_WALLET_ID
     val byId = linkedMapOf<String, OnchainActivity>()
     val tags = mutableMapOf<String, Set<String>>()

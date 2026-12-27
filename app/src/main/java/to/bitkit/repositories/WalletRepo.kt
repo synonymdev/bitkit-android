@@ -791,6 +791,11 @@ class WalletRepo @Inject constructor(
         }
     }
 
+    /** The shown receive address [address] was paid: shows the next one. Nothing when another one is shown by now. */
+    suspend fun replacePaidReceiveAddress(address: String): Result<Unit> = updateReceiveState(trackPending = false) {
+        if (invalidateSettledReceiveAddress(address)) refreshReusableReceiveAddressLocked() else Result.success(Unit)
+    }
+
     suspend fun refreshReusableReceiveAddress(): Result<Unit> = updateReceiveState(trackPending = false) {
         refreshReusableReceiveAddressLocked()
     }
