@@ -151,6 +151,22 @@ class PaykitContactPaymentTest : BaseUnitTest() {
     }
 
     @Test
+    fun `details that get no answer aren't asked for in the next currency, nor publicly`() = test {
+        usesUsdt = true
+        whenever { requests.refusalCode(any<PaykitRequestsError.NoAnswer>()) }.thenReturn("transport_no_answer")
+        whenever { requests.contactDestinations(any(), any(), any(), any()) }.doSuspendableAnswer {
+            delay(9.seconds)
+            throw PaykitRequestsError.NoAnswer()
+        }
+
+        val unconfirmed = PaykitContactPayment.Failure(R.string.wallet__payment_request_identity_unconfirmed)
+        assertEquals<PaykitContactPayment>(unconfirmed, resolve())
+
+        assertEquals(9_000L, currentTime)
+        verifyPublicNeverRead()
+    }
+
+    @Test
     fun `what the wallet does before is stopped for as long as the details are asked for`() = test {
         isSaved = true
         hasSentList = true

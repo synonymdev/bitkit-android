@@ -68,6 +68,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -668,6 +669,44 @@ class PaykitWalletRequestsTest {
         assertEquals(listOf(5L, 21L), stops)
         assertTrue(waiting.isCompleted)
     }
+
+    @Test
+    fun `a contact's details are given up on once nothing comes for nine seconds, and a late answer is dropped`() =
+        runTest {
+            val writes = MutableStateFlow(0L)
+            val sut = createSut(
+                ioDispatcher = StandardTestDispatcher(testScheduler),
+                canPayWithoutRequest = true,
+                storeWrites = writes,
+            )
+            val late = CompletableDeferred<Unit>()
+            val refusal = failure("waiting_for_list")
+            whenever(wallet.contactDestinationPreview(any(), any(), any())).doSuspendableAnswer {
+                late.await()
+                throw WalletException.RetryLater(refusal)
+            }
+            fun open() = async { PaykitContactPayment.resolve(sut, PAYER) }
+            val opened = open()
+
+            advanceTimeBy(8.seconds)
+            writes.update { it + 1 }
+            advanceTimeBy(8.9.seconds)
+            val isOver = mutableListOf(opened.isCompleted)
+            advanceTimeBy(0.2.seconds)
+            isOver += opened.isCompleted
+            // The first one is still under way.
+            val again = open()
+            advanceTimeBy(9.1.seconds)
+            isOver += again.isCompleted
+            late.complete(Unit)
+            advanceTimeBy(1.minutes)
+
+            assertEquals(listOf(false, true, true), isOver, "Nine seconds after Paykit wrote something")
+            val unconfirmed = PaykitContactPayment.Failure(R.string.wallet__payment_request_identity_unconfirmed)
+            assertEquals<List<PaykitContactPayment>>(List(2) { unconfirmed }, listOf(opened.await(), again.await()))
+            verify(wallet).contactDestinationPreview(any(), any(), any())
+            verify(wallet, never()).payWithoutRequest(any(), any(), any())
+        }
 
     @Test
     fun `the feed is readable only once a read of it worked, and one just made is enough`() = runTest {

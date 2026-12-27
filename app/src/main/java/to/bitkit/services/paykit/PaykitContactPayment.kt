@@ -159,9 +159,14 @@ sealed interface PaykitContactPayment {
                 add(PaykitBitcoin.amount(1uL))
                 if (requests.isUsdtEnabled()) add(PaykitUsdtProfile.amount(1uL))
             }
-            val reads = amounts.map { amount ->
-                runSuspendCatching {
-                    requests.contactDestinations(publicKey, amount, isPublic, isEntered = false)
+            val reads = buildList {
+                for (amount in amounts) {
+                    val read = runSuspendCatching {
+                        requests.contactDestinations(publicKey, amount, isPublic, isEntered = false)
+                    }
+                    add(read)
+                    // The next one would wait as long again.
+                    if (read.exceptionOrNull() is PaykitRequestsError.NoAnswer) break
                 }
             }
             val found = reads.flatMap { it.getOrDefault(emptyList()) }

@@ -1207,7 +1207,8 @@ class PaykitWalletRequests internal constructor(
     /**
      * The ways a contact can be paid [amount] now without a request: at the details it keeps for this wallet, or at its
      * public endpoints if [isPublic]. Until the user entered the amount, [isEntered] is false and none is left out for
-     * the amount it takes. Nothing is paid.
+     * the amount it takes. Nothing is paid. Fails with [PaykitRequestsError.NoAnswer] once Paykit goes on for too long
+     * without any sign of an answer, and a late one is dropped.
      */
     suspend fun contactDestinations(
         publicKey: String,
@@ -1217,8 +1218,19 @@ class PaykitWalletRequests internal constructor(
     ): List<PaykitDestination> = withContext(ioDispatcher) {
         val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
         val wallet = openContactWallet()
-        preview(PaykitPreview(judgesAmount = isEntered), isPublic) {
-            wallet.contactDestinationPreview(payee, amount, it)
+        // On a job of its own: a preview that began goes on to its end, which can take Paykit much longer.
+        val answer = scope.async {
+            runSuspendCatching {
+                preview(PaykitPreview(judgesAmount = isEntered), isPublic) {
+                    wallet.contactDestinationPreview(payee, amount, it)
+                }
+            }
+        }
+        try {
+            untilSilent { answer.await() }?.getOrThrow() ?: throw PaykitRequestsError.NoAnswer()
+        } finally {
+            // One that still waits for its turn is not asked for any more.
+            answer.cancel()
         }
     }
 
@@ -1528,15 +1540,18 @@ class PaykitWalletRequests internal constructor(
 
     private suspend fun isReadToPayAnswered(wallet: NativeWallet): Boolean? = readForUser(wallet)?.let(::isAnswered)
 
-    /** Null once the read went on for too long without any sign of an answer. */
+    private suspend fun readForUser(wallet: NativeWallet): Result<PaykitFeedReadEnd>? =
+        untilSilent { joinReadToPay(wallet).await() }
+
+    /** What [ask] gives, or null after [ANSWER_WAIT] without any sign of an answer, which is a write to the store. */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun readForUser(wallet: NativeWallet): Result<PaykitFeedReadEnd>? {
-        val read = flow { emit(joinReadToPay(wallet).await()) }
-        val silence = storeWrites.transformLatest<Long, Result<PaykitFeedReadEnd>?> {
+    private suspend fun <T : Any> untilSilent(ask: suspend () -> T): T? {
+        val answer = flow<T?> { emit(ask()) }
+        val silence = storeWrites.transformLatest<Long, T?> {
             delay(ANSWER_WAIT)
             emit(null)
         }
-        return merge(read, silence).first()
+        return merge(answer, silence).first()
     }
 
     private fun isAnswered(read: Result<PaykitFeedReadEnd>): Boolean {
