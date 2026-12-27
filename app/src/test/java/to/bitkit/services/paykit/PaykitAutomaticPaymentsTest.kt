@@ -2196,6 +2196,7 @@ class PaykitAutomaticPaymentsTest {
         sut.afterReceive()
         repeat(2) { sut.pay() }
         assertPaidByAllowance(unread)
+        assertEquals(1, paid.count { it.first == unread }, "Nothing was read since")
 
         pay = { paidResult(it) }
         sut.afterReceive()
@@ -2217,17 +2218,16 @@ class PaykitAutomaticPaymentsTest {
     fun `a read that ends while Paykit holds a payment back doesn't make the request the user's`() = runTest {
         startPaying()
         val held = WalletException.NeedsUser(failure("allowance_execution_held"))
-        pay = { refused(held) }
-        val request = receive(1)
-        sut.afterReceive()
-
-        // The second call began before this read, so it says nothing of what the read brought.
+        // The call began before this read, so it says nothing of what the read brought.
         pay = {
             sut.onReceived(isAtEnd = false, mayStart = false)
             refused(held)
         }
+        val request = receive(1)
+        sut.afterReceive()
         sut.pay()
         assertPaidByAllowance(request)
+        assertEquals(1, paid.size)
 
         pay = { paidResult(it) }
         sut.afterReceive()

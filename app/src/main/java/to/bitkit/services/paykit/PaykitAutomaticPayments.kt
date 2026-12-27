@@ -637,7 +637,8 @@ class PaykitAutomaticPayments internal constructor(
         fitting: List<PaykitAllowance>,
         paying: List<PaykitAllowance>,
     ): Boolean {
-        val readsBefore = endedReads.get()
+        // Paykit holds it back until another read brings what it lacks, so no try before that tells more.
+        if (heldAfter[request.key]?.let { it >= endedReads.get() } == true) return false
         val result = payUnderFirst(request, sats, fitting)
         Logger.info("Decided '$result' for a request an allowance covers", context = TAG)
         when (result) {
@@ -648,9 +649,8 @@ class PaykitAutomaticPayments internal constructor(
             PaykitAutomaticPayResult.STARTED, PaykitAutomaticPayResult.LEFT_TO_USER -> settle(request)
             PaykitAutomaticPayResult.REFUSED -> refuse(request, paying)
             PaykitAutomaticPayResult.HELD -> {
-                // Only a try that began after another read tells more than the first one.
-                val firstHeld = heldAfter.putIfAbsent(request.key, endedReads.get())
-                if (firstHeld != null && firstHeld < readsBefore) refuse(request, paying) else startWait(request)
+                val isFirst = heldAfter.putIfAbsent(request.key, endedReads.get()) == null
+                if (isFirst) startWait(request) else refuse(request, paying)
             }
 
             // What stopped it says when to go on, such as the app that is back on screen.
