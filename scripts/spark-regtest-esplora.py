@@ -6,7 +6,9 @@ Spark's regtest is Lightspark's own chain. Its only public chain API is a mempoo
 but has no `/fee-estimates`, which ldk-node reads at start, nor `/block/<hash>/status`, which its
 Lightning sync reads. This proxy serves `/fee-estimates` from the instance's `/v1/fees/recommended`,
 builds a block's status from `/block/<hash>` and `/block-height/<height>`, and forwards everything
-else, so a dev build built with `ESPLORA_URL=http://<host>:<port>` runs on Spark's chain.
+else, so the Lightning node of a dev build built with `ESPLORA_URL=http://<host>:<port>` runs on Spark's chain.
+Savings does not: it syncs over Electrum only, so transfers between Savings and Spark stay unavailable. They need
+bitkit-docker's local `./spark` stack.
 
 Usage:
   python3 scripts/spark-regtest-esplora.py [--port 3999] [--bind 0.0.0.0] [--max-seconds 10800]

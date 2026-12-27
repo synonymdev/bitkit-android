@@ -16,33 +16,30 @@ staging regtest (`stag0.blocktank.to`). Coins and Lightning payments never cross
 
 | | Lightspark hosted (default) | Local `./spark` (bitkit-docker) |
 | --- | --- | --- |
-| Use for | Quick checks, physical phones, two-device Spark payments | Lightning to or from a node you control, payments over a channel, emergency exits, offline E2E |
+| Use for | Quick checks, physical phones, two-device Spark payments | Transfers between Savings and Spending, Lightning to or from a node you control, payments over a channel, emergency exits, offline E2E |
 | Lightning | Only through Lightspark's provider; no node you control | Alice, a Lightning node with a channel to the provider |
 | Chain | Lightspark's own | bitkit-docker's local regtest (`spark-bitcoind` peers with `bitcoind`) |
 | Funding | Faucet | `./spark pay`, `./spark send` |
-| Docs | `scripts/spark-regtest-esplora.py`, `scripts/spark-regtest-fund.py` (headers) | `bitkit-docker/docs/spark-regtest.md` |
+| Docs | `scripts/spark-regtest-fund.py` (header) | `bitkit-docker/docs/spark-regtest.md` |
 
 Sibling checkouts are assumed next to this repo (`../bitkit-docker`); from a worktree, use the main checkout's
 siblings. Run `./spark` commands from bitkit-docker. Read the named docs and script headers for details. The steps below are what is not obvious from them.
 
 ## Lightspark hosted regtest
 
-1. A dev build connects with no key. Without `ESPLORA_URL`, Savings stays on Blocktank's staging chain, so the app
-   shows the Transfer Unavailable sheet instead of Transfer to Spending (`Env.sparkSharesNodeChain`).
-2. Put Savings on Spark's chain: run `python3 scripts/spark-regtest-esplora.py --port 3999`, then build with
-   `ESPLORA_URL=http://10.0.2.2:3999 ./gradlew :app:assembleDevDebug`.
-   - `ESPLORA_URL` has the same sources as `BREEZ_API_KEY` (environment, Gradle property, `local.properties`, keychain)
-     and applies to the dev flavor only.
-   - The proxy stops after `--max-seconds` (default 3 h). The build then loses its chain; restart the proxy.
-   - A phone: `adb reverse tcp:3999 tcp:3999` with `ESPLORA_URL=http://127.0.0.1:3999`, or `--bind 0.0.0.0` with the
-     host's LAN IP.
+1. A dev build connects with no key. Savings stays on Blocktank's staging chain, so the app shows the Transfer
+   Unavailable sheet instead of Transfer to Spending (`Env.sparkSharesNodeChain`). Transfers between Savings and Spark,
+   and exit fees paid from Savings, need the local `./spark` stack below.
+2. Do not set `ESPLORA_URL` to get around that. Savings syncs over Electrum only, and Spark's hosted chain has no
+   Electrum server. `ESPLORA_URL` with `scripts/spark-regtest-esplora.py` moves only the Lightning node to Spark's
+   chain, so transfers stay unavailable with it.
 3. Fund:
    - Web faucet: https://app.lightspark.com/regtest-faucet, up to 50,000 sats per deposit. The user submits it in a
      browser.
    - Script: `SPARK_REGTEST_MNEMONIC=… uv run scripts/spark-regtest-fund.py <bcrt1… address> [sats]`. The mnemonic is a
      GitHub secret. Ask the developer to set it locally, or use the web faucet. Keep it out of chat.
    - Spark's deposit address is on Settings › Advanced › Spending Balance › Spark. Fund it to fill Spending
-     directly, or fund Savings to test Transfer to Spending.
+     directly. Never send these coins to a Savings address: Savings does not see this chain.
 4. Lightspark mines about once a minute. Spark claims a deposit after 3 confirmations unless an Instant transfer claims
    it early.
 5. Two-device payment: fund the payer's Spark balance, copy the invoice from Receive › Spending on the other dev build,
@@ -66,7 +63,8 @@ for port in 23535 23536 23537 23049 23090 60001; do adb reverse tcp:$port tcp:$p
   `spark config` fails when the stack is not up or the `bitkit-docker` path is wrong; inline, Gradle would still run with
   an empty config, and Spark refuses to start.
 - `E2E=true` also points Savings at Electrum on `E2E_LOCAL_HOST:60001` (default `10.0.2.2`), bitkit-docker's chain.
-  `ESPLORA_URL=` blanks a hosted proxy URL saved in another source, which Savings would otherwise use instead.
+  `ESPLORA_URL=` blanks a hosted proxy URL saved in another source, which would put the node on another chain and make
+  transfers unavailable.
 - An existing dev install keeps the Electrum server saved in its settings, which includes the old default. Uninstall
   first (backups are off, so nothing comes back), or use Settings › Advanced › Electrum Server › Reset To Default, then
   Connect To Host (Reset only fills the form).

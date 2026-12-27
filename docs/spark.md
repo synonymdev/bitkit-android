@@ -44,8 +44,9 @@ Networks:
   when a debug build sets `SPARK_LOCAL_CONFIG_B64` and `SPARK_LOCAL_CHAIN_URL` with `E2E=true`.
 - Testnet and signet have no Spark: Spending there is channels only.
 
-`Env.sparkSharesNodeChain` says whether Spark and the LDK node read the same chain. It is always true off regtest. On
-regtest it needs `ESPLORA_URL` pointing at Spark's chain, or the local stack with matching Spark and Electrum hosts.
+`Env.sparkSharesNodeChain` says whether Spark, the LDK node and Savings read the same chain. It is always true off
+regtest. On regtest it needs the local stack with matching Spark and Electrum hosts. On the hosted regtest it is always
+false: Savings syncs over Electrum only, and `ESPLORA_URL` moves the node alone, so with it set it is false too.
 Transfer to Spending, a Spark withdrawal to Savings and exit funding from Savings need it, since they move coins
 between the two.
 
