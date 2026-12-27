@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import com.synonym.bitkitcore.LegacyPaykitBackup
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PayeeRequest
@@ -812,7 +813,18 @@ class PaykitBackedUpRecordsTest {
         val (alice, nameless) = listOf("yadycbog", "yhdoqba8").map { "pubky" + it.repeat(7).take(52) }
         fun payment(contact: String, value: String, asset: String, at: Long, kind: LegacyPaykitPayment.Kind) =
             LegacyPaykitPayment(contact, value, asset, at, kind)
-        val payments = mapOf(
+        // A period paid by hand, as bitkit-core reads it from its proof.
+        val byHand = legacyAttempt(
+            id = "bbbbcccc-1111-4222-8333-000000000072",
+            counterparty = alice,
+            request = "aaaabbbb-1111-4222-8333-000000000007",
+            period = "2026-03-01T00:00:00Z" to "2026-04-01T00:00:00Z",
+            amount = "0.0002",
+            asset = "btc",
+            at = "2026-03-03T09:30:00Z",
+            note = "Gym",
+        )
+        val payments = LegacyPaykitBackup(emptyList(), emptyList(), listOf(byHand), emptyList()).payments() + mapOf(
             "ccccdddd-1111-4222-8333-000000000001" to
                 payment(alice, "12.34", "usd", 1_782_133_200_000, LegacyPaykitPayment.Kind.PAID)
                     .copy(note = "Coffee club", isAutoPaid = true),

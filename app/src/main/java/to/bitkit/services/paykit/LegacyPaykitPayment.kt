@@ -34,6 +34,9 @@ data class LegacyPaykitPayment(
     /** Whether an Allowance paid it without asking. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val isAutoPaid: Boolean = false,
+    /** For a paid one, the ID of its request, with both ends of the period for one of a subscription. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val paidFor: String = "",
 ) {
     @Serializable
     enum class Kind {
@@ -79,14 +82,16 @@ internal fun LegacyPaykitBackup.payments(): Map<String, LegacyPaykitPayment> {
             else -> LegacyPaykitPayment.Kind.PENDING
         }
         val isAutoPaid = attempt.isAutomatic && kind == LegacyPaykitPayment.Kind.PAID
-        payment(attempt.counterparty, attempt.amount, attempt.asset, attempt.admittedAt, kind)
+        val paidFor = paidFor(attempt.paymentRequestId, attempt.periodStartsAt, attempt.periodEndsAt)
+        payment(attempt.counterparty, attempt.amount, attempt.asset, attempt.admittedAt, kind, paidFor)
             ?.let { attempt to it.copy(note = attempt.note.orEmpty(), isAutoPaid = isAutoPaid) }
     }
     val (failed, others) = attempts.partition { (_, payment) -> payment.kind == LegacyPaykitPayment.Kind.FAILED }
     val attempted = others.map { (attempt, _) -> attempt.occasion() }.toSet()
     val received = receipts.filter { it.preparedLocally || it.occasion() !in attempted }.mapNotNull { receipt ->
         val kind = if (receipt.preparedLocally) LegacyPaykitPayment.Kind.RECEIVED else LegacyPaykitPayment.Kind.PAID
-        payment(receipt.counterparty, receipt.amount, receipt.asset, receipt.recordedAt, kind)
+        val paidFor = paidFor(receipt.paymentRequestId, receipt.periodStartsAt, receipt.periodEndsAt)
+        payment(receipt.counterparty, receipt.amount, receipt.asset, receipt.recordedAt, kind, paidFor)
             ?.let { receipt.receiptId to it.copy(note = receipt.note.orEmpty()) }
     }
     fun List<Pair<LegacyPaykitPaymentAttempt, LegacyPaykitPayment>>.byId() =
@@ -145,17 +150,22 @@ private fun LegacyPaykitPaymentAttempt.occasion() =
 private fun LegacyPaykitReceipt.occasion() =
     paymentRequestId?.let { Occasion(counterparty, it, periodStartsAt?.let(::instant)) }
 
+private fun paidFor(requestId: String?, startsAt: String?, endsAt: String?) =
+    requestId?.let { listOfNotNull(it, startsAt, endsAt).joinToString("|") }.orEmpty()
+
 private fun payment(
     counterparty: String,
     value: String?,
     asset: String?,
     time: String,
     kind: LegacyPaykitPayment.Kind,
+    paidFor: String,
 ): LegacyPaykitPayment? {
     val contact = PubkyPublicKeyFormat.canonicalized(counterparty)
     val at = instant(time)
     if (contact == null || value == null || asset == null || at == null) return null
-    return LegacyPaykitPayment(contact, value, asset, at.toEpochMilli(), kind)
+    val isPaid = kind == LegacyPaykitPayment.Kind.PAID
+    return LegacyPaykitPayment(contact, value, asset, at.toEpochMilli(), kind, paidFor = if (isPaid) paidFor else "")
 }
 
 private fun instant(text: String): Instant? = try {

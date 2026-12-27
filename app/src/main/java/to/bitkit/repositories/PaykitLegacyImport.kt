@@ -222,10 +222,11 @@ class PaykitLegacyImport @Inject constructor(
     }
 
     /**
-     * The payments [publicKey] made and received on 3.2 by their IDs, but for failed ones and people blocked now. Asks
-     * no server; null while there are some and the open wallet doesn't know yet who is blocked, and while there are
-     * none and the import, unless it [isLeftOut], can still bring some. The request lists are told to reload when that
-     * ends, also when only the time for it is over.
+     * The payments [publicKey] made and received on 3.2 by their IDs, but for failed ones and people blocked now. Two
+     * copies of the old state can have one payment under two IDs, of which the earlier one counts. Asks no server;
+     * null while there are some and the open wallet doesn't know yet who is blocked, and while there are none and the
+     * import, unless it [isLeftOut], can still bring some. The request lists are told to reload when that ends, also
+     * when only the time for it is over.
      */
     suspend fun payments(publicKey: String, isLeftOut: Boolean = false): Map<String, LegacyPaykitPayment>? {
         val identity = PubkyPublicKeyFormat.toBytes(publicKey) ?: return emptyMap()
@@ -235,7 +236,10 @@ class PaykitLegacyImport @Inject constructor(
             .mapNotNull { (id, row) -> payment(row)?.let { id to it } }
             .filter { (_, payment) -> payment.kind != LegacyPaykitPayment.Kind.FAILED }
         val blocked = if (payments.isEmpty()) emptySet() else wallet.blockedPeers() ?: return null
-        val shown = payments.filter { (_, payment) -> payment.contact !in blocked }.toMap()
+        val shown = payments.filter { (_, payment) -> payment.contact !in blocked }
+            .sortedWith(compareBy({ (_, payment) -> payment.at }, { (id, _) -> id }))
+            .distinctBy { (id, payment) -> if (payment.paidFor.isEmpty()) id else payment.contact to payment.paidFor }
+            .toMap()
         if (shown.isNotEmpty() || !isDue) return shown
         val since = savedParts()?.legacyImportWaitingSince(identity) ?: clock.nowMs()
         requests.get().reloadAt(since + WAIT_LIMIT.inWholeMilliseconds)

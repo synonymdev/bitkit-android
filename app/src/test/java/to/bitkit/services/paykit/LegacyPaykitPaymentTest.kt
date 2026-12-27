@@ -32,13 +32,42 @@ class LegacyPaykitPaymentTest {
             listOf(legacyAttempt("a", ALICE, amount = "0.00015", asset = "btc", at = "2026-06-23T08:30:00.250999Z"))
         )
 
-        val payment = LegacyPaykitPayment(ALICE, "0.00015", "btc", 1_782_203_400_250, LegacyPaykitPayment.Kind.PAID)
+        val kind = LegacyPaykitPayment.Kind.PAID
+        val payment = LegacyPaykitPayment(ALICE, "0.00015", "btc", 1_782_203_400_250, kind, paidFor = "request-a")
         assertEquals(mapOf("a" to payment), old.payments())
         assertEquals(
             Json.parseToJsonElement(
                 """{"contact":"$ALICE","value":"0.00015","asset":"btc","at":1782203400250,"kind":"paid"}"""
             ),
-            Json.encodeToJsonElement(payment),
+            Json.encodeToJsonElement(payment.copy(paidFor = "")),
+        )
+    }
+
+    @Test
+    fun `only a payment made tells what for, a request or one period of a subscription`() {
+        val open = LegacyPaykitPaymentOutcome.UNRESOLVED
+        val old = state(
+            listOf(
+                legacyAttempt("once", ALICE, "r1"),
+                legacyAttempt("june", ALICE, "r2", JUNE),
+                legacyAttempt("confirmed", ALICE, "r2", JULY, outcome = open),
+                legacyAttempt("open", ALICE, "r3", outcome = open),
+                legacyAttempt("failed", ALICE, "r4", outcome = FAILED),
+            ),
+            legacyReceipt("receipt", ALICE, "r2", JULY),
+            legacyReceipt("no attempt", BOB, "r2", JUNE),
+            legacyReceipt("without a request", ALICE, request = null),
+            legacyReceipt("received", BOB, "r5", preparedLocally = true),
+        )
+
+        assertEquals(
+            mapOf(
+                "once" to "r1",
+                "june" to "r2|2026-06-01T00:00:00Z|2026-07-01T00:00:00Z",
+                "confirmed" to "r2|2026-07-01T00:00:00Z|2026-08-01T00:00:00Z",
+                "no attempt" to "r2|2026-06-01T00:00:00Z|2026-07-01T00:00:00Z",
+            ),
+            old.payments().mapValues { it.value.paidFor }.filterValues { it.isNotEmpty() },
         )
     }
 
