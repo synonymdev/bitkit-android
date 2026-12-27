@@ -45,7 +45,6 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.isListIncomplete
-import to.bitkit.services.paykit.isRecordsNotListed
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.toastDescription
@@ -183,7 +182,7 @@ class PaymentRequestsViewModel @Inject constructor(
         // One load at a time, so one that read earlier never shows over one that read later.
         private val mutex = Mutex()
 
-        /** The store that gave this part, or failed to. Until the one that is open now did it is loading. */
+        /** The store that gave this part. Until the one that is open now did it is loading. */
         private var store: Long? = null
 
         /** The store that gave this part whole, which stays while a later list of it isn't complete. */
@@ -204,8 +203,9 @@ class PaymentRequestsViewModel @Inject constructor(
                 // sign-out.
                 if (error !is PaykitWalletClosedError) {
                     Logger.warn("Failed to load payment requests", error, context = TAG)
-                    // Any other failure ends the loading.
-                    if (!error.isRecordsNotListed()) store = current
+                    // A failed read says nothing of what there is. Only that of a wallet another phone goes on with
+                    // never works later, and the payments of 3.2 keep an empty list loading by themselves.
+                    if (isLegacy || PaykitWalletService.isFromPause(error)) store = current
                     // The reads of the requests see to that themselves, and so do those of the next store.
                     if (isLegacy && requests.storeVersion.value == current) requests.reloadLater()
                 } else if (!requests.isWalletExpected()) {

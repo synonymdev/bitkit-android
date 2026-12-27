@@ -843,6 +843,40 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         assertFalse(sut.uiState.value.isLoadingScreen, "No wallet opens after a sign-out")
     }
 
+    /** The requests tell the lists to make that read again after a while. */
+    @Test
+    fun `an empty list stays loading after a first read that failed, until one can be made`() = test {
+        val changes = MutableSharedFlow<Unit>()
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        val failure = WalletException.RetryLater(mock<WalletFailure>())
+        var error: Throwable? = failure
+        whenever(requests.incomingRequests()).doSuspendableAnswer { error?.let { throw it } ?: listOf(OPEN) }
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoadingScreen, "Nothing says that there are none")
+
+        // What another part has shows meanwhile.
+        whenever(requests.sentRequests()).thenReturn(listOf(SENT))
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(SENT), sut.uiState.value.sent)
+        assertFalse(sut.uiState.value.isLoadingScreen)
+
+        error = null
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(OPEN) to listOf(SENT), sut.uiState.value.let { it.incoming to it.sent })
+        assertTrue(sut.uiState.value.hasLoaded)
+
+        error = failure
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(OPEN) to listOf(SENT), sut.uiState.value.let { it.incoming to it.sent })
+        assertTrue(sut.uiState.value.hasLoaded, "It was read before")
+    }
+
     @Test
     fun `a list that isn't complete yet shows what it has, and stays loading while that is nothing`() = test {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
@@ -949,26 +983,6 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         changes.emit(Unit)
         advanceUntilIdle()
         assertFalse(sut.uiState.value.isLoadingScreen)
-    }
-
-    @Test
-    fun `a load that fails for another reason ends the loading, and the next change loads again`() = test {
-        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
-        whenever(requests.changes).thenReturn(changes)
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(requests.isWalletExpected()).thenReturn(true)
-        whenever(requests.sentRequests()).thenReturn(emptyList())
-        var error: Throwable? = WalletException.RetryLater(mock<WalletFailure>())
-        whenever(requests.incomingRequests()).doSuspendableAnswer { error?.let { throw it } ?: listOf(OPEN) }
-        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
-        advanceUntilIdle()
-        assertFalse(sut.uiState.value.isLoadingScreen)
-        assertTrue(sut.uiState.value.items.isEmpty())
-
-        error = null
-        changes.emit(Unit)
-        advanceUntilIdle()
-        assertEquals(1, sut.uiState.value.incoming.size)
     }
 
     @Test

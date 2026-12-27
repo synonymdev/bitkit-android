@@ -196,6 +196,32 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         assertTrue(sut.uiState.value.hasLoaded, "No wallet opens after a sign-out")
     }
 
+    /** The requests tell the lists to make that read again after a while. */
+    @Test
+    fun `a first read that failed doesn't count as loaded, unless another phone goes on with the wallet`() = test {
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        val failure = WalletException.RetryLater(mock<WalletFailure>())
+        var error: Throwable? = failure
+        whenever(requests.recurringRequests()).doSuspendableAnswer { error?.let { throw it } ?: listOf(running) }
+        val sut = createSut()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.hasLoaded)
+
+        for (next in listOf(null, failure)) {
+            error = next
+            requestChanges.emit(Unit)
+            advanceUntilIdle()
+            assertEquals(listOf(running.key), sut.uiState.value.subscriptions.map { it.id })
+            assertTrue(sut.uiState.value.hasLoaded, "$next")
+        }
+
+        storeVersion.value++
+        error = PaykitRequestsError.WalletPaused()
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.hasLoaded, "No later read completes it")
+    }
+
     @Test
     fun `subscriptions show before the wallet read all its records, which then count as loaded`() = test {
         whenever(requests.isWalletExpected()).thenReturn(true)
@@ -248,18 +274,6 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         requestChanges.emit(Unit)
         advanceUntilIdle()
         assertEquals(listOf(true, true), expired())
-    }
-
-    @Test
-    fun `a load that fails for another reason ends the loading`() = test {
-        whenever(requests.isWalletExpected()).thenReturn(true)
-        whenever(requests.recurringRequests())
-            .doSuspendableAnswer { throw WalletException.RetryLater(mock<WalletFailure>()) }
-
-        val sut = createSut()
-        advanceUntilIdle()
-
-        assertTrue(sut.uiState.value.hasLoaded)
     }
 
     @Test

@@ -34,8 +34,8 @@ import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.isListIncomplete
-import to.bitkit.services.paykit.isRecordsNotListed
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendDescribed
@@ -74,7 +74,7 @@ class SubscriptionsViewModel @Inject constructor(
     @Volatile
     private var received = emptyMap<String, PaykitIncomingRequest>()
 
-    /** The store that gave the list, or failed to. Until the one that is open now did it is loading. */
+    /** The store that gave the list. Until the one that is open now did it is loading. */
     @Volatile
     private var listedStore: Long? = null
 
@@ -130,8 +130,9 @@ class SubscriptionsViewModel @Inject constructor(
             if (it !is PaykitWalletClosedError) Logger.warn("Failed to load subscriptions", it, context = TAG)
             if (!isCurrent()) return@onFailure
             if (!isExpected) return@onFailure clear(hasLoaded = true)
-            // Any other failure ends the loading.
-            if (it !is PaykitWalletClosedError && !it.isRecordsNotListed()) listedStore = store
+            // A failed read says nothing of what there is. Only that of a wallet another phone goes on with never works
+            // later.
+            if (PaykitWalletService.isFromPause(it)) listedStore = store
             _uiState.update { state -> state.copy(hasLoaded = listedStore == store) }
             if (it.isListIncomplete()) showSoFar(store, ::isCurrent)
         }.getOrNull()
