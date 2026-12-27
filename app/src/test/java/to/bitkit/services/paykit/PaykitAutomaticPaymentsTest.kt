@@ -3513,6 +3513,59 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request isn't the user's for its amount whenever Paykit ends the check of an allowance`() = runTest {
+        val events = events()
+        // At each look at the list of one pass.
+        for (atLook in 1..10) {
+            nowMs += 60 * MINUTE
+            val first = allowance(acceptedAtMs = nowMs).copy(id = "05%02d".format(atLook))
+            val small = first.copy(id = "06%02d".format(atLook), perPaymentMaxSats = 500uL)
+            entries.value = listOf(first, small)
+            repeat(2) { startPaying() }
+            nowMs += MINUTE
+            entries.value = listOf(first.copy(lifecycle = AllowanceStatus.AWAITING_CONFLICT_CHECK), small)
+            val request = receive(atLook)
+            var looks = 0
+            whenever { allowances.current() }.doSuspendableAnswer {
+                entries.value.orEmpty().also { if (++looks == atLook) entries.value = listOf(first, small) }
+            }
+
+            repeat(3) { sut.afterReceive() }
+
+            assertTrue(looks >= atLook)
+            assertEquals(request, paid.lastOrNull()?.first, "ended at look $atLook")
+            assertEquals(emptyList(), events, "ended at look $atLook")
+        }
+    }
+
+    @Test
+    fun `a request over the limit of an allowance isn't the user's when another one that covers it came`() = runTest {
+        val events = events()
+        nowMs = 60 * MINUTE
+        startPaying()
+        val other = allowance(acceptedAtMs = nowMs).copy(id = "0505")
+        nowMs += MINUTE
+        val request = receive(1)
+        // They came together, and the list the payments go by was read before that.
+        whenever { allowances.listed(any()) } doReturn PaykitListedAllowances(listOf(allowance(), other), hasAll = true)
+        pay = {
+            entries.value = listOf(allowance(), other)
+            pay = { paidResult(it) }
+            refused(WalletException.RetryLater(failure("allowance_limit")))
+        }
+
+        sut.afterReceive()
+        assertEquals(emptyList(), events)
+        entries.value = listOf(allowance().copy(isReadyToPay = false), other)
+        repeat(2) { sut.afterReceive() }
+
+        verify(nativeWallet).payUnderAllowance(any(), eq(other.id.fromHex()), anyOrNull())
+        assertEquals(listOf(request), paid.map { it.first }.distinct())
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
     fun `a look that can't be kept ends the read only of a wallet that could pay by itself`() = runTest {
         val proposed = allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED)
         val paymentsOff = { openWallet = { null } }
