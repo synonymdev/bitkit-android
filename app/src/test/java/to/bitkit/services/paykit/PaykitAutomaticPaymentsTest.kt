@@ -1044,6 +1044,30 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a removal that couldn't be noted never takes the place of a later one`() = runTest {
+        startPaying()
+        nowMs = 60 * MINUTE
+        // Each file is first written beside itself.
+        val inTheWay = File(folder.root, "allowances.json.tmp").also { it.mkdir() }
+        assertFailsWith<IOException> { sut.noteGone(listOf(PAYEE)) { true } }
+        inTheWay.delete()
+        nowMs = 70 * MINUTE
+        sut.noteGone(listOf(PAYEE)) { true }
+        sut.afterReceive()
+        assertEquals(mapOf(PAYEE to 70 * MINUTE), journal.read().goneAtMs)
+
+        // The clock can be set back too.
+        inTheWay.mkdir()
+        for (minutes in listOf(90, 80)) {
+            nowMs = minutes * MINUTE
+            assertFailsWith<IOException> { sut.noteGone(listOf(PAYEE)) { true } }
+        }
+        inTheWay.delete()
+        sut.afterReceive()
+        assertEquals(mapOf(PAYEE to 90 * MINUTE), journal.read().goneAtMs)
+    }
+
+    @Test
     fun `a removal that couldn't be noted counts at once, also between two payments`() = runTest {
         entries.value = listOf(allowance(), allowance().copy(id = "0404", counterparty = OTHER_PAYEE))
         startPaying()
@@ -3058,6 +3082,22 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `what a contact asked for by the look that has their new allowance wait is the user's at once`() = runTest {
+        requests.onSynced()
+        isListWhole = false
+        requests.receive(nativeWallet)
+        isListWhole = true
+        nowMs = 60 * MINUTE
+        entries.value = listOf(allowance(acceptedAtMs = nowMs))
+        val request = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+
+        requests.receive(nativeWallet)
+
+        assertEquals(setOf(request), journal.read().manualRequests)
+        assertPaysOnlyLater(request, later = 2)
+    }
+
+    @Test
     fun `a new allowance starts also while paykit leaves out another one that may still open`() = runTest {
         isListWhole = false
         nowMs = 60 * MINUTE
@@ -3660,15 +3700,16 @@ class PaykitAutomaticPaymentsTest {
         nowMs += MINUTE
         val request = receive(1)
         // They came together, and the list the payments go by was read before that.
-        whenever { allowances.listed(any()) } doReturn PaykitListedAllowances(listOf(allowance(), other), hasAll = true)
+        entries.value = listOf(allowance(), other)
+        whenever { allowances.current() } doReturn listOf(allowance())
         pay = {
-            entries.value = listOf(allowance(), other)
             pay = { paidResult(it) }
             refused(WalletException.RetryLater(failure("allowance_limit")))
         }
 
         sut.afterReceive()
         assertEquals(emptyList(), events)
+        whenever { allowances.current() } doAnswer { entries.value.orEmpty() }
         entries.value = listOf(allowance().copy(isReadyToPay = false), other)
         repeat(2) { sut.afterReceive() }
 
@@ -3676,6 +3717,27 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(listOf(request), paid.map { it.first }.distinct())
         assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
         assertEquals(emptyList(), events)
+    }
+
+    @Test
+    fun `a request over the limit of an allowance waits while paykit can't read another one`() = runTest {
+        val events = events()
+        startPaying()
+        val request = receive(1)
+        pay = {
+            isListWhole = false
+            refused(WalletException.RetryLater(failure("allowance_limit")))
+        }
+        sut.afterReceive()
+        assertEquals(emptyList(), events)
+        assertEquals(emptySet(), journal.read().manualRequests)
+
+        isListWhole = true
+        pay = { refused(WalletException.RetryLater(failure("allowance_limit"))) }
+        sut.afterReceive()
+
+        assertEquals(listOf(PaykitAllowanceEvent.LimitReached(PAYEE, 1_000uL)), events)
+        assertLeftToUser(request)
     }
 
     @Test

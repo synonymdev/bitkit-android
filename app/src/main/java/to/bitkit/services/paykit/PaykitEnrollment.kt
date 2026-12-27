@@ -177,6 +177,9 @@ class PaykitEnrollmentState(
 
     val isRemoved: Boolean get() = isSignInRevoked || appId != null && removedAppId == appId
 
+    /** Whether no app came of this enrollment yet, and none went before it whose records the store still has. */
+    val isFirst: Boolean get() = appId == null && removedAppId == null && !isReplacement
+
     /** Whether Pubky Ring, or another installation, signs for the identity rather than this one. */
     val isManagedByRing: Boolean get() = isRemoved || isRingApproved || isSignedElsewhere
 

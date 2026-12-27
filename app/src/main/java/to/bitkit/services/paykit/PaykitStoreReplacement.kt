@@ -32,7 +32,7 @@ interface PaykitStoreReplacementSteps<W> {
     /** The newest backup of [identity]'s store, or null when there is none. Throws while that can't be found out. */
     suspend fun backup(identity: ByteArray): PaykitStoreCopy?
 
-    /** Whether this phone stored [copy], and none was stored over it since. */
+    /** Whether [copy] is the one this phone stored last, or restored since, and no other phone goes on with the app. */
     fun isOwn(copy: PaykitStoreCopy): Boolean
 
     /** Warns of the payments whose end the replaced store alone may have known. */
