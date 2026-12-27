@@ -645,7 +645,7 @@ class PaykitWalletAllowances internal constructor(
 
     /** Accepting as the payer lets this wallet pay under it, on the user's yes. */
     suspend fun accept(id: String): Result<Unit> = act { wallet ->
-        val allowance = entry(id) { it.isAnswerable }
+        val allowance = entry(id, wallet) { it.isAnswerable }
         if (allowance.isAllower) {
             // What is open stays the user's, also what Paykit can't list as the Allowance starts.
             val earlier = requestsOf(allowance.counterparty)
@@ -663,7 +663,7 @@ class PaykitWalletAllowances internal constructor(
     }
 
     suspend fun reject(id: String): Result<Unit> = act { wallet ->
-        entry(id) { it.isAnswerable }
+        entry(id, wallet) { it.isAnswerable }
         sending { wallet.rejectAllowance(id.fromHex()) }
     }
 
@@ -675,7 +675,7 @@ class PaykitWalletAllowances internal constructor(
      * stands, unless an earlier one may have gone out, but starts anew.
      */
     suspend fun end(id: String): Result<Unit> = act { wallet ->
-        val allowance = entry(id) { it.canEnd }
+        val allowance = entry(id, wallet) { it.canEnd }
         // An earlier end that may have gone out stays noted, also while it can't be read whether there is one.
         var isEnding = true
         val isKept = keepEnding(wallet) {
@@ -780,9 +780,14 @@ class PaykitWalletAllowances internal constructor(
         return isResumed
     }
 
-    // Fails while the list isn't complete: Paykit changes none then, so nothing here is to change for it either.
-    private suspend fun entry(id: String, isAllowed: (PaykitAllowance) -> Boolean): PaykitAllowance =
-        current().firstOrNull { it.id == id && isAllowed(it) } ?: throw PaykitAllowanceError.Unavailable
+    // As [wallet] has it right now, as the screen can show one it lacks since. Fails while the list isn't complete:
+    // Paykit changes none then, so nothing here is to change for it either.
+    private suspend fun entry(
+        id: String,
+        wallet: NativeWallet,
+        isAllowed: (PaykitAllowance) -> Boolean,
+    ): PaykitAllowance = listed(wallet).entries.firstOrNull { it.id == id && isAllowed(it) }
+        ?: throw PaykitAllowanceError.Unavailable
 
     /** A sign-out or wipe ends this identity's Allowances on the device: what was held for them goes. */
     fun reset() {

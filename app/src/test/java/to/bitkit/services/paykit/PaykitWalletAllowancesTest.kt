@@ -109,6 +109,9 @@ class PaykitWalletAllowancesTest {
 
     /** Whether the feed is read at once, for each failed call that can have left a message. */
     private val messagesLeft = mutableListOf<Boolean>()
+
+    /** The Allowances whose payments under way were told to stop. */
+    private val ending = mutableListOf<String>()
     private var isSettingUnread = false
     private var isWalletExpected = false
     private var onReceive: suspend () -> Unit = {}
@@ -136,6 +139,7 @@ class PaykitWalletAllowancesTest {
         onStoreChanged = { storeChanges++ },
         onMessageLeft = { messagesLeft += it },
         isWalletExpected = { isWalletExpected },
+        onEnding = { ending += it },
     )
 
     @Test
@@ -2104,6 +2108,29 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.allowances()).thenReturn(allowanceList(accepted))
         assertTrue(sut.end(RECORD.toHex()).isSuccess)
         verify(wallet).endAllowance(RECORD)
+    }
+
+    @Test
+    fun `an allowance goes on as it is when Paykit can't change it any more, also while it still shows`() = runTest {
+        val accepted = allowance(AllowanceStatus.ACCEPTED)
+        val offered = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = false)
+        for (complete in listOf(false, true)) {
+            for ((view, act) in listOf(accepted to sut::end, offered to sut::accept, offered to sut::reject)) {
+                whenever(wallet.allowances()).thenReturn(allowanceList(view))
+                sut.refresh()
+                assertEquals(view.status, sut.entries.value?.single()?.lifecycle)
+                // One left out is there, and Paykit can't open it right now.
+                whenever(wallet.allowances()).thenReturn(allowanceList(leftOut = 1uL, complete = complete))
+
+                assertTrue(act(RECORD.toHex()).isFailure)
+
+                assertEquals(PaykitAllowanceState(), journal.read())
+            }
+        }
+        assertEquals(emptyList(), ending)
+        verify(wallet, never()).endAllowance(any())
+        verify(wallet, never()).acceptExecutableAllowance(any(), any())
+        verify(wallet, never()).rejectAllowance(any())
     }
 
     @Test
