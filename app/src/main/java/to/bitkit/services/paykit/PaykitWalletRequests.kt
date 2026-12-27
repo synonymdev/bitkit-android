@@ -1355,8 +1355,8 @@ class PaykitWalletRequests internal constructor(
      * Pays the [request]'s [sats] under the Allowance [allowanceId] without asking, to its Lightning invoice only and
      * never to the payee's public endpoints. Leaves a request the user is paying alone. [isStillCovered] is asked right
      * before the payment goes out, once no other one to the payee runs, and nothing is paid without its yes. The
-     * request waits when that can't be told, as without a connection. When the last read of the feed got too old before
-     * its turn came, the feed is read once more and everything is looked at again.
+     * request waits when that can't be told, as without a connection. When the last read of the feed got too old by
+     * then, or another one ended while that was asked, everything is looked at again, by a new read if it needs one.
      */
     suspend fun payUnderAllowance(
         request: PaykitIncomingRequest,
@@ -1377,7 +1377,7 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    /** Pays as [payUnderAllowance] says, or answers null when the read it goes by got too old before its turn came. */
+    /** Pays as [payUnderAllowance] says, or answers null when that has to be looked at again. */
     private suspend fun payOnNewRead(
         request: PaykitIncomingRequest,
         allowanceId: String,
@@ -1398,6 +1398,7 @@ class PaykitWalletRequests internal constructor(
         )
         return try {
             val payment = payReviewed(plan, PaidObligation(id.requestHash), wallet, screen = { false }) {
+                val readsBefore = reads.get().begun
                 // Another payment to the payee can have taken long.
                 if (!isNew(readAtMs) || !isReadSinceReturn()) throw NotBegun(null)
                 // Or further on in the feed: it is paid once that is read.
@@ -1408,9 +1409,12 @@ class PaykitWalletRequests internal constructor(
                     throw NotBegun(PaykitAutomaticPayResult.WAITING)
                 }
                 if (!isCovered) throw NotBegun(PaykitAutomaticPayResult.STOPPED)
-                // Again as the last thing, as a read can begin or end, or the user leave, while that asks the wallet.
-                if (!isReadSinceReturn()) throw NotBegun(null)
+                // Again as the last thing, as a read can begin or end, or the user leave, while that asks the wallet,
+                // which can take long too.
+                if (!isNew(readAtMs) || !isReadSinceReturn()) throw NotBegun(null)
                 if (mayBringMore(wallet)) throw NotBegun(PaykitAutomaticPayResult.WAITING)
+                // What was asked can be from before a read that is over by now.
+                if (reads.get().begun != readsBefore) throw NotBegun(null)
                 wallet.payUnderAllowance(id, allowanceId.fromHex(), PaykitBitcoin.LIGHTNING_BOLT11)
             }
             keepIfSentOut(PaykitIncomingRequest.key(id), payment)
@@ -1425,7 +1429,8 @@ class PaykitWalletRequests internal constructor(
     /** When the read ended that a payment under an Allowance goes by, made now unless one just was, or null. */
     private suspend fun newReadAtMs(wallet: NativeWallet): Long? {
         val last = newRead(wallet)?.takeIf { isReadSinceReturn() }
-        return last?.atMs ?: readFeedToPay(wallet).map { clock.nowMs() }.getOrNull()
+        // By the read itself, as what follows it can take long.
+        return last?.atMs ?: readFeedToPay(wallet).map { lastRead?.takeIf { it.wallet === wallet }?.atMs }.getOrNull()
     }
 
     // Whom the wallet keeps as a contact and what an Allowance allows can have changed elsewhere since.

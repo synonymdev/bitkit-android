@@ -1192,6 +1192,75 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment under an allowance is looked at again when a read ended meanwhile or its own got too old`() =
+        runTest {
+            var nowMs = 0L
+            val clock = object : Clock {
+                override fun now() = Instant.fromEpochMilliseconds(nowMs)
+            }
+            val sut = createSut(clock = clock)
+            val end = receiveReport()
+            val steps = mutableListOf<String>()
+            var read = { end }
+            whenever(wallet.receive()).doSuspendableAnswer {
+                steps += "read"
+                read()
+            }
+            var onOutcomes = {}
+            whenever(wallet.paymentOutcomes()).doSuspendableAnswer {
+                onOutcomes()
+                emptyList()
+            }
+            whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
+                steps += "pay"
+                pending("automatic")
+            }
+            suspend fun payWhile(onLook: suspend () -> Unit = {}): List<String> {
+                nowMs += 60_000L
+                steps.clear()
+                var looks = 0
+                val result = sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) {
+                    steps += "look"
+                    if (looks++ == 0) onLook()
+                    true
+                }
+                assertEquals(PaykitAutomaticPayResult.STARTED, result)
+                return steps.toList()
+            }
+
+            val seen = mapOf(
+                "nothing" to payWhile(),
+                "a read" to payWhile { sut.receive(wallet) },
+                "a read that failed" to payWhile {
+                    read = { throw WalletException.RetryLater(failure("transport")) }
+                    assertFailsWith<WalletException.RetryLater> { sut.receive(wallet) }
+                    read = { end }
+                },
+                "a short look" to payWhile { nowMs += 4_999L },
+                "a long look" to payWhile { nowMs += 5_000L },
+                "outcomes that take long" to run {
+                    onOutcomes = {
+                        nowMs += 5_000L
+                        onOutcomes = {}
+                    }
+                    payWhile()
+                },
+            )
+
+            val once = listOf("read", "look", "pay")
+            val again = listOf("read", "look", "read", "look", "pay")
+            val expected = mapOf(
+                "nothing" to once,
+                "a read" to again,
+                "a read that failed" to again,
+                "a short look" to once,
+                "a long look" to again,
+                "outcomes that take long" to listOf("read", "read", "look", "pay"),
+            )
+            assertEquals(expected, seen)
+        }
+
+    @Test
     fun `nothing is paid under an allowance on a read that began before the user came back`() = runTest {
         val end = receiveReport()
         var returns = 1
@@ -1208,8 +1277,10 @@ class PaykitWalletRequestsTest {
         // Each time again: another pass decides.
         returns = Int.MAX_VALUE
         sut.onReturn()
+        clearInvocations(wallet)
         assertEquals(PaykitAutomaticPayResult.WAITING, pay())
-        verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
+        verify(wallet, times(3)).receive()
+        verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
         assertEquals(emptySet(), sut.paying.value)
     }
 
