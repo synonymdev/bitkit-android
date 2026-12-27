@@ -741,7 +741,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         service.runIfCurrent(wallet, isCurrent = true)
         runCurrent()
-        verifyBlocking(requests, atLeastOnce()) { readLists(wallet) }
+        verifyBlocking(requests, times(2)) { readLists(wallet) }
         verifyBlocking(wallet, never()) { receive() }
 
         advanceTimeBy(3.seconds)
@@ -7054,6 +7054,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(wallet) { updateHistory() }
         verify(requests).onHistoryUpdated(wallet, isStalled = true)
+    }
+
+    @Test
+    fun `the records of old payments are looked at again once the session of an open wallet was extended`() = feedTest {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        var answer = Result.failure<Unit>(AppError(PubkyException.Transport("offline")))
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer { answer }
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { awaitCancellation() }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(ALICE, 1))
+
+        service.start(DISPATCH_ORIGIN)
+        advanceTimeBy(1.hours)
+        verifyBlocking(wallet) { updateHistory() }
+
+        answer = Result.success(Unit)
+        repeat(2) { service.start(DISPATCH_ORIGIN) }
+        advanceTimeBy(1.hours)
+        verifyBlocking(wallet, times(2)) { updateHistory() }
     }
 
     @Test

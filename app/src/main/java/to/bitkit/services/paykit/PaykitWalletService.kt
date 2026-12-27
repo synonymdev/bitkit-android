@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
@@ -1100,16 +1101,15 @@ class PaykitWalletService @Inject constructor(
     }
 
     // The open wallet that came before the session, until that turned out to be good for it.
-    @Volatile
-    private var uncheckedOpen: UncheckedOpen? = null
+    private val uncheckedOpen = MutableStateFlow<UncheckedOpen?>(null)
 
     /** Whether the open wallet still has to be started again, so it checks the session it opened before. */
-    val awaitsSessionCheck: Boolean get() = uncheckedOpen != null
+    val awaitsSessionCheck: Boolean get() = uncheckedOpen.value != null
 
     // The user can sign in with another pubky while the session of the open wallet's never came.
     private suspend fun closeOfAnotherKey() {
         // Under the lock, so the wallet of an open still under way counts too.
-        val open = mutex.withLock { uncheckedOpen } ?: return
+        val open = mutex.withLock { uncheckedOpen.value } ?: return
         val key = identityKey() ?: return
         if (key.secretKeyHex == open.secretKeyHex) return
         stop {
@@ -1128,11 +1128,11 @@ class PaykitWalletService @Inject constructor(
     // Closes a wallet that opened before its session once that is known to be of no use to it. Without an answer, as
     // with no connection, it stays open, and the next start asks again.
     private suspend fun checkSession(wallet: NativeWallet, onEnd: (failure: Throwable?, isCurrent: Boolean) -> Unit) {
-        if (uncheckedOpen?.wallet !== wallet || pubkyRepo.get().currentSignIn() == null) return
+        if (uncheckedOpen.value?.wallet !== wallet || pubkyRepo.get().currentSignIn() == null) return
         val key = identityKey() ?: return
         val isCurrent = { nativeWallet === wallet && !isTearingDown }
         ensureSession(key, isCurrent).onSuccess {
-            if (uncheckedOpen?.wallet === wallet) uncheckedOpen = null
+            uncheckedOpen.update { open -> open?.takeIf { it.wallet !== wallet } }
             onEnd(null, isCurrent())
         }.onFailure {
             Logger.warn("Failed to extend the Pubky session of the open Paykit wallet", it, context = TAG)
@@ -1339,7 +1339,7 @@ class PaykitWalletService @Inject constructor(
         }
         // A start cancelled meanwhile, as by a node stop, leaves the wallet closed too.
         if (isCurrent && currentCoroutineContext().isActive) {
-            uncheckedOpen = openedWith?.let { UncheckedOpen(wallet, it) }
+            uncheckedOpen.update { openedWith?.let { UncheckedOpen(wallet, it) } }
             return runWallet(wallet)
         }
         withContext(NonCancellable) {
@@ -2257,7 +2257,7 @@ class PaykitWalletService @Inject constructor(
         feed?.cancel()
         val wallet = nativeWallet
         nativeWallet = null
-        uncheckedOpen = null
+        uncheckedOpen.update { null }
         openSigningWallet = null
         signingWallet?.close()
         _openToken.update { 0L }
@@ -2728,9 +2728,9 @@ class PaykitWalletService @Inject constructor(
             pubkyRepo.get().awaitRingAdoption()
             launch { reconcileEnrolled(wallet, reads.filterNotNull().filter { it.isAtEnd }) }
             launch {
-                // Once before any read too, as the homeserver can answer while Paykit's server doesn't.
-                besideFeed(wallet, "update the records of old payments") { updateHistory(wallet, after = null) }
-                reads.filterNotNull().filter { it.isAtEnd }.collect {
+                // Once before any read too, as the homeserver can answer while Paykit's server doesn't. And once more
+                // when the session got Paykit's folders only after the wallet opened.
+                merge(uncheckedOpen.map { null }, reads.filterNotNull().filter { it.isAtEnd }).conflate().collect {
                     besideFeed(wallet, "update the records of old payments") { updateHistory(wallet, after = it) }
                 }
             }
