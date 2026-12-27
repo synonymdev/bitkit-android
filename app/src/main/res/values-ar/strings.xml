@@ -322,6 +322,7 @@
     <string name="onboarding__connection_settings">إعدادات الاتصال</string>
     <string name="onboarding__create_new_wallet">إنشاء محفظة جديدة</string>
     <string name="onboarding__empty_wallet">للبدء\n&lt;accent&gt;أرسل\nBitcoin&lt;/accent&gt;\nإلى\nمحفظتك</string>
+    <string name="onboarding__error_wallet_exists">توجد محفظة على هذا الهاتف بالفعل. لم يتغير شيء.</string>
     <string name="onboarding__get_started">ابدأ</string>
     <string name="onboarding__loading_header">جارٍ إعداد\n&lt;accent&gt;محفظتك&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;تحذير:&lt;/accent&gt;\nأجهزة متعددة</string>

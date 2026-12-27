@@ -327,6 +327,7 @@
     <string name="onboarding__connection_settings">Impostazioni di connessione</string>
     <string name="onboarding__create_new_wallet">Crea Nuovo Wallet</string>
     <string name="onboarding__empty_wallet">Per\niniziare\n&lt;accent&gt;invia\nBitcoin&lt;/accent&gt;\nal tuo\nportafoglio</string>
+    <string name="onboarding__error_wallet_exists">Su questo telefono c\'è già un wallet. Non è stato modificato nulla.</string>
     <string name="onboarding__get_started">Inizia</string>
     <string name="onboarding__loading_header">Imposta\n&lt;accent&gt;il tuo portafoglio&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;Attenzione:&lt;/accent&gt;\ndispositivi multipli</string>

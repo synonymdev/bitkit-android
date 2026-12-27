@@ -329,6 +329,7 @@
     <string name="onboarding__connection_settings">Configuración de conexión</string>
     <string name="onboarding__create_new_wallet">Crear nueva cartera</string>
     <string name="onboarding__empty_wallet">Para\nempezar\n&lt;accent&gt;envíe\nBitcoin&lt;/accent&gt;\na su\nbilletera</string>
+    <string name="onboarding__error_wallet_exists">Este teléfono ya tiene una billetera. No se cambió nada.</string>
     <string name="onboarding__get_started">Empezar</string>
     <string name="onboarding__loading_header">Configurando\n&lt;accent&gt;su billetera&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;Precaución:&lt;/accent&gt;\nmúltiples dispositivos</string>

@@ -326,6 +326,7 @@
     <string name="onboarding__connection_settings">Verbindingsinstellingen</string>
     <string name="onboarding__create_new_wallet">Nieuwe wallet aanmaken</string>
     <string name="onboarding__empty_wallet">Om te beginnen\n&lt;accent&gt;stuur\nBitcoin&lt;/accent&gt;\nnaar je\nwallet</string>
+    <string name="onboarding__error_wallet_exists">Deze telefoon heeft al een wallet. Er is niets gewijzigd.</string>
     <string name="onboarding__get_started">Aan de slag</string>
     <string name="onboarding__loading_header">Je wallet\n&lt;accent&gt;instellen&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;Let op:&lt;/accent&gt;\nmeerdere apparaten</string>

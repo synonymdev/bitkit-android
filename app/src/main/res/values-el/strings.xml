@@ -322,6 +322,7 @@
     <string name="onboarding__connection_settings">Ρυθμίσεις σύνδεσης</string>
     <string name="onboarding__create_new_wallet">Δημιουργία νέου πορτοφολιού</string>
     <string name="onboarding__empty_wallet">Για να\nξεκινήσεις\n&lt;accent&gt;στείλε\nBitcoin&lt;/accent&gt;\nστο\nπορτοφόλι σου</string>
+    <string name="onboarding__error_wallet_exists">Αυτό το τηλέφωνο έχει ήδη πορτοφόλι. Δεν άλλαξε τίποτα.</string>
     <string name="onboarding__get_started">Ξεκίνα</string>
     <string name="onboarding__loading_header">Ρύθμιση\n&lt;accent&gt;του πορτοφολιού σου&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;Προσοχή:&lt;/accent&gt;\nπολλαπλές συσκευές</string>

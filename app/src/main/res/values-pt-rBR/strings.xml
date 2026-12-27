@@ -330,6 +330,7 @@
     <string name="onboarding__connection_settings">Configurações de conexão</string>
     <string name="onboarding__create_new_wallet">Criar Nova Carteira</string>
     <string name="onboarding__empty_wallet">Para\ncomeçar\n&lt;accent&gt;receba\nBitcoin&lt;/accent&gt;\nna sua\ncarteira</string>
+    <string name="onboarding__error_wallet_exists">Este celular já tem uma carteira. Nada foi alterado.</string>
     <string name="onboarding__get_started">Começar</string>
     <string name="onboarding__loading_header">Configurando\n&lt;accent&gt;sua carteira&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;Cuidado:&lt;/accent&gt;\nvários dispositivos</string>

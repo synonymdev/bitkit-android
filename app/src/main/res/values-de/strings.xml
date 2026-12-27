@@ -325,6 +325,7 @@
     <string name="notification__service__stop">App stoppen</string>
     <string name="onboarding__connection_saved">Gespeichert. Versuche es erneut, um die Wiederherstellung fortzusetzen.</string>
     <string name="onboarding__connection_settings">Verbindungseinstellungen</string>
+    <string name="onboarding__error_wallet_exists">Auf diesem Telefon ist bereits eine Wallet eingerichtet. Es wurde nichts geändert.</string>
     <string name="onboarding__restore_incomplete_text">Deine Wallet und dein Guthaben sind zurück, aber Bitkit konnte Folgendes nicht wiederherstellen: %1$s.</string>
     <string name="onboarding__tos_header">Bitkit\n&lt;accent&gt;Nutzungs-bedingungen&lt;/accent&gt;</string>
     <string name="onboarding__tos_checkbox">Nutzungsbedingungen</string>

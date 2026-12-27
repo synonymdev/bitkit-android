@@ -68,6 +68,7 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.ui.onboarding.LOADING_MS
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.usecases.WalletAlreadyExists
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.isTxSyncTimeout
@@ -1183,7 +1184,7 @@ class WalletViewModel @Inject constructor(
 
     private suspend fun createNewWallet(bip39Passphrase: String?) {
         checkCanSetUpWallet().getOrElse {
-            ToastEventBus.send(it)
+            toastSetupFailure(it)
             return
         }
         setInitNodeLifecycleState()
@@ -1195,9 +1196,16 @@ class WalletViewModel @Inject constructor(
                 closeConnectionRecovery()
                 backupRepo.scheduleFullBackup()
             }
-            .onFailure {
-                ToastEventBus.send(it)
-            }
+            .onFailure { toastSetupFailure(it) }
+    }
+
+    private suspend fun toastSetupFailure(error: Throwable) {
+        if (error !is WalletAlreadyExists) return ToastEventBus.send(error)
+        ToastEventBus.send(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.common__error),
+            description = context.getString(R.string.onboarding__error_wallet_exists),
+        )
     }
 
     // Before the state of a wallet that is there already is touched
@@ -1206,7 +1214,7 @@ class WalletViewModel @Inject constructor(
 
     private suspend fun restoreExistingWallet(mnemonic: String, bip39Passphrase: String?) {
         checkCanSetUpWallet().getOrElse {
-            ToastEventBus.send(it)
+            toastSetupFailure(it)
             return
         }
         setInitNodeLifecycleState()
@@ -1224,7 +1232,7 @@ class WalletViewModel @Inject constructor(
         try {
             val result = walletRepo.restoreWallet(mnemonic = mnemonic, bip39Passphrase = bip39Passphrase)
             isRestored = result.isSuccess
-            result.onFailure { ToastEventBus.send(it) }
+            result.onFailure { toastSetupFailure(it) }
         } finally {
             // Also when a wipe ended the restore
             if (!isRestored) withContext(NonCancellable) { releaseRestoreHolds() }

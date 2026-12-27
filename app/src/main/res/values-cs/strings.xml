@@ -329,6 +329,7 @@
     <string name="onboarding__connection_settings">Nastavení připojení</string>
     <string name="onboarding__create_new_wallet">Vytvořit novou peněženku</string>
     <string name="onboarding__empty_wallet">Chcete-li\nzačít\n&lt;accent&gt;pošlete\nbitcoin&lt;/accent&gt;\ndo vaší\npeněženky</string>
+    <string name="onboarding__error_wallet_exists">V tomto telefonu už peněženka je. Nic se nezměnilo.</string>
     <string name="onboarding__get_started">Začít</string>
     <string name="onboarding__loading_header">Nastavování\n&lt;accent&gt;vaší peněženky&lt;/accent&gt;</string>
     <string name="onboarding__multiple_header">&lt;accent&gt;Upozornění:&lt;/accent&gt;\nvíce zařízení</string>

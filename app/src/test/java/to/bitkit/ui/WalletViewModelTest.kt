@@ -531,8 +531,14 @@ class WalletViewModelTest : BaseUnitTest() {
     fun `a refusal because a wallet is stored leaves the state of that wallet alone`() = test {
         whenever(walletRepo.checkNoWalletStored()).thenReturn(Result.failure(WalletAlreadyExists()))
 
-        sut.createWallet(null)
-        sut.restoreWallet("words", null)
+        whenever(context.getString(R.string.onboarding__error_wallet_exists)).thenReturn("Has a wallet.")
+
+        ToastEventBus.events.test {
+            sut.createWallet(null)
+            assertEquals("Has a wallet.", awaitItem().description)
+            sut.restoreWallet("words", null)
+            assertEquals("Has a wallet.", awaitItem().description)
+        }
 
         verify(lightningRepo, never()).setInitNodeLifecycleState()
         verify(backupRepo, never()).setRestorePending(any())
