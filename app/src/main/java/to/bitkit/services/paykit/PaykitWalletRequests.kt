@@ -2508,12 +2508,12 @@ class PaykitWalletRequests internal constructor(
             if (!read.value.complete || request.expiresAtMs?.let { read.atMs < it } == true) return true
             val record = records[request.requestHash]
             return when {
-                // One from an older backup is as it was then, and its record, still to load, may say that it was paid
-                // since. The record of a subscription never moves.
-                request.frequency == null -> read.value.notLoaded > 0uL && record == null
                 record != null -> !request.copy(status = status(record, request)).isUnanswered
                 // Each record Paykit can't open may be any request's.
-                else -> read.value.leftOut > 0uL
+                read.value.leftOut > 0uL -> true
+                // One from an older backup is as it was then, and its record, still to load, may say that it was paid
+                // since. The record of a subscription never moves.
+                else -> request.frequency == null && read.value.notLoaded > 0uL
             }
         }
     }

@@ -6517,6 +6517,39 @@ class PaykitWalletRequestsTest {
         assertEquals(decided, sent())
     }
 
+    /** Its order follows the record only later, and a record Paykit can't open may be any request's. */
+    @Test
+    fun `a sent request expires only once no record of it can say that it was answered`() = runTest {
+        val once = PaykitSentRequest(
+            id = "once",
+            payer = PAYER,
+            sats = 1uL,
+            note = "coffee",
+            createdAtMs = 0L,
+            expiresAtMs = 1_000L,
+            requestHash = HASH.toHex(),
+            status = PaykitSentRequest.Status.REQUESTED,
+        )
+        for (order in listOf(once, once.copy(id = "monthly", frequency = SubscriptionFrequency.MONTHLY))) {
+            orders.save(listOf(order))
+            val reads = listOf(
+                activityList(leftOut = 1uL) to true,
+                activityList(payee(PayeeStatus.PROOF_RECEIVED)) to true,
+                activityList(payee(PayeeStatus.RECEIPTED), leftOut = 1uL) to true,
+                activityList(payee(PayeeStatus.REQUESTED), complete = false) to true,
+                activityList(payee(PayeeStatus.REQUESTED), leftOut = 1uL, notLoaded = 1uL) to false,
+                activityList(notLoaded = 1uL) to (order.frequency == null),
+                activityList() to false,
+            )
+            reads.forEachIndexed { index, (activity, isWaiting) ->
+                whenever(wallet.payeeActivity()).thenReturn(activity)
+                sut.expireReads()
+                val request = sut.sentRequests().single()
+                assertEquals(isWaiting, request.isRecordUnloaded, "${order.id}, read $index")
+            }
+        }
+    }
+
     // As from the backup of an iPhone, which keeps one whose send ended unclear.
     @Test
     fun `an unclear send isn't told failed while its record may still be to load`() = runTest {

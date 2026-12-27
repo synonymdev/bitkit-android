@@ -726,8 +726,8 @@ data class PaykitSentRequest(
     /** Those of [submittedPeriods] this wallet confirmed. */
     val paidPeriods: List<PaykitBillingPeriod> = emptyList(),
     /**
-     * Whether its record may say more than [status] since it expired: it may still have to be loaded from the user's
-     * homeserver, or that of a proposal wasn't read since.
+     * Whether its record may say more than [status] though it expired: Paykit can't open it right now, it still has to
+     * be loaded from the user's homeserver, or it wasn't read since.
      */
     @Transient
     val isRecordUnloaded: Boolean = false,
