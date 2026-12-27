@@ -115,6 +115,8 @@ import to.bitkit.models.decodeBackup
 import to.bitkit.models.decodeSettingsBackup
 import to.bitkit.models.tagRowIds
 import to.bitkit.models.toNetwork
+import to.bitkit.onchain.OnchainWalletNotOpen
+import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.PaykitSdkService
@@ -2400,7 +2402,13 @@ class BackupRepo @Inject constructor(
         cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
         val privateRepo = privatePaykitRepo.get()
         privateRepo.restoreBackup(parsed.paykitSdkBackupState).getOrThrow()
-        addressReservationRepo.reconcileReservedIndexesWithLdk().getOrThrow()
+        addressReservationRepo.reconcileReservedIndexesWithLdk().onFailure {
+            // The on-chain wallet opens only once the restore is complete, and a restored one owes a scan. The
+            // ceilings are saved by now, and the wallet takes them over when it opens and before it hands out an
+            // address. Any other failure fails the restore.
+            if (it !is OnchainWalletNotOpen && it !is OnchainWalletScanOwed) throw it
+            Logger.info("Left the reserved indexes to the on-chain wallet '${it::class.simpleName}'", context = TAG)
+        }
         if (parsed.paykitPaymentState != null) {
             pubkyRepo.publicKey.value?.let { paykitPaymentRequestRepo.get().activate(it) }
         }

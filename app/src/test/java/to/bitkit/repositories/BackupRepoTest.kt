@@ -61,6 +61,7 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -133,6 +134,8 @@ import to.bitkit.models.WidgetsBackupV1
 import to.bitkit.models.tagRowIds
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.OnchainWalletNotOpen
+import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.services.ActivityBackupSnapshot
 import to.bitkit.services.LightningService
 import to.bitkit.services.PaykitSdkOperationLock
@@ -6141,6 +6144,24 @@ class BackupRepoTest : BaseUnitTest() {
 
         assertTrue(result.isFailure)
         verify(settingsStore, never()).update(any())
+    }
+
+    @Test
+    fun `full restore ends without the on-chain wallet, which is closed or owes a scan until it has ended`() = test {
+        listOf(OnchainWalletNotOpen(), OnchainWalletScanOwed()).forEach { refusal ->
+            clearInvocations(keychain, privatePaykitAddressReservationRepo)
+            stubWalletBackup()
+            whenever { privatePaykitAddressReservationRepo.reconcileReservedIndexesWithLdk() }
+                .thenReturn(Result.failure(refusal))
+
+            val result = sut.performFullRestoreFromLatestBackup()
+
+            assertTrue(result.isSuccess, "$refusal")
+            verifyBlocking(privatePaykitAddressReservationRepo) {
+                restoreBackup(mapOf("nativeSegwit" to 5), emptySet())
+            }
+            verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name) }
+        }
     }
 
     @Test
