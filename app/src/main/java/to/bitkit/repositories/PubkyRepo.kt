@@ -2836,8 +2836,10 @@ class PubkyRepo @Inject constructor(
                         paykitWalletService.contacts().map { it.ensurePubkyPrefix() }.toSet().intersect(moved)
                     }
                     updateStoreWhile(signIn) { data ->
-                        // Contacts a restore kept for the identity meanwhile stay for the next load.
-                        val left = data.ringContacts[key].orEmpty().filterNot { it.publicKey in moved }
+                        // Contacts a restore kept for the identity meanwhile stay for the next load, and so does one
+                        // it changed, as who added it was read before that.
+                        val left = data.ringContacts[key].orEmpty()
+                            .filterNot { it.publicKey in moved && it == stored[it.publicKey] }
                         // An edit of no known identity is claimed as the contact loads, unless it has one by then.
                         val unedited = names.filterKeys { it in moved } -
                             data.contactEdits[UNKNOWN_EDIT_IDENTITY].orEmpty().keys

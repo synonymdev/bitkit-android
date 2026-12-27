@@ -5569,6 +5569,30 @@ class PubkyRepoTest : BaseUnitTest() {
         verify(paykitLegacyImport, atLeastOnce()).noteSellers(VALID_SELF_KEY, setOf(VALID_CONTACT_KEY_B))
     }
 
+    /** Dropped with what was read before, nothing would tell any more that the user added them. */
+    @Test
+    fun `a seller the user added on another phone while the ring contacts move stays for the next move`() = test {
+        val stored = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "", isFromShop = true))
+        val backup = mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_A, "Alice")))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var isMerged = false
+        whenever(paykitWalletService.importContacts(any())).doSuspendableAnswer {
+            if (!isMerged) {
+                isMerged = true
+                backgroundScope.launch { sut.restoreRingContacts(backup) }
+                yield()
+                assertEquals(listOf(false), stored().ringContacts[VALID_SELF_KEY]?.map { it.isFromShop })
+            }
+            emptyList()
+        }
+        openWallet()
+        repeat(2) { sut.importLegacyContacts() }
+
+        verify(paykitLegacyImport).noteSellers(VALID_SELF_KEY, setOf(VALID_CONTACT_KEY_A))
+        verify(paykitLegacyImport).forget(VALID_SELF_KEY, setOf(VALID_CONTACT_KEY_A))
+        assertNull(stored().ringContacts[VALID_SELF_KEY])
+    }
+
     @Test
     fun `a seller the user added on another phone counts as added by the user here too`() = test {
         val seller = RingContact(VALID_CONTACT_KEY_A, "", isFromShop = true)
