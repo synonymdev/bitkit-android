@@ -29,6 +29,14 @@ class PaykitRefusalTest {
     }
 
     @Test
+    fun `a contact's payment refused for the one before it says that one is pending`() {
+        val refusal = PaykitRefusal.of("earlier_payment_unanswered", isRequest = false)
+
+        assertEquals(R.string.slashtags__error_pay_title, refusal.title(isRequest = false))
+        assertEquals(R.string.usdt__error_pending, refusal.description(isRequest = false))
+    }
+
+    @Test
     fun `a payment refused as another phone goes on with the wallet reads as the card that says so`() {
         for (isRequest in listOf(true, false)) {
             val refusal = PaykitRefusal.of("paused", isRequest)
