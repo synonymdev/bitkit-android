@@ -4936,6 +4936,20 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `what the wallet lists is unknown until it synced once`() = test {
+        startNodeForTesting()
+        val payment = onchainPayment("aa", ConfirmationStatus.Unconfirmed)
+        whenever(lightningService.listPayments()).thenReturn(listOf(payment))
+        onchainReadiness.update { it.copy(syncedOnce = false) }
+        assertNull(sut.walletTxids())
+        assertNull(sut.onchainConfirmations("aa"))
+
+        onchainReadiness.update { it.copy(syncedOnce = true) }
+        assertEquals(setOf("aa"), sut.walletTxids())
+        assertEquals(0u, sut.onchainConfirmations("aa"))
+    }
+
+    @Test
     fun `the state knows savings from an earlier run by the node's last on-chain sync`() = test {
         sut.setInitNodeLifecycleState()
         whenever(lightningService.node).thenReturn(mock())

@@ -2462,16 +2462,25 @@ class LightningRepo @Inject constructor(
 
     private fun isLdkSend(paymentHash: String): Boolean = sendRails[paymentHash.lowercase()] == LightningRail.Ldk
 
-    /** Confirmations of an on-chain transaction this wallet sent or received, 0 while unconfirmed. */
+    /**
+     * Confirmations of an on-chain transaction this wallet sent or received, 0 while unconfirmed. Null when they are
+     * not known, as before the wallet's first sync.
+     */
     suspend fun onchainConfirmations(txid: String): UInt? = withContext(bgDispatcher) {
+        if (!onchainReadiness.state.value.syncedOnce) return@withContext null
         val height = onchainReader.confirmationHeights(listOf(txid))?.get(txid) ?: return@withContext null
         if (height == 0u) return@withContext 0u
         val tip = _lightningState.value.block()?.height ?: return@withContext null
         if (tip < height) 0u else tip - height + 1u
     }
 
-    /** The transactions the on-chain wallet lists, in lower case. Null when it has no list. */
-    suspend fun walletTxids(): Set<String>? = withContext(bgDispatcher) { onchainReader.walletTxids() }
+    /**
+     * The transactions the on-chain wallet lists, in lower case. Null when it has no list: before its first sync an
+     * empty one says nothing, and a sweep would count as missing from savings.
+     */
+    suspend fun walletTxids(): Set<String>? = withContext(bgDispatcher) {
+        if (onchainReadiness.state.value.syncedOnce) onchainReader.walletTxids() else null
+    }
 
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
