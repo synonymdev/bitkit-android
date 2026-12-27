@@ -1043,16 +1043,19 @@ class OnchainWalletService @Inject constructor(
         open.changed(account)
         val scannedBefore = record(open).takeIf { account.floorKey() in it.scanned }
         updateRecord(open) { it.unscanned(account) }
+        var isRevealed = false
         try {
             // The wallet before the floor, so that an index it refuses becomes no floor
             if (isLoaded) revealTo(open.wallet, account, index)
-        } catch (error: Throwable) {
+            isRevealed = true
+        } finally {
             // Nothing of it is handed out and the floor stays, so the scan the account had stands. A reveal that
             // fails at every try would otherwise cost a scan each time.
-            withContext(NonCancellable) {
-                if (scannedBefore != null) updateRecord(open) { it.scannedStill(account, scannedBefore.requiredGap) }
+            if (!isRevealed && scannedBefore != null) {
+                withContext(NonCancellable) {
+                    updateRecord(open) { it.scannedStill(account, scannedBefore.requiredGap) }
+                }
             }
-            throw error
         }
         // Once the store has revealed the addresses, their floor is written whatever happens to the caller
         withContext(NonCancellable) { updateRecord(open) { then(it.raise(account, index)) } }
@@ -1239,7 +1242,7 @@ class OnchainWalletService @Inject constructor(
                 Logger.error("Refused the index ldk-node stored for '${account.floorKey()}'", context = TAG)
                 val isNews = index != null && (floor == null || index > floor)
                 // A scan that runs now began before this was known
-                open.changed(account)
+                if (isNews || account.floorKey() !in floors.outOfRange) open.changed(account)
                 updateRecord(open) { it.refused(account, isNews) }
             }
             // Every account above 0 is a watch-only one, which released versions revealed that far in advance. The

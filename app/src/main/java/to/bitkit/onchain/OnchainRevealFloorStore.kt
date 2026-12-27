@@ -241,7 +241,8 @@ data class OnchainWalletFloors(
     fun refused(account: OnchainAccount, isNews: Boolean): OnchainWalletFloors {
         val key = account.floorKey()
         val floors = requireGap(ONCHAIN_RECOVERY_STOP_GAP).unindexed(account)
-        return if (key in outOfRange && !isNews) floors else floors.unscanned(account).copy(outOfRange = outOfRange + key)
+        if (key in outOfRange && !isNews) return floors
+        return floors.unscanned(account).copy(outOfRange = outOfRange + key)
     }
 
     /** True while what ldk-node handed out of [account] is not known. */
