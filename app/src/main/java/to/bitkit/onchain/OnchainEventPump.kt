@@ -70,6 +70,9 @@ object OnchainEventRules {
      * @property blockTime The block's time in seconds, for a `Confirmed` event.
      * @property activity The activity as it is after the events were applied. Null when there is none.
      * @property replacesAnnounced The payment replaces one of the same value that was announced.
+     * @property paysShownAddress The payment is to an address the user was shown, so it is news although a full scan
+     * found it: it came during that scan.
+     * @property alreadyTold The part of the amount the receive screen told the user before the wallet listed it.
      */
     data class Receive(
         val amountSats: Long,
@@ -78,6 +81,8 @@ object OnchainEventRules {
         val blockTime: ULong? = null,
         val activity: ActivityFacts? = ActivityFacts(),
         val replacesAnnounced: Boolean = false,
+        val paysShownAddress: Boolean = false,
+        val alreadyTold: ULong = 0uL,
     )
 
     data class ActivityFacts(
@@ -95,7 +100,8 @@ object OnchainEventRules {
      */
     fun announces(receive: Receive, nowSecs: Long): Boolean {
         val activity = receive.activity ?: return false
-        if (receive.amountSats <= 0 || receive.own || receive.history || receive.replacesAnnounced) return false
+        if (receive.amountSats <= receive.alreadyTold.toLong() || receive.own || receive.replacesAnnounced) return false
+        if (receive.history && !receive.paysShownAddress) return false
         if (!activity.isReceived || !activity.doesExist || activity.isSeen) return false
         if (activity.isTransfer || activity.hasChannel) return false
         val blockTime = receive.blockTime ?: return true
@@ -313,6 +319,7 @@ class CoreOnchainEventActivities @Inject constructor(
 class OnchainEventPump internal constructor(
     private val activities: OnchainEventActivities,
     private val failureStore: OnchainEventFailureStore,
+    private val shownAddresses: OnchainShownAddresses,
     private val clock: Clock,
     // Time that passed, for the wait before a failure is counted again: the wall clock can be set
     private val elapsed: TimeSource,
@@ -321,8 +328,9 @@ class OnchainEventPump internal constructor(
     constructor(
         activities: OnchainEventActivities,
         failureStore: OnchainEventFailureStore,
+        shownAddresses: OnchainShownAddresses,
         clock: Clock,
-    ) : this(activities, failureStore, clock, ElapsedRealtime)
+    ) : this(activities, failureStore, shownAddresses, clock, ElapsedRealtime)
 
     companion object {
         private const val TAG = "OnchainEventPump"
@@ -545,12 +553,14 @@ class OnchainEventPump internal constructor(
     private suspend fun afterApply(drain: Drain, events: List<OnchainWalletEvent>, read: List<OnchainWalletEvent>) {
         val found = events.mapNotNull { it.found() }
         val unlisted = events.filter { it.found() == null }.map { it.txid }
+        // Before the effects run: the app moves on to its next address once this one is paid
+        if (found.any { it.isIncoming }) noteShown(drain)
         if (found.isNotEmpty()) tell { it.listed(found.map(Found::listed)) }
         if (unlisted.isNotEmpty()) tell { it.unlisted(unlisted) }
         val incoming = found.filter { it.transaction.amountSats >= 0 }
         if (incoming.isNotEmpty()) {
             drain.hasIncoming = true
-            runSuspendCatching { followIncoming(incoming, read) }
+            runSuspendCatching { followIncoming(drain, incoming, read) }
                 .onFailure { Logger.error("Failed to follow up incoming events: ${redacted(it)}", context = TAG) }
         }
         // A replacement takes over the tags of what it replaced
@@ -558,17 +568,27 @@ class OnchainEventPump internal constructor(
         tell { it.activitiesChanged(tagsChanged) }
     }
 
-    private suspend fun followIncoming(incoming: List<Found>, read: List<OnchainWalletEvent>) {
+    // Kept for the drain, because its first read can make the app leave an address that its next read pays
+    private suspend fun noteShown(drain: Drain) {
+        runSuspendCatching { shownAddresses.shown() }
+            .onSuccess {
+                drain.shown += it.addresses
+                drain.told = it.told
+            }
+            .onFailure { Logger.error("Failed to read the shown addresses: ${redacted(it)}", context = TAG) }
+    }
+
+    private suspend fun followIncoming(drain: Drain, incoming: List<Found>, read: List<OnchainWalletEvent>) {
         val transfers = markTransfers(incoming)
         // Without a block and without news there is nothing to decide, which is most of a first scan
-        val candidates = incoming.filter { it.isNews || it.blockTime != null }
+        val candidates = incoming.filter { it.isNews(drain) || it.blockTime != null }
         if (candidates.isEmpty()) return
         val batch = Batch(
             transfers = transfers,
             replaces = replacements(read),
             byTxid = activities.byTxid(candidates.map { it.event.txid }),
         )
-        candidates.forEach { announce(it, batch) }
+        candidates.forEach { announce(drain, it, batch) }
         if (batch.neverNews.isEmpty()) return
         // Best effort: one that is not marked is looked at again with its next block
         runSuspendCatching { activities.markSeen(batch.neverNews.values.toList()) }
@@ -610,20 +630,39 @@ class OnchainEventPump internal constructor(
         return replaces
     }
 
-    private suspend fun announce(found: Found, batch: Batch) {
+    /**
+     * How much of a payment the receive screen told already, taken off what it told. Every payment to that address
+     * takes its part, also a silent one, so that what is left never hides a later payment. Null when that cannot be
+     * written: the payment is then neither told nor marked, and its next event decides.
+     */
+    private suspend fun takeTold(drain: Drain, found: Found): ULong? {
+        val address = drain.told?.address
+        if (address == null || !found.isIncoming) return 0uL
+        val paid = found.paidTo(address)
+        if (paid == 0uL) return 0uL
+        return runSuspendCatching { shownAddresses.takeTold(address, found.event.txid, paid) }
+            .onFailure { Logger.error("Failed to store what was told: ${redacted(it)}", context = TAG) }
+            .getOrNull()
+    }
+
+    private suspend fun announce(drain: Drain, found: Found, batch: Batch) {
         val txid = found.event.txid
-        val activity = batch.byTxid[txid] ?: return
+        val activity = batch.byTxid[txid]
+        // One announced already took its part then, if it had one
+        val isAnnounced = activity != null && (activity.seenAt != null || activity.id in batch.seen)
+        val alreadyTold = if (isAnnounced) 0uL else takeTold(drain, found) ?: return
+        if (activity == null) return
         // A payment whose own inputs were turned off since stays a payment, and the entry React Native made for the
         // CPFP of an incoming payment stays incoming: core decided, so the activity says which it is
         val facts = OnchainEventRules.ActivityFacts(
             isReceived = activity.txType == PaymentType.RECEIVED,
             isTransfer = activity.isTransfer || txid in batch.transfers,
             hasChannel = activity.channelId != null,
-            isSeen = activity.seenAt != null || activity.id in batch.seen,
+            isSeen = isAnnounced,
             doesExist = activity.doesExist,
         )
         val canBeMarked = facts.isReceived && !facts.isSeen
-        val replacesAnnounced = canBeMarked && found.isNews &&
+        val replacesAnnounced = canBeMarked && found.isNews(drain) &&
             replacesAnnounced(activity, batch.replaces[txid].orEmpty())
         val receive = OnchainEventRules.Receive(
             amountSats = found.transaction.amountSats,
@@ -632,9 +671,12 @@ class OnchainEventPump internal constructor(
             blockTime = found.blockTime,
             activity = facts,
             replacesAnnounced = replacesAnnounced,
+            paysShownAddress = found.pays(drain.shown),
+            alreadyTold = alreadyTold,
         )
         val announces = OnchainEventRules.announces(receive, nowSecs = clock.nowMs() / MS_PER_SECOND)
-        if (!announces && !replacesAnnounced) {
+        val isTold = canBeMarked && alreadyTold > 0uL
+        if (!announces && !replacesAnnounced && !isTold) {
             // A payment in a block was either announced or is never news: without the record a later block of the
             // same payment would announce it
             if (canBeMarked && found.blockTime != null) batch.neverNews[activity.id] = activity
@@ -649,7 +691,7 @@ class OnchainEventPump internal constructor(
         batch.seen += activity.id
         batch.neverNews -= activity.id
         if (announces) {
-            val notice = OnchainEventNotice.Received(txid, found.transaction.amountSats.toULong())
+            val notice = OnchainEventNotice.Received(txid, found.transaction.amountSats.toULong() - alreadyTold)
             tell { it.notice(notice) }
         }
     }
@@ -708,13 +750,24 @@ private class Drain(val wallet: OnchainWalletInterface, val walletIndex: Int) {
     var hasIncoming = false
     val skippedTxids = mutableListOf<String>()
 
+    /** The addresses the user was shown, at any read of this drain. */
+    val shown = mutableSetOf<String>()
+    var told: OnchainToldReceipt? = null
+
     fun result() = OnchainEventDrainResult(applied, skippedTxids.toList())
 }
 
 /** A `Received` or `Confirmed` event with its transaction. */
 private class Found(val event: OnchainWalletEvent, val transaction: OnchainEventTransaction, val blockTime: ULong?) {
+    val isIncoming get() = transaction.amountSats > 0 && !event.own
+
     /** Passes the lines of the rule that need no activity. */
-    val isNews get() = transaction.amountSats > 0 && !event.own && !event.history
+    fun isNews(drain: Drain) = isIncoming && (!event.history || pays(drain.shown))
+
+    fun pays(addresses: Set<String>) = transaction.outputs.any { it.scriptpubkeyAddress in addresses }
+
+    fun paidTo(address: String): ULong =
+        transaction.outputs.filter { it.scriptpubkeyAddress == address }.sumOf { it.value }.toULong()
 
     fun listed() = OnchainListedTransaction(
         txid = event.txid,

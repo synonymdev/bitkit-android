@@ -18,6 +18,7 @@ import to.bitkit.models.FxRate
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.QuickPayLedger
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.OnchainToldReceipt
 import to.bitkit.repositories.PendingSparkWithdrawal
 import to.bitkit.repositories.PendingUsdtSpendingSend
 import to.bitkit.repositories.SentSparkWithdrawal
@@ -421,6 +422,10 @@ class CacheStore internal constructor(
 data class AppCacheData(
     val cachedRates: List<FxRate> = listOf(),
     val onchainAddress: String = "",
+    /** The on-chain address the receive screen showed last. It stays when [onchainAddress] moves on. */
+    val lastShownOnchainAddress: String = "",
+    /** What the receive screen told about money at an address before the wallet listed the payment. */
+    val toldOnchainReceipt: OnchainToldReceipt? = null,
     val bolt11: String = "",
     val bolt11PaymentHash: String = "",
     val bip21: String = "",
@@ -530,15 +535,18 @@ data class AppCacheData(
 
     /**
      * The cache without what only means something on this phone, which the backup leaves out and whose changes
-     * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers and the
-     * deposits this install sent. The receive address stays, since a restore keeps it out of reuse, and so does the
-     * Spark withdrawal in flight, which a restored install needs to record and settle it.
+     * schedule no upload: rates, balances, the receive invoice and its sheet, what the receive screen showed, backup
+     * statuses, restore markers and the deposits this install sent. The receive address stays, since a restore keeps
+     * it out of reuse, and so does the Spark withdrawal in flight, which a restored install needs to record and
+     * settle it.
      */
     fun withoutDeviceOnlyFields() = copy(
         cachedRates = listOf(),
         bolt11 = "",
         bolt11PaymentHash = "",
         bip21 = "",
+        lastShownOnchainAddress = "",
+        toldOnchainReceipt = null,
         balance = null,
         usdtDisplayBalance = null,
         backupStatuses = mapOf(),

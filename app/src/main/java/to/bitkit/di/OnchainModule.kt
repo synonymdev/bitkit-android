@@ -4,12 +4,14 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import to.bitkit.onchain.CachedOnchainShownAddresses
 import to.bitkit.onchain.CoreOnchainEventActivities
 import to.bitkit.onchain.LdkOnchainBackend
 import to.bitkit.onchain.LdkOnchainReader
 import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainEventActivities
 import to.bitkit.onchain.OnchainReader
+import to.bitkit.onchain.OnchainShownAddresses
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -26,4 +28,8 @@ abstract class OnchainModule {
     @Suppress("unused")
     @Binds
     abstract fun bindOnchainEventActivities(activities: CoreOnchainEventActivities): OnchainEventActivities
+
+    @Suppress("unused")
+    @Binds
+    abstract fun bindOnchainShownAddresses(addresses: CachedOnchainShownAddresses): OnchainShownAddresses
 }

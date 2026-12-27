@@ -2821,6 +2821,8 @@ private fun isVssRequestSendFailure(details: String, pathSuffixes: Set<String>? 
 internal fun AppCacheData.withoutPaymentDetails() = copy(
     cachedRates = emptyList(),
     onchainAddress = "",
+    lastShownOnchainAddress = "",
+    toldOnchainReceipt = null,
     bolt11 = "",
     bolt11PaymentHash = "",
     bip21 = "",

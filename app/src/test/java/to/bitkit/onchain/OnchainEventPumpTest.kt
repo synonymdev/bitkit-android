@@ -57,6 +57,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
     private val elapsed = TestTimeSource()
     private val store = FakeEventStore()
     private val activities = FakeEventActivities()
+    private val shown = FakeShownAddresses()
     private val notices = mutableListOf<OnchainEventNotice>()
     private val listed = mutableListOf<List<OnchainListedTransaction>>()
     private val unlisted = mutableListOf<List<String>>()
@@ -79,7 +80,8 @@ class OnchainEventPumpTest : BaseUnitTest() {
     )
 
     /** A pump as the app has it after a restart: the same files and database, nothing in memory. */
-    private fun pump() = OnchainEventPump(activities, failureStore(), clock, elapsed).also { it.setEffects(effects) }
+    private fun pump() = OnchainEventPump(activities, failureStore(), shown, clock, elapsed)
+        .also { it.setEffects(effects) }
 
     private fun failureStore() = OnchainEventFailureStore(testDispatcher) { failureFile(it) }
 
@@ -175,12 +177,21 @@ class OnchainEventPumpTest : BaseUnitTest() {
             "replaces announced" to base.copy(replacesAnnounced = true),
             "old block" to base.copy(blockTime = (NOW - HOUR - 1).toULong()),
             "block ahead of the clock" to base.copy(blockTime = (NOW + HOUR + 1).toULong()),
+            "told by the receive screen" to base.copy(paysShownAddress = true, alreadyTold = SATS.toULong()),
         )
+        val shown = base.copy(paysShownAddress = true)
 
         assertTrue(OnchainEventRules.announces(base, NOW))
         assertTrue(OnchainEventRules.announces(base.copy(blockTime = (NOW - HOUR).toULong()), NOW))
         assertTrue(OnchainEventRules.announces(base.copy(blockTime = (NOW + HOUR).toULong()), NOW))
         silent.forEach { (case, receive) -> assertFalse(OnchainEventRules.announces(receive, NOW), case) }
+        // To a shown address only the history line changes
+        assertTrue(OnchainEventRules.announces(shown.copy(history = true), NOW))
+        assertTrue(OnchainEventRules.announces(shown.copy(history = true, alreadyTold = SATS.toULong() - 1uL), NOW))
+        (silent - "history").forEach { (case, receive) ->
+            val toShown = receive.copy(history = true, paysShownAddress = true)
+            assertFalse(OnchainEventRules.announces(toShown, NOW), "$case, to a shown address")
+        }
     }
 
     @Test
@@ -501,7 +512,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
 
     @Test
     fun `an effect that throws does not stop the events`() = pumpTest {
-        val pump = OnchainEventPump(activities, failureStore(), clock, elapsed)
+        val pump = OnchainEventPump(activities, failureStore(), shown, clock, elapsed)
         pump.setEffects(
             OnchainEventEffects(
                 listed = { error("listed") },
@@ -1200,6 +1211,141 @@ class OnchainEventPumpTest : BaseUnitTest() {
 
     // endregion
 
+    // region A payment to an address the user was shown
+
+    @Test
+    fun `a payment to the saved or the last shown address that a full scan found is announced once`() = pumpTest {
+        shown.value = OnchainShown(savedAddress = "address-of-$SATS", lastShownAddress = "address-of-700")
+
+        drain(
+            received(TX, history = true),
+            confirmed(OTHER_TX, sats = 700, history = true),
+            received(THIRD_TX, sats = 800, history = true),
+        )
+        drain(confirmed(TX), confirmed(OTHER_TX, sats = 700))
+
+        assertEquals(listOf(TX to SATS.toULong(), OTHER_TX to 700uL), receivedNotices().map { it.txid to it.sats })
+        assertNull(stored(THIRD_TX).seenAt)
+    }
+
+    @Test
+    fun `an old payment to a shown address stays silent`() = pumpTest {
+        shown.value = OnchainShown(savedAddress = "address-of-$SATS")
+
+        drain(confirmed(blockTime = NOW - HOUR - 5, history = true))
+
+        assertEquals(emptyList(), notices)
+        assertNotNull(stored().seenAt)
+    }
+
+    @Test
+    fun `an address the app leaves while the drain runs still counts`() = pumpTest {
+        shown.value = OnchainShown(savedAddress = "address-of-$SATS")
+        // The app moves on as soon as it hears of the first payment, before the pump decides
+        val pump = OnchainEventPump(activities, failureStore(), shown, clock, elapsed)
+        pump.setEffects(
+            OnchainEventEffects(
+                listed = { shown.value = OnchainShown(savedAddress = "next") },
+                notice = { notices += it },
+            )
+        )
+        // The batch fails once, so the events are applied one by one
+        activities.before["apply"] = {
+            activities.before.clear()
+            error("not all at once")
+        }
+        store.pending += listOf(received(TX, history = true), received(OTHER_TX, history = true))
+
+        pump.drain(store, 0)
+
+        assertEquals(listOf(TX, OTHER_TX), notices.map { it.txid })
+    }
+
+    @Test
+    fun `a payment the receive screen told is marked and not announced`() = pumpTest {
+        shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong()))
+
+        drain(received(history = true))
+
+        assertEquals(emptyList(), notices)
+        assertNotNull(stored().seenAt)
+
+        // What was told is used up: the next payment to the address is news
+        drain(confirmed(), received(OTHER_TX))
+
+        assertEquals(listOf<OnchainEventNotice>(OnchainEventNotice.Received(OTHER_TX, SATS.toULong())), notices)
+    }
+
+    @Test
+    fun `only what goes beyond the told amount is announced`() = pumpTest {
+        shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong() - 1uL))
+
+        drain(received(history = true))
+
+        assertEquals(listOf<OnchainEventNotice>(OnchainEventNotice.Received(TX, 1uL)), notices)
+    }
+
+    @Test
+    fun `a silent payment takes its part of what was told`() = pumpTest {
+        shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong()))
+
+        drain(confirmed(blockTime = NOW - 2 * HOUR, history = true))
+        drain(received(OTHER_TX))
+
+        assertEquals(listOf(OTHER_TX), notices.map { it.txid })
+        assertEquals(mapOf(TX to SATS.toULong()), shown.value.told?.taken)
+    }
+
+    @Test
+    fun `an announced payment and a payment out take nothing of what was told`() = pumpTest {
+        activities.put(activity(TX, seenAt = 5uL))
+        shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong()))
+
+        drain(confirmed(TX), received(OTHER_TX, own = true), received(THIRD_TX, sats = -SATS))
+
+        assertEquals(emptyMap(), shown.value.told?.taken)
+        assertEquals(emptyList(), notices)
+    }
+
+    @Test
+    fun `a told payment that is read again after a death takes nothing twice`() = pumpTest {
+        shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong()))
+        activities.before["markSeen"] = { throw Died() }
+        store.pending += received(history = true)
+        assertFailsWith<Died> { pump().drain(store, 0) }
+        activities.before.clear()
+
+        pump().drain(store, 0)
+
+        assertEquals(emptyList(), notices)
+        assertNotNull(stored().seenAt)
+        assertEquals(mapOf(TX to SATS.toULong()), shown.value.told?.taken)
+    }
+
+    @Test
+    fun `what was told that cannot be written announces and marks nothing`() = pumpTest {
+        shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong()))
+        shown.writeError = IllegalStateException("disk full")
+
+        drain(received(history = true))
+
+        assertEquals(emptyList(), notices)
+        assertNull(stored().seenAt)
+        assertEquals(emptyList(), store.pending)
+    }
+
+    @Test
+    fun `shown addresses that cannot be read stop no event and no announcement`() = pumpTest {
+        shown.readError = IllegalStateException("unreadable")
+
+        drain(received(TX), received(OTHER_TX, history = true))
+
+        assertEquals(listOf(TX), notices.map { it.txid })
+        assertEquals(emptyList(), store.pending)
+    }
+
+    // endregion
+
     /** One run of the test of deaths, with fakes of its own. */
     private inner class Case {
         val store = FakeEventStore()
@@ -1211,6 +1357,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
         fun pump() = OnchainEventPump(
             activities,
             OnchainEventFailureStore(testDispatcher) { File(files, "failures.json") },
+            shown,
             clock,
             elapsed,
         ).also { it.setEffects(OnchainEventEffects(notice = { notice -> notices += notice })) }
@@ -1302,6 +1449,29 @@ private data class FakeDeath(
 @OptIn(ExperimentalTime::class)
 private class FixedClock(var instant: Instant) : Clock {
     override fun now(): Instant = instant
+}
+
+/** The shown addresses as the cache keeps them. */
+private class FakeShownAddresses : OnchainShownAddresses {
+    var value = OnchainShown()
+    var readError: Throwable? = null
+    var writeError: Throwable? = null
+
+    override suspend fun shown(): OnchainShown {
+        readError?.let { throw it }
+        return value
+    }
+
+    override suspend fun setLastShown(address: String) = error("not the pump's")
+
+    override suspend fun setTold(address: String, sats: ULong) = error("not the pump's")
+
+    override suspend fun takeTold(address: String, txid: String, paidSats: ULong): ULong {
+        writeError?.let { throw it }
+        val told = value.told?.takeIf { it.address == address } ?: return 0uL
+        value = value.copy(told = told.take(txid, paidSats))
+        return told.known(txid, paidSats)
+    }
 }
 
 /** The events and transactions of a wallet store. Every other call of the wallet is not expected. */
