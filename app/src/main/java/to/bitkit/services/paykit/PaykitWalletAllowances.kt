@@ -730,7 +730,8 @@ class PaykitWalletAllowances internal constructor(
         }
         val failures = paused.mapNotNull { allowance ->
             runSuspendCatching {
-                // The user can have ended it since they saw it, also while another one resumed.
+                // The user can have signed out, or ended it since they saw it, also while another one resumed.
+                if (this.wallet() !== wallet) throw PaykitWalletClosedError()
                 if (isEnding(allowance.view.record.toHex())) return@runSuspendCatching
                 // A confirmed executor may resume again.
                 if (resume(allowance)) synchronized(lock) { notResumed.remove(allowance.view.record.toHex()) }
@@ -809,6 +810,8 @@ class PaykitWalletAllowances internal constructor(
         waiting.forEach { view ->
             val id = view.record.toHex()
             runSuspendCatching {
+                // As for a yes of the user's, see [resumeAutomaticPayments].
+                if (this.wallet() !== wallet || isEnding(id)) return@runSuspendCatching
                 sending(isRepeated = { true }) { wallet.resumeAllowanceExecutor(view.record) }
                 if (generation != null) synchronized(lock) { resumedIn[id] = generation }
                 hasAnswered = true

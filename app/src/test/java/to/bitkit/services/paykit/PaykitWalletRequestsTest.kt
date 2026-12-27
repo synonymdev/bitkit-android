@@ -6968,6 +6968,42 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment told as its screen closed isn't told again by its answer`() = runTest {
+        val pending = PendingPaymentRepo()
+        val told = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+        val effects = PaykitAppOutcomeEffects(
+            checks(),
+            linkContact = { _, _ -> },
+            notify = { notice, _ -> told += notice },
+            isToldByApp = pending::tellsEnd,
+            follow = pending::follow,
+        )
+        val sut = createSut(canPayWithoutRequest = true, effects = effects)
+        val toldByClosing = mutableListOf<Boolean>()
+        var closes = false
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer {
+            sut.journal.begin(lightningAttempt())
+            stage.began("attempt")
+            PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message")), emptyList())
+        }
+        // The end was left to the screen by then, which closes before the payment is handed to it.
+        whenever(wallet.acknowledgePaymentOutcome(any())).doSuspendableAnswer {
+            sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.PAID) }
+            closes = true
+        }
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        sut.payContact(PAYER, plan, reviewed) {
+            if (closes) toldByClosing += pending.leaveScreen()
+            !closes
+        }
+        runCurrent()
+
+        assertEquals(listOf(true), toldByClosing)
+        assertEquals(emptyList(), told)
+    }
+
+    @Test
     fun `a payment that its method didn't make yet, or failed to, waits for Paykit's answer`() = runTest {
         for (state in listOf(PaykitMethodAttempt.State.SUBMITTING, PaykitMethodAttempt.State.FAILED)) {
             File(folder.root, "journal.json").delete()

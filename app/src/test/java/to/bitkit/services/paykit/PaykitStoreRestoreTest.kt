@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import org.junit.Test
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
@@ -361,13 +362,15 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
             "The removal comes after more pages than it takes" to Pair(5) { more },
             "It fails" to Pair(1) { throw WalletException.RetryLater(failure("offline")) },
         )
+        val failures = mutableListOf<Throwable>()
         for ((case, firstRead) in firstReads) {
             val (times, read) = firstRead
+            failures.clear()
             val wallet = mock<NativeWallet>()
             val host = mock<WalletHost>()
             whenever(host.restore(APP_ID, COPY.data)).thenReturn(wallet)
             val restore = PaykitStoreRestore(
-                steps = PaykitSdkStoreRestoreSteps(host) { _, _ -> },
+                steps = PaykitSdkStoreRestoreSteps(host, { true }, onFailed = { failures += it }) { _, _ -> },
                 stateStore = stateStore,
                 deleteStore = { markersAtDeletion += it.takeIf { stateStore.state === it } },
                 load = { COPY },
@@ -380,11 +383,35 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
 
             assertTrue(restore.isStillInstalled(checkNotNull(restore.restore(IDENTITY))), case)
             assertEquals(true, stateStore.state?.isRestoredUnread, case)
+            assertEquals(if (case == "It fails") 1 else 0, failures.size, case)
 
             assertFalse(restore.isStillInstalled(wallet), case)
             assertNull(stateStore.state, case)
         }
         assertEquals(2, markersAtDeletion.size)
+    }
+
+    @Test
+    fun `a restored app that opens again is read only once the server may be asked`() = test {
+        val wallet = mock<NativeWallet>()
+        val host = mock<WalletHost>()
+        whenever(host.restore(APP_ID, COPY.data)).thenReturn(wallet)
+        whenever(wallet.receive()).thenAnswer { throw WalletException.NeedsUser(failure("app_removed")) }
+        var mayRead = false
+        val restore = PaykitStoreRestore(
+            steps = PaykitSdkStoreRestoreSteps(host, { mayRead }, onFailed = {}) { _, _ -> },
+            stateStore = stateStore,
+            deleteStore = {},
+            load = { COPY },
+            signerId = { null },
+        )
+
+        assertTrue(restore.isStillInstalled(checkNotNull(restore.restore(IDENTITY))))
+        assertEquals(true, stateStore.state?.isRestoredUnread)
+        verifyBlocking(wallet, never()) { receive() }
+
+        mayRead = true
+        assertFalse(restore.isStillInstalled(wallet))
     }
 
     // What a deleted profile leaves in the wallet backup when its copy there isn't removed.
@@ -395,7 +422,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         whenever(host.restore(APP_ID, COPY.data)).thenReturn(wallet)
         whenever(wallet.receive()).thenAnswer { throw WalletException.Recovery(failure("left")) }
         val restore = PaykitStoreRestore(
-            steps = PaykitSdkStoreRestoreSteps(host) { _, _ -> },
+            steps = PaykitSdkStoreRestoreSteps(host, { true }, onFailed = {}) { _, _ -> },
             stateStore = stateStore,
             deleteStore = { markersAtDeletion += it.takeIf { stateStore.state === it } },
             load = { COPY },

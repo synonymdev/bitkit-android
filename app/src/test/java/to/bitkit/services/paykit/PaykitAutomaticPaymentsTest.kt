@@ -136,6 +136,7 @@ class PaykitAutomaticPaymentsTest {
     }
     private val paid = mutableListOf<Triple<String, String, PaykitPaymentPlan?>>()
     private var isReconciled = true
+    private var isInUse = true
     private var isAdmitted = true
 
     /** The contacts of whom a message waits to be judged. */
@@ -266,6 +267,24 @@ class PaykitAutomaticPaymentsTest {
         assertLeftToUser(request)
 
         checks = { emptyList() }
+        sut.afterReceive()
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
+    fun `nothing is paid from a wallet that is out of use, as while it closes`() = runTest {
+        val contactLists = mock<PaykitContactLists> { onBlocking { contacts(any()) } doReturn listOf(PAYEE) }
+        whenever(nativeWallet.identity()).thenReturn(ByteArray(32) { 3 })
+        running = Running { createInjected(contactLists) }
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock()) }
+        startPaying()
+        nowMs += MINUTE
+        isInUse = false
+        val request = receive(1)
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+
+        isInUse = true
         sut.afterReceive()
         assertEquals(listOf(request), paid.map { it.first })
     }
@@ -3698,6 +3717,7 @@ class PaykitAutomaticPaymentsTest {
             walletService = Lazy {
                 mock {
                     on { payingWallet } doReturn nativeWallet
+                    on { isInUse } doAnswer { this@PaykitAutomaticPaymentsTest.isInUse }
                     on { isReconciled(any()) } doReturn true
                     onBlocking { warnedPayments() } doSuspendableAnswer {
                         leftRecords.paymentChecks(nativeWallet.identity())
