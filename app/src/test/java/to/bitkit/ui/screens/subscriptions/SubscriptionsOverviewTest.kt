@@ -73,7 +73,7 @@ class SubscriptionsOverviewTest {
         val willSend = composeRule.activity.getString(R.string.subscriptions__proposal_queued_description)
 
         composeRule.onNodeWithText("Subscription").assertExists()
-        composeRule.onNodeWithText(sending, ignoreCase = true).assertExists()
+        composeRule.onNodeWithText("Sending\nProposal", ignoreCase = true).assertExists()
         composeRule.onNodeWithText("Queued").assertDoesNotExist()
         composeRule.onNodeWithText(willSend).assertDoesNotExist()
         isSheet = false

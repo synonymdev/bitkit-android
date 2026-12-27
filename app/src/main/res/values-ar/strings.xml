@@ -1144,6 +1144,7 @@
     <string name="subscriptions__proposal_queued_status">العرض في قائمة الانتظار</string>
     <string name="subscriptions__proposal_queued_title">في الانتظار</string>
     <string name="subscriptions__proposal_sent_description">لقد أرسلت عرض اشتراك إلى</string>
+    <string name="subscriptions__proposal_sending_headline">جارٍ إرسال\n&lt;accent&gt;العرض&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_headline">تم إرسال\n&lt;accent&gt;العرض&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">تم إرسال العرض</string>
     <string name="subscriptions__proposals">العروض</string>
@@ -1442,6 +1443,7 @@
     <string name="wallet__payment_request_send">إرسال طلب دفع</string>
     <string name="wallet__payment_request_send_request">إرسال الطلب</string>
     <string name="wallet__payment_request_sending">جارٍ إرسال الطلب</string>
+    <string name="wallet__payment_request_sending_headline">جارٍ إرسال\n&lt;accent&gt;الطلب&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_description">لقد أرسلت طلب دفع</string>
     <string name="wallet__payment_request_sent_headline">تم &lt;accent&gt;طلب الدفع&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">مُرسل</string>
@@ -1791,9 +1793,9 @@
     <string name="other__contact_restart__nav_title">إعادة تشغيل المدفوعات لجهات الاتصال</string>
     <string name="other__contact_restart__open_ring">فتح Pubky Ring</string>
     <string name="other__contact_restart__success">عادت المدفوعات لجهات الاتصال إلى العمل</string>
-    <string name="other__contact_restart__text">فقد خادم طلبات الدفع الخاصة بك بيانات. أموالك وجهات اتصالك وسجلك في أمان. أعد التشغيل لتدفع لجهات الاتصال وتتلقى الطلبات من جديد. تبقى الدفعات التلقائية متوقفة حتى تستأنفها. قد تحتاج بعض المتاجر إلى الربط من جديد.</string>
-    <string name="other__contact_restart__text_ring">فقد خادم طلبات الدفع الخاصة بك بيانات. أموالك وجهات اتصالك وسجلك في أمان. يدير Pubky Ring الـ pubky الخاص بك: افتحه هناك واضغط على «Set up again».</string>
-    <string name="other__contact_restart__title"><![CDATA[المدفوعات لجهات الاتصال\n<accent>توقفت</accent>]]></string>
+    <string name="other__contact_restart__text">أموالك وجهات اتصالك وسجلك في أمان. أعد تشغيل مدفوعات جهات الاتصال للمتابعة. تبقى الدفعات التلقائية متوقفة حتى تستأنفها.</string>
+    <string name="other__contact_restart__text_ring">أموالك وجهات اتصالك وسجلك في أمان. يدير Pubky Ring الـ pubky الخاص بك: افتحه هناك واضغط على «Set up again».</string>
+    <string name="other__contact_restart__title"><![CDATA[المدفوعات لجهات الاتصال <accent>توقفت</accent>]]></string>
     <string name="other__pay_self_invoice_description">أُنشئت هذه الفاتورة بواسطة محفظتك. شاركها مع شخص آخر لاستلام دفعة.</string>
     <string name="other__pay_self_invoice_title">لا يمكن دفع فاتورتك الخاصة</string>
     <string name="other__shop__categories__apparel">ملابس</string>
@@ -1968,7 +1970,7 @@
     <string name="settings__quickpay__settings__daily_label">حد QuickPay اليومي</string>
     <string name="settings__quickpay__settings__daily_text">ادفع حتى ${limit} يوميًا دون إدخال رمز PIN. بعد ذلك، أكّد كل دفعة.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">أنهى هذا التحديث اشتراكاتك ومخصصاتك السابقة. يُرجى إعدادها من جديد. لم يعد من الممكن دفع طلبات الدفع السابقة التي ما زالت مفتوحة.</string>
+    <string name="subscriptions__ended_by_update">أنهى هذا التحديث اشتراكاتك ومخصصاتك السابقة. يُرجى إعدادها من جديد.</string>
     <string name="subscriptions__payment_due_description">افتح Bitkit لمراجعة الدفعة</string>
     <string name="subscriptions__payment_due_title">دفعة اشتراك مستحقة</string>
     <string name="subscriptions__phone_paused_description">تمت استعادة هذه المحفظة على هاتف آخر، لذلك تم إيقاف الطلبات والاشتراكات والدفعات التلقائية مؤقتًا هنا. إذا استخدمت هذا الهاتف، فستتوقف مؤقتًا على الهاتف الآخر.</string>

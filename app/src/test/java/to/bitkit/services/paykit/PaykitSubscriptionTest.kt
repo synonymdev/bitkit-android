@@ -269,6 +269,25 @@ class PaykitSubscriptionTest {
     }
 
     @Test
+    fun `a paid period of a created subscription went the one way its terms accept`() {
+        val period = PERIOD.toPaykitBillingPeriod()
+        val created = assertNotNull(sent.toSubscription()).copy(paidPeriods = listOf(period))
+        fun rail(vararg methods: MethodId) =
+            created.copy(acceptedEndpointIdentifiers = methods.map { it.rawValue }).railOf(period)
+
+        assertEquals(PaykitMethodAttempt.Rail.ONCHAIN, rail(MethodId.P2wpkh, MethodId.P2tr))
+        assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, rail(MethodId.Bolt11, MethodId.Lnurl))
+        assertEquals(PaykitMethodAttempt.Rail.USDT, rail(MethodId.UsdtArbitrum))
+        assertNull(rail(MethodId.Bolt11, MethodId.P2wpkh))
+        assertNull(rail())
+        val unpaid = created.copy(
+            acceptedEndpointIdentifiers = listOf(MethodId.Bolt11.rawValue),
+            paidPeriods = emptyList(),
+        )
+        assertNull(unpaid.railOf(period))
+    }
+
+    @Test
     fun `each status of a created subscription has its state`() {
         val states = mapOf(
             PaykitSentRequest.Status.SENDING to State.PROPOSED,

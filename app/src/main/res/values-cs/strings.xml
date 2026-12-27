@@ -1159,6 +1159,7 @@
     <string name="subscriptions__proposal_queued_status">Návrh ve frontě</string>
     <string name="subscriptions__proposal_queued_title">Ve frontě</string>
     <string name="subscriptions__proposal_sent_description">Odeslali jste návrh předplatného příjemci</string>
+    <string name="subscriptions__proposal_sending_headline">Odesílání\n&lt;accent&gt;návrhu&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_headline">Návrh\n&lt;accent&gt;odeslán&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Návrh odeslán</string>
     <string name="subscriptions__proposals">Návrhy</string>
@@ -1462,6 +1463,7 @@
     <string name="wallet__payment_request_send">Odeslat žádost o platbu</string>
     <string name="wallet__payment_request_send_request">Odeslat žádost</string>
     <string name="wallet__payment_request_sending">Odesílání žádosti</string>
+    <string name="wallet__payment_request_sending_headline">Odesílání\n&lt;accent&gt;žádosti&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_description">Odeslali jste žádost o platbu</string>
     <string name="wallet__payment_request_sent_headline">Žádost o &lt;accent&gt;platbu odeslána&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Posláno</string>
@@ -1811,9 +1813,9 @@
     <string name="other__contact_restart__nav_title">Znovu spustit platby kontaktům</string>
     <string name="other__contact_restart__open_ring">Otevřít Pubky Ring</string>
     <string name="other__contact_restart__success">Platby kontaktům opět fungují</string>
-    <string name="other__contact_restart__text">Server pro vaše žádosti o platbu ztratil data. Vaše peníze, kontakty a historie jsou v bezpečí. Spusťte platby znovu, abyste mohli opět platit kontaktům a dostávat žádosti. Automatické platby zůstanou vypnuté, dokud je neobnovíte. Některé obchody bude možná nutné znovu připojit.</string>
-    <string name="other__contact_restart__text_ring">Server pro vaše žádosti o platbu ztratil data. Vaše peníze, kontakty a historie jsou v bezpečí. Váš pubky spravuje Pubky Ring: otevřete ho tam a klepněte na „Set up again“.</string>
-    <string name="other__contact_restart__title"><![CDATA[Platby kontaktům\n<accent>zastaveny</accent>]]></string>
+    <string name="other__contact_restart__text">Vaše peníze, kontakty a historie jsou v bezpečí. Pro pokračování znovu spusťte platby kontaktům. Automatické platby zůstanou vypnuté, dokud je neobnovíte.</string>
+    <string name="other__contact_restart__text_ring">Vaše peníze, kontakty a historie jsou v bezpečí. Váš pubky spravuje Pubky Ring: otevřete ho tam a klepněte na „Set up again“.</string>
+    <string name="other__contact_restart__title"><![CDATA[Platby kontaktům <accent>zastaveny</accent>]]></string>
     <string name="other__pay_self_invoice_description">Tuto fakturu vytvořila vaše vlastní peněženka. Sdílejte ji s někým jiným, abyste obdrželi platbu.</string>
     <string name="other__pay_self_invoice_title">Nelze zaplatit vlastní fakturu</string>
     <string name="other__shop__categories__apparel">Oblečení</string>
@@ -1975,7 +1977,7 @@
     <string name="settings__quickpay__settings__daily_label">Denní limit QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Plaťte až ${limit} denně bez zadání PIN. Poté potvrďte každou platbu.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">Tato aktualizace ukončila vaše dřívější předplatná a povolení plateb. Nastavte je prosím znovu. Dřívější otevřené žádosti o platbu už nelze zaplatit.</string>
+    <string name="subscriptions__ended_by_update">Tato aktualizace ukončila vaše dřívější předplatná a povolení plateb. Nastavte je prosím znovu.</string>
     <string name="subscriptions__payment_due_description">Otevřete Bitkit a zkontrolujte platbu</string>
     <string name="subscriptions__payment_due_title">Splatná platba předplatného</string>
     <string name="subscriptions__phone_paused_description">Tato peněženka byla obnovena na jiném telefonu, proto jsou zde požadavky, předplatná a automatické platby pozastaveny. Pokud použijete tento telefon, pozastaví se na tom druhém.</string>

@@ -1159,6 +1159,7 @@
     <string name="subscriptions__proposal_queued_status">Vorschlag in Warteschlange</string>
     <string name="subscriptions__proposal_queued_title">in Warteschlange</string>
     <string name="subscriptions__proposal_sent_description">Du hast einen Abonnementvorschlag gesendet an</string>
+    <string name="subscriptions__proposal_sending_headline">Vorschlag wird\n&lt;accent&gt;gesendet&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_headline">Vorschlag\n&lt;accent&gt;gesendet&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Vorschlag gesendet</string>
     <string name="subscriptions__proposals">Vorschläge</string>
@@ -1355,6 +1356,7 @@
     <string name="wallet__payment_request_send">Zahlungsanforderung senden</string>
     <string name="wallet__payment_request_send_request">Anforderung senden</string>
     <string name="wallet__payment_request_sending">Anforderung wird gesendet</string>
+    <string name="wallet__payment_request_sending_headline">Anforderung wird\n&lt;accent&gt;gesendet&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_description">Du hast eine Zahlungsanforderung gesendet</string>
     <string name="wallet__payment_request_sent_headline">Zahlung &lt;accent&gt;angefordert&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Gesendet</string>
@@ -1806,9 +1808,9 @@
     <string name="other__contact_restart__nav_title">Kontaktzahlungen neu starten</string>
     <string name="other__contact_restart__open_ring">Pubky Ring öffnen</string>
     <string name="other__contact_restart__success">Kontaktzahlungen funktionieren wieder</string>
-    <string name="other__contact_restart__text">Der Server für deine Zahlungsanforderungen hat Daten verloren. Dein Geld, deine Kontakte und dein Verlauf sind sicher. Starte neu, um wieder Kontakte zu bezahlen und Anforderungen zu erhalten. Automatische Zahlungen bleiben aus, bis du sie fortsetzt. Einige Shops müssen eventuell neu verbunden werden.</string>
-    <string name="other__contact_restart__text_ring">Der Server für deine Zahlungsanforderungen hat Daten verloren. Dein Geld, deine Kontakte und dein Verlauf sind sicher. Pubky Ring verwaltet deinen pubky: Öffne ihn dort und tippe auf „Set up again“.</string>
-    <string name="other__contact_restart__title"><![CDATA[Kontaktzahlungen\n<accent>gestoppt</accent>]]></string>
+    <string name="other__contact_restart__text">Dein Geld, deine Kontakte und dein Verlauf sind sicher. Starte die Kontaktzahlungen neu, um fortzufahren. Automatische Zahlungen bleiben aus, bis du sie fortsetzt.</string>
+    <string name="other__contact_restart__text_ring">Dein Geld, deine Kontakte und dein Verlauf sind sicher. Pubky Ring verwaltet deinen pubky: Öffne ihn dort und tippe auf „Set up again“.</string>
+    <string name="other__contact_restart__title"><![CDATA[Kontaktzahlungen <accent>gestoppt</accent>]]></string>
     <string name="other__pay_self_invoice_description">Diese Rechnung wurde von deinem eigenen Wallet erstellt. Teile sie mit jemand anderem, um eine Zahlung zu erhalten.</string>
     <string name="other__pay_self_invoice_title">Eigene Rechnung nicht bezahlbar</string>
     <string name="other__shop__categories__apparel">Bekleidung</string>
@@ -1970,7 +1972,7 @@
     <string name="settings__quickpay__settings__daily_label">Tägliches QuickPay-Limit</string>
     <string name="settings__quickpay__settings__daily_text">Zahle bis zu ${limit} pro Tag, ohne deine PIN einzugeben. Danach bestätigst du jede Zahlung.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">Dieses Update hat deine bisherigen Abonnements und Kontingente beendet. Bitte richte sie neu ein. Offene Zahlungsanforderungen von vorher können nicht mehr bezahlt werden.</string>
+    <string name="subscriptions__ended_by_update">Dieses Update hat deine bisherigen Abonnements und Kontingente beendet. Bitte richte sie neu ein.</string>
     <string name="subscriptions__payment_due_description">Öffne Bitkit, um die Zahlung zu prüfen</string>
     <string name="subscriptions__payment_due_title">Abonnementzahlung fällig</string>
     <string name="subscriptions__phone_paused_description">Diese Wallet wurde auf einem anderen Telefon wiederhergestellt, daher sind Anfragen, Abonnements und automatische Zahlungen hier pausiert. Wenn du dieses Telefon verwendest, werden sie auf dem anderen pausiert.</string>

@@ -1155,6 +1155,7 @@
     <string name="subscriptions__proposal_queued_status">Proposta a la cua</string>
     <string name="subscriptions__proposal_queued_title">A la cua</string>
     <string name="subscriptions__proposal_sent_description">Has enviat una proposta de subscripció a</string>
+    <string name="subscriptions__proposal_sending_headline">Enviant\n&lt;accent&gt;la proposta&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_headline">Proposta\n&lt;accent&gt;enviada&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Proposta enviada</string>
     <string name="subscriptions__proposals">Propostes</string>
@@ -1458,6 +1459,7 @@
     <string name="wallet__payment_request_send">Enviar sol·licitud de pagament</string>
     <string name="wallet__payment_request_send_request">Enviar sol·licitud</string>
     <string name="wallet__payment_request_sending">Enviant la sol·licitud</string>
+    <string name="wallet__payment_request_sending_headline">Enviant\n&lt;accent&gt;la sol·licitud&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_description">Has enviat una sol·licitud de pagament</string>
     <string name="wallet__payment_request_sent_headline">Pagament &lt;accent&gt;sol·licitat&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Enviat</string>
@@ -1804,9 +1806,9 @@
     <string name="other__contact_restart__nav_title">Reinicia els pagaments a contactes</string>
     <string name="other__contact_restart__open_ring">Obre Pubky Ring</string>
     <string name="other__contact_restart__success">Els pagaments a contactes tornen a funcionar</string>
-    <string name="other__contact_restart__text">El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Reinicia per tornar a pagar als contactes i rebre sol·licituds. Els pagaments automàtics continuaran desactivats fins que els reprenguis. Pot ser que calgui tornar a connectar algunes botigues.</string>
-    <string name="other__contact_restart__text_ring">El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Pubky Ring gestiona el teu pubky: obre\'l allà i toca «Set up again».</string>
-    <string name="other__contact_restart__title"><![CDATA[Pagaments a contactes\n<accent>aturats</accent>]]></string>
+    <string name="other__contact_restart__text">Els teus diners, els teus contactes i el teu historial estan segurs. Reinicia els pagaments a contactes per continuar. Els pagaments automàtics continuaran desactivats fins que els reprenguis.</string>
+    <string name="other__contact_restart__text_ring">Els teus diners, els teus contactes i el teu historial estan segurs. Pubky Ring gestiona el teu pubky: obre\'l allà i toca «Set up again».</string>
+    <string name="other__contact_restart__title"><![CDATA[Pagaments a contactes <accent>aturats</accent>]]></string>
     <string name="other__pay_self_invoice_description">Aquesta factura l\'ha creat la teva pròpia cartera. Comparteix-la amb una altra persona per rebre un pagament.</string>
     <string name="other__pay_self_invoice_title">No pots pagar la teva pròpia factura</string>
     <string name="other__shop__categories__apparel">Roba</string>
@@ -1970,7 +1972,7 @@
     <string name="settings__quickpay__settings__daily_label">Límit diari de QuickPay</string>
     <string name="settings__quickpay__settings__daily_text">Paga fins a ${limit} al dia sense introduir el PIN. Després, confirma cada pagament.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">Aquesta actualització ha finalitzat les teves subscripcions i assignacions anteriors. Torna-les a configurar. Les sol·licituds de pagament obertes d\'abans ja no es poden pagar.</string>
+    <string name="subscriptions__ended_by_update">Aquesta actualització ha finalitzat les teves subscripcions i assignacions anteriors. Torna-les a configurar.</string>
     <string name="subscriptions__payment_due_description">Obre Bitkit per revisar el pagament</string>
     <string name="subscriptions__payment_due_title">Pagament de subscripció pendent</string>
     <string name="subscriptions__phone_paused_description">Aquest moneder s\'ha restaurat en un altre telèfon, per això les sol·licituds, les subscripcions i els pagaments automàtics estan en pausa aquí. Si fas servir aquest telèfon, es posaran en pausa a l\'altre.</string>

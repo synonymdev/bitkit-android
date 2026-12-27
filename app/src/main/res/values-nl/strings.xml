@@ -1156,6 +1156,7 @@
     <string name="subscriptions__proposal_queued_status">Voorstel in de wachtrij</string>
     <string name="subscriptions__proposal_queued_title">In de wacht</string>
     <string name="subscriptions__proposal_sent_description">U hebt een abonnementsvoorstel verzonden naar</string>
+    <string name="subscriptions__proposal_sending_headline">Voorstel\n&lt;accent&gt;verzenden&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_headline">Voorstel\n&lt;accent&gt;verzonden&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Voorstel verzonden</string>
     <string name="subscriptions__proposals">Voorstellen</string>
@@ -1459,6 +1460,7 @@
     <string name="wallet__payment_request_send">Betaalverzoek verzenden</string>
     <string name="wallet__payment_request_send_request">Verzoek verzenden</string>
     <string name="wallet__payment_request_sending">Verzoek verzenden</string>
+    <string name="wallet__payment_request_sending_headline">Verzoek\n&lt;accent&gt;verzenden&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_description">U hebt een betaalverzoek verzonden</string>
     <string name="wallet__payment_request_sent_headline">Betaling &lt;accent&gt;aangevraagd&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Verzonden</string>
@@ -1805,9 +1807,9 @@
     <string name="other__contact_restart__nav_title">Contactbetalingen herstarten</string>
     <string name="other__contact_restart__open_ring">Pubky Ring openen</string>
     <string name="other__contact_restart__success">Contactbetalingen werken weer</string>
-    <string name="other__contact_restart__text">De server voor uw betaalverzoeken heeft gegevens verloren. Uw geld, contacten en geschiedenis zijn veilig. Herstart om weer contacten te betalen en verzoeken te ontvangen. Automatische betalingen blijven uit totdat u ze hervat. Sommige winkels moeten mogelijk opnieuw worden verbonden.</string>
-    <string name="other__contact_restart__text_ring">De server voor uw betaalverzoeken heeft gegevens verloren. Uw geld, contacten en geschiedenis zijn veilig. Pubky Ring beheert uw pubky: open deze daar en tik op “Set up again”.</string>
-    <string name="other__contact_restart__title"><![CDATA[Contactbetalingen\n<accent>gestopt</accent>]]></string>
+    <string name="other__contact_restart__text">Uw geld, contacten en geschiedenis zijn veilig. Herstart de contactbetalingen om door te gaan. Automatische betalingen blijven uit totdat u ze hervat.</string>
+    <string name="other__contact_restart__text_ring">Uw geld, contacten en geschiedenis zijn veilig. Pubky Ring beheert uw pubky: open deze daar en tik op “Set up again”.</string>
+    <string name="other__contact_restart__title"><![CDATA[Contactbetalingen <accent>gestopt</accent>]]></string>
     <string name="other__pay_self_invoice_description">Deze factuur is aangemaakt door uw eigen wallet. Deel hem met iemand anders om een betaling te ontvangen.</string>
     <string name="other__pay_self_invoice_title">Kan eigen factuur niet betalen</string>
     <string name="other__shop__categories__apparel">Kleding</string>
@@ -1970,7 +1972,7 @@
     <string name="settings__quickpay__settings__daily_label">Dagelijkse QuickPay-limiet</string>
     <string name="settings__quickpay__settings__daily_text">Betaal tot ${limit} per dag zonder uw PIN in te voeren. Daarna bevestigt u elke betaling.</string>
     <string name="settings__quickpay__settings__multiplier_format">{multiplier}×</string>
-    <string name="subscriptions__ended_by_update">Deze update heeft uw eerdere abonnementen en toelagen beëindigd. Stel ze opnieuw in. Openstaande betaalverzoeken van eerder kunnen niet meer worden betaald.</string>
+    <string name="subscriptions__ended_by_update">Deze update heeft uw eerdere abonnementen en toelagen beëindigd. Stel ze opnieuw in.</string>
     <string name="subscriptions__payment_due_description">Open Bitkit om de betaling te bekijken</string>
     <string name="subscriptions__payment_due_title">Abonnementsbetaling verschuldigd</string>
     <string name="subscriptions__phone_paused_description">Deze wallet is hersteld op een andere telefoon, daarom zijn verzoeken, abonnementen en automatische betalingen hier gepauzeerd. Als u deze telefoon gebruikt, worden ze op de andere gepauzeerd.</string>
