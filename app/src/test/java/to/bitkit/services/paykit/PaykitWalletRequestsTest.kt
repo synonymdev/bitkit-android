@@ -2797,6 +2797,8 @@ class PaykitWalletRequestsTest {
             periodStartsAt: ULong?,
             isToldPaid: Boolean,
         ) = onKeep(attempt, requestHash, periodStartsAt, isToldPaid)
+
+        override suspend fun tellPaid(attempt: PaykitMethodAttempt) = Unit
     }
 
     @Test
@@ -2847,6 +2849,11 @@ class PaykitWalletRequestsTest {
 
         assertEquals(listOf("0a"), paid)
         assertEquals(listOf("0A", "0b"), unpaid)
+        assertEquals(listOf("0a", "0c"), listOf("0a", "0b", "0c", "0d").filter { sut.isAttempted(it, isPaid = true) })
+        assertEquals(
+            listOf("0A", "0b", "0c"),
+            listOf("0A", "0b", "0c", "0d").filter { sut.isAttempted(it, isPaid = false) },
+        )
     }
 
     @Test
@@ -5310,6 +5317,8 @@ class PaykitWalletRequestsTest {
                 periodStartsAt: ULong?,
                 isToldPaid: Boolean,
             ) = Unit
+
+            override suspend fun tellPaid(attempt: PaykitMethodAttempt) = Unit
         }
         val concurrent = createSut(effects = effects)
         whenever(wallet.payments()).thenReturn(emptyList())
@@ -6551,6 +6560,201 @@ class PaykitWalletRequestsTest {
         )
         verify(wallet).acknowledgePaymentOutcome(outcome)
     }
+
+    @Test
+    fun `a second payment to a contact pays nothing while the first waits for its answer`() = runTest {
+        val answers = stubContactPayments(CompletableDeferred(), CompletableDeferred())
+        val sut = createSut(canPayWithoutRequest = true)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val payments = List(2) { async { sut.payContact(PAYER, plan) } }
+        runCurrent()
+
+        answers.forEach { it.complete(pendingPayment()) }
+
+        assertEquals(
+            listOf(pendingPayment().payResult(), PaykitPayResult.Refused("earlier_payment_unanswered")),
+            payments.awaitAll(),
+        )
+        verify(wallet).payWithoutRequest(any(), any(), any())
+    }
+
+    @Test
+    fun `a second payment to a contact pays nothing while the first waits for its invoice`() = runTest {
+        stubContactPayments(CompletableDeferred(pendingPayment()), CompletableDeferred(pendingPayment()))
+        val lnurl = reviewed.copy(endpoint = PaykitBitcoin.LIGHTNING_LNURL, payload = "lnurl1pay")
+        val invoice = CompletableDeferred<String>()
+        whenever { rails.invoice(any(), any(), anyOrNull()) }.doSuspendableAnswer { invoice.await() }
+        val sut = createSut(canPayWithoutRequest = true)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val payments = List(2) { async { sut.payContact(PAYER, plan, lnurl) { true }.result } }
+        runCurrent()
+
+        invoice.complete("lnbcrt1")
+
+        assertEquals(PaykitPayResult.Refused("earlier_payment_unanswered"), payments.awaitAll().last())
+        verify(wallet).payWithoutRequest(any(), any(), any())
+    }
+
+    @Test
+    fun `a contact can be paid again once the payment before was refused or failed`() = runTest {
+        val refusal = WalletException.NotSent(failure("transport"))
+        val paid = stubContactPayments(
+            CompletableDeferred(PaymentResult(PaymentDecision.Error(refusal), emptyList())),
+            CompletableDeferred<PaymentResult>().apply { completeExceptionally(refusal) },
+            CompletableDeferred(pendingPayment()),
+        )
+        val sut = createSut(canPayWithoutRequest = true)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+
+        val results = paid.map { runCatching { sut.payContact(PAYER, plan) }.getOrNull() }
+
+        assertEquals(listOf(PaykitPayResult.Refused("transport"), null, pendingPayment().payResult()), results)
+    }
+
+    @Test
+    fun `a second payment to a contact pays nothing until the first has its answer, also once that went out`() =
+        runTest {
+            val answers = stubContactPayments(CompletableDeferred(), CompletableDeferred(pendingPayment()))
+            val sut = createSut(canPayWithoutRequest = true)
+            val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+            val first = async { sut.payContact(PAYER, plan) }
+            runCurrent()
+            sut.journal.begin(lightningAttempt().copy(state = PaykitMethodAttempt.State.PAID))
+            stage.began("attempt")
+            runCurrent()
+
+            assertTrue(sut.isPayingContact(PAYER))
+            assertEquals(PaykitPayResult.Refused("earlier_payment_unanswered"), sut.payContact(PAYER, plan))
+
+            answers[0].complete(pendingPayment())
+            first.await()
+            assertFalse(sut.isPayingContact(PAYER))
+            assertEquals(pendingPayment().payResult(), sut.payContact(PAYER, plan))
+            verify(wallet, times(2)).payWithoutRequest(any(), any(), any())
+        }
+
+    @Test
+    fun `a payment that its method made is told at once, and only once whatever Paykit answers`() = runTest {
+        val unknown = WalletException.OutcomeUnknown(failure("timeout"))
+        val answers = listOf<() -> PaymentDecision>(
+            { PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message")) },
+            { PaymentDecision.Outcome(PaymentOutcome.PaidOutcomeUnwritten("attempt")) },
+            { PaymentDecision.Error(unknown) },
+            { PaymentDecision.Error(WalletException.NotSent(failure("transport"))) },
+            { throw unknown },
+            { error("the call ended early") },
+        )
+        var answer = answers.first()
+        var answered = CompletableDeferred<Unit>()
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer {
+            sut.journal.begin(lightningAttempt())
+            stage.began("attempt")
+            sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.PAID) }
+            answered.await()
+            PaymentResult(answer(), emptyList())
+        }
+        for ((index, next) in answers.withIndex()) {
+            for ((isShown, isAnsweredAtOnce) in listOf(true, false).flatMap { listOf(it to true, it to false) }) {
+                val case = "Answer $index, shown: $isShown, at once: $isAnsweredAtOnce"
+                listOf("outcomes.json", "journal.json", "checks.json").forEach { File(folder.root, it).delete() }
+                val pending = PendingPaymentRepo()
+                val told = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+                val effects = PaykitAppOutcomeEffects(
+                    checks(),
+                    linkContact = { _, _ -> },
+                    notify = { notice, _ -> told += notice },
+                    isToldByApp = pending::tellsEnd,
+                    isToldPaid = pending::isToldPaid,
+                    follow = pending::follow,
+                )
+                sut = createSut(canPayWithoutRequest = true, effects = effects)
+                answer = next
+                answered = CompletableDeferred()
+                if (isAnsweredAtOnce) answered.complete(Unit)
+                val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+                val payment = async { sut.payContact(PAYER, plan, reviewed) { isShown } }
+                runCurrent()
+
+                assertTrue(payment.isCompleted, case)
+                val (result, attempt) = payment.await()
+                assertEquals(PaykitPayResult.Outcome(PaymentOutcome.PaidUnreported("attempt")), result, case)
+                assertEquals(PaykitMethodAttempt.State.PAID, attempt?.state, case)
+                if (isShown) pending.showedEnd("attempt", isPaid = true)
+                answered.complete(Unit)
+                runCurrent()
+                sut.handleOutcomes(listOf(PaymentOutcome.Paid("attempt", "message")), wallet)
+
+                assertEquals(if (isShown) emptyList() else listOf(PaykitAppOutcomeEffects.Notice.PAID), told, case)
+                assertEquals(emptyList(), pending.leaveScreen(), case)
+            }
+        }
+    }
+
+    @Test
+    fun `a payment that its method didn't make yet, or failed to, waits for Paykit's answer`() = runTest {
+        for (state in listOf(PaykitMethodAttempt.State.SUBMITTING, PaykitMethodAttempt.State.FAILED)) {
+            File(folder.root, "journal.json").delete()
+            val answers = stubContactPayments(CompletableDeferred())
+            val sut = createSut(canPayWithoutRequest = true)
+            val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+            val payment = async { sut.payContact(PAYER, plan) }
+            runCurrent()
+            sut.journal.begin(lightningAttempt().copy(state = state))
+            stage.began("attempt")
+            runCurrent()
+            assertFalse(payment.isCompleted, "$state")
+
+            answers.single().complete(pendingPayment())
+
+            assertEquals(pendingPayment().payResult(), payment.await(), "$state")
+        }
+    }
+
+    @Test
+    fun `a pending payment to one contact doesn't refuse one to another`() = runTest {
+        val answers = stubContactPayments(CompletableDeferred(), CompletableDeferred())
+        val sut = createSut(canPayWithoutRequest = true)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val other = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 5 }))
+        val payments = listOf(PAYER, other).map { async { sut.payContact(it, plan) } }
+        runCurrent()
+
+        answers.forEach { it.complete(pendingPayment()) }
+
+        assertEquals(List(2) { pendingPayment().payResult() }, payments.awaitAll())
+    }
+
+    @Test
+    fun `a payment to a contact that still waits at a sign-out refuses none after it`() = runTest {
+        val answers = stubContactPayments(CompletableDeferred(), CompletableDeferred(pendingPayment()))
+        val sut = createSut(canPayWithoutRequest = true)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val first = async { sut.payContact(PAYER, plan) }
+        runCurrent()
+
+        sut.forgetActions()
+        val second = async { sut.payContact(PAYER, plan) }
+        runCurrent()
+        answers[0].complete(pendingPayment())
+
+        assertEquals(List(2) { pendingPayment().payResult() }, listOf(first, second).awaitAll())
+    }
+
+    /** Has each payment to a contact wait for its own answer, in the order they are made. */
+    private suspend fun stubContactPayments(
+        vararg answers: CompletableDeferred<PaymentResult>,
+    ): List<CompletableDeferred<PaymentResult>> {
+        val next = answers.iterator()
+        whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer { next.next().await() }
+        whenever(wallet.payments()).thenReturn(emptyList())
+        return answers.toList()
+    }
+
+    private fun pendingPayment() =
+        PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")), emptyList())
+
+    private fun PaymentResult.payResult() = PaykitPayResult.Outcome((decision as PaymentDecision.Outcome).outcome)
 
     @Test
     fun `a contact's ways say whether they are its public ones`() = runTest {
