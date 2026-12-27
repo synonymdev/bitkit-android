@@ -2284,9 +2284,13 @@ class PaykitWalletRequestsTest {
                 on { requestHash } doReturn id.requestHash
             }
             whenever(wallet.requests()).thenReturn(requestList(open))
-            for (isToldFirst in listOf(true, false)) {
+            // Paykit can drop the payment from its list before the wallet is free.
+            val cases = listOf(true, false)
+                .flatMap { isToldFirst -> listOf(listOf(entry), emptyList()).map { isToldFirst to it } }
+            for ((isToldFirst, payments) in cases) {
                 folder.root.listFiles()?.forEach { it.delete() }
                 val sut = createSut()
+                val case = "Told first: $isToldFirst, payments: ${payments.size}"
                 val answer = CompletableDeferred<Unit>()
                 val isFree = CompletableDeferred<Unit>()
                 whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
@@ -2297,21 +2301,21 @@ class PaykitWalletRequestsTest {
                 // As during a read of the feed, which has the wallet to itself.
                 whenever(wallet.payments()).doSuspendableAnswer {
                     isFree.await()
-                    listOf(entry)
+                    payments
                 }
                 val pay = async(UnconfinedTestDispatcher(testScheduler)) { sut.pay(id, byHand) }
                 if (isToldFirst) sut.handleOutcomes(listOf(failed), wallet)
 
                 answer.complete(Unit)
 
-                assertTrue(pay.isCompleted, "Told first: $isToldFirst")
+                assertTrue(pay.isCompleted, case)
                 assertEquals(PaykitPayResult.Outcome(pending), pay.await())
                 isFree.complete(Unit)
                 if (!isToldFirst) {
                     assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.incomingRequests().single().status)
                     sut.handleOutcomes(listOf(failed), wallet)
                 }
-                assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status)
+                assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status, case)
             }
         }
 

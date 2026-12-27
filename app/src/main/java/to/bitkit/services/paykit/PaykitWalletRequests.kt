@@ -622,6 +622,9 @@ class PaykitWalletRequests internal constructor(
     private val sentOut = mutableSetOf<String>()
     private val failedAttempts = mutableSetOf<String>()
 
+    // What each attempt of [sentOut] pays, by attempt ID, as Paykit may not list its payment any more once it failed.
+    private val sentOutByAttempt = mutableMapOf<String, String>()
+
     // The requests of payments that go out again, gone once their payment dropped them.
     private val paidAgain = Collections.newSetFromMap(WeakHashMap<PaykitReviewedRequest, Boolean>())
 
@@ -1717,14 +1720,21 @@ class PaykitWalletRequests internal constructor(
 
             is PaykitPayResult.MayBePaid, is PaykitPayResult.Refused -> false
         }
-        if (isSentOut) sentOut += key
+        if (!isSentOut) return@synchronized
+        sentOut += key
+        val attemptId = (payment.result as? PaykitPayResult.Outcome)?.outcome?.let(PaykitOutcomeRank::attemptId)
+            ?: payment.attempt?.attemptId
+        if (attemptId != null) sentOutByAttempt[attemptId] = key
     }
 
     private fun releaseFailed(attemptId: String, payment: PaymentEntry?) = synchronized(sentOutLock) {
         failedAttempts += attemptId
-        val requestHash = payment?.requestHash ?: return@synchronized
-        val id = RequestId(payment.payee, requestHash)
-        sentOut -= payment.period?.let { PaykitIncomingRequest.key(id, it) } ?: PaykitIncomingRequest.key(id)
+        val sentOutKey = sentOutByAttempt.remove(attemptId)
+        val paidKey = payment?.requestHash?.let { hash ->
+            val id = RequestId(payment.payee, hash)
+            payment.period?.let { PaykitIncomingRequest.key(id, it) } ?: PaykitIncomingRequest.key(id)
+        }
+        (paidKey ?: sentOutKey)?.let { sentOut -= it }
     }
 
     /**
@@ -1735,6 +1745,7 @@ class PaykitWalletRequests internal constructor(
         synchronized(sentOutLock) {
             sentOut.clear()
             failedAttempts.clear()
+            sentOutByAttempt.clear()
         }
         synchronized(payingLock) { neverMade.clear() }
         synchronized(keptEndsLock) {
