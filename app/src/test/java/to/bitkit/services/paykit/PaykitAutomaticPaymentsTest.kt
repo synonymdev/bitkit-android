@@ -26,7 +26,6 @@ import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
-import com.synonym.paykit.WalletPause
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
@@ -3133,34 +3132,74 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `what came before the acceptance stays the user's, also when that came with payments or allowances off`() =
+        runTest {
+            val ways = mapOf(
+                "payments" to { openWallet = { null } },
+                "allowances" to { isEnabled.value = false },
+            ).flatMap { way -> listOf(true, false).map { way to it } }
+            for ((index, way) in ways.withIndex()) {
+                val (off, canKeep) = way
+                paid.clear()
+                received.clear()
+                restart()
+                nowMs += 60 * MINUTE
+                entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+                onReceive = { report() }
+                requests.receive(nativeWallet)
+                // As far ahead as a clock may be.
+                val earlier = receive(seed = 2 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
+                onReceive = {
+                    entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "0$index"))
+                    report()
+                }
+                off.value()
+                // Each file is first written beside itself.
+                val inTheWay = File(folder.root, "allowances.json.tmp")
+                if (!canKeep) inTheWay.mkdir()
+                val read = runCatching { requests.receive(nativeWallet) }
+                inTheWay.delete()
+                openWallet = { nativeWallet }
+                isEnabled.value = true
+                restart()
+                requests.receive(nativeWallet)
+
+                assertPaysOnlyLater(earlier, later = 2 * index + 2)
+                assertEquals(canKeep, read.isSuccess, off.key)
+            }
+        }
+
+    @Test
     fun `a look that can't be kept ends the read only of a wallet that could pay by itself`() = runTest {
         val proposed = allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED)
+        val paymentsOff = { openWallet = { null } }
+        val allowancesOff = { isEnabled.value = false }
+        val none = { entries.value = emptyList() }
         val wallets = listOf(
-            "allowances off" to { isEnabled.value = false },
-            "payments off" to { openWallet = { null } },
-            "no allowance" to { entries.value = emptyList() },
-            "all over" to { entries.value = listOf(allowance().copy(lifecycle = AllowanceStatus.ENDED)) },
+            "none" to listOf(none),
+            "none, payments off" to listOf(none, paymentsOff),
+            "none, allowances off" to listOf(none, allowancesOff),
+            "all over" to listOf({ entries.value = listOf(allowance().copy(lifecycle = AllowanceStatus.ENDED)) }),
         ).map { it to true } + listOf(
-            "accepted" to {},
-            "proposed" to { entries.value = listOf(proposed) },
-            "paused" to {
-                openWallet = { null }
-                whenever { nativeWallet.paused() }.thenReturn(mock<WalletPause>())
-            },
+            "accepted" to emptyList(),
+            "accepted, payments off" to listOf(paymentsOff),
+            "accepted, allowances off" to listOf(allowancesOff),
+            "proposed" to listOf({ entries.value = listOf(proposed) }),
+            "not all listed" to listOf(none, { isListWhole = false }),
         ).map { it to false }
         // Each file is first written beside itself.
         File(folder.root, "allowances.json.tmp").mkdir()
         for ((wallet, isReadOn) in wallets) {
-            val (name, set) = wallet
+            val (name, changes) = wallet
             isEnabled.value = true
             openWallet = { nativeWallet }
             entries.value = listOf(allowance())
+            isListWhole = true
             received.clear()
             restart()
             // Of a contact without an allowance, so it can't be noted either.
             receive(1, payee = OTHER_PAYEE_BYTES)
-            isListWhole = name != "allowances off"
-            set()
+            changes.forEach { it() }
 
             val read = runCatching { requests.receive(nativeWallet) }
             assertEquals(isReadOn, read.isSuccess, name)

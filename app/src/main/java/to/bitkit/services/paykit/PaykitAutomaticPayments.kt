@@ -315,22 +315,19 @@ class PaykitAutomaticPayments internal constructor(
         }
     }
 
-    // Whether [wallet] has an Allowance that could pay by itself, now or once its contact accepts it, also while that
-    // can't be told. Out of use, as with payments off, it pays nothing, but one that another phone goes on with can be
-    // taken back.
+    // Whether [wallet] has an Allowance that could pay by itself, now or once its contact accepts it. True as well
+    // while that can't be told, and with payments or Allowances off, as they can be turned on again.
     private suspend fun couldPay(wallet: NativeWallet): Boolean {
-        val isOutOfUse = wallet !== this.wallet() && wallet.paused() == null
-        if (isOutOfUse || !isEnabled.first()) return false
         val listed = runSuspendCatching { allowances.listed(wallet) }.getOrNull()?.takeIf { it.hasAll } ?: return true
         return listed.entries.any { it.mayPay || it.isAllower && it.lifecycle == AllowanceStatus.PROPOSED }
     }
 
     // Any read can bring an Allowance, so what is stored before it is looked at first, see [withoutAllowance]: the
     // review of what the last ones brought can still be to come, as while a payment runs or after the app closed.
-    // False when this can't tell. One whose record Paykit can't open doesn't count: it may never open, and no Allowance
-    // waits for that.
+    // False when this can't tell, or notes nothing as Allowances are off. One whose record Paykit can't open doesn't
+    // count: it may never open, and no Allowance waits for that.
     private suspend fun noteStored(wallet: NativeWallet): Boolean {
-        if (!isEnabled.first()) return true
+        if (!isEnabled.first()) return false
         val open = requests().receivedRequests().filterNot { it.hasEnded }
         val early = open.withoutAllowance(wallet, emptyList()) ?: return false
         if (early.isNotEmpty()) {
