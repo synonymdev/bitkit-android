@@ -449,7 +449,7 @@ class PaykitWalletRequests internal constructor(
     private var behind: NativeWallet? = null
 
     /** Whether the last read of [wallet] left more of the feed or of its records, or stopped at an event. */
-    fun isBehind(wallet: NativeWallet): Boolean = behind === wallet
+    private fun isBehind(wallet: NativeWallet): Boolean = behind === wallet
 
     private data class WholeRead(val wallet: NativeWallet, val number: Long)
 

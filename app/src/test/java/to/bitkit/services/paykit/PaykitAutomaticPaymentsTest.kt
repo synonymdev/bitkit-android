@@ -3037,6 +3037,35 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `what a read brought stays the user's, however many more end before it is looked at`() = runTest {
+        for ((index, readsBetween) in listOf(0, 1, 3).withIndex()) {
+            paid.clear()
+            received.clear()
+            restart()
+            nowMs += 60 * MINUTE
+            entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+            onReceive = { report() }
+            requests.receive(nativeWallet)
+            var earlier: String? = null
+            onReceive = {
+                // As far ahead as a clock may be.
+                earlier = receive(seed = 2 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
+                report()
+            }
+            requests.receive(nativeWallet)
+            onReceive = { report() }
+            repeat(readsBetween) { requests.receive(nativeWallet) }
+            onReceive = {
+                entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "0$index"))
+                report()
+            }
+            requests.receive(nativeWallet)
+
+            assertPaysOnlyLater(checkNotNull(earlier), later = 2 * index + 2)
+        }
+    }
+
+    @Test
     fun `what a contact asks for while their acceptance may still wait is paid once it is there`() = runTest {
         val accepted = allowance(acceptedAtMs = nowMs)
         val waits = mapOf(
@@ -3108,17 +3137,14 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `a read of the feed, which a payment by hand can wait for, waits for no look at the requests`() = runTest {
+    fun `a read of the feed, which a payment by hand can wait for, waits for no review`() = runTest {
         requests.onSynced()
-        // Only the first one looks at what is stored.
-        requests.receive(nativeWallet)
-        requests.expireReads()
         val answer = CompletableDeferred<Unit>()
         var isAsked = false
-        whenever(nativeWallet.requests()).doSuspendableAnswer {
+        whenever(allowances.current()).doSuspendableAnswer {
             isAsked = true
             answer.await()
-            requestList()
+            emptyList()
         }
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             sut.onReceived(isAtEnd = true, mayStart = true)
