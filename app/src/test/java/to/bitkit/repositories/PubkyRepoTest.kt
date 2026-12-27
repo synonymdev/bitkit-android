@@ -2147,6 +2147,34 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an identity signs out from before the last backup of its store until that ended or failed`() = test {
+        val seen = mutableListOf<Boolean>()
+        whenever(backupRepo.finishPaykitStoreBackup()).doSuspendableAnswer {
+            seen += sut.isSigningOut
+            Result.success(Unit)
+        }
+        whenever(paykitWalletService.endLists()).thenAnswer { seen += sut.isSigningOut }
+        whenever(paykitWalletService.signOut()).thenAnswer { seen += sut.isSigningOut }
+
+        authenticateForTesting()
+        assertFalse(sut.isSigningOut)
+        sut.signOut().getOrThrow()
+        assertEquals(List(3) { true }, seen)
+        assertFalse(sut.isSigningOut)
+
+        assertTrue(sut.forgetUnrestoredIdentity().getOrThrow())
+        assertEquals(List(6) { true }, seen)
+        assertFalse(sut.isSigningOut)
+
+        authenticateForTesting()
+        whenever(pubkyService.clearSessionAccess()).thenAnswer { throw TestAppError("keychain") }
+        whenever(keychain.delete(any())).thenAnswer { throw TestAppError("keychain") }
+        assertTrue(sut.signOut().isFailure)
+        assertEquals(List(9) { true }, seen)
+        assertFalse(sut.isSigningOut)
+    }
+
+    @Test
     fun `signOut makes no last backup of a paused wallet's store`() = test {
         authenticateForTesting()
         isWalletPaused.value = true

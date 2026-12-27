@@ -1040,7 +1040,7 @@ class PaykitWalletService @Inject constructor(
         closeOfAnotherKey()
         // Generation first: a reset sets the flag before it moves the generation, so one of the two catches it.
         val startedAt = firstStartedAt ?: generation.get()
-        if (!isInUse || isTearingDown) return null
+        if (!isInUse || isTearingDown || pubkyRepo.get().isSigningOut) return null
         // Under the lock, so a wallet that is being closed doesn't count as open: this start opens the next one.
         mutex.withLock { nativeWallet }?.let {
             checkSession(it, onEnd)
@@ -1055,7 +1055,9 @@ class PaykitWalletService @Inject constructor(
         // session, whose lock a start would wait for.
         if (key.ringPubky != null && !isBeforeSignIn && pubkyRepo.get().currentSignIn() == null) return null
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
-        val isCurrent = { isInUse && !isTearingDown && generation.get() == startedAt }
+        val isCurrent = {
+            isInUse && !isTearingDown && !pubkyRepo.get().isSigningOut && generation.get() == startedAt
+        }
         // Not with an open wallet: another start opened it, and a sign-out that began since keeps it for a last backup.
         mutex.withLock { if (isCurrent() && nativeWallet == null) hasSignedOut = false }
         if (!isBeforeSignIn) {
