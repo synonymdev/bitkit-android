@@ -61,6 +61,20 @@ class OnchainStoreFilesTest {
     }
 
     @Test
+    fun `a moved journal without its store goes, and one beside its store stays`() {
+        write(STORE, "store")
+        write("$MOVED-journal", "journal")
+
+        sut.deleteLoneMovedJournal(path)
+        assertEquals(mapOf(STORE to "store"), files())
+
+        write(MOVED, "moved")
+        write("$MOVED-journal", "journal")
+        sut.deleteLoneMovedJournal(path)
+        assertEquals(mapOf(STORE to "store", MOVED to "moved", "$MOVED-journal" to "journal"), files())
+    }
+
+    @Test
     fun `without a store a move does nothing, so a finished one can be repeated`() {
         sut.moveStoreAside(path)
         assertTrue(files().isEmpty())

@@ -137,6 +137,15 @@ class OnchainWalletCore @Inject constructor(
         Files.deleteIfExists(moved.toPath())
     }
 
+    /**
+     * Deletes a moved journal that has no moved store. Its store stayed behind when the app died between the two
+     * renames, and that store is about to be deleted: later the journal could be taken for another store's.
+     */
+    fun deleteLoneMovedJournal(storagePath: String) {
+        val moved = File(storagePath, MOVED_STORE_FILE_NAME)
+        if (!moved.exists()) Files.deleteIfExists(File(moved.path + JOURNAL_SUFFIX).toPath())
+    }
+
     private fun rename(from: File, to: File) {
         Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
@@ -1210,6 +1219,8 @@ class OnchainWalletService @Inject constructor(
             "Deleting corrupt on-chain store '${request.walletIndex}': ${redacted(error.reason)}",
             context = TAG,
         )
+        // Before the store: a death in between leaves a store that is still found corrupt
+        withContext(ioDispatcher) { core.deleteLoneMovedJournal(request.storagePath) }
         core.deleteStore(request.storagePath)
         // The store that replaces it numbers its events from the start
         pump.forgetFailures(request.walletIndex)

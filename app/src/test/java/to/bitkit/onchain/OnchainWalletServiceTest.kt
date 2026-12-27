@@ -653,6 +653,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertEquals(WIDEST_STOP_GAP, floorsAtDelete?.requiredGap)
         inOrder(core, wallet) {
             verify(core).open(any(), anyOrNull(), any(), any(), any())
+            verify(core).deleteLoneMovedJournal(STORE_PATH)
             verify(core).deleteStore(STORE_PATH)
             verify(core).open(any(), anyOrNull(), any(), any(), any())
             verify(wallet).revealReceiveAddressesToAccount(OnchainAddressType.NATIVE_SEGWIT, 0u, 7u)
