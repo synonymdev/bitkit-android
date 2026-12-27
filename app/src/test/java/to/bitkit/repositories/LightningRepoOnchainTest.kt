@@ -297,6 +297,119 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a change of the address types that a wipe overtakes writes nothing for the next wallet`() = test {
+        val next = SettingsData(
+            selectedAddressType = "nativeSegwit",
+            addressTypesToMonitor = listOf("nativeSegwit", "nestedSegwit", "legacy", "taproot"),
+        )
+        val changes = listOf<suspend () -> Result<Unit>>(
+            { sut.updateAddressType("taproot", listOf("taproot")) },
+            { sut.setMonitoring(TAPROOT, enabled = true) },
+        )
+        var answer: suspend () -> List<AddressType> = { emptyList() }
+        whenever(backend.monitoredAddressTypes()).doSuspendableAnswer { answer() }
+        for (call in changes) {
+            for (error in listOf(null, IllegalStateException("closed"))) {
+                monitor("nativeSegwit")
+                loaded.clear()
+                loaded += SEGWIT
+                val changed = CompletableDeferred<Unit>()
+                answer = {
+                    changed.await()
+                    error?.let { throw it }
+                    loaded.toList()
+                }
+                val change = async { call() }
+                runCurrent()
+
+                sut.wipeStorage(0)
+                // What a restore saves before it looks for coins
+                settings.value = next
+                changed.complete(Unit)
+
+                assertTrue(change.await().isFailure)
+                assertEquals(next, settings.value)
+            }
+        }
+    }
+
+    @Test
+    fun `a change of the address types that waited for the wallet through a wipe does not touch the next one`() = test {
+        val opened = CompletableDeferred<Unit>()
+        whenever(starter.ensureOpen(any())).doSuspendableAnswer { opened.await() }
+        val change = async { sut.updateAddressType("taproot", listOf("taproot")) }
+        runCurrent()
+
+        sut.wipeStorage(0)
+        steps.clear()
+        opened.complete(Unit)
+
+        assertTrue(change.await().isFailure)
+        assertFalse(steps.any { it.startsWith("wallet") })
+        assertEquals(listOf(SEGWIT), loaded)
+    }
+
+    @Test
+    fun `no change of the address types is saved while a wipe runs`() = test {
+        val before = settings.value
+        sut.setWiping(true)
+
+        assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isFailure)
+        assertTrue(sut.setMonitoring(TAPROOT, enabled = true).isFailure)
+
+        assertEquals(before, settings.value)
+        assertEquals(listOf(SEGWIT), loaded)
+    }
+
+    @Test
+    fun `a type looked at before a wipe is not taken from the next wallet`() = test {
+        val calls = listOf<suspend () -> Unit>(
+            { sut.setMonitoring(TAPROOT, enabled = false) },
+            { sut.pruneEmptyAddressTypesAfterRestore() },
+        )
+        for (call in calls) {
+            monitor("nativeSegwit", "taproot")
+            loaded.clear()
+            loaded += listOf(SEGWIT, TAPROOT)
+            val read = CompletableDeferred<Unit>()
+            whenever(backend.balance(any())).doSuspendableAnswer {
+                read.await()
+                OnchainBalance(0uL, 0uL)
+            }
+            val change = launch { call() }
+            runCurrent()
+
+            sut.wipeStorage(0)
+            read.complete(Unit)
+            change.join()
+
+            assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+            assertEquals(listOf(SEGWIT, TAPROOT), loaded)
+        }
+    }
+
+    @Test
+    fun `a type the node keeps is not put back into the settings of the next wallet`() = test {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        val removed = CompletableDeferred<Unit>()
+        whenever(lightningService.removeAddressTypeFromMonitor(any())).doSuspendableAnswer {
+            removed.await()
+            error("stopped")
+        }
+        val change = async { sut.setMonitoring(TAPROOT, enabled = false) }
+        runCurrent()
+
+        sut.wipeStorage(0)
+        monitor("nativeSegwit")
+        removed.complete(Unit)
+
+        assertTrue(change.await().isFailure)
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
     fun `an empty type is taken from the setting and the node first and from the wallet last`() = test {
         startNode()
         monitor("nativeSegwit", "taproot")

@@ -32,6 +32,9 @@ internal class FakeCoreWallet(
     var rowsError: Throwable? = null
     var listError: Throwable? = null
     var listReads = 0
+
+    /** Runs at the end of a read of [rows] or [listed], before its answer is given. */
+    var onRead: (String) -> Unit = {}
     val built = mutableListOf<String>()
     var send: (ULong, ULong, List<OnchainOutPoint>?) -> CorePrepared = { _, _, _ -> error("no send") }
     var sendAll: (String, ULong, List<OnchainOutPoint>?) -> CorePrepared = { _, _, _ -> error("no send all") }
@@ -56,13 +59,13 @@ internal class FakeCoreWallet(
 
     override suspend fun listPendingBroadcasts(): List<OnchainPendingBroadcast> {
         rowsError?.let { throw it }
-        return rows
+        return rows.also { onRead("rows") }
     }
 
     override suspend fun listTransactions(): List<OnchainWalletTransaction> {
         listReads++
         listError?.let { throw it }
-        return listed
+        return listed.also { onRead("listed") }
     }
 
     override suspend fun listSpendableOutputs(): List<OnchainWalletUtxo> = spendable.map { coin ->

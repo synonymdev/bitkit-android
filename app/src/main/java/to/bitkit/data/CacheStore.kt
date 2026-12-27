@@ -73,8 +73,9 @@ class CacheStore internal constructor(
         store.updateData(transform)
     }
 
-    suspend fun setOnchainAddress(address: String) {
-        store.updateData { it.copy(onchainAddress = address) }
+    /** [isCurrent] is asked inside the write, so an address of a wallet that was wiped meanwhile is not kept. */
+    suspend fun setOnchainAddress(address: String, isCurrent: () -> Boolean = { true }) {
+        store.updateData { if (isCurrent()) it.copy(onchainAddress = address) else it }
     }
 
     suspend fun setActivityContactDetached(activityId: String, walletId: String, detached: Boolean) {
@@ -89,8 +90,8 @@ class CacheStore internal constructor(
         store.updateData { it.copy(bolt11 = bolt11, bolt11PaymentHash = paymentHash) }
     }
 
-    suspend fun setBip21(bip21: String) {
-        store.updateData { it.copy(bip21 = bip21) }
+    suspend fun setBip21(bip21: String, isCurrent: () -> Boolean = { true }) {
+        store.updateData { if (isCurrent()) it.copy(bip21 = bip21) else it }
     }
 
     suspend fun invalidateReceiveLightningInvoice(expectedBolt11: String): Boolean {

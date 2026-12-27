@@ -65,6 +65,10 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     private val mutex = Mutex()
     private val allocationMutex = Mutex()
 
+    /** Counts the calls of [clear], so an address of the wallet before it is not written into the next one's ledger. */
+    @Volatile
+    private var clears = 0
+
     @Volatile
     internal var attributionVersion = 0L
         private set
@@ -299,8 +303,10 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 runSuspendCatching {
                     ensurePublicAddressRestoreComplete()
                     quarantineLegacyPublicAddress()
+                    val clearsBefore = clears
                     val issued = nextAvailableAddress(addressType)
                     locked { current ->
+                        if (clears != clearsBefore) throw PrivatePaykitAddressReservationError.AddressReservationFailed
                         val next = current.copy(
                             lastReusableReceive = PrivatePaykitStoredAssignmentData(
                                 addressType = addressType.toSettingsString(),
@@ -500,6 +506,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     suspend fun clear() = withContext(ioDispatcher) {
         locked {
+            clears++
             ledger = null
             reservationStore.reset()
             ledger = PrivatePaykitReservationData()
@@ -516,6 +523,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             val addressTypeKey = addressType.toSettingsString()
 
             val ordinaryAddress = if (isPublic) cacheStore.data.first().onchainAddress else null
+            val clearsBefore = clears
             val addressInfo = nextAvailableAddress(addressType, ordinaryAddress)
             val receiveIndex = addressInfo.index.toInt()
             val assignment = PrivatePaykitStoredAssignmentData(
@@ -524,6 +532,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 address = addressInfo.address,
             )
             locked { current ->
+                if (clears != clearsBefore) throw PrivatePaykitAddressReservationError.AddressReservationFailed
                 val reserved = current.reservedReceiveIndexesByAddressType[addressTypeKey].orEmpty() + receiveIndex
                 val history = current.contactAssignmentHistory[assignmentKey].orEmpty()
                     .let { if (assignment in it) it else it + assignment }

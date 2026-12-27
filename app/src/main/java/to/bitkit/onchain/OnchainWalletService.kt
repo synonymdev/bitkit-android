@@ -952,7 +952,10 @@ class OnchainWalletService @Inject constructor(
             throw it as? OnchainScanRunning ?: OnchainSendAbandonSyncError()
         }
         if (!open.isOpen()) throw OnchainWalletNotOpen()
-        return send.candidatesNeverReachedNetwork(open.wallet, attempt)
+        val isNeverReached = send.candidatesNeverReachedNetwork(open.wallet, attempt)
+        // The coins are given back on this answer: one of a wallet that was closed or replaced meanwhile is none.
+        if (!open.isOpen()) throw OnchainWalletNotOpen()
+        return isNeverReached
     }
 
     override suspend fun confirmedSpender(coins: List<OnchainOutpoint>, notIn: List<String>): OnchainSpender? =

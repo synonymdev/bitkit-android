@@ -149,6 +149,24 @@ class OnchainCoreSendTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed broadcast is not known to have sent nothing when the wallet closes during the reads after it`() =
+        test {
+            val failure = OnchainWalletException.Connection("refused")
+            for (closedDuring in listOf("rows", "listed")) {
+                isOpen = true
+                // Both lists are empty, read before the close
+                wallet.onRead = { if (it == closedDuring) isOpen = false }
+                val core = prepared { throw failure }
+                val send = sut.wrap(open, core, ADDRESS, deadline = null)
+                val error = runCatching { send.broadcast() }.exceptionOrNull()
+
+                assertFalse(isOpen, closedDuring)
+                assertSame(failure, error, closedDuring)
+                verify(core, never()).cancel()
+            }
+        }
+
+    @Test
     fun `another call still handing the transaction over is never read as nothing sent`() = test {
         val failure = OnchainWalletException.PreparedSendAlreadyBroadcast()
         val core = prepared { throw failure }
@@ -321,6 +339,21 @@ class OnchainCoreSendTest : BaseUnitTest() {
         assertEquals(2, addresses)
         sut.prepareCancel(open, attempt) { "$OWN${addresses++}" }
         assertEquals(3, addresses)
+    }
+
+    @Test
+    fun `a cancel keeps no address that another wallet handed out while it was replaced`() = test {
+        wallet.sendAll = { _, kwu, _ -> cancelAt(kwu) }
+
+        // The service asks whatever wallet is open by then, which is another one here.
+        assertFailsWith<OnchainWalletNotOpen> {
+            sut.prepareCancel(open, attempt()) { "bcrt1qother".also { isOpen = false } }
+        }
+        assertEquals(emptyList(), wallet.built)
+
+        isOpen = true
+        assertEquals(OWN, sut.prepareCancel(open, attempt()) { OWN }.receipt.address)
+        assertEquals(listOf("all $OWN 1250 1"), wallet.built)
     }
 
     @Test

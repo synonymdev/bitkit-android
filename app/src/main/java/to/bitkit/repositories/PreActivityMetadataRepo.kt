@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import to.bitkit.async.ServiceQueue
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.nowTimestamp
@@ -14,6 +15,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
 import to.bitkit.services.PreActivityMetadataMerge
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -117,6 +119,29 @@ class PreActivityMetadataRepo @Inject constructor(
             Logger.error("addPreActivityMetadata error", e, context = TAG)
         }
     }
+
+    /** Fails and writes nothing when [isCurrent] says no, see [writeIfCurrent]. */
+    suspend fun addPreActivityMetadata(metadata: PreActivityMetadata, isCurrent: () -> Boolean): Result<Unit> =
+        writeIfCurrent(isCurrent) { coreService.activity.addPreActivityMetadata(metadata) }
+
+    /** Fails and writes nothing when [isCurrent] says no, see [writeIfCurrent]. */
+    suspend fun addPreActivityMetadataTags(
+        paymentId: String,
+        tags: List<String>,
+        isCurrent: () -> Boolean,
+    ): Result<Unit> = writeIfCurrent(isCurrent) { coreService.activity.addPreActivityMetadataTags(paymentId, tags) }
+
+    /** Asks on the queue of the write, where the wipe of the core data runs too, so none comes in between. */
+    private suspend fun writeIfCurrent(isCurrent: () -> Boolean, write: suspend () -> Unit): Result<Unit> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                ServiceQueue.CORE.background {
+                    if (!isCurrent()) throw AppError("The wallet of this receive request is gone")
+                    write()
+                }
+                notifyChanged()
+            }.onFailure { Logger.error("Failed to save the tags of a receive request", it, context = TAG) }
+        }
 
     suspend fun addPreActivityMetadataTags(
         paymentId: String,

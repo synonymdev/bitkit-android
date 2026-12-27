@@ -1145,6 +1145,21 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a wipe that gives up takes the wallet back to the address types of the settings`() = starterTest {
+        givenStarted()
+        sut.setWiping(true)
+        // A change of the type that the wipe overtook before it was saved
+        types.add(0, AddressType.P2TR)
+        settle()
+        assertEquals(AddressType.P2TR, types.first())
+
+        sut.setWiping(false)
+        settle()
+
+        assertEquals(AddressType.P2WPKH, types.first())
+    }
+
+    @Test
     fun `a restore that is still pending is no fault of the wallet`() = starterTest {
         openErrors += WalletBackupRestorePendingError()
         givenStarted()
