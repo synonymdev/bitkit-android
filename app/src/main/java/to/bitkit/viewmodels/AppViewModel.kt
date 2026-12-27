@@ -7345,7 +7345,7 @@ class AppViewModel @Inject constructor(
      * Makes the QuickPay request [failedId] one of its own again, which gets a new payment. False when it isn't the
      * current one any more, as once it was tried again.
      */
-    fun retryQuickPay(failedId: String): Boolean {
+    fun retryQuickPay(failedId: String?): Boolean {
         val failed = _quickPayData.value?.takeIf { it.id == failedId } ?: return false
         return _quickPayData.compareAndSet(failed, failed.copy(id = UUID.randomUUID().toString()))
     }
