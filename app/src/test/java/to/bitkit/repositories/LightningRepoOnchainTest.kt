@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
@@ -242,16 +243,85 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `setting and wallet go back when the node refuses a new address type`() = test {
+    fun `a new type the node refuses is not selected and stays monitored, as change can be there`() = test {
         startNode()
-        val before = settings.value
-        errors["node primary P2TR"] = IllegalStateException("refused")
+        // A payment sent while the node is told gives its change to the new type
+        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer {
+            balances[TAPROOT] = 5_000uL
+            error("refused")
+        }
 
         assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isFailure)
 
-        assertEquals(before, settings.value)
-        assertEquals(listOf(SEGWIT), loaded)
+        assertEquals("nativeSegwit", settings.value.selectedAddressType)
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor.sorted())
+        assertEquals(listOf(SEGWIT, TAPROOT), loaded)
+        assertTrue(steps.none { "remove" in it })
         assertFalse(sut.isChangingAddressType())
+    }
+
+    @Test
+    fun `a new type stays monitored when the wallet throws after it switched, or does not go back`() = test {
+        var switched = false
+        whenever(backend.setPrimaryAddressType(any())).doSuspendableAnswer {
+            val type = it.getArgument<AddressType>(0)
+            // It switches and then throws, and the way back is refused
+            if (type == TAPROOT) loaded.add(0, type)
+            switched = true
+            error("store busy")
+        }
+
+        assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isFailure)
+
+        assertTrue(switched)
+        assertEquals("nativeSegwit", settings.value.selectedAddressType)
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor.sorted())
+
+        // Also when nobody can say what the wallet has
+        monitor("nativeSegwit")
+        var reads = 0
+        whenever(backend.monitoredAddressTypes()).doSuspendableAnswer {
+            if (reads++ > 0) error("closed")
+            listOf(SEGWIT)
+        }
+        assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isFailure)
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor.sorted())
+    }
+
+    @Test
+    fun `the old type is saved with the new one before the node is told, although no list had it`() = test {
+        startNode()
+        monitor("nativeSegwit", selected = "legacy")
+        var toldWith: List<String>? = null
+        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer {
+            toldWith = settings.value.addressTypesToMonitor
+        }
+
+        assertTrue(sut.updateAddressType("taproot", listOf("taproot")).isSuccess)
+
+        assertEquals(listOf("legacy", "nativeSegwit", "taproot"), assertNotNull(toldWith).sorted())
+        assertEquals("taproot", settings.value.selectedAddressType)
+    }
+
+    @Test
+    fun `a type that got money while the node was told stays, and so does one whose balance cannot be read`() = test {
+        startNode()
+        for (sats in listOf(1uL, null)) {
+            monitor("nativeSegwit", "taproot")
+            loaded.clear()
+            loaded += listOf(SEGWIT, TAPROOT)
+            balances.clear()
+            errors.clear()
+            whenever(lightningService.removeAddressTypeFromMonitor(any())).doSuspendableAnswer {
+                if (sats == null) errors["balance P2TR"] = IllegalStateException("closed")
+                balances[TAPROOT] = sats ?: 0uL
+            }
+
+            assertTrue(sut.setMonitoring(TAPROOT, enabled = false).isFailure)
+
+            assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+            assertEquals(listOf(SEGWIT, TAPROOT), loaded)
+        }
     }
 
     @Test
@@ -308,7 +378,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a monitored type is added in the same order, and taken back when the node refuses`() = test {
+    fun `a monitored type is added in the same order, and stays on when only the node refuses`() = test {
         startNode()
 
         assertTrue(sut.setMonitoring(TAPROOT, enabled = true).isSuccess)
@@ -317,9 +387,14 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         verify(starter).scanSoon()
 
         errors["node add P2PKH"] = IllegalStateException("refused")
-        assertTrue(sut.setMonitoring(LEGACY, enabled = true).isFailure)
-        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
-        assertEquals(listOf(SEGWIT, TAPROOT), loaded)
+        assertTrue(sut.setMonitoring(LEGACY, enabled = true).isSuccess)
+        assertEquals(listOf("nativeSegwit", "taproot", "legacy"), settings.value.addressTypesToMonitor)
+        assertEquals(listOf(SEGWIT, TAPROOT, LEGACY), loaded)
+
+        // The wallet refuses and does not have it
+        errors["wallet add P2SH"] = IllegalStateException("store busy")
+        assertTrue(sut.setMonitoring(AddressType.P2SH, enabled = true).isFailure)
+        assertEquals(listOf("nativeSegwit", "taproot", "legacy"), settings.value.addressTypesToMonitor)
     }
 
     @Test
@@ -357,6 +432,50 @@ class LightningRepoOnchainTest : BaseUnitTest() {
                 assertEquals(next, settings.value)
             }
         }
+    }
+
+    @Test
+    fun `a wipe during the node's step leaves the next wallet's address types alone`() = test {
+        startNode()
+        val told = CompletableDeferred<Unit>()
+        whenever(lightningService.setPrimaryAddressType(any())).doSuspendableAnswer {
+            told.await()
+            error("stopped")
+        }
+        assertWipeLeavesNextWalletAlone(told)
+    }
+
+    @Test
+    fun `a wipe during the way back leaves the next wallet's address types alone`() = test {
+        startNode()
+        errors["node primary P2TR"] = IllegalStateException("refused")
+        val read = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever(backend.monitoredAddressTypes()).doSuspendableAnswer {
+            // The first two are of the change itself
+            if (++reads > 2) read.await()
+            loaded.toList()
+        }
+        assertWipeLeavesNextWalletAlone(read)
+    }
+
+    private suspend fun TestScope.assertWipeLeavesNextWalletAlone(held: CompletableDeferred<Unit>) {
+        val change = async { sut.updateAddressType("taproot", listOf("taproot")) }
+        runCurrent()
+        assertFalse(change.isCompleted)
+
+        sut.wipeStorage(0)
+        val next = settings.value.copy(
+            selectedAddressType = "legacy",
+            addressTypesToMonitor = listOf("nativeSegwit", "legacy"),
+        )
+        settings.value = next
+        steps.clear()
+        held.complete(Unit)
+
+        assertTrue(change.await().isFailure)
+        assertEquals(next, settings.value)
+        assertTrue(steps.none { it.startsWith("wallet") })
     }
 
     @Test
