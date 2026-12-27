@@ -629,7 +629,7 @@ class PubkyRepo @Inject constructor(
                     contactsReadOpen.update { open }
                     paykitWalletService.markContactsRead(open)
                 }
-                importLegacyContacts()
+                runLegacyImport()
                 importShopContacts()
             }
         }
@@ -2714,7 +2714,9 @@ class PubkyRepo @Inject constructor(
         override suspend fun block(publicKeys: List<String>, takenOver: () -> Set<String>) =
             contactWriteMutex.withLock {
                 requireContactWritable(signIn)
-                paykitWalletService.importBlocks(publicKeys, takenOver())
+                // Those that couldn't move onto the wallet yet were added back too.
+                val kept = pubkyStore.data.first().ringContacts[publicKey].orEmpty().map { it.publicKey }
+                paykitWalletService.importBlocks(publicKeys - kept.toSet(), takenOver())
             }
 
         override suspend fun add(publicKeys: List<String>) = contactWriteMutex.withLock<Unit> {
@@ -2727,8 +2729,16 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    /** Takes over the contacts of Bitkit 3.2 once the wallet is open; false when that has to be tried again. */
+    /**
+     * Takes over the contacts of Bitkit 3.2 once the wallet is open; false when that has to be tried again. The Ring
+     * contacts move onto the wallet first, so it blocks none the user added back since.
+     */
     suspend fun importLegacyContacts(): Boolean {
+        if (isWalletOpen()) moveRingContactsToWallet()
+        return runLegacyImport()
+    }
+
+    private suspend fun runLegacyImport(): Boolean {
         val signIn = currentSignIn() ?: return false
         return runSuspendCatching {
             withContext(ioDispatcher) { paykitLegacyImport.run(LegacyContactList(signIn)) }
@@ -2748,17 +2758,33 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    /** Whether nobody is signed in and no sign-in is to come, so the import from Bitkit 3.2 never runs. */
+    val lacksSignIn: Boolean get() = currentSignIn() == null && !_awaitsSession.value
+
     /** The payments of Bitkit 3.2 by their IDs, for the requests' history. Null while some can't be shown yet. */
     suspend fun legacyPayments(): Map<String, LegacyPaykitPayment>? {
         return runSuspendCatching {
             // A wallet that opened before the sign-in shows what it has.
-            val publicKey = currentSignIn()?.publicKey ?: paykitWalletService.openIdentity()
+            val signIn = currentSignIn()
+            val publicKey = signIn?.publicKey ?: paykitWalletService.openIdentity()
                 ?: return@runSuspendCatching emptyMap<String, LegacyPaykitPayment>()
-            withContext(ioDispatcher) { paykitLegacyImport.payments(ringKey(publicKey)) }
+            withContext(ioDispatcher) { paykitLegacyImport.payments(ringKey(publicKey), isLeftOut = lacksSignIn) }
         }.onFailure {
             Logger.warn("Failed to read the payments of 3.2: '${PaykitWalletService.describe(it)}'", context = TAG)
         }.getOrDefault(emptyMap())
     }
+
+    /** Whether [legacyPayments] waits for something that can't be reached. Also while it is tried again. */
+    val areLegacyPaymentsUnreached: Flow<Boolean>
+        get() = combine(
+            paykitLegacyImport.isUnreached,
+            paykitWalletService.openToken,
+            _awaitsSession,
+            _isRestoringSession,
+        ) { isUnreached, open, isAwaited, isRestoring ->
+            // Without a sign-in there is no import.
+            isUnreached || open != 0L && isAwaited && !isRestoring && legacyPayments() == null
+        }
 
     suspend fun importShopContacts(): Result<Unit> = runSuspendCatching {
         withContext<Unit>(ioDispatcher) {
@@ -2796,6 +2822,8 @@ class PubkyRepo @Inject constructor(
                     // Read again, as the user can have deleted one while the profiles were looked up.
                     val stored = pubkyStore.data.first().ringContacts[key].orEmpty().map { it.publicKey }.toSet()
                     val moved = contacts.map { it.publicKey }.filterTo(mutableSetOf()) { it in stored }
+                    // The user added them, which nothing tells an import from 3.2 any more once they are dropped here.
+                    if (moved.isNotEmpty()) paykitLegacyImport.forget(key, moved)
                     paykitWalletService.importContacts(moved.toList())
                     // A remembered name lists its contact, so the wallet must have kept it: one it blocks is left out.
                     val kept = if (unresolved.isEmpty()) {
