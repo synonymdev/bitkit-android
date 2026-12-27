@@ -1447,23 +1447,29 @@ class PaykitWalletService @Inject constructor(
      * while another one runs, and for one that ended after the user signed out, wiped the wallet or turned Paykit off,
      * or after another phone went on with the wallet.
      */
-    suspend fun startAccountAgain(): Boolean = runAccountStart(isFinishing = false)
+    suspend fun startAccountAgain(): Boolean =
+        runAccountStart(openSigningWallet.takeIf { nativeWallet != null }, isFinishing = false)
 
     /**
-     * Finishes the start of the account that this device's signer began and was cut off in, see [isStartUnfinished].
+     * Finishes the start of the account that the signer of [wallet] began and was cut off in, see [isStartUnfinished].
      * The user confirmed that one already, so nobody is asked. No other start replaces one that can't go on, as only
      * the user's tap begins that. It does nothing while another start runs, or where there is none to finish.
      */
-    suspend fun finishAccountStart() {
-        runAccountStart(isFinishing = true)
+    suspend fun finishAccountStart(wallet: PaykitSigningWallet) {
+        runAccountStart(wallet, isFinishing = true)
     }
 
-    private suspend fun runAccountStart(isFinishing: Boolean): Boolean {
-        val begun = accountLoss.begin() ?: return false
+    // Only ever for the sign-in and the [wallet] it was asked for: the next identity's account isn't lost for that.
+    private suspend fun runAccountStart(wallet: PaykitSigningWallet?, isFinishing: Boolean): Boolean {
         val endsBefore = identityEnds.get()
+        val begun = accountLoss.begin() ?: return false
         return scope.async {
             val start = runSuspendCatching {
-                startAccountAgain(begun.loss.takeUnless { isFinishing }, isFinishing)
+                startAccountAgain(
+                    wallet = wallet ?: throw PaykitWalletClosedError(),
+                    loss = begun.loss.takeUnless { isFinishing },
+                    isFinishing = isFinishing,
+                ) { identityEnds.get() == endsBefore && openSigningWallet === wallet && !isPaused.value }
             }.onSuccess {
                 Logger.info("Started the Paykit account again", context = TAG)
                 // Nothing is paid by itself before a read of the account that started accounted for what was paid. What
@@ -1491,16 +1497,18 @@ class PaykitWalletService @Inject constructor(
         }.await()
     }
 
-    private suspend fun startAccountAgain(loss: AccountLoss?, isFinishing: Boolean) {
-        val wallet = signingWallet()
+    private suspend fun startAccountAgain(
+        wallet: PaykitSigningWallet,
+        loss: AccountLoss?,
+        isFinishing: Boolean,
+        mayStart: () -> Boolean,
+    ) {
         val dispatchOrigin = Env.paykitDispatchOrigin ?: throw PaykitWalletClosedError()
         whileSignerInUse {
             wallet.run { host ->
                 withOwnKey(wallet.publicKey) { identity, identitySecret ->
                     enrollmentFlow(host, store)
-                        .startAccountAgain(identity, identitySecret, dispatchOrigin, loss, isFinishing) {
-                            !isPaused.value
-                        }
+                        .startAccountAgain(identity, identitySecret, dispatchOrigin, loss, isFinishing, mayStart)
                 } ?: throw if (ringPubky() == null) PaykitWalletClosedError() else WalletException.NotSigner()
             }
         }

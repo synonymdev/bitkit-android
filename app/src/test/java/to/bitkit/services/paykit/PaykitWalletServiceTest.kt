@@ -9405,6 +9405,65 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `a start that was asked for before another identity signed in starts nothing for that one`() = feedTest {
+        val starts = listOf<suspend (PaykitWalletService, PaykitSigningWallet) -> Unit>(
+            { service, _ -> service.startAccountAgain() },
+            { service, wallet -> service.finishAccountStart(wallet) },
+        )
+        whenever(pubkyService.publicKeyFromSecret("cc")).thenReturn(BOB)
+        walletBackup.update { it.withSignerId(BOB_BYTES, byteArrayOf(6)) }
+        for ((index, start) in starts.withIndex()) {
+            accountLoss.reset()
+            val (host, nextHost) = mock<WalletHost>() to mock<WalletHost>()
+            for (each in listOf(host, nextHost)) {
+                whenever(each.startAccountAgain(any(), any(), any(), anyOrNull())).thenReturn(NEW_SIGNER)
+            }
+            val (service, _) = losingWallet(host) { report(stopped = true) }
+            runCurrent()
+            val wallet = service.signingWallet()
+
+            enrolling {
+                val asked = async(start = CoroutineStart.UNDISPATCHED) { runCatching { start(service, wallet) } }
+                assertIs<PaykitAccountLoss.State.Running>(accountLoss.state.value, "$index")
+                // Before the start got its turn.
+                wallet.close()
+                whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("cc")
+                service.openSigningWallet = PaykitSigningWallet(nextHost, BOB, 1) {}
+                assertIs<PaykitWalletClosedError>(asked.await().exceptionOrNull(), "$index")
+            }
+
+            for (each in listOf(host, nextHost)) {
+                verifyBlocking(each, never()) { startAccountAgain(any(), any(), any(), anyOrNull()) }
+            }
+            service.shutdown()
+        }
+    }
+
+    @Test
+    fun `a sign-out while a start still looks for the loss keeps that start from going out`() = feedTest {
+        val host = mock<WalletHost>()
+        val stopped = refusal("stopped")
+        val found = CompletableDeferred<AccountStart>()
+        whenever(host.startAccountAgain(any(), any(), any(), anyOrNull())).doSuspendableAnswer { throw stopped }
+        whenever(host.surveyAccountStart(any(), any(), any())).doSuspendableAnswer { found.await() }
+        val (service, _) = losingWallet(host) { report(stopped = true) }
+        runCurrent()
+
+        enrolling {
+            val start = async(StandardTestDispatcher(testScheduler)) { service.startAccountAgain() }
+            runCurrent()
+            verifyBlocking(host) { surveyAccountStart(any(), any(), any()) }
+            val ending = launch(StandardTestDispatcher(testScheduler)) { service.close() }
+            runCurrent()
+            found.complete(AccountStart(ACCOUNT_LOSS, cutOff = emptyList()))
+            assertFalse(start.await())
+            ending.join()
+        }
+
+        verifyBlocking(host, times(1)) { startAccountAgain(any(), any(), any(), anyOrNull()) }
+    }
+
     /** What a start answers that ends as [outcome] after [end] began. */
     private suspend fun TestScope.startCutShortBy(
         outcome: Result<LocalSigner>,
@@ -9567,13 +9626,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         // The wallet tells of the loss that the start is for.
         val (service, _) = losingWallet(host) { report(stopped = !isStarted) }
         runCurrent()
-        enrolling { service.finishAccountStart() }
+        enrolling { service.finishAccountStart(service.signingWallet()) }
         verifyBlocking(host, times(1)) { startAccountAgain(any(), eq(byteArrayOf(5)), any(), eq(null)) }
         assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
 
         assertFailsWith<WalletException.Recovery> { service.withSigner { it.reviewApp("link") } }
         assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(null), accountLoss.offered.value)
-        enrolling { repeat(2) { service.finishAccountStart() } }
+        enrolling { repeat(2) { service.finishAccountStart(service.signingWallet()) } }
         assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
         verifyBlocking(host) { startAccountAgain(any(), eq(NEW_SIGNER.signerId), any(), eq(null)) }
         verifyBlocking(host, times(2)) { startAccountAgain(any(), any(), any(), anyOrNull()) }
@@ -9594,7 +9653,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         runCurrent()
         assertFailsWith<WalletException.Recovery> { service.withSigner { it.reviewApp("link") } }
 
-        enrolling { assertSame(stopped, assertFailsWith<WalletException.Recovery> { service.finishAccountStart() }) }
+        enrolling {
+            val error = assertFailsWith<WalletException.Recovery> {
+                service.finishAccountStart(service.signingWallet())
+            }
+            assertSame(stopped, error)
+        }
 
         verifyBlocking(host, never()) { surveyAccountStart(any(), any(), any()) }
         assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(null), accountLoss.offered.value)

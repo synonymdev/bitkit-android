@@ -334,7 +334,7 @@ class PaykitAppsRepo @Inject constructor(
             resumeAfterFailedSave(wallet, shop.appId, link) ?: throw e
         } catch (e: WalletException.Recovery) {
             // It approved nothing and used up the review.
-            finishStart(e)
+            finishStart(wallet, e)
             throw PaykitApprovalAskedAgain()
         }
     }
@@ -733,16 +733,16 @@ class PaykitAppsRepo @Inject constructor(
         try {
             return callSigner(wallet, block, again = block)
         } catch (e: WalletException.Recovery) {
-            finishStart(e)
+            finishStart(wallet, e)
         }
         return whileInUse { walletService.withSigner(wallet, block) }
     }
 
     // Throws [refused] unless it only waits for that start, or why the start couldn't be finished.
-    private suspend fun finishStart(refused: WalletException.Recovery) {
+    private suspend fun finishStart(wallet: PaykitSigningWallet, refused: WalletException.Recovery) {
         if (!PaykitWalletService.isStartUnfinished(refused)) throw refused
         Logger.warn("Finishing a start of the Paykit account that was cut off", context = TAG)
-        walletService.finishAccountStart()
+        walletService.finishAccountStart(wallet)
     }
 
     // Paykit did nothing of a call that found the signer's records damaged. So the call is made once more after their

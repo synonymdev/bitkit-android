@@ -1419,16 +1419,16 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         signer.listed = listOf(app(SHOP.appId))
         signer.failures += startUnfinished()
         assertEquals(listOf(SHOP.appId), sut.loadApps().getOrThrow().map { it.appId })
-        verifyBlocking(walletService, times(1)) { finishAccountStart() }
+        verifyBlocking(walletService, times(1)) { finishAccountStart(wallet) }
 
         signer.reviewFailures += startUnfinished()
         assertEquals(AppApprovalOutcome.COMPLETED, approve().getOrThrow())
-        verifyBlocking(walletService, times(2)) { finishAccountStart() }
+        verifyBlocking(walletService, times(2)) { finishAccountStart(wallet) }
 
         signer.failures += startUnfinished()
         resume(AppApprovalOutcome.COMPLETED)
         assertEquals(2, signer.resumes)
-        verifyBlocking(walletService, times(3)) { finishAccountStart() }
+        verifyBlocking(walletService, times(3)) { finishAccountStart(wallet) }
         verifyBlocking(walletService, never()) { repairSigner(any()) }
     }
 
@@ -1438,7 +1438,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
         assertIs<PaykitApprovalAskedAgain>(approve().exceptionOrNull())
 
-        verifyBlocking(walletService) { finishAccountStart() }
+        verifyBlocking(walletService) { finishAccountStart(wallet) }
         assertEquals(1, signer.approved.size)
         assertEquals(listOf(LINK), signer.reviewed)
 
@@ -1448,17 +1448,17 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     @Test
     fun `a start that can't be finished fails the call, which isn't made again`() = test {
         val offline = WalletException.RuntimeUnavailable()
-        doSuspendableAnswer { throw offline }.whenever(walletService).finishAccountStart()
+        doSuspendableAnswer { throw offline }.whenever(walletService).finishAccountStart(wallet)
         signer.failures += startUnfinished()
         signer.approveFailures += startUnfinished()
 
         assertIsSameKind(offline, sut.loadApps().exceptionOrNull())
         assertIsSameKind(offline, approve().exceptionOrNull())
         assertEquals(1, signer.approved.size)
-        verifyBlocking(walletService, times(2)) { finishAccountStart() }
+        verifyBlocking(walletService, times(2)) { finishAccountStart(wallet) }
 
         // Once finished without this call, it is made again only once.
-        doSuspendableAnswer { }.whenever(walletService).finishAccountStart()
+        doSuspendableAnswer { }.whenever(walletService).finishAccountStart(wallet)
         val again = startUnfinished()
         signer.failures += listOf(startUnfinished(), again)
         assertSame(again, sut.loadApps().exceptionOrNull())
