@@ -1846,12 +1846,12 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // One with a blocked contact can end too, though no screen shows it; where it can't, it keeps no profile, as
-    // before. Nothing ends before each is sure to: one refuses with a fixed end date or a payment that may have gone
-    // out, and so does a record that can't be opened, as it can be of one more.
+    // One with a blocked contact counts too, as it goes on though no screen shows it. Where none can end here it keeps
+    // no profile, as before. Nothing ends before each is sure to: one refuses with a fixed end date or a payment that
+    // may have gone out, and so does a record that can't be opened, as it can be of one more.
     private suspend fun subscriptionsToEnd(canEnd: Boolean): List<PaykitRunningSubscription> {
         val found = requests.get().runningSubscriptions()
-        val running = found.subscriptions.filter { it.isShown || canEnd && it.endsAt == null }
+        val running = found.subscriptions.filter { it.isShown || canEnd }
         val canEndAll = canEnd && found.isWhole && running.all { it.endsAt == null && !it.mayBePaid }
         if (running.isEmpty() || canEndAll) return running
         val ends = running.mapNotNull { it.endsAt }

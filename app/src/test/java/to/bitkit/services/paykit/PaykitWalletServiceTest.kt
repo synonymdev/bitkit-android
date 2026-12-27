@@ -8152,7 +8152,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             // An end date says when the profile can go only where each has one.
             listOf(PAID, fixed) to null,
             listOf(SENT, PAID.copy(id = "unclear", mayBePaid = true)) to null,
+            // No screen shows one with a blocked contact, but it goes on all the same.
             listOf(PAID.copy(isShown = false, mayBePaid = true)) to null,
+            listOf(fixed.copy(isShown = false)) to first,
+            listOf(PAID, SENT, fixed.copy(isShown = false)) to null,
         )
         for ((subscriptions, endsAt) in refusals) {
             runs(*subscriptions.toTypedArray())
@@ -8165,11 +8168,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 assertEquals(endsAt, error.endsAt, "$subscriptions")
             }
         }
-        verify(requests, never()).end(any())
-
-        // Nobody sees one of a blocked contact, so one with an end date keeps no profile.
-        runs(fixed.copy(isShown = false))
-        sut.requireDeletableProfile()
         verify(requests, never()).end(any())
     }
 
@@ -8198,8 +8196,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         verify(requests, never()).end(any())
 
-        runs(PAID.copy(isShown = false))
-        sut.requireDeletableProfile()
+        // Nobody can see one with a blocked contact, nor end it here.
+        val hidden = PAID.copy(isShown = false)
+        for (subscription in listOf(hidden, hidden.copy(endsAt = Instant.fromEpochMilliseconds(1)))) {
+            runs(subscription)
+            sut.requireDeletableProfile()
+        }
     }
 
     @Test
