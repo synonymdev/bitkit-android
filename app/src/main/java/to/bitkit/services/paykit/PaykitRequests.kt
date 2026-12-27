@@ -505,7 +505,8 @@ internal class PaykitLastListed<T>(
 ) {
     /**
      * The [entries], with when each was last in a complete list, and the [unread] ones that the list lacks. The time is
-     * 0 for one that wasn't in any, or that was answered by then and isn't in a later one that is behind.
+     * 0 for one that wasn't in any, that was answered by then and isn't in a later one that is behind, or whose list
+     * has a later time than this one, as the clock was set back since.
      */
     data class Read<T>(val entries: List<T>, val readAtMs: Map<String, Long>, val unread: Set<String>)
 
@@ -522,9 +523,9 @@ internal class PaykitLastListed<T>(
         wallet: NativeWallet,
         atMs: Long,
     ): Read<T> {
-        // A clock set back since then would have what is still ahead expired, also once that time comes again.
+        // A read later than now was by a clock that was ahead, so nothing tells whether a deadline had passed by then.
         val before = (if (from === wallet) kept else emptyMap())
-            .mapValues { (_, it) -> if (it.readAtMs > atMs) Kept(it.entry, atMs) else it }
+            .mapValues { (_, it) -> if (it.readAtMs > atMs) Kept(it.entry, readAtMs = 0L) else it }
         val read = listed.associate {
             val key = key(it)
             val readBeforeMs = before[key]?.takeIf { last -> isUnanswered(last.entry) }?.readAtMs

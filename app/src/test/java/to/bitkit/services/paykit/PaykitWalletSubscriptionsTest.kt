@@ -1060,6 +1060,26 @@ class PaykitWalletSubscriptionsTest {
         }
     }
 
+    @Test
+    fun `a proposal read by a clock that was ahead isn't expired once its deadline comes with nothing read between`() =
+        runTest {
+            withDays {
+                nowMs = 2 * DAY
+                val open = subscription(acceptedAtMs = null)
+                    .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open))
+                assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.recurringRequests().single().status)
+
+                nowMs = DAY
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(leftOut = 1uL))
+                sut.notifyChanged()
+
+                val read = sut.recurringForLists()
+                val shown = assertNotNull(read.requests.single().toSubscription()).asReadAt(read.atMs)
+                assertFalse(shown.isExpired(Instant.fromEpochMilliseconds(nowMs)))
+            }
+        }
+
     /** The list was read once for all who ask, such as the reminders, before one of them asks after the expiry. */
     @Test
     fun `a proposal doesn't expire by a list read before that, and is read again at once`() = runTest {
