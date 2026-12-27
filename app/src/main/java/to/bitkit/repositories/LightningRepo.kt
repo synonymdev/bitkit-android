@@ -1725,7 +1725,7 @@ class LightningRepo @Inject constructor(
 
     /**
      * Runs [change], which says whether it added a type to the wallet, and [onFailed] when it fails. Once a wipe began
-     * nothing is written any more, neither the change nor what was before it.
+     * nothing is written any more, neither the change nor what was before it: [onFailed] asks before each of its steps.
      */
     private suspend fun changeInWallet(
         operationName: String,
@@ -1736,13 +1736,16 @@ class LightningRepo @Inject constructor(
         withOnchainWallet(operationName) {
             runSuspendCatching {
                 if (!isSameWallet()) throw WalletReplacedError()
-                change()
+                val hasAdded = change()
+                // The node can take long, and nothing of this change is for the next wallet
+                if (!isSameWallet()) throw WalletReplacedError()
+                hasAdded
             }
         }.onSuccess { hasAdded ->
             // An address of the new type is given out after its scan
             if (hasAdded) onchainStarter.get().scanSoon()
         }.onFailure {
-            if (isSameWallet()) onFailed()
+            onFailed()
         }.map { }
     }
 
@@ -1780,7 +1783,7 @@ class LightningRepo @Inject constructor(
                 )
             }
         }.onFailure { Logger.error("Failed to restore the address types", it, context = TAG) }
-        if (newType.toSettingsString() in kept) onchainStarter.get().scanSoon()
+        if (isSameWallet() && newType.toSettingsString() in kept) onchainStarter.get().scanSoon()
     }
 
     private suspend fun mayBeInWallet(type: AddressType): Boolean =

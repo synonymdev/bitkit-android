@@ -48,8 +48,8 @@ internal object Env {
     val breezApiKey: String? get() = BuildConfig.BREEZ_API_KEY.takeIf { it.isNotBlank() }
 
     /**
-     * Esplora endpoint for the node's chain source on regtest builds, set to put the wallet on Spark's regtest chain
-     * through `scripts/spark-regtest-esplora.py`; Electrum is used when unset.
+     * Esplora endpoint for the node's chain source on regtest builds, as `scripts/spark-regtest-esplora.py` serves for
+     * Spark's hosted chain; Electrum is used when unset. It moves only the node: Savings syncs over Electrum.
      */
     val regtestEsploraUrl: String?
         get() = BuildConfig.ESPLORA_URL.takeIf { it.isNotBlank() && network == Network.REGTEST }
@@ -163,11 +163,12 @@ internal object Env {
     val activeElectrumServerUrl = MutableStateFlow<String?>(null)
 
     /**
-     * Whether the node's chain is the one Spark watches, so an on-chain funding of Spark from Savings or a hardware
-     * wallet reaches it. Hosted regtest supports the node's Spark Esplora proxy. A local fixture shares it only while
-     * Spark reads the fixture's REST on [localHost], or on loopback forwarded there by `adb reverse`, and the node runs
-     * on the fixture's Electrum. Hardware wallets read the node's Electrum setting, so a server selected by a restore
-     * or in settings keeps it false.
+     * Whether the node and Savings are on the chain Spark watches, so an on-chain funding of Spark from Savings or a
+     * hardware wallet reaches it. On regtest only a local fixture can share it: Savings syncs over Electrum, which
+     * Spark's hosted chain does not offer, and an Esplora server moves the node alone. The fixture shares it only while
+     * Spark reads its REST on [localHost], or on loopback forwarded there by `adb reverse`, and the node runs on its
+     * Electrum. Hardware wallets read the node's Electrum setting, so a server selected by a restore or in settings
+     * keeps it false.
      */
     fun sparkSharesNodeChain(
         network: Network,
@@ -177,10 +178,9 @@ internal object Env {
         localHost: String = e2eLocalHost,
     ): Boolean = when {
         network != Network.REGTEST -> true
-        localSpark == null -> regtestEsploraUrl != null
+        localSpark == null || regtestEsploraUrl != null -> false
         else ->
-            regtestEsploraUrl == null &&
-                localSpark.isComplete &&
+            localSpark.isComplete &&
                 localSpark.chainUrl in setOf(localHost, "127.0.0.1").map { "http://$it:23090/api" } &&
                 nodeElectrumUrl == ElectrumServers.REGTEST.local(localHost)
     }

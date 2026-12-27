@@ -542,6 +542,22 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe while the node takes a change of the address types ends it without a scan or a success`() = test {
+        startNode()
+        val told = CompletableDeferred<Unit>()
+        doSuspendableAnswer { told.await() }.whenever(lightningService).setPrimaryAddressType(any())
+        assertWipeLeavesNextWalletAlone(told)
+    }
+
+    @Test
+    fun `a wipe while the node takes a monitored type ends the change without a scan or a success`() = test {
+        startNode()
+        val told = CompletableDeferred<Unit>()
+        doSuspendableAnswer { told.await() }.whenever(lightningService).addAddressTypeToMonitor(any())
+        assertWipeLeavesNextWalletAlone(told) { sut.setMonitoring(TAPROOT, enabled = true) }
+    }
+
+    @Test
     fun `a wipe during the way back leaves the next wallet's address types alone`() = test {
         startNode()
         errors["node primary P2TR"] = IllegalStateException("refused")
@@ -555,8 +571,11 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         assertWipeLeavesNextWalletAlone(read)
     }
 
-    private suspend fun TestScope.assertWipeLeavesNextWalletAlone(held: CompletableDeferred<Unit>) {
-        val change = async { sut.updateAddressType("taproot", listOf("taproot")) }
+    private suspend fun TestScope.assertWipeLeavesNextWalletAlone(
+        held: CompletableDeferred<Unit>,
+        call: suspend () -> Result<Unit> = { sut.updateAddressType("taproot", listOf("taproot")) },
+    ) {
+        val change = async { call() }
         runCurrent()
         assertFalse(change.isCompleted)
 
@@ -573,6 +592,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         assertIs<WalletReplacedError>(change.await().exceptionOrNull())
         assertEquals(next, settings.value)
         assertTrue(steps.none { it.startsWith("wallet") })
+        verify(starter, never()).scanSoon()
     }
 
     @Test

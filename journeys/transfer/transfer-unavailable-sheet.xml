@@ -10,7 +10,7 @@
     balance, no channels and Spark failing to start. On regtest Spark needs no Breez key and starts from local
     state even when its servers are blocked; on a debug build, stop it by replacing the app's
     `files/regtest/wallet0/spark` directory with a plain file through `run-as`, then relaunch (the log shows
-    "Failed to start Spark wallet"). A build without `ESPLORA_URL` reaches the sheet from the Transfer To
+    "Failed to start Spark wallet"). A build on Spark's hosted regtest reaches the sheet from the Transfer To
     Spending entries, but the Spending Balance settings and Receive need Spark down; with Spark connected, see
     spark-transfer-to-spending.xml. Start on the wallet home screen.
   </description>
