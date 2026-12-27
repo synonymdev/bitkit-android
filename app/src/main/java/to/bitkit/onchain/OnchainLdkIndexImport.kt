@@ -93,13 +93,6 @@ sealed class OnchainLdkImportError(message: String) : AppError(message) {
 }
 
 /**
- * ldk-node may have handed out addresses of the account, and how far it went has not been read yet. Its next address
- * could be one of those. [OnchainWalletService.sync] and [OnchainWalletService.importLdkIndexes] read it; that needs
- * the VSS server.
- */
-class OnchainWalletImportPending : AppError("On-chain wallet has not imported the addresses ldk-node handed out")
-
-/**
  * The secondary namespace ldk-node keeps the account's wallet data under: the address type for account 0, and
  * `<type>_<n>` for account `n` from 1 (ldk-node `src/config.rs`).
  */

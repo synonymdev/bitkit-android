@@ -120,8 +120,8 @@ const val ONCHAIN_RECOVERY_STOP_GAP = 1_000u
  * @property walletTag Names the seed and network the record belongs to, see [OnchainWalletService]. A record of
  * another wallet, left by a wipe that did not finish, is dropped and not applied.
  * @property importOwed Set for good once ldk-node may have run this seed: it was not created here for bitkit-core's
- * wallet, or the record was lost. ldk-node handed out addresses the new store knows nothing of, so an account hands
- * out none until the indexes ldk-node revealed are in [floors]. Only a wipe removes it.
+ * wallet, or the record was lost. ldk-node handed out addresses the new store knows nothing of, so the indexes it
+ * revealed have to get into [floors]. Always comes with a [requiredGap]. Only a wipe removes it.
  * @property imported The accounts whose ldk-node indexes are in [floors], or were found to be none, or could not
  * become a floor and are left to the recovery scan. Without [importOwed] this is not read.
  * @property unlistedHidden The one look for unconfirmed activities the store does not list was taken, see
@@ -129,6 +129,13 @@ const val ONCHAIN_RECOVERY_STOP_GAP = 1_000u
  * @property nodeIndexCurrent The wallet was updated in place: ldk-node's files were here at the first open, without a
  * store or a record. No wallet but ldk-node had handed out addresses, so its index is the last one. A lost store ends
  * it.
+ * @property syncedOnce One sync of the store succeeded, or the wallet owed nothing when it opened. A lost store ends
+ * it.
+ * @property completeOnce The store listed every coin of the wallet once: it owed nothing when it opened, or a sync that
+ * began with every index of ldk-node revealed succeeded, or the last scan the loaded accounts owed did. Sends wait for
+ * it. An account that is added later does not take it back; a lost store does.
+ * @property indexed The accounts whose floor is the last index ldk-node handed out, on a wallet with
+ * [nodeIndexCurrent]. They hand out the next one before their scan. A lost store ends it.
  */
 @Serializable
 data class OnchainWalletFloors(
@@ -142,6 +149,9 @@ data class OnchainWalletFloors(
     val imported: Set<String> = emptySet(),
     val unlistedHidden: Boolean = false,
     val nodeIndexCurrent: Boolean = false,
+    val syncedOnce: Boolean = false,
+    val completeOnce: Boolean = false,
+    val indexed: Set<String> = emptySet(),
 ) {
     fun floorOf(account: OnchainAccount): UInt? = floors[account.floorKey()]
 
@@ -151,6 +161,9 @@ data class OnchainWalletFloors(
         scanned = emptySet(),
         unlistedHidden = false,
         nodeIndexCurrent = false,
+        syncedOnce = false,
+        completeOnce = false,
+        indexed = emptySet(),
     ).requireGap(ONCHAIN_RECOVERY_STOP_GAP)
 
     /** bitkit-core refuses a stop gap outside 1 to 1000, so a record with one could never be paid. */
@@ -187,14 +200,28 @@ data class OnchainWalletFloors(
     /** True until the look for unlisted activities was taken, for a store of a seed that was used before. */
     fun isUnlistedOwed(): Boolean = requiredGap != null && !unlistedHidden
 
-    /** True while [account] must not hand out an address. */
+    /** True until a full scan with [requiredGap] has covered [account]. */
     fun isScanOwed(account: OnchainAccount): Boolean = requiredGap != null && account.floorKey() !in scanned
 
     /** No scan so far says anything about [account]. */
     fun unscanned(account: OnchainAccount): OnchainWalletFloors = copy(scanned = scanned - account.floorKey())
 
-    /** True while [account] must not hand out an address because what ldk-node handed out of it is not known. */
+    /** True while what ldk-node handed out of [account] is not known. */
     fun isImportOwed(account: OnchainAccount): Boolean = importOwed && account.floorKey() !in imported
+
+    /**
+     * Whether the next address of [account] is one nobody got before: a scan has covered the account, or the last
+     * index ldk-node handed out is known and only ldk-node had handed out any.
+     */
+    fun mayHandOut(account: OnchainAccount): Boolean = !isScanOwed(account) || account.floorKey() in indexed
+
+    /** The floor of [account] is what ldk-node stored. Says something only while ldk-node's index is the last one. */
+    fun indexed(account: OnchainAccount): OnchainWalletFloors =
+        if (nodeIndexCurrent) copy(indexed = indexed + account.floorKey()) else this
+
+    /** After a scan was recorded: the view is complete once none of the [loaded] accounts owes one. */
+    fun completeWhenScanned(loaded: Collection<OnchainAccount>): OnchainWalletFloors =
+        if (loaded.none(::isScanOwed)) copy(completeOnce = true) else this
 
     /** ldk-node may have run this seed. Accounts that were imported before stay so. */
     fun oweImport(): OnchainWalletFloors = copy(importOwed = true)

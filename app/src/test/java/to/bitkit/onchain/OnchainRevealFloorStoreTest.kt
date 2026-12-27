@@ -118,6 +118,28 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an account hands out an address after its scan, or from the last index of ldk-node`() = test {
+        val owing = OnchainWalletFloors(nodeIndexCurrent = true).requireGap(1_000u)
+
+        assertFalse(owing.mayHandOut(SEGWIT))
+        assertTrue(owing.scanned(1_000u, listOf(SEGWIT)).mayHandOut(SEGWIT))
+        assertTrue(owing.indexed(SEGWIT).mayHandOut(SEGWIT))
+        assertFalse(owing.indexed(SEGWIT).mayHandOut(TAPROOT))
+        assertFalse(owing.copy(nodeIndexCurrent = false).indexed(SEGWIT).mayHandOut(SEGWIT))
+        assertTrue(OnchainWalletFloors().mayHandOut(SEGWIT))
+    }
+
+    @Test
+    fun `a lost store takes back everything the record knew about the wallet's view`() = test {
+        val known = OnchainWalletFloors(nodeIndexCurrent = true, syncedOnce = true, completeOnce = true).indexed(SEGWIT)
+
+        val lost = known.withLostStore()
+
+        assertEquals(OnchainWalletFloors().withLostStore(), lost)
+        assertFalse(lost.syncedOnce || lost.completeOnce || lost.nodeIndexCurrent || lost.mayHandOut(SEGWIT))
+    }
+
+    @Test
     fun `the file keeps what was written`() = test {
         val written = OnchainRevealFloorData(
             mapOf(
@@ -125,7 +147,8 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
                     .raise(SEGWIT, 7u)
                     .requireGap(1_000u)
                     .scanned(1_000u, listOf(SEGWIT, SERVER_ACCOUNT))
-                    .copy(requestedGap = 200u, nodeIndexCurrent = true),
+                    .copy(requestedGap = 200u, nodeIndexCurrent = true, syncedOnce = true, completeOnce = true)
+                    .indexed(SEGWIT),
                 "3" to OnchainWalletFloors().raise(SERVER_ACCOUNT, 4_000_000_000u),
             )
         )

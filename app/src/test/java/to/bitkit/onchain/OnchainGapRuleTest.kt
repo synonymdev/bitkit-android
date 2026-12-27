@@ -247,7 +247,12 @@ class OnchainGapRuleTest : BaseUnitTest() {
 
         assertOpensAsNew()
 
-        val expected = OnchainWalletFloors(isStoreCreated = true, walletTag = tag(SEED))
+        val expected = OnchainWalletFloors(
+            isStoreCreated = true,
+            walletTag = tag(SEED),
+            syncedOnce = true,
+            completeOnce = true,
+        )
         assertEquals(expected, record()?.copy(floors = emptyMap()))
     }
 
