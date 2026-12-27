@@ -445,9 +445,11 @@ class PaykitWalletRequests internal constructor(
         PubkyPublicKeyFormat.canonicalized(publicKey)?.let(isListSender) ?: false
     }
 
-    // The wallet whose last read left more of the feed or of its records, or stopped at an event with more behind it.
     @Volatile
     private var behind: NativeWallet? = null
+
+    /** Whether the last read of [wallet] left more of the feed or of its records, or stopped at an event. */
+    fun isBehind(wallet: NativeWallet): Boolean = behind === wallet
 
     private data class WholeRead(val wallet: NativeWallet, val number: Long)
 
@@ -1309,7 +1311,7 @@ class PaykitWalletRequests internal constructor(
 
     // The wallet takes one call at a time: a payment goes out right after a read under way, whatever that brings. The
     // reads are asked first, as each notes what it left before it is over.
-    private fun mayBringMore(wallet: NativeWallet) = reads.get().underWay > 0 || behind === wallet
+    private fun mayBringMore(wallet: NativeWallet) = reads.get().underWay > 0 || isBehind(wallet)
 
     /** A payment under an Allowance that Paykit was never told to make, as [result] says. */
     private class NotBegun(val result: PaykitAutomaticPayResult) : AppError("Nothing was paid: '$result'")
@@ -2781,7 +2783,7 @@ class PaykitWalletRequests internal constructor(
     private suspend fun isReadToEnd(wallet: NativeWallet): Boolean {
         repeat(MAX_FEED_READS) {
             val end = readFeed(wallet)
-            if (end != PaykitFeedReadEnd.MORE) return end == PaykitFeedReadEnd.COMPLETE && behind !== wallet
+            if (end != PaykitFeedReadEnd.MORE) return end == PaykitFeedReadEnd.COMPLETE && !isBehind(wallet)
         }
         return false
     }
@@ -2935,7 +2937,7 @@ class PaykitWalletRequests internal constructor(
     private fun PayeeActivityList.own(wallet: NativeWallet): List<PayeeRequest> {
         val (own, services) = entries.partition { it.label == null }
         // Until a read reaches the end they can be short, and a name shown already would go again.
-        if (behind !== wallet) keepServiceRecords(services)
+        if (!isBehind(wallet)) keepServiceRecords(services)
         return own
     }
 
