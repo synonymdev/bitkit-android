@@ -1415,6 +1415,56 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a call that an unfinished start of the account holds up is made again once that is finished`() = test {
+        signer.listed = listOf(app(SHOP.appId))
+        signer.failures += startUnfinished()
+        assertEquals(listOf(SHOP.appId), sut.loadApps().getOrThrow().map { it.appId })
+        verifyBlocking(walletService, times(1)) { finishAccountStart(wallet) }
+
+        signer.reviewFailures += startUnfinished()
+        assertEquals(AppApprovalOutcome.COMPLETED, approve().getOrThrow())
+        verifyBlocking(walletService, times(2)) { finishAccountStart(wallet) }
+
+        signer.failures += startUnfinished()
+        resume(AppApprovalOutcome.COMPLETED)
+        assertEquals(2, signer.resumes)
+        verifyBlocking(walletService, times(3)) { finishAccountStart(wallet) }
+        verifyBlocking(walletService, never()) { repairSigner(any()) }
+    }
+
+    @Test
+    fun `an approval that met an unfinished start is asked for again, and never made on the same yes`() = test {
+        signer.approveFailures += startUnfinished()
+
+        assertIs<PaykitApprovalAskedAgain>(approve().exceptionOrNull())
+
+        verifyBlocking(walletService) { finishAccountStart(wallet) }
+        assertEquals(1, signer.approved.size)
+        assertEquals(listOf(LINK), signer.reviewed)
+
+        assertEquals(AppApprovalOutcome.COMPLETED, approve().getOrThrow())
+    }
+
+    @Test
+    fun `a start that can't be finished fails the call, which isn't made again`() = test {
+        val offline = WalletException.RuntimeUnavailable()
+        doSuspendableAnswer { throw offline }.whenever(walletService).finishAccountStart(wallet)
+        signer.failures += startUnfinished()
+        signer.approveFailures += startUnfinished()
+
+        assertIsSameKind(offline, sut.loadApps().exceptionOrNull())
+        assertIsSameKind(offline, approve().exceptionOrNull())
+        assertEquals(1, signer.approved.size)
+        verifyBlocking(walletService, times(2)) { finishAccountStart(wallet) }
+
+        // Once finished without this call, it is made again only once.
+        doSuspendableAnswer { }.whenever(walletService).finishAccountStart(wallet)
+        val again = startUnfinished()
+        signer.failures += listOf(startUnfinished(), again)
+        assertSame(again, sut.loadApps().exceptionOrNull())
+    }
+
+    @Test
     fun `the signer id a resume names is kept`() = test {
         resume()
 
@@ -1683,6 +1733,10 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         ResumedAppApprovals(SIGNER_ID, outcomes.map { ResumedAppApproval(SHOP.appId.fromHex(), it) }, periodicWorkError)
 
     private fun inUse() = WalletException.Storage(StorageException.InUse())
+
+    private fun startUnfinished() = WalletException.Recovery(
+        mock<WalletFailure> { on { code() } doReturn "account_start_unfinished" },
+    )
 
     private class FakeSigner : PaykitSigner {
         val reviewed = mutableListOf<String>()

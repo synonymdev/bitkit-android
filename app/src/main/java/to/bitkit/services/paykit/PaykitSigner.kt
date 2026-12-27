@@ -33,16 +33,12 @@ interface PaykitSigner {
     suspend fun endGrants(path: String)
 }
 
-/**
- * The signer's calls on [host]. Each resume also tells [onPeriodicWork] why its periodic work failed, if it did, or
- * [onUnfinishedStart] that the signer does nothing before a start of the account is finished.
- */
+/** The signer's calls on [host]. Each resume also tells [onPeriodicWork] why its periodic work failed, if it did. */
 class PaykitSdkSigner(
     private val host: WalletHost,
     private val identitySecret: ByteArray,
     private val grants: GrantApprover,
     private val onPeriodicWork: (WalletException?) -> Unit,
-    private val onUnfinishedStart: () -> Unit,
     private val endGrantsFor: suspend (path: String) -> Unit,
 ) : PaykitSigner {
     override suspend fun apps() = host.apps(identitySecret)
@@ -52,14 +48,7 @@ class PaykitSdkSigner(
     override suspend fun approveApp(app: ReviewedApp) = app.approve(identitySecret, grants)
 
     override suspend fun resumeAppApprovals(): ResumedAppApprovals {
-        val resumed = try {
-            host.resumeAppApprovals(identitySecret, grants)
-        } catch (error: WalletException.ApprovalRefused) {
-            // The call names no app, so Paykit refuses all of it only for this. What it refuses of the periodic work is
-            // in the result.
-            onUnfinishedStart()
-            throw error
-        }
+        val resumed = host.resumeAppApprovals(identitySecret, grants)
         onPeriodicWork(resumed.periodicWorkError)
         return resumed
     }

@@ -7,6 +7,7 @@ import com.synonym.paykit.WalletException
 import to.bitkit.R
 import to.bitkit.data.sharedpubky.RingUnavailableError
 import to.bitkit.models.PubkyAuthRequestError
+import to.bitkit.repositories.PaykitApprovalAskedAgain
 import to.bitkit.repositories.RingSignInError
 import to.bitkit.repositories.WatchOnlyAccountError
 import to.bitkit.services.PubkyRingAuthTimeoutError
@@ -77,7 +78,9 @@ private fun Throwable.pubkyAuthMessageResource() = when (this) {
     is PaykitRingLinkError,
     -> R.string.profile__auth_approval_service_sign_in_again
 
-    is RingUnavailableError, is RingSignInError, is ShopSheetClosedError -> R.string.authorized_apps__try_again
+    is RingUnavailableError, is RingSignInError, is ShopSheetClosedError, is PaykitApprovalAskedAgain ->
+        R.string.authorized_apps__try_again
+
     is PubkyCompanionClaimException if isBeforeSending() -> R.string.profile__auth_approval_service_sign_in_again
     is PubkyException.Transport,
     is PubkyCompanionClaimException.RelayDeliveryFailure,
