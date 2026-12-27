@@ -393,6 +393,8 @@ class QuickPayRepo @Inject constructor(
         invoice: ResolvedInvoice,
         invoiceHash: String,
     ): PreparePayResult? {
+        // The request can have got its payment on another screen while this invoice was fetched
+        if (rejoinRequestLocked(session)) return PreparePayResult.LIVE
         val existing = opsByKey[invoiceHash]
         if (existing != null) {
             followLocked(existing, session)

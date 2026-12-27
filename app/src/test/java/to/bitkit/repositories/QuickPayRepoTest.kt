@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -1313,6 +1314,73 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request gets one payment while two screens show it`() = test {
+        assertOnePaymentOnTwoScreens(paying = 0)
+    }
+
+    @Test
+    fun `a request gets one payment when the later of two screens pays it`() = test {
+        assertOnePaymentOnTwoScreens(paying = 1)
+    }
+
+    private suspend fun TestScope.assertOnePaymentOnTwoScreens(paying: Int) {
+        val following = 1 - paying
+        val hash = listOf(TEST_HASH, NEXT_HASH)[paying]
+        stubLnurlSends()
+        val fetches = holdLnurlInvoices()
+        val sessions = List(2) { QuickPaySession(requestId = "request") }
+        val events = sessions.map { sut.attach(it) }
+        sessions.forEach { backgroundScope.launch { sut.payNow(it, testLnurlRequest()) } }
+        advanceTimeBy(1)
+
+        events[following].test {
+            for (index in listOf(paying, following)) {
+                fetches[index].complete(Unit)
+                advanceTimeBy(1)
+            }
+            verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+            assertEquals(hash, cacheStore.data.first().quickPayLedger!!.records.single().invoicePaymentHash)
+
+            sut.signalCompletion(paymentId = null, paymentHash = hash, success = true)
+            assertEquals(QuickPaySessionEvent.Success(hash, amountWithFee = 500L), awaitItem())
+        }
+        assertEquals(250L, spentCents())
+    }
+
+    @Test
+    fun `a request paid while another of its screens waits for an invoice shows its success there`() = test {
+        stubLnurlSends()
+        val fetches = holdLnurlInvoices()
+        val sessions = List(2) { QuickPaySession(requestId = "request") }
+        val events = sessions.map { sut.attach(it) }
+        sessions.forEach { backgroundScope.launch { sut.payNow(it, testLnurlRequest()) } }
+        fetches[0].complete(Unit)
+        advanceTimeBy(1)
+        sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+
+        events[1].test {
+            fetches[1].complete(Unit)
+            assertEquals(QuickPaySessionEvent.Success(TEST_HASH, amountWithFee = 500L), awaitItem())
+        }
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        assertEquals(250L, spentCents())
+    }
+
+    /** Holds each invoice of [testLnurlInvoices] back until its fetch is completed. */
+    private fun holdLnurlInvoices(): List<CompletableDeferred<Unit>> {
+        val fetches = List(2) { CompletableDeferred<Unit>() }
+        var started = 0
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }.doSuspendableAnswer {
+            val index = started++
+            fetches[index].await()
+            testLnurlInvoices()[index]
+        }
+        return fetches
+    }
+
+    private fun testLnurlRequest() = QuickPayPayRequest.LnurlPay(data = testLnurlPayData(), amountSats = 500u)
+
+    @Test
     fun `a request keeps its payment when its screen opens again`() = test {
         val request = QuickPayPayRequest.LnurlPay(data = testLnurlPayData(), amountSats = 500u)
         val dispatched = stubLnurlSends()
@@ -1354,19 +1422,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     private fun stubLnurlSends(): CompletableDeferred<Unit> {
-        val invoices = listOf(TEST_BOLT11, NEXT_BOLT11).map { bolt11 ->
-            LightningInvoice(
-                bolt11 = bolt11,
-                paymentHash = byteArrayOf(),
-                amountSatoshis = 500u,
-                timestampSeconds = 0u,
-                expirySeconds = 3_600u,
-                isExpired = false,
-                description = null,
-                networkType = NetworkType.REGTEST,
-                payeeNodeId = null,
-            ).let { Result.success(it) }
-        }
+        val invoices = testLnurlInvoices()
         val dispatched = CompletableDeferred<Unit>()
         whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }.thenReturn(invoices[0], invoices[1])
         whenever {
@@ -1378,6 +1434,20 @@ class QuickPayRepoTest : BaseUnitTest() {
             Result.success("pid")
         }
         return dispatched
+    }
+
+    private fun testLnurlInvoices() = listOf(TEST_BOLT11, NEXT_BOLT11).map { bolt11 ->
+        LightningInvoice(
+            bolt11 = bolt11,
+            paymentHash = byteArrayOf(),
+            amountSatoshis = 500u,
+            timestampSeconds = 0u,
+            expirySeconds = 3_600u,
+            isExpired = false,
+            description = null,
+            networkType = NetworkType.REGTEST,
+            payeeNodeId = null,
+        ).let { Result.success(it) }
     }
 
     @Test
