@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import to.bitkit.App
 import to.bitkit.async.appScope
 import to.bitkit.data.PubkyStore
@@ -278,7 +279,7 @@ class PaykitAutomaticPayments internal constructor(
      * A look is complete when it saw every Allowance and noted what is stored, and [isAlone] says at its end that its
      * read is the only one. After any other, also one skipped while the wallet is paused, a message can have been
      * judged that no look saw waiting. So every new Allowance counts as stopped at the next one, and starts only anew
-     * until then, see [review].
+     * until then, see [review]. This fails, and the read isn't made, when that can't be kept.
      *
      * A payment by hand can wait for this read, so this never waits for [reviewMutex], and only asks about new ones.
      * It waits for the stored requests as well, which the payment needs too, see [noteStored].
@@ -302,11 +303,14 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     // Kept before the read goes on, as the app can close before the next look. [missed] is the one that wasn't complete
-    // as this look began: another one can have ended since.
-    private suspend fun noteLook(missed: Any?, isComplete: Boolean) {
+    // as this look began: another one can have ended since. Nothing is ever paid by a journal that makes no sense, so
+    // only that one doesn't end the read.
+    private fun noteLook(missed: Any?, isComplete: Boolean) {
         if (isComplete) missedLook.compareAndSet(missed, null) else missedLook.set(Any())
-        logged("Failed to note whether the allowances were looked at") {
-            journal.update { it.copy(hasMissedLook = missedLook.get() != null) }
+        runCatching { journal.update { it.copy(hasMissedLook = missedLook.get() != null) } }.onFailure {
+            val description = PaykitWalletService.describe(it)
+            Logger.warn("Failed to note whether the allowances were looked at: '$description'", context = TAG)
+            if (!isComplete && it !is SerializationException) throw it
         }
     }
 

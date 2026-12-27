@@ -85,6 +85,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
@@ -3063,6 +3064,47 @@ class PaykitAutomaticPaymentsTest {
 
             assertPaysOnlyLater(checkNotNull(earlier), later = 2 * index + 2)
         }
+    }
+
+    @Test
+    fun `what came before the acceptance stays the user's, also when nothing could be kept as it came`() = runTest {
+        requests.onSynced()
+        nowMs = 60 * MINUTE
+        entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+        requests.receive(nativeWallet)
+        // As far ahead as a clock may be.
+        val earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+        // It can't be decided while Paykit can't read every Allowance.
+        isListWhole = false
+        onReceive = {
+            entries.value = listOf(allowance(acceptedAtMs = nowMs))
+            report()
+        }
+        // Each file is first written beside itself.
+        val inTheWay = File(folder.root, "allowances.json.tmp").also { it.mkdir() }
+        val reads = List(2) { runCatching { requests.receive(nativeWallet) } }
+        inTheWay.delete()
+        isListWhole = true
+        restart()
+        requests.receive(nativeWallet)
+
+        assertPaysOnlyLater(earlier, later = 2)
+        reads.forEach { assertIs<IOException>(it.exceptionOrNull()) }
+    }
+
+    @Test
+    fun `the feed is read on without a journal that makes sense, and nothing is paid`() = runTest {
+        requests.onSynced()
+        file("allowances").writeText("{")
+
+        requests.receive(nativeWallet)
+        nowMs += MINUTE
+        val request = receive(1)
+        sut.afterReceive()
+
+        verify(nativeWallet).receive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
     }
 
     @Test
