@@ -65,12 +65,12 @@ class OnchainStoreFilesTest {
         write(STORE, "store")
         write("$MOVED-journal", "journal")
 
-        sut.deleteLoneMovedJournal(path)
+        sut.deleteStrayMovedJournal(path)
         assertEquals(mapOf(STORE to "store"), files())
 
         write(MOVED, "moved")
         write("$MOVED-journal", "journal")
-        sut.deleteLoneMovedJournal(path)
+        sut.deleteStrayMovedJournal(path)
         assertEquals(mapOf(STORE to "store", MOVED to "moved", "$MOVED-journal" to "journal"), files())
     }
 

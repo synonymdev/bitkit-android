@@ -627,6 +627,26 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     // region lost stores
 
     @Test
+    fun `a moved journal that cannot be deleted keeps no wallet closed`() = test {
+        givenUsedWallet()
+        doAnswer { throw IOException("busy") }.whenever(core).deleteStrayMovedJournal(any())
+        stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), wallet())
+
+        assertTrue(sut.open(0).replacedCorruptStore)
+
+        verify(core, times(1)).deleteStrayMovedJournal(STORE_PATH)
+    }
+
+    @Test
+    fun `an open without a store deletes a moved journal that was left, and one with a store does not`() = test {
+        stubOpen(wallet(), wallet())
+        sut.open(0)
+        sut.open(0)
+
+        verify(core, times(1)).deleteStrayMovedJournal(STORE_PATH)
+    }
+
+    @Test
     fun `a corrupt store is replaced and hands out no address until a full scan succeeds`() = test {
         givenUsedWallet()
         val wallet = wallet()
@@ -654,7 +674,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertEquals(WIDEST_STOP_GAP, floorsAtDelete?.requiredGap)
         inOrder(core, wallet) {
             verify(core).open(any(), anyOrNull(), any(), any(), any())
-            verify(core).deleteLoneMovedJournal(STORE_PATH)
+            verify(core).deleteStrayMovedJournal(STORE_PATH)
             verify(core).deleteStore(STORE_PATH)
             verify(core).open(any(), anyOrNull(), any(), any(), any())
             verify(wallet).revealReceiveAddressesToAccount(OnchainAddressType.NATIVE_SEGWIT, 0u, 7u)

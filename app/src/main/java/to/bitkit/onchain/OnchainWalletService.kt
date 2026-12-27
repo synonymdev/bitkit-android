@@ -139,9 +139,9 @@ class OnchainWalletCore @Inject constructor(
 
     /**
      * Deletes a moved journal that has no moved store. Its store stayed behind when the app died between the two
-     * renames, and that store is about to be deleted: later the journal could be taken for another store's.
+     * renames, and that store is gone or about to be deleted: later the journal could be taken for another store's.
      */
-    fun deleteLoneMovedJournal(storagePath: String) {
+    fun deleteStrayMovedJournal(storagePath: String) {
         val moved = File(storagePath, MOVED_STORE_FILE_NAME)
         if (!moved.exists()) Files.deleteIfExists(File(moved.path + JOURNAL_SUFFIX).toPath())
     }
@@ -921,6 +921,7 @@ class OnchainWalletService @Inject constructor(
     // this wallet is known only once it is open. It is set at every open, so none is left over from an earlier one.
     private suspend fun markLostStore(request: OpenRequest) {
         val storeExists = core.storeExists(request.storagePath)
+        if (!storeExists) deleteStrayMovedJournal(request)
         // Asked at the first open only: afterwards the record knows
         val isFirstOpen = !storeExists && !request.isCreatedHere && floorStore.load(request.walletIndex) == null
         val ldkNodeRan = isFirstOpen && withContext(ioDispatcher) { ldkIndexReader.ldkNodeRan(request.walletIndex) }
@@ -1270,10 +1271,17 @@ class OnchainWalletService @Inject constructor(
             context = TAG,
         )
         // Before the store: a death in between leaves a store that is still found corrupt
-        withContext(ioDispatcher) { core.deleteLoneMovedJournal(request.storagePath) }
+        deleteStrayMovedJournal(request)
         core.deleteStore(request.storagePath)
         // The store that replaces it numbers its events from the start
         pump.forgetFailures(request.walletIndex)
+    }
+
+    // The open does not depend on it: only a store that is moved aside later does
+    private suspend fun deleteStrayMovedJournal(request: OpenRequest) = withContext(ioDispatcher) {
+        runSuspendCatching { core.deleteStrayMovedJournal(request.storagePath) }
+            .onFailure { Logger.warn("Failed to delete a left moved journal: ${redacted(it)}", context = TAG) }
+        Unit
     }
 
     private suspend fun addAccountsOneByOne(
