@@ -111,6 +111,7 @@ import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainListedTransaction
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReader
+import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainSendWallet
 import to.bitkit.onchain.OnchainSpender
@@ -151,6 +152,7 @@ class LightningRepo @Inject constructor(
     private val lightningService: LightningService,
     private val onchainBackend: OnchainBackend,
     private val onchainReader: OnchainReader,
+    private val onchainReadiness: OnchainReadiness,
     private val settingsStore: SettingsStore,
     private val coreService: CoreService,
     private val keychain: Keychain,
@@ -849,23 +851,7 @@ class LightningRepo @Inject constructor(
             return
         }
         val listed = event.toListedTransaction()
-        if (listed != null) {
-            runSuspendCatching {
-                // The journal asks the wallet what became of its transactions; the event only says when to ask.
-                val attempt = recoveryCoordinator.settle()
-                // The payment may be another of the attempt's transactions than the one this event names.
-                if (attempt != null && attempt.hasPositiveEvidence && !attempt.localFollowupComplete &&
-                    attempt.finishesAsOrdinarySend
-                ) {
-                    finishOnchainSendLocally(attempt)
-                    onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
-                }
-            }
-                .onFailure {
-                    Logger.warn("Failed to record exact on-chain transaction observation", it, context = TAG)
-                    scheduleOrdinaryFollowupRetry()
-                }
-        }
+        if (listed != null) settleAfterWalletChange()
         handleLdkEvent(event)
         recordProbeOutcome(event)
         val settledReceiveInvoice: SettledReceiveInvoice?
@@ -903,6 +889,28 @@ class LightningRepo @Inject constructor(
                 settledReceiveAddress = settledReceiveAddress,
             ),
         )
+    }
+
+    /**
+     * For when the wallet's list of transactions changed: asks what became of the open attempt, and finishes an
+     * ordinary payment that turns out accepted. It can wait as long as a send that runs, so an event is never made to
+     * wait for it.
+     */
+    suspend fun settleAfterWalletChange() {
+        runSuspendCatching {
+            // The journal asks the wallet what became of its transactions; the event only says when to ask.
+            val attempt = recoveryCoordinator.settle()
+            // The payment may be another of the attempt's transactions than the one an event names.
+            if (attempt != null && attempt.hasPositiveEvidence && !attempt.localFollowupComplete &&
+                attempt.finishesAsOrdinarySend
+            ) {
+                finishOnchainSendLocally(attempt)
+                onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
+            }
+        }.onFailure {
+            Logger.warn("Failed to record exact on-chain transaction observation", it, context = TAG)
+            scheduleOrdinaryFollowupRetry()
+        }
     }
 
     private suspend fun onSparkEvent(event: PaymentEvent) {
@@ -2908,6 +2916,7 @@ class LightningRepo @Inject constructor(
             OnchainPreparedSenderAdapter(onchainSendWallet),
             onchainSendWallet,
             bgDispatcher,
+            isCatchingUp = { onchainReadiness.state.value.isCatchingUp },
         )
     }
 

@@ -480,6 +480,31 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
     }
 
     @Test
+    fun `nothing is settled while the wallet catches up, whatever it answers`() = test {
+        val f = Fixture(Kind.ORDINARY, State.N)
+        val fake = FakeOnchainSendWallet()
+        var isCatchingUp = true
+        val coordinator =
+            OnchainSendCoordinator(f.store, OnchainPreparedSenderAdapter(fake), fake, testDispatcher) { isCatchingUp }
+        val before = f.reread()
+
+        // The wallet has not looked at the payment's address, so even a payment on the network reads as unlisted
+        listOf(
+            OnchainBroadcastStatus.Unlisted,
+            OnchainBroadcastStatus.Dropped,
+            OnchainBroadcastStatus.Accepted(FIRST, 500uL),
+        ).forEach { status ->
+            fake.status = { status }
+            assertEquals(before, coordinator.settle())
+            assertEquals(before, f.reread())
+        }
+        assertEquals(0, fake.statusReads.size)
+
+        isCatchingUp = false
+        assertEquals(FIRST, requireNotNull(coordinator.settle()).txid)
+    }
+
+    @Test
     fun `an attempt of a released version without coins or a list is settled by its own transaction only`() = test {
         val f = Fixture(Kind.ORDINARY, State.N)
         val fake = FakeOnchainSendWallet()

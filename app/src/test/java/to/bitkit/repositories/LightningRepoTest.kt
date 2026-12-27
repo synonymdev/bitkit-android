@@ -121,6 +121,7 @@ import to.bitkit.onchain.LdkOnchainReader
 import to.bitkit.onchain.OnchainBroadcastStatus
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
+import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.onchain.PreparedOnchainSend
@@ -242,6 +243,7 @@ class LightningRepoTest : BaseUnitTest() {
             lightningService = lightningService,
             onchainBackend = LdkOnchainBackend(lightningService),
             onchainReader = LdkOnchainReader(lightningService),
+            onchainReadiness = OnchainReadiness(),
             settingsStore = settingsStore,
             coreService = coreService,
             keychain = keychain,
@@ -3999,6 +4001,7 @@ class LightningRepoTest : BaseUnitTest() {
         lightningService = lightningService,
         onchainBackend = LdkOnchainBackend(lightningService),
         onchainReader = LdkOnchainReader(lightningService),
+        onchainReadiness = OnchainReadiness(),
         settingsStore = settingsStore,
         coreService = coreService,
         keychain = keychain,
@@ -4127,6 +4130,7 @@ class LightningRepoTest : BaseUnitTest() {
             lightningService = lightningService,
             onchainBackend = LdkOnchainBackend(lightningService),
             onchainReader = LdkOnchainReader(lightningService),
+            onchainReadiness = OnchainReadiness(),
             settingsStore = settingsStore,
             coreService = coreService,
             keychain = keychain,
@@ -5721,6 +5725,7 @@ class LightningRepoTest : BaseUnitTest() {
             lightningService = lightningService,
             onchainBackend = LdkOnchainBackend(lightningService),
             onchainReader = LdkOnchainReader(lightningService),
+            onchainReadiness = OnchainReadiness(),
             settingsStore = settingsStore,
             coreService = coreService,
             keychain = keychain,
@@ -6186,6 +6191,7 @@ class LightningRepoTest : BaseUnitTest() {
             lightningService = lightningService,
             onchainBackend = LdkOnchainBackend(lightningService),
             onchainReader = LdkOnchainReader(lightningService),
+            onchainReadiness = OnchainReadiness(),
             settingsStore = settingsStore,
             coreService = coreService,
             keychain = keychain,
@@ -6601,6 +6607,7 @@ class LightningRepoTest : BaseUnitTest() {
             bgDispatcher = testDispatcher, lightningService = lightningService, settingsStore = settingsStore,
             onchainBackend = LdkOnchainBackend(lightningService),
             onchainReader = LdkOnchainReader(lightningService),
+            onchainReadiness = OnchainReadiness(),
             coreService = coreService,
             keychain = keychain, lnurlService = lnurlService,
             cacheStore = cacheStore, preActivityMetadataRepo = preActivityMetadataRepo,
@@ -6677,6 +6684,7 @@ class LightningRepoTest : BaseUnitTest() {
             bgDispatcher = testDispatcher, lightningService = lightningService, settingsStore = settingsStore,
             onchainBackend = LdkOnchainBackend(lightningService),
             onchainReader = LdkOnchainReader(lightningService),
+            onchainReadiness = OnchainReadiness(),
             coreService = coreService,
             keychain = keychain, lnurlService = lnurlService,
             cacheStore = cacheStore, preActivityMetadataRepo = preActivityMetadataRepo,
@@ -6764,6 +6772,7 @@ class LightningRepoTest : BaseUnitTest() {
             bgDispatcher = testDispatcher, lightningService = lightningService, settingsStore = settingsStore,
             onchainBackend = LdkOnchainBackend(lightningService),
             onchainReader = LdkOnchainReader(lightningService),
+            onchainReadiness = OnchainReadiness(),
             coreService = coreService,
             keychain = keychain, lnurlService = lnurlService,
             cacheStore = cacheStore, preActivityMetadataRepo = preActivityMetadataRepo,
