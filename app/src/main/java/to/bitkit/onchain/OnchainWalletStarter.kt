@@ -211,6 +211,8 @@ class OnchainWalletStarter @Inject constructor(
     } catch (error: OnchainWalletOpenError.StoreOfAnotherWallet) {
         if (movedStoreAside) throw error
         wallet.moveStoreAside(walletIndex)
+        // A wipe can have had its turn at the store meanwhile, and it deletes the moved one too
+        if (isGateUp()) throw OnchainWalletNotOpen()
         movedStoreAside = true
         wallet.open(walletIndex)
     }
@@ -225,6 +227,8 @@ class OnchainWalletStarter @Inject constructor(
     }
 
     private fun onOpenFailed(walletIndex: Int, error: Throwable) {
+        // The wipe ended this open, and the end of the wipe asks for the next one
+        if (isGateUp()) return
         Logger.error("Failed to open on-chain wallet '$walletIndex': ${redacted(error)}", context = TAG)
         readiness.update { it.copy(phase = OnchainWalletPhase.Unavailable(error.unavailableCause())) }
         isOpenHopeless = error is OnchainWalletOpenError.AppUpdateRequired ||

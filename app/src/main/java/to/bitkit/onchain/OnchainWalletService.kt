@@ -39,6 +39,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.data.keychain.requireWalletRestoreComplete
 import to.bitkit.data.withRequiredNativeSegwitMonitoring
 import to.bitkit.di.IoDispatcher
@@ -1013,6 +1014,8 @@ class OnchainWalletService @Inject constructor(
     }
 
     private suspend fun openRequest(walletIndex: Int): OpenRequest {
+        // The wipe deletes the store before the seed: an open between the two would leave a store of the old wallet
+        if (keychain.isWipePendingOrUnreadable()) throw OnchainWalletNotOpen()
         keychain.requireWalletRestoreComplete()
         val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw ServiceError.MnemonicNotFound()
         val settings = settingsStore.data.first()

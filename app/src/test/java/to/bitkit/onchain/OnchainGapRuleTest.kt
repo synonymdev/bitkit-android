@@ -448,6 +448,18 @@ class OnchainGapRuleTest : BaseUnitTest() {
     }
 
     @Test
+    fun `no store is made while a wipe is not finished, also when that cannot be read`() = test {
+        seed = SEED
+        whenever(keychain.loadWipePending()).thenReturn("pending")
+        assertFailsWith<OnchainWalletNotOpen> { sut.open(0) }
+        whenever(keychain.loadWipePending()).thenThrow(IllegalStateException("unreadable"))
+        assertFailsWith<OnchainWalletNotOpen> { sut.open(0) }
+
+        assertFalse(hasStore)
+        assertNull(record())
+    }
+
+    @Test
     fun `a wallet that is restored never opens the store and record an earlier one left`() = test {
         create()
         assertOpensAsNew()

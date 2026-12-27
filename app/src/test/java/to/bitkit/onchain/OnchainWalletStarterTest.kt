@@ -300,6 +300,26 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a wipe that begins while a store is moved aside stops the second open`() = starterTest {
+        openErrors += OnchainWalletOpenError.StoreOfAnotherWallet(IllegalStateException())
+        whenever { wallet.moveStoreAside(any()) }.doSuspendableAnswer {
+            calls += "moveAside"
+            sut.setWiping(true)
+        }
+        calls.clear()
+        givenStarted()
+        advance(5.minutes)
+
+        assertEquals(listOf("open", "moveAside"), calls)
+        assertEquals(OnchainWalletPhase.Ready, state().phase, "a wipe is no fault of the wallet")
+
+        // A wipe that failed leaves the wallet there
+        sut.setWiping(false)
+        settle()
+        assertEquals(0, openIndex)
+    }
+
+    @Test
     fun `a missing seed ends the tries until a wallet exists again`() = starterTest {
         openErrors += ServiceError.MnemonicNotFound()
         givenStarted()
