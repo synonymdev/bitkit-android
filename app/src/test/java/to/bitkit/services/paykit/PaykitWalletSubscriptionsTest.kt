@@ -1112,6 +1112,8 @@ class PaykitWalletSubscriptionsTest {
         nowMs = DAY
         whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
         assertShown(isExpired = false, "Accepted, though the last read since the news doesn't say so")
+        // Nothing else says that the read from before was asked again.
+        verify(wallet, times(2)).payeeActivity()
         val accepted = shownIn(sut.sentForLists())
         assertTrue(accepted.isCreatedVisible(now))
         assertFalse(accepted.canCancel(now))
