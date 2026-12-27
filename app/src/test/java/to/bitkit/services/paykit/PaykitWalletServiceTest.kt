@@ -942,6 +942,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet that a sign-out overtakes while it is asked for a pause or a loss is shut down and never runs`() =
+        feedTest {
+            val ran = listOf("pause", "loss").filter { answer ->
+                val service = createSut(StandardTestDispatcher(testScheduler))
+                var isCurrent = true
+                val wallet = openWallet()
+                whenever(wallet.paused()).thenAnswer { null.also { if (answer == "pause") isCurrent = false } }
+                whenever(wallet.accountLoss()).thenAnswer { null.also { if (answer == "loss") isCurrent = false } }
+                var isClosed = false
+                whenever(wallet.shutdown()).doSuspendableAnswer { isClosed = true }
+
+                service.runIfCurrent(wallet, { isCurrent })
+
+                assertFalse(isCurrent, answer)
+                service.nativeWallet != null || !isClosed
+            }
+            assertEquals(emptyList(), ran)
+        }
+
+    @Test
     fun `a wallet whose start was cancelled as it opened is shut down and never runs`() = test {
         val wallet = mock<NativeWallet>()
 
@@ -4891,6 +4911,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     private suspend fun openWallet() = mock<NativeWallet>().also { wallet -> stubReads(wallet) { awaitCancellation() } }
 
+    private suspend fun PaykitWalletService.runIfCurrent(
+        wallet: NativeWallet,
+        isCurrent: Boolean,
+        openedWith: String? = null,
+    ) = runIfCurrent(wallet, { isCurrent }, openedWith)
+
     /** Runs [block] with the objects of the native library that a start makes, which unit tests lack. */
     private suspend fun withHost(
         onLoad: () -> NativeWallet,
@@ -6603,6 +6629,45 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertSame(wallet, service.payingWallet)
         assertNull(service.allowanceWallet)
         assertNull(service.listedWallet)
+    }
+
+    @Test
+    fun `no wallet opens during a sign-out, and the next one pays by itself, also when that failed`() = feedTest {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        service.isInUse = true
+        // As once it opened.
+        val wallet = openWallet()
+        var opens = 0
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).doSuspendableAnswer {
+            opens++
+            service.runIfCurrent(wallet, isCurrent = true)
+            throw AppError("open")
+        }
+        val goesOn = CompletableDeferred<Unit>()
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(
+            flow {
+                goesOn.await()
+                emit(true)
+            },
+        )
+        val start = launch { service.start(DISPATCH_ORIGIN) }
+        runCurrent()
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(isPaykitSwitchOn)
+
+        whenever(pubkyRepo.isSigningOut).thenReturn(true)
+        service.endLists()
+        goesOn.complete(Unit)
+        start.join()
+        service.start(DISPATCH_ORIGIN)
+        assertEquals(0, opens)
+        assertNull(service.nativeWallet)
+        assertFalse(service.isWalletExpected(paymentsAvailable = true, dispatchOrigin = DISPATCH_ORIGIN))
+
+        whenever(pubkyRepo.isSigningOut).thenReturn(false)
+        service.start(DISPATCH_ORIGIN)
+        assertSame(wallet, service.allowanceWallet)
     }
 
     @Test

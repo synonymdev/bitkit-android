@@ -9,6 +9,7 @@ import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
 import com.synonym.paykit.DeliveryEvent
 import com.synonym.paykit.InboxEvent
+import com.synonym.paykit.KeptPeer
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.NotNowKind
 import com.synonym.paykit.OneTimeRequest
@@ -144,7 +145,7 @@ class PaykitAutomaticPaymentsTest {
 
     /** The wallet is open without paying by itself, as for a push message alone. */
     private var isOpenAside = false
-    private var isAdmitted = true
+    private var keptPeer = KeptPeer.KEPT
 
     /** The contacts of whom a message waits to be judged. */
     private val unjudged = mutableSetOf<String?>()
@@ -205,8 +206,8 @@ class PaykitAutomaticPaymentsTest {
         whenever(nativeWallet.paymentOutcomes()).thenReturn(emptyList())
         whenever(nativeWallet.blockedCounterparties()).thenReturn(emptyList())
         whenever(nativeWallet.hasUnjudgedMessageFrom(any())).thenReturn(false)
-        whenever(nativeWallet.admits(PAYEE_BYTES)).doSuspendableAnswer { isAdmitted }
-        whenever(nativeWallet.admits(OTHER_PAYEE_BYTES)).thenReturn(true)
+        whenever(nativeWallet.keptPeer(PAYEE_BYTES)).doSuspendableAnswer { keptPeer }
+        whenever(nativeWallet.keptPeer(OTHER_PAYEE_BYTES)).thenReturn(KeptPeer.KEPT)
         whenever(nativeWallet.receive()).doSuspendableAnswer { onReceive() }
         whenever(nativeWallet.endAllowance(any())).doSuspendableAnswer { onEnd() }
         whenever(nativeWallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
@@ -397,23 +398,135 @@ class PaykitAutomaticPaymentsTest {
         assertLeftToUser(earlier)
     }
 
+    // Another phone can have deleted them, and a message to them has the wallet admit them all the same.
     @Test
-    fun `an allowance pays only while the wallet admits its contact, and goes on with what comes after`() = runTest {
+    fun `an allowance pays nobody the wallet doesn't keep as a contact, and starts over once it does`() = runTest {
         startPaying()
-        isAdmitted = false
-        val request = receive(1)
-        sut.afterReceive()
-        assertEquals(emptyList(), paid)
-        assertLeftToUser(request)
+        for ((index, answer) in listOf(KeptPeer.BLOCKED, KeptPeer.NOT_KEPT).withIndex()) {
+            nowMs += MINUTE
+            keptPeer = answer
+            val request = receive(2 * index + 1)
+            sut.afterReceive()
+            assertLeftToUser(request)
 
-        isAdmitted = true
-        sut.afterReceive()
-        assertEquals(emptyList(), paid)
-        assertLeftToUser(request)
+            nowMs += MINUTE
+            keptPeer = KeptPeer.KEPT
+            sut.afterReceive()
+            assertLeftToUser(request)
 
-        val later = receive(2)
+            nowMs += MINUTE
+            val later = receive(2 * index + 2)
+            sut.afterReceive()
+            assertEquals(later, paid.lastOrNull()?.first, "$answer")
+            assertEquals(index + 1, paid.size, "$answer")
+        }
+    }
+
+    // Another phone can have added one who isn't kept, until a read got to the end of the feed.
+    @Test
+    fun `a request waits while the wallet can't tell whether its payee is a contact, and is paid once`() = runTest {
+        startPaying()
+        val answers = listOf(
+            KeptPeer.UNKNOWN to report(),
+            KeptPeer.NOT_KEPT to report(more = true),
+            KeptPeer.NOT_KEPT to report(stopped = true),
+        )
+        for ((index, answer) in answers.withIndex()) {
+            val (kept, report) = answer
+            val isAtEnd = !report.more && !report.stopped
+            val case = "$kept, more ${report.more}, stopped ${report.stopped}"
+            keptPeer = kept
+            val request = receive(index + 1)
+            val started = journal.read().startedAtMs
+            onReceive = { report }
+            repeat(2) {
+                requests.onRead(nativeWallet, requests.receive(nativeWallet))
+                sut.onReceived(isAtEnd = isAtEnd, mayStart = isAtEnd)
+                sut.pay()
+            }
+            assertEquals(index, paid.size, case)
+            assertPaidByAllowance(request)
+            nowMs += MINUTE
+            assertAwaited(request)
+            assertEquals(started, journal.read().startedAtMs, case)
+            assertEquals(emptySet(), journal.read().manualRequests, case)
+
+            keptPeer = KeptPeer.KEPT
+            onReceive = { report() }
+            repeat(2) { sut.afterReceive() }
+            assertEquals(request, paid.lastOrNull()?.first, case)
+            assertEquals(index + 1, paid.size, case)
+        }
+    }
+
+    @Test
+    fun `a contact removed elsewhere is gone by a read to the end of the feed, also while a key is awaited`() =
+        runTest {
+            startPaying()
+            nowMs += MINUTE
+            keptPeer = KeptPeer.NOT_KEPT
+            onReceive = { report(scopeKeysAwaited = true) }
+            requests.onRead(nativeWallet, requests.receive(nativeWallet))
+            sut.onReceived(isAtEnd = true, mayStart = false)
+            val meanwhile = receive(1)
+            sut.pay()
+            assertLeftToUser(meanwhile)
+
+            keptPeer = KeptPeer.KEPT
+            onReceive = { report() }
+            assertStartsOver(meanwhile)
+        }
+
+    @Test
+    fun `a request under an allowance that can't start yet is shown while the wallet can't tell of its contact`() =
+        runTest {
+            entries.value = emptyList()
+            startPaying()
+            nowMs += MINUTE
+            keptPeer = KeptPeer.UNKNOWN
+            entries.value = listOf(allowance(acceptedAtMs = nowMs))
+            val request = receive(1)
+            sut.afterReceive()
+            assertNull(journal.read().startedAtMs[ALLOWANCE])
+            assertAwaited(request)
+
+            keptPeer = KeptPeer.KEPT
+            repeat(2) { sut.afterReceive() }
+            assertEquals(listOf(request), paid.map { it.first })
+        }
+
+    @Test
+    fun `no limit is told while the wallet can't tell whether the payee is a contact`() = runTest {
+        val events = events()
+        startPaying()
+        keptPeer = KeptPeer.UNKNOWN
+        receive(1, sats = PER_PAYMENT + 1uL)
+        repeat(2) { sut.afterReceive() }
+        assertEquals(emptyList(), events)
+        assertEquals(emptySet(), journal.read().manualRequests)
+
+        keptPeer = KeptPeer.KEPT
         sut.afterReceive()
-        assertEquals(listOf(later), paid.map { it.first })
+        assertEquals(listOf<PaykitAllowanceEvent>(PaykitAllowanceEvent.LimitReached(PAYEE, PER_PAYMENT + 1uL)), events)
+    }
+
+    @Test
+    fun `an allowance starts only with a contact the wallet keeps, and has the feed read again only then`() = runTest {
+        entries.value = emptyList()
+        startPaying()
+        var reads = 0
+        onReceive = { report().also { reads++ } }
+        for (answer in listOf(KeptPeer.UNKNOWN, KeptPeer.NOT_KEPT, KeptPeer.BLOCKED)) {
+            keptPeer = answer
+            entries.value = listOf(allowance())
+            repeat(3) { sut.afterReceive() }
+            assertNull(journal.read().startedAtMs[ALLOWANCE], "$answer")
+            assertEquals(0, reads, "$answer")
+        }
+
+        keptPeer = KeptPeer.KEPT
+        repeat(2) { sut.afterReceive() }
+        assertNotNull(journal.read().startedAtMs[ALLOWANCE])
     }
 
     @Test
@@ -422,7 +535,7 @@ class PaykitAutomaticPaymentsTest {
         nowMs += MINUTE
         val request = receive(1)
         onReceive = {
-            isAdmitted = false
+            keptPeer = KeptPeer.NOT_KEPT
             report()
         }
 
@@ -441,12 +554,12 @@ class PaykitAutomaticPaymentsTest {
         nowMs += MINUTE
         val request = receive(1)
         onReceive = {
-            isAdmitted = false
+            keptPeer = KeptPeer.NOT_KEPT
             report()
         }
         sut.afterReceive()
 
-        isAdmitted = true
+        keptPeer = KeptPeer.KEPT
         onReceive = { report() }
         sut.afterReceive()
         assertEquals(emptyList(), paid)
@@ -464,7 +577,7 @@ class PaykitAutomaticPaymentsTest {
         nowMs += MINUTE
         val asked = listOf(receive(1), receive(2, sats = PER_PAYMENT + 1uL))
         onReceive = {
-            isAdmitted = false
+            keptPeer = KeptPeer.NOT_KEPT
             report()
         }
 
@@ -479,11 +592,11 @@ class PaykitAutomaticPaymentsTest {
     fun `a payment whose contact is removed while its request is looked at again doesn't go out`() = runTest {
         startPaying()
         val request = receive(1)
-        onRequests = { if (plans.current != null) isAdmitted = false }
+        onRequests = { if (plans.current != null) keptPeer = KeptPeer.NOT_KEPT }
 
         sut.afterReceive()
 
-        assertFalse(isAdmitted)
+        assertEquals(KeptPeer.NOT_KEPT, keptPeer)
         assertEquals(emptyList(), paid)
         assertLeftToUser(request)
     }
@@ -495,11 +608,11 @@ class PaykitAutomaticPaymentsTest {
         val request = receive(1, sats = PER_PAYMENT + 1uL)
         var reads = 0
         // After the feed, as the pass begins, and once more for the request before it is decided.
-        onRequests = { if (++reads == 3) isAdmitted = false }
+        onRequests = { if (++reads == 3) keptPeer = KeptPeer.NOT_KEPT }
 
         sut.afterReceive()
 
-        assertFalse(isAdmitted)
+        assertEquals(KeptPeer.NOT_KEPT, keptPeer)
         assertEquals(emptyList(), events)
         assertLeftToUser(request)
     }
@@ -511,12 +624,12 @@ class PaykitAutomaticPaymentsTest {
         val request = receive(2)
         var reads = 0
         // After the feed, as the pass begins, and once more for the request before it is decided.
-        onRequests = { if (++reads == 3) isAdmitted = false }
+        onRequests = { if (++reads == 3) keptPeer = KeptPeer.NOT_KEPT }
         sut.afterReceive()
-        assertFalse(isAdmitted)
+        assertEquals(KeptPeer.NOT_KEPT, keptPeer)
         assertEquals(emptyList(), paid)
 
-        isAdmitted = true
+        keptPeer = KeptPeer.KEPT
         sut.afterReceive()
 
         assertEquals(emptyList(), paid)
@@ -530,11 +643,11 @@ class PaykitAutomaticPaymentsTest {
         val request = receive(1)
         val next = receive(2)
         pay = { refused(WalletException.RetryLater(failure("allowance_limit"))) }
-        onRequests = { if (paid.isNotEmpty()) isAdmitted = false }
+        onRequests = { if (paid.isNotEmpty()) keptPeer = KeptPeer.NOT_KEPT }
         sut.afterReceive()
-        assertFalse(isAdmitted)
+        assertEquals(KeptPeer.NOT_KEPT, keptPeer)
 
-        isAdmitted = true
+        keptPeer = KeptPeer.KEPT
         onRequests = {}
         pay = { paidResult(it) }
         sut.afterReceive()
@@ -611,8 +724,6 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(emptyList(), paid)
         assertLeftToUser(request)
         whenever(nativeWallet.payRequest(any(), any())).doSuspendableAnswer {
-            // The proof goes to them, so the wallet admits them again.
-            isAdmitted = true
             paidResult(it.getArgument(0))
         }
         payByHand().join()
@@ -627,22 +738,18 @@ class PaykitAutomaticPaymentsTest {
         startPaying()
         deleteContact()
 
-        // They are told of the end, so the wallet admits them again.
         entries.value = listOf(allowance())
-        isAdmitted = true
 
         assertNoneOfTheirRequestsIsPaid()
     }
 
     @Test
-    fun `a deleted contact isn't paid by itself once the proof of an earlier payment reaches them`() = runTest {
+    fun `a deleted contact isn't paid by itself after an earlier payment to them`() = runTest {
         startPaying()
         val request = receive(1)
         sut.afterReceive()
         assertEquals(listOf(request), paid.map { it.first })
         deleteContact()
-
-        isAdmitted = true
 
         assertNoneOfTheirRequestsIsPaid()
     }
@@ -651,11 +758,11 @@ class PaykitAutomaticPaymentsTest {
     fun `a payment doesn't go out when its contact is deleted while its request is looked at again`() = runTest {
         startPaying()
         val request = receive(1)
-        // Admitted all along, as by a message that went out meanwhile.
+        // The wallet knows of it once the server was asked.
         onRequests = {
             if (plans.current != null) {
                 deleted = setOf(PAYEE)
-                readContacts = { emptyList() }
+                readContacts = { emptyList<String>().also { keptPeer = KeptPeer.NOT_KEPT } }
             }
         }
 
@@ -728,6 +835,7 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(emptyList(), paid)
 
         // The removal arrives.
+        keptPeer = KeptPeer.NOT_KEPT
         readContacts = { listOf(OTHER_PAYEE) }
         isRemovalPending = false
         sut.afterReceive()
@@ -745,7 +853,6 @@ class PaykitAutomaticPaymentsTest {
         sut.afterReceive()
         deleteContact()
         payingWallet.isReady = true
-        isAdmitted = true
         sut.afterReceive()
         nowMs += MINUTE
         val meanwhile = listOf(receive(2), receive(3, sats = PER_PAYMENT + 1uL))
@@ -754,6 +861,7 @@ class PaykitAutomaticPaymentsTest {
         // As a save does: they are noted as gone, the wallet keeps them, and they are off the list of the deleted.
         sut.noteGone(listOf(PAYEE)) { true }
         nowMs += MINUTE
+        keptPeer = KeptPeer.KEPT
         readContacts = { listOf(PAYEE) }
         sut.afterReceive()
         deleted = emptySet()
@@ -784,16 +892,15 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `right before a payment the server is asked whether a deleted contact is one, and at no other time`() =
+    fun `the server is asked for a deleted contact only right before a payment, and one it hasn't starts over`() =
         runTest {
             whenever(nativeWallet.identity()).thenReturn(ByteArray(32) { 3 })
             val identity = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 3 }))
-            var stored = PubkyStoreData()
+            // Another identity's list of the deleted says nothing here.
+            var stored = PubkyStoreData(deletedContacts = mapOf(OTHER_PAYEE to setOf(PAYEE)))
             var kept = emptyList<ByteArray>()
             var asked = 0
             val contactLists = mock<PaykitContactLists> {
-                // As last read, before another phone removed them.
-                onBlocking { contacts(any()) } doReturn listOf(PAYEE)
                 onBlocking { allowList(any()) } doAnswer {
                     asked++
                     AllowList(
@@ -818,14 +925,22 @@ class PaykitAutomaticPaymentsTest {
             repeat(2) { sut.afterReceive() }
             assertEquals(0, asked)
 
+            // The wallet's own copy still has them, the server hasn't.
             val second = receive(2)
             sut.afterReceive()
             assertEquals(listOf(first), paid.map { it.first })
             assertTrue(asked > 0)
 
             kept = listOf(PAYEE_BYTES)
+            nowMs += MINUTE
+            repeat(2) { sut.afterReceive() }
+            assertEquals(listOf(first), paid.map { it.first })
+            assertTrue(second in journal.load().manualRequests)
+
+            // This one goes by the phone's clock.
+            val third = receive(3, createdAtMs = System.currentTimeMillis())
             sut.afterReceive()
-            assertEquals(listOf(first, second), paid.map { it.first })
+            assertEquals(listOf(first, third), paid.map { it.first })
         }
 
     @Test
@@ -906,7 +1021,7 @@ class PaykitAutomaticPaymentsTest {
     @Test
     fun `a contact deleted before a restore isn't paid by itself, also once the user resumed`() = runTest {
         deleted = setOf(PAYEE)
-        readContacts = { emptyList() }
+        keptPeer = KeptPeer.NOT_KEPT
         entries.value = listOf(allowance(isPaused = true))
         startPaying()
 
@@ -916,41 +1031,21 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `nothing is paid while the allow list can't be read, and the allowance goes on once it can`() = runTest {
-        val offline = WalletException.RetryLater(failure("transport"))
+    fun `nothing is paid while the wallet can't read its contacts, and the allowance goes on once it can`() = runTest {
         startPaying()
-        deleted = setOf(PAYEE)
-        readContacts = { throw offline }
+        var isReadable = false
+        whenever(nativeWallet.keptPeer(PAYEE_BYTES)).doSuspendableAnswer {
+            if (isReadable) keptPeer else throw WalletException.RetryLater(failure("store"))
+        }
         val request = receive(1)
         repeat(2) { sut.afterReceive() }
         assertEquals(emptyList(), paid)
         assertLeftToUser(request)
 
-        readContacts = { listOf(PAYEE) }
+        isReadable = true
         sut.afterReceive()
 
         assertEquals(listOf(request), paid.map { it.first })
-    }
-
-    @Test
-    fun `a contact is deleted only for the identity that deleted them, and until the wallet keeps them`() = runTest {
-        val identity = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 3 }))
-        whenever(nativeWallet.identity()).thenReturn(ByteArray(32) { 3 })
-        var stored = PubkyStoreData(deletedContacts = mapOf(OTHER_PAYEE to setOf(PAYEE)))
-        val contactLists = mock<PaykitContactLists> {
-            onBlocking { contacts(any()) } doAnswer { readContacts() }
-        }
-        val sut = createInjected(contactLists) { stored }
-        val request = receive(1)
-        val incoming = requests.receivedRequests()
-        assertEquals(setOf(request), sut.covered(incoming, tried = emptySet()).waiting)
-
-        stored = PubkyStoreData(deletedContacts = mapOf(identity to setOf(PAYEE)))
-        readContacts = { emptyList() }
-        assertEquals(PaykitCoveredRequests(), sut.covered(incoming, tried = emptySet()))
-
-        readContacts = { listOf(PAYEE) }
-        assertEquals(setOf(request), sut.covered(incoming, tried = emptySet()).waiting)
     }
 
     @Test
@@ -1171,16 +1266,16 @@ class PaykitAutomaticPaymentsTest {
         val request = receive(1)
         var isLookedAtAgain = false
         onRequests = { if (plans.current != null) isLookedAtAgain = true }
-        whenever(nativeWallet.admits(PAYEE_BYTES)).doSuspendableAnswer {
+        whenever(nativeWallet.keptPeer(PAYEE_BYTES)).doSuspendableAnswer {
             if (isLookedAtAgain) isAppOnScreen.value = false
-            true
+            KeptPeer.KEPT
         }
 
         sut.afterReceive()
         assertTrue(isLookedAtAgain)
         assertEquals(emptyList(), paid)
 
-        whenever(nativeWallet.admits(PAYEE_BYTES)).thenReturn(true)
+        whenever(nativeWallet.keptPeer(PAYEE_BYTES)).thenReturn(KeptPeer.KEPT)
         isAppOnScreen.value = true
         sut.afterReceive()
         assertEquals(listOf(request), paid.map { it.first })
@@ -1803,6 +1898,31 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request that waited for a payment by hand isn't paid once its payee is no contact any more`() = runTest {
+        startPaying()
+        val byHandEnds = CompletableDeferred<Unit>()
+        whenever(nativeWallet.payRequest(any(), any())).doSuspendableAnswer {
+            byHandEnds.await()
+            refused(WalletException.NotSent(failure("no_destination")))
+        }
+        receive(1)
+        val byHand = payByHand()
+        val request = receive(2)
+        val automatic = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.pay() }
+        assertTrue(automatic.isActive)
+
+        // Another device removed them, which only the next read tells.
+        nowMs += MINUTE
+        onReceive = { report().also { keptPeer = KeptPeer.NOT_KEPT } }
+        byHandEnds.complete(Unit)
+        byHand.join()
+        automatic.join()
+
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+    }
+
+    @Test
     fun `a request says that an allowance pays it until it is paid, and not when the user pays it`() = runTest {
         startPaying()
         val request = receive(1)
@@ -2318,6 +2438,49 @@ class PaykitAutomaticPaymentsTest {
         }
 
         assertEquals(emptyList<String>(), handedBack)
+    }
+
+    @Test
+    fun `a request waits for as long as Paykit can't read its allowance, and is paid once after that`() = runTest {
+        val events = events()
+        startPaying()
+        val request = receive(1)
+        pay = { refused(WalletException.RetryLater(failure("dispatch_unavailable"))) }
+
+        repeat(4) {
+            sut.afterReceive()
+            assertEquals(it + 1, paid.size, "The same call goes out again")
+            nowMs += MINUTE
+            assertAwaited(request)
+        }
+        assertEquals(emptySet(), journal.read().manualRequests)
+        assertEquals(emptyList(), events)
+        verify(nativeWallet, never()).payRequest(any(), any())
+
+        pay = { paidResult(it) }
+        repeat(2) { sut.afterReceive() }
+        assertEquals(5, paid.size)
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+    }
+
+    @Test
+    fun `a payment that is still open is made once, and shows as paid once Paykit resumed it`() = runTest {
+        startPaying()
+        val request = receive(1)
+        pay = {
+            attempt(it, PaykitMethodAttempt.State.SUBMITTING)
+            PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")), emptyList())
+        }
+
+        repeat(3) { sut.afterReceive() }
+        assertEquals(1, paid.size)
+        assertEquals(PaykitIncomingRequest.Status.BEING_PAID, status(request))
+
+        paidResult(received.single().id)
+        requests.handleOutcomes(listOf(PaymentOutcome.Paid("attempt", "message")), nativeWallet)
+        sut.afterReceive()
+        assertEquals(1, paid.size)
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
     }
 
     @Test
@@ -3952,6 +4115,34 @@ class PaykitAutomaticPaymentsTest {
         }
 
     @Test
+    fun `what is open as allowances are turned off stays the user's, also under one whose acceptance is checked`() =
+        runTest {
+            val checked = AllowanceStatus.AWAITING_CONFLICT_CHECK
+            for ((index, hasStarted) in listOf(true, false).withIndex()) {
+                paid.clear()
+                nowMs += 60 * MINUTE
+                val accepted = allowance(acceptedAtMs = nowMs).copy(id = "0$index")
+                entries.value = listOf(if (hasStarted) accepted else accepted.copy(lifecycle = checked))
+                startPaying()
+                assertEquals(hasStarted, journal.read().startedAtMs[accepted.id] != null)
+                entries.value = listOf(accepted.copy(lifecycle = checked))
+                // As far ahead as a clock may be.
+                val open = receive(2 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
+                sut.pay()
+
+                isEnabled.value = false
+                sut.pay()
+                nowMs += MINUTE
+                enabledAtMs.value = nowMs
+                isEnabled.value = true
+                sut.pay()
+                entries.value = listOf(accepted)
+
+                assertPaysOnlyLater(open, later = 2 * index + 2)
+            }
+        }
+
+    @Test
     fun `what a contact asks for after the allowance started is paid while Paykit can't open another request`() =
         runTest {
             leftOut = 1uL
@@ -4402,13 +4593,13 @@ class PaykitAutomaticPaymentsTest {
     private suspend fun deleteContact() {
         deleted = setOf(PAYEE)
         readContacts = { listOf(OTHER_PAYEE) }
-        isAdmitted = false
+        keptPeer = KeptPeer.NOT_KEPT
         sut.afterReceive()
     }
 
-    /** The deleted contact, admitted again, asks for more within the limits, also after a restart. */
+    /** The deleted contact asks for more within the limits, also after a restart. */
     private suspend fun assertNoneOfTheirRequestsIsPaid() {
-        assertTrue(isAdmitted)
+        assertEquals(KeptPeer.NOT_KEPT, keptPeer)
         val earlier = paid.map { it.first }
         repeat(2) {
             sut.afterReceive()
@@ -4418,6 +4609,7 @@ class PaykitAutomaticPaymentsTest {
             assertEquals(earlier, paid.map { (key) -> key })
             assertLeftToUser(request)
             restart()
+            read()
         }
     }
 
@@ -4480,7 +4672,7 @@ class PaykitAutomaticPaymentsTest {
 
     /** As by another app of the identity, which starts no review here. Open requests read as blocked meanwhile. */
     private fun setBlocked(isBlocked: Boolean) {
-        isAdmitted = !isBlocked
+        keptPeer = if (isBlocked) KeptPeer.BLOCKED else KeptPeer.KEPT
         val from = if (isBlocked) OneTimeRequestStatus.OPEN else OneTimeRequestStatus.BLOCKED
         val to = if (isBlocked) OneTimeRequestStatus.BLOCKED else OneTimeRequestStatus.OPEN
         received.replaceAll { if (it.status == from) it.copy(status = to) else it }
@@ -4589,7 +4781,6 @@ class PaykitAutomaticPaymentsTest {
         },
         isAppOnScreen = isAppOnScreen,
         deletedContacts = { deleted },
-        contacts = { readContacts() },
         contactsNow = contactsNow,
         hasPendingRemoval = { isRemovalPending },
         checks = { checks() },
