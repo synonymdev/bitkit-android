@@ -106,8 +106,8 @@ class PaykitWalletAllowances internal constructor(
     private val wasReadWhole: (NativeWallet) -> Boolean = { true },
     /** A proposal ended that may be on its way without Paykit listing it. */
     private val onUnlisted: () -> Unit = {},
-    /** The keys of the one-time requests a contact made so far. */
-    private val requestsOf: suspend (String) -> Set<String> = { emptySet() },
+    /** The one-time requests a contact made so far. */
+    private val requestsOf: suspend (String) -> List<PaykitIncomingRequest> = { emptyList() },
     /** This wallet changed an Allowance, which Paykit's own store holds. */
     private val onStoreChanged: () -> Unit = {},
     /**
@@ -651,9 +651,11 @@ class PaykitWalletAllowances internal constructor(
     suspend fun accept(id: String): Result<Unit> = act { wallet ->
         val allowance = entry(id, wallet) { it.isAnswerable }
         if (allowance.isAllower) {
-            // What is open stays the user's, also what Paykit can't list as the Allowance starts.
+            // What is open stays the user's or another Allowance's, also what Paykit can't list as this one starts. The
+            // Allowances are read after it, as one can have come with what it covers since they were last read.
             val earlier = requestsOf(allowance.counterparty)
-            journal.update({ this.wallet() === wallet }) { it.copy(manualRequests = it.manualRequests + earlier) }
+            val listed = read(wallet)
+            journal.update({ this.wallet() === wallet }) { it.withStored(earlier, listed) }
             accepting(wallet) { wallet.acceptExecutableAllowance(id.fromHex(), true) }
         } else {
             accepting(wallet) { wallet.acceptAllowance(id.fromHex()) }

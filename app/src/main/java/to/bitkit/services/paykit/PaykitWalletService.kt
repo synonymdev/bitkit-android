@@ -27,6 +27,7 @@ import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletNoticeKind
 import com.synonym.paykit.WalletStore
 import dagger.Lazy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -716,15 +717,30 @@ class PaykitWalletService @Inject constructor(
     /** The open wallet while it may pay. */
     val payingWallet: NativeWallet? get() = nativeWallet.takeUnless { isPaused.value }
 
+    /**
+     * The [payingWallet] while it may pay by itself: not out of use, nor once a sign-out or anything else that ends the
+     * identity's use of Paykit here has begun, though it stays open for the store's last backup.
+     */
+    val allowanceWallet: NativeWallet?
+        get() = payingWallet.takeIf { isInUse && !hasSignedOut && it !== endingWallet }
+
     // The installed wallet while it is open for a withdrawal alone.
     @Volatile
     private var withdrawingWallet: NativeWallet? = null
+
+    // The installed wallet while it is open for a push message alone.
+    @Volatile
+    private var wakeWallet: NativeWallet? = null
 
     /** Whether the wallet the contacts' payment lists belong to is open, be it only to withdraw them. */
     internal val canWriteLists: Boolean get() = nativeWallet != null || withdrawingWallet != null
 
     /** Whether [wallet] is the open one, be it only for a withdrawal, or null while none is. */
     internal fun isOpen(wallet: NativeWallet?): Boolean = wallet === (nativeWallet ?: withdrawingWallet)
+
+    /** Whether [wallet] is open, be it only for a push message or a withdrawal, and no other phone goes on with it. */
+    internal fun isOpenHere(wallet: NativeWallet): Boolean =
+        (wallet === wakeWallet || isOpen(wallet)) && !isPaused.value
 
     private val takeBackMutex = Mutex()
 
@@ -1040,7 +1056,8 @@ class PaykitWalletService @Inject constructor(
         if (key.ringPubky != null && !isBeforeSignIn && pubkyRepo.get().currentSignIn() == null) return null
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
         val isCurrent = { isInUse && !isTearingDown && generation.get() == startedAt }
-        if (isCurrent()) hasSignedOut = false
+        // Not with an open wallet: another start opened it, and a sign-out that began since keeps it for a last backup.
+        mutex.withLock { if (isCurrent() && nativeWallet == null) hasSignedOut = false }
         if (!isBeforeSignIn) {
             ensureSession(key, isCurrent).onFailure {
                 Logger.warn("Failed to extend the Pubky session for Paykit", it, context = TAG)
@@ -1134,6 +1151,8 @@ class PaykitWalletService @Inject constructor(
         val open = mutex.withLock { uncheckedOpen.value } ?: return
         val key = identityKey() ?: return
         if (key.secretKeyHex == open.secretKeyHex) return
+        // At once, though the lock may still be held.
+        endingWallet = open.wallet
         stop {
             if (nativeWallet !== open.wallet) return@stop
             beginIdentityEnd()
@@ -1251,22 +1270,21 @@ class PaykitWalletService @Inject constructor(
         state.scopes == PaykitEnrollmentState.SCOPES && state.appId != null && !state.isRemoved && store.exists
 
     private suspend fun readForWake(wallet: NativeWallet): List<PaykitIncomingRequest>? = try {
+        wakeWallet = wallet
         runSuspendCatching {
             var reads = 0
             do {
-                val report = wallet.receive()
+                val report = requests.get().receiveAside(wallet)
                 // Closed before a backup can start, but a new receive key it read has the next open make one.
                 storeBackups.onRead(wallet, report)
                 reads++
             } while (report.more && !report.stopped && reads < WAKE_READS)
             // Its requests are the other phone's to answer.
             if (checkPause(wallet)) return@runSuspendCatching null
-            val nowMs = nowMillis()
-            wallet.requests().whole(wallet).entries.mapNotNull { request ->
-                PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
-            }.filter { it.status == PaykitIncomingRequest.Status.PAYABLE }
+            wallet.oneTimeRequests(nowMillis()).filter { it.status == PaykitIncomingRequest.Status.PAYABLE }
         }.onFailure { Logger.warn("Failed to read Paykit for a wake: '${describe(it)}'", context = TAG) }.getOrNull()
     } finally {
+        wakeWallet = null
         withContext(NonCancellable) {
             runSuspendCatching { wallet.shutdown() }
                 .onFailure { Logger.warn("Failed to shut down Paykit after a wake: '${describe(it)}'", context = TAG) }
@@ -1739,8 +1757,9 @@ class PaykitWalletService @Inject constructor(
             contactsMutex.withLock {
                 allowList(wallet).toPeers().missingBlocks(publicKeys, takenOver).forEach { publicKey ->
                     requireStillOpen(wallet)
-                    contactLists.get().removing(wallet, publicKey) { wallet.block(peer(publicKey)) }
-                    noteRemoved(wallet, peer(publicKey))
+                    contactLists.get().removing(wallet, publicKey) {
+                        noting(wallet, peer(publicKey)) { wallet.block(it) }
+                    }
                     requests.get().notifyChanged()
                 }
             }
@@ -1900,12 +1919,21 @@ class PaykitWalletService @Inject constructor(
             val allowed = allowList(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }
             requireStillOpen(wallet)
             onRemoving(publicKey)
-            if (allowed?.reply != null) wallet.removeReply(peer)
+            // Noted by itself, as what comes after it can fail.
+            if (allowed?.reply != null) noting(wallet, peer) { wallet.removeReply(it) }
             requireStillOpen(wallet)
             // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
-            if (allowed?.kept == true) wallet.removeKeptPeer(peer)
+            noting(wallet, peer) { if (allowed?.kept == true) wallet.removeKeptPeer(it) }
         }
-        noteRemoved(wallet, peer)
+    }
+
+    // Notes that [peer] is gone once [remove] ended, also when that was cut off or may still take effect: Paykit can
+    // send it again with any later call.
+    private suspend fun noting(wallet: NativeWallet, peer: ByteArray, remove: suspend (ByteArray) -> Unit) {
+        val removal = runCatching { remove(peer) }
+        val error = removal.exceptionOrNull()
+        if (error == null || error is CancellationException || error.leavesMessage()) noteRemoved(wallet, peer)
+        removal.getOrThrow()
     }
 
     // Before any of [peers] is a contact again, unless [list] has them as one: a reply grant alone also admits someone
@@ -2036,6 +2064,8 @@ class PaykitWalletService @Inject constructor(
         forgetWallet()
         allowSignerRestore()
         if (state == null) return@endSignIn
+        // Also when the store can't be deleted: no identity goes on with it.
+        automaticPayments.get().forgetRemovals()
         // Before the store, with which this phone forgets how far it read and what it stored.
         if (hasLeft) removeStoreBackup(state)
         if (isAppOver) storeBackups.onProfileDeleted(state.appId)
@@ -2215,16 +2245,18 @@ class PaykitWalletService @Inject constructor(
         return PubkyPublicKeyFormat.matches(ringPubky, identity)
     }
 
-    private suspend fun removeStore(remove: () -> Unit) {
+    private suspend fun removeStore(keepsFiles: Boolean = false, remove: () -> Unit) {
         // The app a sign-in through Ring asks for has its keys in the store.
         ringSignIn.cancel()
-        changeStore(remove)
+        changeStore(keepsFiles, remove)
     }
 
-    // Everything read of the store and the files beside it is read again after [change].
-    private suspend fun changeStore(change: () -> Unit) {
+    // Everything read of the store and the files beside it is read again after [change]. With [keepsFiles] the same
+    // identity goes on with these files.
+    private suspend fun changeStore(keepsFiles: Boolean = false, change: () -> Unit) {
         requests.get().betweenOutcomes {
             val result = runCatching(change)
+            if (!keepsFiles && result.isSuccess) automaticPayments.get().forgetRemovals()
             storeBackups.forgetReads()
             requests.get().forgetPayments()
             // The lists drop the requests of the store that went.
@@ -2259,11 +2291,12 @@ class PaykitWalletService @Inject constructor(
     // Paykit reads the feed before this edit, but only so far, and refuses it until a later read reached the end. No
     // read follows a teardown, so one is made here.
     private suspend fun takeDownEndpoints(wallet: NativeWallet) {
-        runSuspendCatching { publicEndpoints.get().withdraw(wallet) }.onFailure {
+        suspend fun withdraw() = requests.get().editingRecord(wallet) { publicEndpoints.get().withdraw(wallet) }
+        runSuspendCatching { withdraw() }.onFailure {
             if (it !is WalletException.RetryLater || it.failure.code() != READ_OWED_CODE) throw it
             // What the feed brings a wallet opened for this alone is left to the next one that runs.
-            if (wallet === nativeWallet) requests.get().readFeed(wallet) else wallet.receive()
-            publicEndpoints.get().withdraw(wallet)
+            requests.get().run { if (wallet === nativeWallet) readFeed(wallet) else receiveAside(wallet) }
+            withdraw()
         }
     }
 
@@ -2662,7 +2695,7 @@ class PaykitWalletService @Inject constructor(
     // the next app has to warn of what the store that went knew.
     private suspend fun finishRemovedAside() {
         val state = removedGoingAside() ?: return
-        removeStore { store.replace(checkNotNull(state.refusedStore)) }
+        removeStore(keepsFiles = true) { store.replace(checkNotNull(state.refusedStore)) }
         // Again, as the removal can have come while the files were away.
         state.removedAppId?.let { requests.get().onAppRemoved(it, wallet = null, endsSent = false) }
         val replaced = state.replaced().let {
@@ -2680,7 +2713,7 @@ class PaykitWalletService @Inject constructor(
 
         override fun asideName(appId: String) = store.asideName(appId)
 
-        override suspend fun setAside(name: String) = removeStore { store.replace(name) }
+        override suspend fun setAside(name: String) = removeStore(keepsFiles = true) { store.replace(name) }
 
         override suspend fun backup(identity: ByteArray): PaykitStoreCopy? {
             keychain.requireWalletRestoreComplete()

@@ -33,4 +33,4 @@ internal suspend fun PaykitWalletRequests.payUnderAllowance(
     allowanceId: String,
     sats: ULong,
     isStillCovered: suspend () -> Boolean,
-): PaykitAutomaticPayResult = payUnderAllowance(shown(id), allowanceId, sats, isStillCovered)
+): PaykitAutomaticPayResult = payUnderAllowance(shown(id), allowanceId, sats) { isStillCovered() }
