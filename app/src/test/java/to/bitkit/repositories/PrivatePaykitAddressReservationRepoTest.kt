@@ -960,4 +960,31 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         assertTrue(sut.backupStateVersion.value > 0)
         verify(lightningRepo).newAddressInfoForType(AddressType.P2WPKH)
     }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `an address handed out before the ledger was cleared is not written into the next wallet's ledger`() = test {
+        whenever(reservationStore.reset()).thenAnswer { reservationData.value = PrivatePaykitReservationData() }
+        val calls = listOf<suspend () -> Result<String>>(
+            { sut.nextReusableReceiveAddress() },
+            { sut.currentOrRotatedAddress(CONTACT_KEY) },
+            { sut.currentOrRotatedPublicAddress(CONTACT_KEY) },
+        )
+        for (call in calls) {
+            val handOut = CompletableDeferred<Unit>()
+            whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
+                handOut.await()
+                Result.success(OnchainAddress(PRIVATE_ADDRESS, 1u, OnchainKeychain.RECEIVE))
+            }
+            val asked = async { call() }
+            runCurrent()
+
+            sut.clear()
+            val cleared = reservationData.value
+            handOut.complete(Unit)
+
+            assertTrue(asked.await().isFailure)
+            assertEquals(cleared, reservationData.value)
+        }
+    }
 }

@@ -194,8 +194,8 @@ class WalletRepoTest : BaseUnitTest() {
         whenever { cacheStore.update(any()) }.thenAnswer {
             cached = it.getArgument<(AppCacheData) -> AppCacheData>(0)(cached)
         }
-        whenever { cacheStore.setOnchainAddress(any()) }.thenAnswer {
-            cached = cached.copy(onchainAddress = it.getArgument(0))
+        whenever { cacheStore.setOnchainAddress(any(), any()) }.thenAnswer {
+            if (it.getArgument<() -> Boolean>(1)()) cached = cached.copy(onchainAddress = it.getArgument(0))
         }
         whenever { coreService.isAddressUsed(any()) }.thenReturn(false)
         // No address is handed out by itself, so that only the tests of that see the refresh it brings
@@ -217,11 +217,12 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(deriveBalanceStateUseCase.invoke(anyOrNull(), anyOrNull())).thenReturn(Result.success(BalanceState()))
 
         whenever(coreService.onchain).thenReturn(onchainService)
-        whenever(preActivityMetadataRepo.addPreActivityMetadataTags(any(), any())).thenReturn(Result.success(Unit))
+        whenever(preActivityMetadataRepo.addPreActivityMetadataTags(any(), any(), any()))
+            .thenReturn(Result.success(Unit))
         whenever(preActivityMetadataRepo.removePreActivityMetadataTags(any(), any())).thenReturn(Result.success(Unit))
         whenever(preActivityMetadataRepo.getPreActivityMetadata(any(), any())).thenReturn(Result.success(null))
         whenever(preActivityMetadataRepo.upsertPreActivityMetadata(any())).thenReturn(Result.success(Unit))
-        whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
+        whenever(preActivityMetadataRepo.addPreActivityMetadata(any(), any())).thenReturn(Result.success(Unit))
         whenever(preActivityMetadataRepo.resetPreActivityMetadataTags(any())).thenReturn(Result.success(Unit))
         whenever(preActivityMetadataRepo.deletePreActivityMetadata(any())).thenReturn(Result.success(Unit))
         whenever { lightningRepo.addressInfosForType(any(), any(), any(), any()) }
@@ -547,7 +548,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.refreshBip21IfShown().getOrThrow()
 
         verify(privatePaykitAddressReservationRepo, never()).nextReusableReceiveAddress()
-        verify(preActivityMetadataRepo, never()).addPreActivityMetadata(any())
+        verify(preActivityMetadataRepo, never()).addPreActivityMetadata(any(), any())
         verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
         assertEquals(saved, cached.copy(balance = null))
     }
@@ -579,7 +580,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertTrue(sut.updateBip21Invoice(SATS, "note").isFailure)
 
         verify(privatePaykitAddressReservationRepo, never()).nextReusableReceiveAddress()
-        verify(preActivityMetadataRepo, never()).addPreActivityMetadata(any())
+        verify(preActivityMetadataRepo, never()).addPreActivityMetadata(any(), any())
         assertEquals(AppCacheData(onchainAddress = ADDRESS), cached)
     }
 
@@ -591,7 +592,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.refreshBip21().getOrThrow()
 
         val metadata = argumentCaptor<PreActivityMetadata>()
-        verify(preActivityMetadataRepo, atLeastOnce()).addPreActivityMetadata(metadata.capture())
+        verify(preActivityMetadataRepo, atLeastOnce()).addPreActivityMetadata(metadata.capture(), any())
         assertTrue(metadata.allValues.all { it.paymentId == ADDRESS && it.tags == listOf("rent") })
         verify(privatePaykitAddressReservationRepo, never()).nextReusableReceiveAddress()
     }
@@ -1247,7 +1248,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(cacheStore.update(any())).doSuspendableAnswer { invocation ->
             cache.value = invocation.getArgument<(AppCacheData) -> AppCacheData>(0)(cache.value)
         }
-        whenever(cacheStore.setOnchainAddress(any())).doSuspendableAnswer { invocation ->
+        whenever(cacheStore.setOnchainAddress(any(), any())).doSuspendableAnswer { invocation ->
             cache.value = cache.value.copy(onchainAddress = invocation.getArgument(0))
         }
         val reservations = mock<PrivatePaykitReservationStore>()
@@ -1318,7 +1319,7 @@ class WalletRepoTest : BaseUnitTest() {
             whenever(cacheStore.update(any())).doSuspendableAnswer { invocation ->
                 cache.value = invocation.getArgument<(AppCacheData) -> AppCacheData>(0)(cache.value)
             }
-            whenever(cacheStore.setOnchainAddress(any())).doSuspendableAnswer { invocation ->
+            whenever(cacheStore.setOnchainAddress(any(), any())).doSuspendableAnswer { invocation ->
                 cache.value = cache.value.copy(onchainAddress = invocation.getArgument(0))
             }
             var checks = 0
@@ -1374,7 +1375,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(cacheStore.update(any())).doSuspendableAnswer { invocation ->
             cache.value = invocation.getArgument<(AppCacheData) -> AppCacheData>(0)(cache.value)
         }
-        whenever(cacheStore.setOnchainAddress(any())).doSuspendableAnswer { invocation ->
+        whenever(cacheStore.setOnchainAddress(any(), any())).doSuspendableAnswer { invocation ->
             cache.value = cache.value.copy(onchainAddress = invocation.getArgument(0))
         }
         val events = MutableSharedFlow<NodeEventUpdate>()
@@ -1424,7 +1425,7 @@ class WalletRepoTest : BaseUnitTest() {
             "A settled address must never be available in Savings",
         )
         assertTrue(states.none { it.onchainAddress == ADDRESS })
-        verify(cacheStore, never()).setOnchainAddress(ADDRESS)
+        verify(cacheStore, never()).setOnchainAddress(eq(ADDRESS), any())
         assertFalse(sut.walletState.value.isReceiveInvoiceUpdating)
         verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
     }
@@ -1696,7 +1697,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.loadFromCache()
         sut.setBolt11(INVOICE)
         val releaseCache = CompletableDeferred<Unit>()
-        whenever(cacheStore.setBip21(any())).doSuspendableAnswer { releaseCache.await() }
+        whenever(cacheStore.setBip21(any(), any())).doSuspendableAnswer { releaseCache.await() }
         val job = launch { sut.setBip21("bitcoin:$ADDRESS?lightning=$INVOICE") }
         val updatingWhileSuspended = sut.walletState.value.isReceiveInvoiceUpdating
         releaseCache.complete(Unit)
@@ -2686,7 +2687,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.setOnchainAddress(ADDRESS)
 
         assertEquals(ADDRESS, sut.walletState.value.onchainAddress)
-        verify(cacheStore).setOnchainAddress(ADDRESS)
+        verify(cacheStore).setOnchainAddress(eq(ADDRESS), any())
     }
 
     @Test
@@ -2700,7 +2701,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertTrue(result.isSuccess)
         assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
         verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
-        verify(cacheStore).setOnchainAddress(ADDRESS_NEW)
+        verify(cacheStore).setOnchainAddress(eq(ADDRESS_NEW), any())
     }
 
     @Test
@@ -2717,7 +2718,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
         assertEquals(INVOICE, sut.walletState.value.bolt11)
         verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
-        verify(cacheStore).setOnchainAddress(ADDRESS_NEW)
+        verify(cacheStore).setOnchainAddress(eq(ADDRESS_NEW), any())
     }
 
     @Test
@@ -2736,7 +2737,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
         assertEquals(INVOICE, sut.walletState.value.bolt11)
         verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
-        verify(cacheStore).setOnchainAddress(ADDRESS_NEW)
+        verify(cacheStore).setOnchainAddress(eq(ADDRESS_NEW), any())
     }
 
     @Test
@@ -2755,7 +2756,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertTrue(sut.replaceReusableReceiveAddress().isSuccess)
 
         val metadata = argumentCaptor<PreActivityMetadata>()
-        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
+        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture(), any())
         assertEquals(ADDRESS_NEW, metadata.firstValue.paymentId)
         assertEquals(listOf("rent"), metadata.firstValue.tags)
     }
@@ -2785,7 +2786,7 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertTrue(replacing.await().isSuccess)
         val metadata = argumentCaptor<PreActivityMetadata>()
-        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
+        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture(), any())
         assertEquals(listOf("rent", "coffee"), metadata.firstValue.tags)
     }
 
@@ -2815,7 +2816,7 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertTrue(replacing.await().isSuccess)
         val metadata = argumentCaptor<PreActivityMetadata>()
-        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
+        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture(), any())
         assertEquals(listOf("rent"), metadata.firstValue.tags)
     }
 
@@ -2847,7 +2848,7 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertTrue(replacing.await().isSuccess)
         val metadata = argumentCaptor<PreActivityMetadata>()
-        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
+        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture(), any())
         assertEquals(listOf("coffee", "rent"), metadata.firstValue.tags)
     }
 
@@ -2864,7 +2865,7 @@ class WalletRepoTest : BaseUnitTest() {
             allocate.await()
             Result.success(ADDRESS_NEW)
         }
-        whenever(preActivityMetadataRepo.addPreActivityMetadataTags(ADDRESS, listOf("rent")))
+        whenever(preActivityMetadataRepo.addPreActivityMetadataTags(eq(ADDRESS), eq(listOf("rent")), any()))
             .thenReturn(Result.success(Unit))
         sut = createSut()
         sut.loadFromCache()
@@ -2879,7 +2880,7 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertTrue(replacing.await().isSuccess)
         val metadata = argumentCaptor<PreActivityMetadata>()
-        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
+        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture(), any())
         assertEquals(ADDRESS_NEW, metadata.firstValue.paymentId)
         assertEquals(emptyList(), metadata.firstValue.tags)
         assertEquals(emptyList(), sut.walletState.value.selectedTags)
@@ -2917,7 +2918,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertTrue(sut.replaceReusableReceiveAddress().isSuccess)
 
         val metadata = argumentCaptor<PreActivityMetadata>()
-        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
+        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture(), any())
         assertEquals(ADDRESS_NEW, metadata.firstValue.paymentId)
         assertEquals(listOf("rent"), metadata.firstValue.tags)
         verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
@@ -2940,7 +2941,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertTrue(sut.replaceReusableReceiveAddress().isSuccess)
 
         val metadata = argumentCaptor<PreActivityMetadata>()
-        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
+        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture(), any())
         assertEquals(emptyList(), metadata.firstValue.tags)
     }
 
@@ -2986,7 +2987,7 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertEquals(ADDRESS, sut.walletState.value.onchainAddress)
         verify(privatePaykitAddressReservationRepo, never()).nextReusableReceiveAddress()
-        verify(cacheStore, never()).setOnchainAddress(any())
+        verify(cacheStore, never()).setOnchainAddress(any(), any())
     }
 
     @Test
@@ -3058,7 +3059,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.setBip21(testBip21)
 
         assertEquals(testBip21, sut.walletState.value.bip21)
-        verify(cacheStore).setBip21(testBip21)
+        verify(cacheStore).setBip21(eq(testBip21), any())
     }
 
     @Test
@@ -3082,8 +3083,8 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         assertEquals(listOf(ACTIVITY_TAG), sut.walletState.value.selectedTags)
-        verify(settingsStore).addLastUsedTag(ACTIVITY_TAG)
-        verify(preActivityMetadataRepo).addPreActivityMetadataTags(ADDRESS, listOf(ACTIVITY_TAG))
+        verify(settingsStore).addLastUsedTag(eq(ACTIVITY_TAG), any())
+        verify(preActivityMetadataRepo).addPreActivityMetadataTags(eq(ADDRESS), eq(listOf(ACTIVITY_TAG)), any())
     }
 
     @Test
@@ -3124,7 +3125,7 @@ class WalletRepoTest : BaseUnitTest() {
     @Test
     fun `addTagToSelected should fail when metadata repo fails`() = test {
         sut.setOnchainAddress(ADDRESS)
-        whenever(preActivityMetadataRepo.addPreActivityMetadataTags(ADDRESS, listOf(ACTIVITY_TAG)))
+        whenever(preActivityMetadataRepo.addPreActivityMetadataTags(eq(ADDRESS), eq(listOf(ACTIVITY_TAG)), any()))
             .thenReturn(Result.failure(error))
 
         val result = sut.addTagToSelected(ACTIVITY_TAG)
@@ -3378,7 +3379,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertTrue(sut.walletState.value.bip21.contains(ADDRESS))
         verify(cacheStore, never()).invalidateReceiveLightningInvoice(any())
         verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
-        verify(preActivityMetadataRepo, never()).addPreActivityMetadata(any())
+        verify(preActivityMetadataRepo, never()).addPreActivityMetadata(any(), any())
     }
 
     @Test
@@ -3848,5 +3849,203 @@ class WalletRepoTest : BaseUnitTest() {
         }
         sut.restoreWallet("restored-mnemonic", null).getOrThrow()
         assertTrue(observed.await().isSuccess)
+    }
+
+    @Test
+    fun `an address handed out before a wipe is not kept after it`() = test {
+        cached = AppCacheData()
+        val handOut = CompletableDeferred<Unit>()
+        whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress()).doSuspendableAnswer {
+            handOut.await()
+            Result.success(ADDRESS_NEW)
+        }
+        val refresh = async { sut.refreshReusableReceiveAddress() }
+        verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
+
+        givenWipeResetsTheWallet()
+        sut.wipeWallet().getOrThrow()
+        handOut.complete(Unit)
+
+        assertTrue(refresh.await().isFailure)
+        assertEquals("", cached.onchainAddress)
+        assertEquals("", sut.walletState.value.onchainAddress)
+        // The next wallet gets its own
+        sut.newAddress().getOrThrow()
+        assertEquals(ADDRESS_NEW, cached.onchainAddress)
+    }
+
+    @Test
+    fun `an address asked for while a wipe runs is not kept`() = test {
+        cached = AppCacheData()
+        var asked: Result<String>? = null
+        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull())).doSuspendableAnswer {
+            asked = sut.newAddress()
+            Result.success(Unit)
+        }
+
+        sut.wipeWallet().getOrThrow()
+
+        assertTrue(assertNotNull(asked).isFailure)
+        assertEquals("", cached.onchainAddress)
+        assertEquals("", sut.walletState.value.onchainAddress)
+    }
+
+    @Test
+    fun `an invoice made before a wipe that ends early is not kept, nor its tags`() = test {
+        sut.setOnchainAddress(ADDRESS)
+        whenever(lightningRepo.getChannels()).thenReturn(channels)
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState(channels = channels)))
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        val made = CompletableDeferred<Unit>()
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
+            made.await()
+            Result.success(INVOICE)
+        }
+        val update = async { sut.updateBip21Invoice(SATS, "before") }
+        verify(lightningRepo).createInvoice(anyOrNull(), any(), any(), any())
+
+        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull())).thenReturn(Result.failure(WipeIncomplete()))
+        assertTrue(sut.wipeWallet().isFailure)
+        made.complete(Unit)
+
+        assertTrue(update.await().isFailure)
+        assertEquals("", cached.bolt11)
+        assertEquals("", sut.walletState.value.bolt11)
+        verify(preActivityMetadataRepo, never()).addPreActivityMetadata(any(), any())
+    }
+
+    @Test
+    fun `tags read before a wipe are not saved after it`() = test {
+        sut.setOnchainAddress(ADDRESS)
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        givenWipeResetsTheWallet()
+        var hasWiped = false
+        whenever(preActivityMetadataRepo.getPreActivityMetadata(any(), any())).doSuspendableAnswer {
+            if (!hasWiped && sut.walletState.value.bolt11 == INVOICE) {
+                hasWiped = true
+                sut.wipeWallet().getOrThrow()
+            }
+            Result.success(null)
+        }
+        var isSaved = false
+        whenever(preActivityMetadataRepo.addPreActivityMetadata(any(), any())).doSuspendableAnswer {
+            isSaved = it.getArgument<() -> Boolean>(1)()
+            Result.success(Unit)
+        }
+
+        assertTrue(sut.updateBip21Invoice(SATS, "before").isFailure)
+
+        assertTrue(hasWiped)
+        assertFalse(isSaved)
+    }
+
+    @Test
+    fun `a payment request built before a wipe is not kept after it`() = test {
+        val reading = CompletableDeferred<Unit>()
+        whenever(cacheStore.setBip21(any(), any())).doSuspendableAnswer {
+            reading.await()
+            if (it.getArgument<() -> Boolean>(1)()) cached = cached.copy(bip21 = it.getArgument(0))
+        }
+        val update = async { runCatching { sut.setBip21("bitcoin:$ADDRESS") } }
+
+        givenWipeResetsTheWallet()
+        sut.wipeWallet().getOrThrow()
+        reading.complete(Unit)
+
+        assertTrue(update.await().isFailure)
+        assertEquals("", cached.bip21)
+        assertEquals("", sut.walletState.value.bip21)
+    }
+
+    @Test
+    fun `an old refresh does not clear the address of the next wallet`() = test {
+        val calls = listOf<suspend () -> Result<Unit>>(
+            { sut.replaceReusableReceiveAddress() },
+            { sut.refreshReceiveAddressAfterTypeChange() },
+        )
+        for (call in calls) {
+            sut = createSut()
+            sut.setOnchainAddress(ADDRESS)
+            whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+            whenever(backupRepo.isWiping).thenReturn(MutableStateFlow(false))
+            whenever(privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(ADDRESS)).thenReturn(true)
+            sut.setWalletExistsState()
+            givenWipeResetsTheWallet()
+            var hasWiped = false
+            // The old refresh waits here while the wallet is replaced
+            whenever(cacheStore.update(any())).doSuspendableAnswer {
+                if (!hasWiped) {
+                    hasWiped = true
+                    sut.wipeWallet().getOrThrow()
+                    cached = AppCacheData(onchainAddress = "next")
+                }
+                cached = it.getArgument<(AppCacheData) -> AppCacheData>(0)(cached)
+            }
+
+            assertTrue(call().isFailure)
+
+            assertTrue(hasWiped)
+            assertEquals("next", cached.onchainAddress)
+        }
+    }
+
+    @Test
+    fun `an update that fails after a wipe shows no error and no tag in the next wallet`() = test {
+        sut.setOnchainAddress(ADDRESS)
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        givenWipeResetsTheWallet()
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
+            sut.wipeWallet().getOrThrow()
+            Result.failure(error)
+        }
+        val calls = listOf<suspend () -> Result<Unit>>(
+            { sut.updateBip21Invoice(SATS, "before") },
+            { sut.refreshBip21() },
+            { sut.refreshReceiveState() },
+            { sut.retryReceiveInvoice() },
+        )
+        for (call in calls) {
+            assertTrue(call().isFailure)
+            assertFalse(sut.walletState.value.hasReceiveInvoiceError)
+        }
+
+        sut.setOnchainAddress(ADDRESS)
+        whenever(preActivityMetadataRepo.addPreActivityMetadataTags(any(), any(), any())).doSuspendableAnswer {
+            sut.wipeWallet().getOrThrow()
+            Result.success(Unit)
+        }
+        sut.addTagToSelected(ACTIVITY_TAG)
+        assertTrue(sut.walletState.value.selectedTags.isEmpty())
+    }
+
+    @Test
+    fun `an app that died between the keychain wipe and the reset of the cache shows no old address`() = test {
+        whenever(onchainService.generateMnemonic()).thenReturn("new mnemonic")
+        val setups = listOf<suspend () -> Result<Unit>>(
+            { sut.createWallet(null) },
+            { sut.restoreWallet("other mnemonic", null) },
+        )
+        for (setup in setups) {
+            // The next process: no seed, and the cache is still that of the wallet before
+            cached = AppCacheData(onchainAddress = ADDRESS, bip21 = "bitcoin:$ADDRESS", bolt11 = INVOICE)
+            sut = createSut()
+            sut.loadFromCache()
+
+            setup().getOrThrow()
+
+            assertEquals(listOf("", "", ""), listOf(cached.onchainAddress, cached.bip21, cached.bolt11))
+            assertEquals("", sut.walletState.value.onchainAddress)
+            sut.refreshReusableReceiveAddress().getOrThrow()
+            assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+        }
+    }
+
+    private suspend fun givenWipeResetsTheWallet() {
+        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull())).doSuspendableAnswer {
+            cached = AppCacheData()
+            it.getArgument<() -> Unit>(1)()
+            Result.success(Unit)
+        }
     }
 }
