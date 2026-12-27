@@ -609,7 +609,7 @@ internal fun PaykitSubscription.payments(): List<PaykitBillingPeriod> =
 
 @Composable
 private fun SubscriptionPaymentCard(subscription: PaykitSubscription, period: PaykitBillingPeriod) {
-    val colors = subscription.paidWith[period].colors(isPaid = period in subscription.paidPeriods)
+    val colors = subscription.railOf(period).colors(isPaid = period in subscription.paidPeriods)
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.End),
         verticalArrangement = Arrangement.spacedBy(8.dp),
