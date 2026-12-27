@@ -8,6 +8,9 @@ import org.lightningdevkit.ldknode.BalanceDetails
  * names where it comes from.
  */
 interface OnchainReader {
+    /** Whether the wallet is inside ldk-node, so that nothing of it is read while the node does not run. */
+    val needsNode: Boolean
+
     /** What the balance is derived from, read at once. A part that cannot be read now is missing in it. */
     suspend fun balanceReading(): OnchainBalanceReading
 

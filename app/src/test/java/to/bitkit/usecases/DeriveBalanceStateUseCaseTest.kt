@@ -24,6 +24,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.models.BalanceState
 import to.bitkit.models.TransferType
+import to.bitkit.onchain.OnchainBalance
 import to.bitkit.onchain.OnchainBalanceReading
 import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainUnavailableCause
@@ -41,6 +42,7 @@ import to.bitkit.repositories.TransferRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.idleSparkRepo
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
@@ -123,6 +125,19 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
 
         cache.value = AppCacheData()
         assertEquals(0uL, sut().getOrThrow().totalOnchainSats)
+    }
+
+    @Test
+    fun `savings are read without the node only from a wallet that does not need it`() = test {
+        cache.value = AppCacheData(balance = BalanceState(totalOnchainSats = 77_000uL))
+        whenever { lightningRepo.getSavingsReading() }.thenReturn(OnchainBalance(9_000uL, 8_000uL))
+        assertNull(sut.savings())
+
+        whenever(lightningRepo.canReadSavingsWithoutNode).thenReturn(true)
+        assertEquals(SavingsBalance(totalSats = 9_000uL, maxSendSats = 7_000uL), sut.savings())
+
+        whenever { lightningRepo.getSavingsReading() }.thenReturn(null)
+        assertEquals(SavingsBalance(totalSats = 77_000uL, maxSendSats = 0uL), sut.savings())
     }
 
     @Test

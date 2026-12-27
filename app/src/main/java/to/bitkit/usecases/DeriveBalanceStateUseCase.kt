@@ -104,6 +104,16 @@ class DeriveBalanceStateUseCase @Inject constructor(
         }
     }
 
+    /** Savings alone, for while the node does not run. Null when they cannot be read without it. */
+    suspend fun savings(): SavingsBalance? = withContext(bgDispatcher) {
+        if (!lightningRepo.canReadSavingsWithoutNode) return@withContext null
+        val onchain = lightningRepo.getSavingsReading()
+        SavingsBalance(
+            totalSats = getTotalOnchainSats(onchain),
+            maxSendSats = getMaxSendAmount(onchain?.spendableSats ?: 0uL),
+        )
+    }
+
     /** The saved number while the wallet's own says nothing. A restored wallet has none, and shows what it found. */
     private suspend fun getTotalOnchainSats(onchain: OnchainBalance?): ULong {
         val saved = if (onchain == null || onchainReadiness.state.value.showsSavedBalance) {
@@ -276,3 +286,6 @@ class DeriveBalanceStateUseCase @Inject constructor(
         private const val SNAPSHOT_TRIES = 3
     }
 }
+
+/** The part of [BalanceState] that is the on-chain wallet's. */
+data class SavingsBalance(val totalSats: ULong, val maxSendSats: ULong)

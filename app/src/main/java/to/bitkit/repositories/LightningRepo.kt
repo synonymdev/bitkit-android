@@ -3577,6 +3577,14 @@ class LightningRepo @Inject constructor(
         Result.success(reading.copy(onchain = reading.onchain?.sendable()))
     }
 
+    /** Whether [getSavingsReading] says something while the node does not run. */
+    val canReadSavingsWithoutNode: Boolean get() = !onchainReader.needsNode
+
+    /** The on-chain balance alone, whatever the node does. Null while the wallet cannot be read. */
+    suspend fun getSavingsReading(): OnchainBalance? = withContext(bgDispatcher) {
+        onchainReader.balanceReading().onchain?.sendable()
+    }
+
     suspend fun getBalancesAsync(): Result<BalanceDetails> = executeWhenNodeRunning("getBalancesAsync") {
         lightningService.balances?.let { Result.success(it) }
             ?: Result.failure(AppError("Balances not available"))

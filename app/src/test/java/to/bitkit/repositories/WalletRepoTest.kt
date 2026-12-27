@@ -93,6 +93,7 @@ import to.bitkit.ui.screens.wallets.receive.getSavingsCopyText
 import to.bitkit.ui.screens.wallets.receive.nearbyReceiveRequest
 import to.bitkit.usecases.DeriveBalanceStateUseCase
 import to.bitkit.usecases.SaveWalletSeedUseCase
+import to.bitkit.usecases.SavingsBalance
 import to.bitkit.usecases.WalletAlreadyExists
 import to.bitkit.usecases.WipeIncomplete
 import to.bitkit.usecases.WipeWalletUseCase
@@ -675,6 +676,47 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(170_000uL, sut.balanceState.value.totalLightningSats)
         assertEquals(0uL, sut.balanceState.value.balanceInTransferToSavings)
         assertEquals(sut.balanceState.value, cached.balance)
+    }
+
+    @Test
+    fun `without a node the savings follow their own wallet and every other number stays`() = test {
+        val known = BalanceState(
+            totalOnchainSats = 50_000uL,
+            maxSendOnchainSats = 40_000uL,
+            totalLightningSats = 20_000uL,
+            balanceInTransferToSavings = 3_000uL,
+            balanceInTransferToSpending = 2_000uL,
+        )
+        var cached = AppCacheData(balance = known)
+        whenever(cacheStore.data).thenReturn(flow { emit(cached) })
+        whenever(cacheStore.update(any())).doSuspendableAnswer {
+            cached = it.getArgument<(AppCacheData) -> AppCacheData>(0)(cached)
+        }
+        whenever(deriveBalanceStateUseCase.invoke()).thenReturn(
+            Result.failure(NodeNotRunningError("getBalanceReading", NodeLifecycleState.Stopped)),
+        )
+        sut = createSut()
+        sut.loadFromCache()
+
+        sut.syncBalances()
+        assertEquals(known, sut.balanceState.value, "a wallet inside the node")
+
+        whenever(deriveBalanceStateUseCase.savings()).thenReturn(SavingsBalance(61_000uL, 60_000uL))
+        sut.syncBalances()
+        val updated = known.copy(totalOnchainSats = 61_000uL, maxSendOnchainSats = 60_000uL)
+        assertEquals(updated, sut.balanceState.value)
+        assertEquals(updated, cached.balance)
+
+        // Until the wallet's own number counts, the saved one is not overwritten
+        onchainReadiness.update { it.copy(syncedOnce = false) }
+        whenever(deriveBalanceStateUseCase.savings()).thenReturn(SavingsBalance(5uL, 0uL))
+        sut.syncBalances()
+        assertEquals(updated, cached.balance)
+
+        whenever(deriveBalanceStateUseCase.invoke()).thenReturn(Result.failure(IOException("other")))
+        whenever(deriveBalanceStateUseCase.savings()).thenReturn(SavingsBalance(7uL, 7uL))
+        sut.syncBalances()
+        assertEquals(5uL, sut.balanceState.value.totalOnchainSats, "any other failure changes nothing")
     }
 
     @Test

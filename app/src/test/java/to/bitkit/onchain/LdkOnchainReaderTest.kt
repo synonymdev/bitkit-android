@@ -18,6 +18,7 @@ import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import com.synonym.bitkitcore.TransactionDetails as CoreTransactionDetails
 import com.synonym.bitkitcore.TxInput as CoreTxInput
 import com.synonym.bitkitcore.TxOutput as CoreTxOutput
@@ -44,6 +45,7 @@ class LdkOnchainReaderTest : BaseUnitTest() {
 
     @Test
     fun `nothing is read without a node`() = test {
+        assertTrue(sut.needsNode)
         assertEquals(OnchainBalanceReading(node = null, onchain = null), sut.balanceReading())
         assertNull(sut.walletTxids())
         assertNull(sut.confirmationHeights(listOf("aa")))

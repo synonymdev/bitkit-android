@@ -17,6 +17,8 @@ import com.synonym.bitkitcore.TxOutput as BitkitCoreTxOutput
 class LdkOnchainReader @Inject constructor(
     private val lightningService: LightningService,
 ) : OnchainReader {
+    override val needsNode: Boolean = true
+
     override suspend fun balanceReading(): OnchainBalanceReading =
         lightningService.balances?.toReading() ?: OnchainBalanceReading()
 

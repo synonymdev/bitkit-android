@@ -71,6 +71,7 @@ import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.CoreService
 import to.bitkit.usecases.DeriveBalanceStateUseCase
 import to.bitkit.usecases.SaveWalletSeedUseCase
+import to.bitkit.usecases.SavingsBalance
 import to.bitkit.usecases.WipeWalletUseCase
 import to.bitkit.utils.Bip21Utils
 import to.bitkit.utils.Logger
@@ -564,25 +565,38 @@ class WalletRepo @Inject constructor(
         vssClients.withWallet {
             balanceSyncMutex.withLock {
                 val result = deriveBalanceStateUseCase()
+                val savings = if (result.exceptionOrNull().isNodeMissing()) readSavings() else null
                 val channels = lightningRepo.lightningState.value.channels
                 balanceMutex.withLock publish@{
                     val balance = result.getOrElse {
                         if (it is CancellationException) throw it
-                        if (it is NodeNotRunningError || it is NodeRunTimeoutError) {
-                            updateSparkBalance(_balanceState.value)?.let { updated -> return@getOrElse updated }
+                        if (it.isNodeMissing()) {
+                            // The last Lightning and transfer numbers stay
+                            val updated = savings?.let { own -> _balanceState.value.withSavings(own) }
+                            (updateSparkBalance(updated ?: _balanceState.value) ?: updated)
+                                ?.let { known -> return@getOrElse known }
                         }
                         Logger.warn("Could not sync balances", it, context = TAG)
                         return@publish
                     }
                     val hasAggregate = result.isSuccess ||
                         (balance.sparkBalanceSats != null && balance.sparkPendingDepositSats != null)
-                    if (hasAggregate) cacheBalance(balance)
+                    if (hasAggregate) cacheBalance(balance) else savings?.let { cacheSavings(it) }
                     publishBalance(balance, channels.takeIf { result.isSuccess })
                     hasLiveBalance = hasLiveBalance || hasAggregate
                 }
             }
         }
     }
+
+    private fun Throwable?.isNodeMissing() = this is NodeNotRunningError || this is NodeRunTimeoutError
+
+    private suspend fun readSavings(): SavingsBalance? = runSuspendCatching { deriveBalanceStateUseCase.savings() }
+        .onFailure { Logger.warn("Could not read the savings", it, context = TAG) }
+        .getOrNull()
+
+    private fun BalanceState.withSavings(savings: SavingsBalance) =
+        copy(totalOnchainSats = savings.totalSats, maxSendOnchainSats = savings.maxSendSats)
 
     private fun updateSparkBalance(balance: BalanceState): BalanceState? {
         val spark = sparkRepo.state.value
@@ -640,6 +654,14 @@ class WalletRepo @Inject constructor(
                 data.copy(balance = balance.copy(totalOnchainSats = saved.totalOnchainSats))
             }
         }
+    }
+
+    /** Only the savings of the saved balance: its other numbers may not have been loaded yet. */
+    private suspend fun cacheSavings(savings: SavingsBalance) {
+        if (onchainReadiness.state.value.showsSavedBalance) return
+        runSuspendCatching {
+            cacheStore.update { data -> data.copy(balance = data.balance?.withSavings(savings)) }
+        }.onFailure { Logger.warn("Could not save the savings", it, context = TAG) }
     }
 
     private suspend fun publishBalance(
