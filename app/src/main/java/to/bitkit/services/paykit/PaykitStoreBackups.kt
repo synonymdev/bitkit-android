@@ -20,6 +20,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import to.bitkit.async.appScope
 import to.bitkit.data.backup.PaykitStoreBackupStore
+import to.bitkit.data.backup.PaykitStoreTooLarge
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.fromBase64
@@ -91,8 +92,21 @@ class PaykitStoreBackups internal constructor(
     @Volatile
     private var asked: Cursor? = null
 
+    // Whether the last upload was refused for its size, and how often older payments moved. Under [readLock].
+    private var isTooLarge = false
+    private var historyMoves = 0
+
     /** The user changed something in Paykit, or a payment ended: the store is backed up soon. */
     fun onChanged() = _changes.update { it + 1 }
+
+    /**
+     * Older payments moved out of the store, so one that was too large for its backup may fit now, and is backed up
+     * again. Any other one is with its next change.
+     */
+    fun onHistoryMoved() = synchronized(readLock) {
+        historyMoves++
+        if (isTooLarge) onChanged()
+    }
 
     /** Notes where a read of [wallet]'s feed ended. The store is backed up when that is a new place. */
     suspend fun onRead(wallet: NativeWallet, report: WalletReceiveReport) {
@@ -185,6 +199,7 @@ class PaykitStoreBackups internal constructor(
 
     private suspend fun uploadStore() {
         val read = lastRead ?: return
+        val movesBefore = synchronized(readLock) { historyMoves }
         val data = runSuspendCatching { read.wallet.backup() to read.wallet.identity() }.getOrElse {
             Logger.warn("Failed to back up the Paykit store: '${describe(it)}'", context = TAG)
             when (it) {
@@ -205,7 +220,13 @@ class PaykitStoreBackups internal constructor(
                 if (noted.size > MAX_SENT) noted.take(1) + noted.takeLast(MAX_SENT - 1) else noted
             }
         }
-        val isStored = remote.save(identity, copy)
+        val result = runSuspendCatching { remote.save(identity, copy) }
+        synchronized(readLock) {
+            isTooLarge = result.exceptionOrNull() is PaykitStoreTooLarge
+            // They moved after this copy was made.
+            if (isTooLarge && historyMoves != movesBefore) onChanged()
+        }
+        val isStored = result.getOrThrow()
         synchronized(readLock) {
             changeSent { hashes -> if (isStored) hashes.filter { it == hash } else hashes - hash }
         }

@@ -6976,12 +6976,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             read(report())
             assertEquals(2, asked)
 
+            verify(storeBackups, never()).onHistoryMoved()
+
             isPayScreenOpen.value = false
             advanceTimeBy(1.minutes)
             assertEquals(3, asked)
+            verify(storeBackups).onHistoryMoved()
 
             repeat(2) { read(report()) }
             assertEquals(5, asked, "One that failed follows the next read")
+            verify(storeBackups).onHistoryMoved()
         }
 
     /** Keeps [state] as the keychain does, and what is saved in its place. */

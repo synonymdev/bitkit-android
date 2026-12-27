@@ -2792,9 +2792,14 @@ class PaykitWalletService @Inject constructor(
      * left nothing to read. Paykit does it in small parts, and goes on from there the next time when this is cut short.
      */
     private suspend fun updateHistory(wallet: NativeWallet, read: FeedRead) {
-        do {
-            awaitIdle(wallet, read)
-        } while (wallet.updateHistory())
+        var hasMoved = false
+        try {
+            do {
+                awaitIdle(wallet, read)
+            } while (wallet.updateHistory().also { hasMoved = hasMoved || it })
+        } finally {
+            if (hasMoved) storeBackups.onHistoryMoved()
+        }
     }
 
     /**
