@@ -276,6 +276,7 @@ class PaykitRunningPays {
     private val counts = mutableMapOf<String, Int>()
     private val lastEvent = mutableMapOf<String, Long>()
     private val requests = mutableMapOf<String, PaykitReviewedRequest>()
+    private val refused = mutableSetOf<String>()
     private var events = 0L
 
     @Synchronized
@@ -296,6 +297,18 @@ class PaykitRunningPays {
         }
         lastEvent[attemptId] = ++events
     }
+
+    /**
+     * Paykit answered its call for the attempt before the payment method began it. The method can still be told to pay
+     * it, as when the app stood still, and begins it no more: what is staged by then is for another payment.
+     */
+    @Synchronized
+    fun refuse(attemptId: String) {
+        refused += attemptId
+    }
+
+    @Synchronized
+    fun isRefused(attemptId: String): Boolean = attemptId in refused
 
     /** The requests and billing periods being paid now. */
     @Synchronized

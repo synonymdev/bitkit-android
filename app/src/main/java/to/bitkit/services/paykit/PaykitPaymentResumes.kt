@@ -22,7 +22,7 @@ data class PaykitPaymentNews(
     /** How the payment method's attempts turned out, by ID. */
     val results: Map<String, PaykitMethodAttempt.State> = emptyMap(),
 ) {
-    /** Whether Paykit makes a payment now. It takes no other call meanwhile. */
+    /** Whether Paykit makes a payment now. What news of that one can tell waits until its call ended. */
     val isPaying: Boolean get() = begun != ended
 
     /** What tells of the payments themselves. */
@@ -128,8 +128,12 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
 
         // What is known once there is news, or the read an uncertain payment waits for.
         private suspend fun nextNews(): PaykitPaymentNews = combine(news, wholeReads) { next, reads ->
-            next.takeIf { !it.isPaying && (it != seen || isReadSince(reads)) }
+            next.takeIf { if (it.isPaying) isOfAnother(it) else it != seen || isReadSince(reads) }
         }.filterNotNull().first()
+
+        // While Paykit makes a payment, which can take long, only what tells how another one ended.
+        private fun isOfAnother(next: PaykitPaymentNews): Boolean = next.undecided != seen.undecided ||
+            open.orEmpty().any { next.results[it] != seen.results[it] }
 
         private fun isReadSince(reads: Long): Boolean = uncertainSince.let { it != null && reads > it }
 

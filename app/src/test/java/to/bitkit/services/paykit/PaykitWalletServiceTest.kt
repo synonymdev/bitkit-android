@@ -249,7 +249,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         onBlocking { betweenOutcomes<Any?>(any()) } doSuspendableAnswer { it.getArgument<() -> Any?>(0)() }
         onBlocking { activeSubscriptions() } doReturn emptySet()
     }
-    private val rails = mock<PaykitLivePaymentRails> { on { paymentChanges } doReturn emptyFlow() }
+    private val rails = mock<PaykitLivePaymentRails> {
+        on { paymentChanges } doReturn emptyFlow()
+        on { began(any(), any()) } doReturn true
+    }
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
     private val allowances = mock<PaykitWalletAllowances> {
@@ -1196,15 +1199,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 any(), any(),
             )
         ).doSuspendableAnswer { send(it.getArgument(BEFORE_ONCHAIN_SUBMIT)) }
-        val savings = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 1u)
-        val spending = checkNotNull(rails.stagedPlan())
+        val spending = spendingPlan()
+        val savings = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, 1_000uL, satsPerVbyte = 1u)
         val method = sut.paymentMethod()
         val wallet = runningWallet()
 
         val payments = mapOf("lightning" to (spending to ::payment), "savings" to (savings to ::onchainPayment))
         for ((id, planned) in payments) {
             val (plan, pay) = planned
-            whenever(rails.stagedPlan()).thenReturn(plan)
+            whenever(rails.stagedPlan()).thenReturn(plan.reviewedFor(pay("")))
             sends = 0
 
             prepare = { sut.isInUse = false }
@@ -1281,10 +1284,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(requests.journal).thenReturn(journal)
         whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
         whenever(rails.isNodeRunning()).thenReturn(true)
-        whenever(rails.stagedPlan()).thenReturn(PaykitPaymentPlan.spending(1_000uL, onchainFeeCapSats = null))
+        whenever(rails.stagedPlan()).thenReturn(spendingPlan())
         whenever(rails.paymentHash("bolt11")).thenReturn("aa".repeat(32))
         return journal
     }
+
+    private fun spendingPlan() = PaykitPaymentPlan.spending(1_000uL, onchainFeeCapSats = null)
+        .reviewedFor(payment(""))
+
+    private fun PaykitPaymentPlan.reviewedFor(payment: MethodPayment) = copy(
+        payee = ALICE,
+        destination = PaykitDestination("app", payment.endpoint, payment.payload, "hash", payment.amount),
+    )
 
     private fun payment(attemptId: String) = MethodPayment(
         BOB_BYTES,
@@ -1293,7 +1304,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         "bolt11",
         PaykitBitcoin.amount(1_000uL),
         attemptId,
-        "",
+        null,
         userStarted = true,
     )
 
@@ -1304,7 +1315,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         ADDRESS,
         PaykitBitcoin.amount(1_000uL),
         attemptId,
-        "",
+        null,
         userStarted = true,
     )
 
@@ -10000,7 +10011,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             whenever(requests.journal).thenReturn(journal)
             whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
             whenever(rails.isNodeRunning()).thenReturn(true)
-            whenever(rails.stagedPlan()).thenReturn(PaykitPaymentPlan.spending(1_000uL, onchainFeeCapSats = null))
+            whenever(rails.stagedPlan()).thenReturn(spendingPlan())
             whenever(rails.paymentHash("bolt11")).thenReturn("aa".repeat(32))
             var sends = 0
             whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any())).doSuspendableAnswer {
@@ -10019,7 +10030,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 "bolt11",
                 PaykitBitcoin.amount(1_000uL),
                 "first",
-                "",
+                null,
                 userStarted = true,
             )
             val host = mock<WalletHost>()

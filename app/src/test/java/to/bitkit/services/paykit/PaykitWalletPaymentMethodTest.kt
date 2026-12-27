@@ -146,7 +146,7 @@ class PaykitWalletPaymentMethodTest {
         payload: String,
         sats: ULong = 1_000uL,
         attemptId: String = "attempt",
-        reference: String = "",
+        reference: String? = null,
     ) = methodPayment(endpoint, payload, PaykitBitcoin.amount(sats), attemptId, reference)
 
     private fun methodPayment(
@@ -154,8 +154,13 @@ class PaykitWalletPaymentMethodTest {
         payload: String,
         amount: Amount,
         attemptId: String,
-        reference: String = "",
-    ) = MethodPayment(PAYER, PAYEE, endpoint, payload, amount, attemptId, reference, userStarted = true)
+        reference: String? = null,
+    ) = MethodPayment(PAYER, PAYEE, endpoint, payload, amount, attemptId, reference, userStarted = true).also {
+        rails.reviewed = destination(it)
+    }
+
+    private fun destination(payment: MethodPayment) =
+        PaykitDestination("app", payment.endpoint, payment.payload, "hash", payment.amount)
 
     private fun methodProof(
         endpoint: String,
@@ -359,6 +364,45 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `only the payment that was reviewed goes out, or one under the allowance that one is due under`() = runTest {
+        val byHand = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)
+        val automatic = byHand.copy(userStarted = false, allowanceRecordKey = byteArrayOf(0x01))
+        val spending = checkNotNull(rails.plan)
+        val reviewed = spending.copy(destination = destination(byHand))
+        val underAllowance = spending.copy(request = PaykitReviewedRequest("key", null, allowance = "01"))
+        val lunch = reviewed.copy(request = PaykitReviewedRequest("key", null, paymentReference = "Lunch"))
+        val others = listOf(
+            reviewed to byHand.copy(payload = "another invoice"),
+            reviewed to byHand.copy(endpoint = PaykitBitcoin.LIGHTNING_LNURL),
+            reviewed to byHand.copy(payee = PAYER),
+            reviewed to automatic,
+            reviewed to byHand.copy(userStarted = false),
+            reviewed.copy(destination = null) to byHand,
+            underAllowance to byHand,
+            underAllowance to automatic.copy(payee = PAYER),
+            underAllowance to automatic.copy(allowanceRecordKey = byteArrayOf(0x02)),
+            reviewed to byHand.copy(paymentReference = "Lunch"),
+            lunch to byHand.copy(paymentReference = "Dinner"),
+            lunch to byHand,
+        )
+        rails.reviewed = null
+
+        for ((plan, payment) in others) {
+            rails.plan = plan
+            assertFailsWith<MethodException.NotSubmitted>("$payment") { sut.pay(payment) }
+        }
+        assertEquals(emptyList(), journal.attempts())
+        assertEquals(0, rails.lightningSends)
+
+        for ((plan, payment) in listOf(reviewed to byHand, underAllowance to automatic)) {
+            rails.plan = plan
+            rails.hash = "${if (payment.userStarted) 11 else 22}".repeat(32)
+            sut.pay(payment.copy(attemptId = "${payment.userStarted}"))
+        }
+        assertEquals(2, rails.lightningSends)
+    }
+
+    @Test
     fun `after a restart an attempt keeps the choice it began with and a fresh one is refused`() = runTest {
         rails.onchainTxidBeforeError = false
         rails.onchainError = PaykitRailInDoubt()
@@ -520,6 +564,7 @@ class PaykitWalletPaymentMethodTest {
     fun `an attempt keeps the Allowance it is made under, and none for a payment the user makes`() = runTest {
         sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "manual"))
         rails.hash = "11".repeat(32)
+        rails.plan = rails.plan?.copy(request = PaykitReviewedRequest("request", null, allowance = "0a"))
         val automatic = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "automatic")
         sut.pay(automatic.copy(userStarted = false, allowanceRecordKey = byteArrayOf(0x0A)))
 
@@ -557,6 +602,22 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `the user's choice for one contact pays no other one`() = runTest {
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+        val payment = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)
+        val plan = checkNotNull(rails.plan)
+
+        rails.plan = plan.copy(payee = PubkyPublicKeyFormat.fromBytes(PAYER))
+        assertFailsWith<MethodException.NotSubmitted> { sut.pay(payment) }
+        assertNull(sut.payment(payment.attemptId))
+        assertEquals(0, rails.lightningSends)
+
+        rails.plan = plan
+        assertIs<MethodOutcome.Paid>(sut.pay(payment))
+        assertEquals(1, rails.lightningSends)
+    }
+
+    @Test
     fun `transfer refuses endpoints and amounts the method doesn't pay`() {
         assertFailsWith<MethodException.NotSubmitted> { sut.transfer("other", "x", PaykitBitcoin.amount(1uL)) }
         assertFailsWith<MethodException.NotSubmitted> {
@@ -578,6 +639,7 @@ class PaykitWalletPaymentMethodTest {
         assertEquals(5uL, first.paidAtMs)
         assertIs<MethodOutcome.Paid>(repeat)
         assertEquals(1, rails.lightningSends)
+        assertEquals(listOf("attempt"), rails.begun, "The plan staged at the repeat is for another payment")
     }
 
     @Test
@@ -723,6 +785,7 @@ class PaykitWalletPaymentMethodTest {
         var now = Instant.fromEpochMilliseconds(1_000L)
 
         for ((plan, payment) in reviewedPayments()) {
+            rails.reviewed = destination(payment)
             now = Instant.fromEpochMilliseconds(1_000L)
             val expiring = PaykitReviewedRequest("request", 1_000L, object : Clock { override fun now() = now })
             rails.plan = plan.copy(request = expiring)
@@ -755,6 +818,7 @@ class PaykitWalletPaymentMethodTest {
         val usdt = FakeUsdt(spendable = 2_000_000uL)
 
         for ((plan, payment) in reviewedPayments()) {
+            rails.reviewed = destination(payment)
             val prepared = CompletableDeferred<Unit>()
             var isWalletOpen = true
             rails.plan = plan
@@ -780,6 +844,7 @@ class PaykitWalletPaymentMethodTest {
         val usdt = FakeUsdt(spendable = 2_000_000uL)
 
         for ((plan, payment) in reviewedPayments()) {
+            rails.reviewed = destination(payment)
             rails.plan = plan
             assertFailsWith<MethodException.NotSubmitted>(payment.attemptId) {
                 method(usdt, isWalletOpen = { false }).pay(payment)
@@ -1381,7 +1446,7 @@ class PaykitWalletPaymentMethodTest {
             val (request, note) = case
             rails.plan = savingsPlan().copy(request = request)
 
-            sut.pay(payment(onchain, ADDRESS, attemptId = "$index", reference = "0a1b2c3d"))
+            sut.pay(payment(onchain, ADDRESS, attemptId = "$index", reference = request?.let { "0a1b2c3d" }))
 
             assertEquals(note, rails.onchainNote)
         }
@@ -1520,6 +1585,7 @@ class PaykitWalletPaymentMethodTest {
 
         payments.forEach { (plan, payment) ->
             rails.plan = plan
+            rails.reviewed = destination(payment)
             val answers = mutableListOf<MethodOutcome?>()
             lateinit var sut: PaykitWalletPaymentMethod
             // Asked right before the journal saves the attempt, and again before anything is sent.
@@ -2888,6 +2954,9 @@ class PaykitWalletPaymentMethodTest {
         var preview: PaykitPreview? = null
         var estimate: ULong? = null
         var plan: PaykitPaymentPlan? = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = 300uL)
+
+        /** Where the plan pays, unless it says so itself or is an allowance's. */
+        var reviewed: PaykitDestination? = null
         var hash: String? = HASH
         var lightning: PaykitRailPayment? = null
         var lightningRail = LightningRail.Ldk
@@ -2939,12 +3008,15 @@ class PaykitWalletPaymentMethodTest {
 
         override fun isNodeRunning() = nodeRuns
         override fun spendableSats() = spendable
-        override fun stagedPlan() = plan
+        override fun stagedPlan() = plan?.let {
+            it.copy(
+                payee = it.payee ?: PubkyPublicKeyFormat.fromBytes(PAYEE),
+                destination = it.destination ?: reviewed.takeIf { _ -> it.request?.allowance == null },
+            )
+        }
         override fun preview() = preview
         override fun estimatedSats(amount: Amount) = estimate
-        override fun began(attemptId: String) {
-            begun += attemptId
-        }
+        override fun began(plan: PaykitPaymentPlan, attemptId: String) = begun.add(attemptId)
         override fun paymentHash(bolt11: String) = hash
 
         override fun invoiceRefusal(bolt11: String, amountMsats: ULong?): PaykitPaymentFailure? {

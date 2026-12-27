@@ -11,7 +11,9 @@ import com.synonym.paykit.EntryReceipt
 import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
+import com.synonym.paykit.MethodException
 import com.synonym.paykit.MethodOutcome
+import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
@@ -135,6 +137,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -146,6 +149,7 @@ class PaykitWalletRequestsTest {
     companion object {
         private val PAYER_BYTES = ByteArray(32) { 4 }
         private val PAYER = checkNotNull(PubkyPublicKeyFormat.fromBytes(PAYER_BYTES))
+        private val OTHER_PAYEE = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 5 }))
         private val HASH = ByteArray(32) { 9 }
         private val RECORD = ByteArray(8) { 7 }
         private val OTHER_HASH = ByteArray(32) { 10 }
@@ -301,10 +305,11 @@ class PaykitWalletRequestsTest {
         deadlineMs: ULong? = null,
         label: String? = null,
         metadata: String? = null,
+        reference: String = "Dinner",
     ) = mock<OneTimeRequest> {
         on { id } doReturn RequestId(PAYER_BYTES, ByteArray(32) { seed })
         on { amount } doReturn PaykitBitcoin.amount(1uL)
-        on { paymentReference } doReturn "Dinner"
+        on { paymentReference } doReturn reference
         on { this.status } doReturn status
         on { this.held } doReturn held
         on { proposalExpiresAtMs } doReturn expiresAtMs
@@ -363,7 +368,7 @@ class PaykitWalletRequestsTest {
 
         val result = sut.pay(RequestId(PAYER_BYTES, HASH), plan)
 
-        assertEquals(plan, staged?.copy(request = null, payee = null))
+        assertEquals(plan.copy(payee = PAYER, destination = reviewed), staged?.copy(request = null))
         assertNull(stage.current)
         assertEquals(PaykitPayResult.Outcome(outcome), result)
         verify(wallet).acknowledgePaymentOutcome(outcome)
@@ -506,7 +511,7 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a payment by hand waits while a slow read goes on or another payment runs, and ends soon after`() = runTest {
+    fun `a payment by hand waits while a slow read goes on, however long another payment takes`() = runTest {
         val writes = MutableStateFlow(0L)
         val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), storeWrites = writes)
         whenever(wallet.receive()).doSuspendableAnswer {
@@ -525,13 +530,13 @@ class PaykitWalletRequestsTest {
         assertEquals(49L, secondsOfAPayment(), "the last write came after 40")
 
         launch {
-            stage.during(byHand) {
+            stage.during(byHand.copy(payee = OTHER_PAYEE)) {
                 stage.began("other")
                 delay(25.seconds)
             }
         }
         runCurrent()
-        assertEquals(27L, secondsOfAPayment(), "the other payment ended after 25")
+        assertEquals(9L, secondsOfAPayment(), "nothing was written since")
         verify(wallet, never()).payRequest(any(), any())
     }
 
@@ -980,6 +985,106 @@ class PaykitWalletRequestsTest {
         assertEquals(0, reads())
         at(6_000L)
         assertEquals(1, reads())
+    }
+
+    @Test
+    fun `a payment the method gets only after its call ended never takes the place of the next one`() = runTest {
+        val paid = mutableListOf<String>()
+        val sut = createSut()
+        val method = payingMethod(sut, paid)
+        var pay: suspend () -> PaymentResult = { pending("") }
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer { pay() }
+        // Either the first call names its attempt, or only the references tell the two requests apart.
+        for ((reference, isNamed) in listOf("Dinner" to true, "Lunch" to false)) {
+            val (lateId, nextId) = "late $reference" to "next $reference"
+            val first = request(1, OneTimeRequestStatus.OPEN, reference = reference)
+            val second = request(2, OneTimeRequestStatus.OPEN, reference = "Dinner")
+            whenever(wallet.requests()).thenReturn(requestList(first, second))
+            sut.notifyChanged()
+            pay = {
+                if (!isNamed) throw WalletException.OutcomeUnknown(failure("transport_no_answer"))
+                pending(lateId)
+            }
+            sut.payUnderAllowance(first.id, "0303", 5uL) { true }
+            var late: Result<MethodOutcome>? = null
+            pay = {
+                late = runCatching { method.pay(automatic(lateId, reference)) }
+                method.pay(automatic(nextId, "Dinner"))
+                pending(nextId)
+            }
+            sut.payUnderAllowance(second.id, "0303", 5uL) { true }
+
+            assertIs<MethodException.NotSubmitted>(late?.exceptionOrNull(), reference)
+            assertEquals("invoice $nextId", paid.single(), reference)
+            assertNull(sut.journal.attempt(lateId), reference)
+            paid.clear()
+        }
+    }
+
+    private suspend fun payingMethod(
+        sut: PaykitWalletRequests,
+        paid: MutableList<String>,
+    ): PaykitWalletPaymentMethod {
+        whenever(rails.isNodeRunning()).thenReturn(true)
+        whenever(rails.stagedPlan()).thenAnswer { stage.current }
+        whenever(rails.began(any(), any())).thenAnswer { stage.began(it.getArgument(0), it.getArgument<String>(1)) }
+        whenever(rails.paymentHash(any())).thenAnswer { it.getArgument<String>(0) }
+        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any()))
+            .thenAnswer { paid += it.getArgument<String>(0) }
+        val scope = appScope(Dispatchers.Unconfined, "PaykitWalletRequestsTest")
+        return PaykitWalletPaymentMethod(rails, usdt = null, sut.journal, scope, lightningWait = Duration.ZERO)
+    }
+
+    /** What Paykit hands over for a request it pays under the Allowance "0303". */
+    private fun automatic(id: String, reference: String) = MethodPayment(
+        payer = ByteArray(32),
+        payee = PAYER_BYTES,
+        endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+        payload = "invoice $id",
+        amount = PaykitBitcoin.amount(5uL),
+        attemptId = id,
+        paymentReference = reference,
+        userStarted = false,
+        allowanceRecordKey = byteArrayOf(0x03, 0x03),
+    )
+
+    private fun pending(id: String) = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending(id)), emptyList())
+
+    @Test
+    fun `a request gets its payment whatever its reference says, also while the wallet doesn't list it`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val generated = PaykitPaymentReference.of(note = "", orderId = "0a1b2c3d")
+        val references = listOf(
+            generated,
+            PaykitPaymentReference.of(note = generated, orderId = "1"),
+            "  Lunch  with\u00A0Ana ",
+            "\uD83C\uDF5C e\u0301 ".repeat(51) + "!",
+            "x".repeat(256),
+        )
+        val payments = references.flatMapIndexed { index, reference ->
+            val request = request((index + 1).toByte(), OneTimeRequestStatus.OPEN, reference = reference)
+            listOf(requestList(request), requestList()).map { Triple(it, request.id, automatic("$index", reference)) }
+        }
+        var isPaid: Boolean? = null
+        for ((listed, id, automatic) in payments) {
+            whenever(wallet.requests()).thenReturn(listed)
+            val byHand = automatic.copy(payload = reviewed.payload, userStarted = true, allowanceRecordKey = null)
+            whenever(wallet.payRequest(any(), any())).thenAnswer {
+                isPaid = stage.current?.isFor(byHand)
+                pending("by hand")
+            }
+            whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).thenAnswer {
+                isPaid = stage.current?.isFor(automatic)
+                pending("automatic")
+            }
+
+            createSut().pay(id, plan)
+            assertEquals(true, isPaid, "By hand: '${automatic.paymentReference}'")
+            isPaid = null
+            createSut().payUnderAllowance(id, "0303", 5uL) { true }
+            assertEquals(true, isPaid, "Under an allowance: '${automatic.paymentReference}'")
+            isPaid = null
+        }
     }
 
     @Test
@@ -1983,7 +2088,7 @@ class PaykitWalletRequestsTest {
         asksMethod.complete(Unit)
         sheet.join()
 
-        assertEquals(plan, staged?.copy(request = null, payee = null))
+        assertEquals(plan.copy(payee = PAYER, destination = reviewed), staged?.copy(request = null))
         assertNull(stage.current)
         verify(wallet).acknowledgePaymentOutcome(outcome)
     }
@@ -2326,7 +2431,7 @@ class PaykitWalletRequestsTest {
 
         assertEquals(PaykitPayment(PaykitPayResult.Outcome(outcome), null), sut.pay(id, plan, ways.last()) { true })
         verify(wallet).payRequest(eq(id), check { assertPays(ways.last(), it) })
-        assertEquals(plan.copy(payee = PAYER), staged?.copy(request = null))
+        assertEquals(plan.copy(payee = PAYER, destination = ways.last()), staged?.copy(request = null))
     }
 
     @Test
@@ -6756,6 +6861,169 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment waits for the one to another contact only until that began`() = runTest {
+        val first = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1uL, payee = PAYER)
+        val second = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 2uL, payee = OTHER_PAYEE)
+        val answers = List(2) { CompletableDeferred<Unit>() }
+        val began = mutableListOf<Pair<PaykitPaymentPlan, String>>()
+        val payments = listOf(first, second).zip(answers) { plan, answer ->
+            backgroundScope.async { stage.during(plan, onBegan = { began += plan to it }) { answer.await() } }
+        }
+        runCurrent()
+        assertEquals(first, stage.current)
+
+        stage.began(first, "first")
+        runCurrent()
+        assertEquals(second, stage.current)
+
+        // Neither what the first does from then on nor its answer is the second one's.
+        stage.began(first, "late")
+        answers[0].complete(Unit)
+        runCurrent()
+        assertEquals(second, stage.current)
+
+        stage.began(second, "second")
+        assertNull(stage.current)
+        answers[1].complete(Unit)
+        payments.awaitAll()
+        assertEquals(listOf(first to "first", second to "second"), began)
+    }
+
+    @Test
+    fun `a payment that begins only after its call ended isn't taken for the next one to the contact`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1uL, payee = PAYER)
+        val began = mutableListOf<String>()
+        stage.during(plan) {}
+
+        stage.during(plan.copy(), onBegan = began::add) {
+            stage.began(plan, "late")
+            assertEquals(plan, stage.current)
+        }
+
+        assertEquals(emptyList(), began)
+    }
+
+    @Test
+    fun `no payee is kept once the last payment to them ended or gave up its turn`() = runTest {
+        fun plan(payee: String) = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1uL, payee = payee)
+        val answers = List(2) { CompletableDeferred<Unit>() }
+        val first = backgroundScope.async {
+            stage.during(plan(PAYER)) {
+                stage.began("first")
+                answers[0].await()
+            }
+        }
+        val waiting = List(2) { backgroundScope.async { stage.during(plan(PAYER)) { answers[1].await() } } }
+        val other = backgroundScope.async { runCatching { stage.during(plan(OTHER_PAYEE)) { error("refused") } } }
+        runCurrent()
+        assertTrue(other.isCompleted)
+        assertEquals(setOf(PAYER), stage.payees)
+
+        waiting[0].cancelAndJoin()
+        answers[0].complete(Unit)
+        first.await()
+        runCurrent()
+        assertEquals(setOf(PAYER), stage.payees)
+
+        answers[1].complete(Unit)
+        waiting[1].await()
+        assertEquals(emptySet(), stage.payees)
+    }
+
+    @Test
+    fun `a second payment to a contact waits until the first has its answer`() = runTest {
+        val answer = CompletableDeferred<PaymentResult>()
+        val asked = mutableListOf<RequestId>()
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            asked += it.getArgument<RequestId>(0)
+            stage.began("attempt")
+            answer.await()
+        }
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val ids = listOf(HASH, HASH, OTHER_HASH).map { RequestId(PAYER_BYTES, it) }
+
+        val payments = ids.map { id -> async { sut.pay(id, plan) }.also { runCurrent() } }
+
+        assertEquals(ids.take(1), asked)
+        answer.complete(pendingPayment())
+        payments.awaitAll()
+        // Paykit itself refuses a request that is paid or being paid already.
+        assertEquals(ids.groupingBy { it }.eachCount(), asked.groupingBy { it }.eachCount())
+    }
+
+    @Test
+    fun `a payment without a request goes while one to another contact waits for its answer`() = runTest {
+        val answer = CompletableDeferred<PaymentResult>()
+        var staged: PaykitPaymentPlan? = null
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            stage.began("first")
+            answer.await()
+        }
+        whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer {
+            staged = stage.current
+            stage.began("attempt")
+            pendingPayment()
+        }
+        val sut = createSut(canPayWithoutRequest = true)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val first = async { sut.pay(RequestId(PAYER_BYTES, HASH), plan) }
+        runCurrent()
+
+        val second = async { sut.payContact(OTHER_PAYEE, plan, reviewed.copy(isPublic = true)) { true }.result }
+        runCurrent()
+
+        assertTrue(second.isCompleted)
+        assertEquals(pendingPayment().payResult(), second.await())
+        assertEquals(OTHER_PAYEE, staged?.payee)
+        assertFalse(first.isCompleted)
+        answer.complete(pendingPayment())
+        first.await()
+    }
+
+    @Test
+    fun `how a payment ended is told once and as its own while one to another contact waits for its answer`() =
+        runTest {
+            val firstFailed: PaymentOutcome = PaymentOutcome.Failed("first", "no route")
+            val secondPaid: PaymentOutcome = PaymentOutcome.Paid("second", "message")
+            val told = mutableListOf<Pair<PaymentOutcome, Boolean>>()
+            val effects = recordingEffects { outcome, isShown -> told += outcome to isShown }
+            val sut = createSut(canPayWithoutRequest = true, effects = effects)
+            val answers = List(2) { CompletableDeferred<PaymentResult>() }
+            whenever(wallet.payments()).thenReturn(emptyList())
+            whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+                stage.began("first")
+                answers[0].await()
+            }
+            whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer {
+                stage.began("second")
+                answers[1].await()
+            }
+            val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+            var isSecondShown = true
+            val first = async { sut.pay(RequestId(PAYER_BYTES, HASH), plan) }
+            runCurrent()
+            val second = async { sut.payContact(OTHER_PAYEE, plan, reviewed) { isSecondShown } }
+            runCurrent()
+
+            // Each is left to its own screen, as long as that is open.
+            sut.handleOutcomes(listOf(firstFailed), wallet)
+            assertEquals(emptyList(), told)
+            isSecondShown = false
+            repeat(2) { sut.handleOutcomes(listOf(secondPaid), wallet) }
+            assertEquals(listOf(secondPaid to false), told)
+            answers[1].complete(PaymentResult(PaymentDecision.Outcome(secondPaid), emptyList()))
+            runCurrent()
+            assertEquals(true to false, second.isCompleted to first.isCompleted)
+            assertEquals(listOf(secondPaid to false), told)
+
+            answers[0].complete(PaymentResult(PaymentDecision.Outcome(firstFailed), emptyList()))
+            first.await()
+            assertEquals(listOf(secondPaid to false, firstFailed to true), told)
+        }
+
+    @Test
     fun `paying a contact without a request is unavailable while the gate is off`() = runTest {
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
 
@@ -6855,7 +7123,7 @@ class PaykitWalletRequestsTest {
         val result = createSut(canPayWithoutRequest = true).payContact(PAYER, plan)
 
         assertEquals(PaykitPayResult.Outcome(outcome), result)
-        assertEquals(plan.copy(payee = PAYER), staged)
+        assertEquals(plan.copy(payee = PAYER, destination = reviewed), staged)
         assertNull(stage.current)
         verify(wallet).payWithoutRequest(
             payee = check { assertTrue(it.contentEquals(PAYER_BYTES)) },
@@ -7056,8 +7324,7 @@ class PaykitWalletRequestsTest {
         val answers = stubContactPayments(CompletableDeferred(), CompletableDeferred())
         val sut = createSut(canPayWithoutRequest = true)
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
-        val other = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 5 }))
-        val payments = listOf(PAYER, other).map { async { sut.payContact(it, plan) } }
+        val payments = listOf(PAYER, OTHER_PAYEE).map { async { sut.payContact(it, plan) } }
         runCurrent()
 
         answers.forEach { it.complete(pendingPayment()) }
