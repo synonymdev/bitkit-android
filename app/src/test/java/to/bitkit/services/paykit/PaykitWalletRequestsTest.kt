@@ -3254,7 +3254,7 @@ class PaykitWalletRequestsTest {
             repeat(2) {
                 sut.notifyChanged()
                 val unread = sut.incomingRequests().last()
-                assertEquals(listed.copy(isUnread = true), unread)
+                assertEquals(listed.copy(isUnread = true, mayBeBehind = true), unread)
                 assertFalse(unread.isPayable)
             }
 
@@ -3262,6 +3262,23 @@ class PaykitWalletRequestsTest {
             sut.notifyChanged()
             assertEquals(listOf(listed), sut.incomingRequests())
         }
+
+    @Test
+    fun `a request Paykit can't open right now isn't expired by a clock that was ahead when it was read`() = runTest {
+        var nowMs = 2_000L
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(nowMs)
+        }
+        sut = createSut(clock = clock)
+        val open = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 1_000uL)
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.incomingRequests().single().status)
+
+        nowMs = 500L
+        whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
+        sut.notifyChanged()
+        assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status)
+    }
 
     @Test
     fun `a restored wallet shows what it has before its first read, and all of it decides nothing until then`() =
@@ -3408,22 +3425,35 @@ class PaykitWalletRequestsTest {
         assertEquals(emptyList(), sut.incomingRequests())
     }
 
+    /** Its record may say that it was paid. */
     @Test
-    fun `a request Paykit can't open right now still expires`() = runTest {
+    fun `a request Paykit can't open right now expires only once its record was read since`() = runTest {
         var nowMs = 1L
         val clock = object : Clock {
             override fun now() = Instant.fromEpochMilliseconds(nowMs)
         }
-        val sut = createSut(clock = clock)
         val request = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 1_000uL)
-        whenever(wallet.requests()).thenReturn(requestList(request))
-        sut.incomingRequests()
+        for (isWhole in listOf(true, false)) {
+            nowMs = 1L
+            val sut = createSut(clock = clock)
+            whenever(wallet.requests()).thenReturn(requestList(request, complete = isWhole))
+            if (!isWhole) nowMs = 1_000L
+            assertTrue((if (isWhole) sut.incomingRequests() else sut.receivedSoFar()).single().isOpen)
+            nowMs = 1_000L
 
-        whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
-        assertTrue(sut.incomingRequests().single().isOpen)
-        nowMs = 1_000L
+            whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
+            sut.expireReads()
+            val kept = sut.incomingRequests().single()
+            assertTrue(kept.isOpen, "$isWhole")
+            assertFalse(kept.isPayable)
+            assertEquals(kept, kept.shown(nowMs, isBeingPaid = false))
 
-        assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.incomingRequests().single().status)
+            for (list in listOf(requestList(request), requestList(leftOut = 1uL))) {
+                whenever(wallet.requests()).thenReturn(list)
+                sut.expireReads()
+                assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.incomingRequests().single().status)
+            }
+        }
     }
 
     @Test
@@ -6476,6 +6506,52 @@ class PaykitWalletRequestsTest {
         assertEquals("damaged", file.readText())
     }
 
+    /** A list that failed is read again once a moment came, which here would go on without end. */
+    @Test
+    fun `a damaged file isn't read again and again once a request expired`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val expiring = listOf(60_000uL, 180_000uL).mapIndexed { index, expiresAtMs ->
+            request((index + 1).toByte(), OneTimeRequestStatus.OPEN, expiresAtMs = expiresAtMs)
+        }
+        whenever(wallet.requests()).thenReturn(requestList(*expiring.toTypedArray()))
+        File(folder.root, "sent.json").writeText("damaged")
+        val changes = changesSeen()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            sut.changes.onStart { emit(Unit) }.collect {
+                sut.incomingRequests()
+                sut.sentForLists()
+            }
+        }
+
+        advanceTimeBy(179.seconds)
+        assertEquals(1, changes.size)
+        advanceTimeBy(5.minutes)
+        assertEquals(2, changes.size, "A later moment still counts")
+    }
+
+    /** No read of a wallet that another phone goes on with completes its list. */
+    @Test
+    fun `the lists of a paused wallet aren't read again and again once a request expired`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val expiring = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 60_000uL)
+        whenever(wallet.requests()).thenReturn(requestList(expiring))
+        val changes = changesSeen()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            sut.changes.onStart { emit(Unit) }.collect { runCatching { sut.incomingRequests() } }
+        }
+        whenever(wallet.requests()).thenReturn(requestList(complete = false))
+        whenever(wallet.paused()).thenReturn(mock<WalletPause>())
+
+        advanceTimeBy(5.minutes)
+        assertEquals(1, changes.size)
+    }
+
     /** Its record is looked for only when it is past its expiry as the read begins, so the next read does. */
     @Test
     fun `a sent request that expires while the list is read isn't told expired before the next read`() = runTest {
@@ -6597,6 +6673,39 @@ class PaykitWalletRequestsTest {
             "overdue" to (PaykitSentRequest.Status.REQUESTED to false),
         )
         assertEquals(decided, sent())
+    }
+
+    /** Its order follows the record only later, and a record Paykit can't open may be any request's. */
+    @Test
+    fun `a sent request expires only once no record of it can say that it was answered`() = runTest {
+        val once = PaykitSentRequest(
+            id = "once",
+            payer = PAYER,
+            sats = 1uL,
+            note = "coffee",
+            createdAtMs = 0L,
+            expiresAtMs = 1_000L,
+            requestHash = HASH.toHex(),
+            status = PaykitSentRequest.Status.REQUESTED,
+        )
+        for (order in listOf(once, once.copy(id = "monthly", frequency = SubscriptionFrequency.MONTHLY))) {
+            orders.save(listOf(order))
+            val reads = listOf(
+                activityList(leftOut = 1uL) to true,
+                activityList(payee(PayeeStatus.PROOF_RECEIVED)) to true,
+                activityList(payee(PayeeStatus.RECEIPTED), leftOut = 1uL) to true,
+                activityList(payee(PayeeStatus.REQUESTED), complete = false) to true,
+                activityList(payee(PayeeStatus.REQUESTED), leftOut = 1uL, notLoaded = 1uL) to false,
+                activityList(notLoaded = 1uL) to (order.frequency == null),
+                activityList() to false,
+            )
+            reads.forEachIndexed { index, (activity, isWaiting) ->
+                whenever(wallet.payeeActivity()).thenReturn(activity)
+                sut.expireReads()
+                val request = sut.sentRequests().single()
+                assertEquals(isWaiting, request.isRecordUnloaded, "${order.id}, read $index")
+            }
+        }
     }
 
     // As from the backup of an iPhone, which keeps one whose send ended unclear.

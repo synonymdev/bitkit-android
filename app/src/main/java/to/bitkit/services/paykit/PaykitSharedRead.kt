@@ -17,9 +17,13 @@ internal class PaykitSharedRead<T>(
     private val scope: CoroutineScope,
     /** Counts the news: what was read before the last one may be out of date. */
     private val news: () -> Long,
+    private val nowMs: () -> Long,
     private val read: suspend (NativeWallet) -> T,
 ) {
-    private class Result<T>(val wallet: NativeWallet, val news: Long, val value: T)
+    /** What the wallet gave to a read that began at [atMs]: it says nothing of what came since. */
+    class Timed<T>(val value: T, val atMs: Long)
+
+    private class Result<T>(val wallet: NativeWallet, val news: Long, val read: Timed<T>)
 
     private val mutex = Mutex()
     private var last: Result<T>? = null
@@ -28,15 +32,21 @@ internal class PaykitSharedRead<T>(
      * What [wallet] lists since the last news. Who asks during a read waits for it, and reads anew if it fails. It goes
      * on when who began it stops waiting, or the others would lose its turn in the wallet.
      */
-    suspend fun of(wallet: NativeWallet): T {
+    suspend fun of(wallet: NativeWallet): T = timed(wallet).value
+
+    /** What [of] gives, with when it was read, which isn't before [sinceMs]. */
+    suspend fun timed(wallet: NativeWallet, sinceMs: Long = 0): Timed<T> {
         val caller = currentCoroutineContext()
         return scope.async {
             mutex.withLock {
                 val current = news()
-                last?.takeIf { it.wallet === wallet && it.news == current }?.let { return@withLock it.value }
+                // One dated later than now is from before the clock was set back.
+                last?.takeIf { it.wallet === wallet && it.news == current && it.read.atMs in sinceMs..nowMs() }
+                    ?.let { return@withLock it.read }
                 // Given up while it waited for its turn: nobody would get what it reads.
                 caller.ensureActive()
-                read(wallet).also { last = Result(wallet, current, it) }
+                val atMs = nowMs()
+                Timed(read(wallet), atMs).also { last = Result(wallet, current, it) }
             }
         }.await()
     }

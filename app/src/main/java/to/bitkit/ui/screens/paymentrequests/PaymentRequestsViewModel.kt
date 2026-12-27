@@ -218,11 +218,13 @@ class PaymentRequestsViewModel @Inject constructor(
                 // wallet stays closed, so nothing waits for its lists or older payments either.
                 val lacksSignIn = pubkyRepo.lacksSignIn
                 val staysClosed = lacksSignIn && error is PaykitWalletClosedError
-                val isLegacyUnread = isLegacy && !isLasting && wholeStore != current
+                val isLegacyUnread = isLegacy && wholeStore != current
+                // Nothing waits either for payments of 3.2 that no read brings any more.
+                val endsLegacy = lacksSignIn || isLegacy && isLasting
                 show(current) {
                     it.copy(
                         hasLoaded = hasLists(current) || staysClosed,
-                        awaitsLegacyPayments = (it.awaitsLegacyPayments || isLegacyUnread) && !lacksSignIn,
+                        awaitsLegacyPayments = (it.awaitsLegacyPayments || isLegacyUnread) && !endsLegacy,
                         isHistoryLoading = it.isHistoryLoading && !staysClosed,
                     )
                 }

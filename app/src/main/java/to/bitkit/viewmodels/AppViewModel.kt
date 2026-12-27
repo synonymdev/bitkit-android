@@ -3098,7 +3098,9 @@ class AppViewModel @Inject constructor(
         val current = runSuspendCatching { paykitRequests.current(request) }.getOrElse { return }
         // It may be among the records Paykit can't open right now.
         if (current == null && runSuspendCatching { paykitRequests.listedKeys() }.getOrNull() == null) return
-        if (current?.isOver == false || reviewedRequest()?.key != request.key) return
+        // The list keeps one open while Paykit can't open its record, but nobody can pay it past its deadline.
+        val isPayable = current?.isOver == false && !(current.isOpen && isPastExpiry(current))
+        if (isPayable || reviewedRequest()?.key != request.key) return
         hideSheet()
         if (toastPaidRequest(current)) return
         toastRequestRefusal(endOf(request, current), request)
@@ -3119,17 +3121,19 @@ class AppViewModel @Inject constructor(
 
     /** Why the review of [request], which is over and not paid, closes. [current] is null once it isn't listed. */
     private fun endOf(request: PaykitIncomingRequest, current: PaykitIncomingRequest?): PaykitRefusal {
-        val expiresAtMs = (current ?: request).expiresAtMs
-        val isPastExpiry = expiresAtMs != null && expiresAtMs <= nowMillis()
         return when (current?.status) {
             PaykitIncomingRequest.Status.HANDLED_ELSEWHERE -> PaykitRefusal.UNDER_WAY
             PaykitIncomingRequest.Status.EXPIRED -> PaykitRefusal.EXPIRED
             // A Billing Period past its deadline is no longer listed as due.
-            PaykitIncomingRequest.Status.UNAVAILABLE, null ->
-                if (isPastExpiry) PaykitRefusal.EXPIRED else PaykitRefusal.UNAVAILABLE
+            PaykitIncomingRequest.Status.UNAVAILABLE, PaykitIncomingRequest.Status.PAYABLE,
+            PaykitIncomingRequest.Status.HELD, null,
+            -> if (isPastExpiry(current ?: request)) PaykitRefusal.EXPIRED else PaykitRefusal.UNAVAILABLE
             else -> PaykitRefusal.UNAVAILABLE
         }
     }
+
+    private fun isPastExpiry(request: PaykitIncomingRequest): Boolean =
+        request.expiresAtMs?.let { it <= nowMillis() } == true
 
     private fun reviewedRequest(): PaykitIncomingRequest? =
         (currentSheet.value as? Sheet.Send)?.request?.takeUnless { isContactPaymentUnderWay }
