@@ -151,10 +151,9 @@ class PendingPaymentRepoTest : BaseUnitTest() {
             sut.follow(attemptId)
             assertEquals(listOf(isPaid), sut.leaveScreen())
             assertEquals(emptyList(), sut.leaveScreen())
-            assertFalse(sut.tellsEnd(attemptId, isPaid), "Its screen is gone")
+            assertTrue(sut.tellsEnd(attemptId, isPaid), "Told as its screen closed")
+            assertFalse(sut.tellsEnd(attemptId, !isPaid), "The other end wasn't")
 
-            sut.follow(attemptId)
-            assertTrue(sut.tellsEnd(attemptId, isPaid))
             sut.showedEnd(attemptId, isPaid)
             assertEquals(emptyList(), sut.leaveScreen())
             assertTrue(sut.tellsEnd(attemptId, isPaid), "Shown")

@@ -31,11 +31,14 @@ interface PaykitStoreRestoreSteps<W> {
 
 class PaykitSdkStoreRestoreSteps(
     private val host: WalletHost,
+    /** Told why the first read of a restored store failed. */
+    private val onFailed: (Throwable) -> Unit,
     private val onRead: suspend (NativeWallet, WalletReceiveReport) -> Unit,
 ) : PaykitStoreRestoreSteps<NativeWallet> {
     override suspend fun restore(copy: PaykitStoreCopy) = host.restore(copy.appId, copy.data)
 
-    override suspend fun isRemoved(wallet: NativeWallet) = wallet.isAppRemoved(onRead)
+    override suspend fun isRemoved(wallet: NativeWallet) =
+        runSuspendCatching { wallet.isAppRemoved(onRead) }.onFailure(onFailed).getOrThrow()
 
     override suspend fun close(wallet: NativeWallet) = wallet.shutdown()
 }

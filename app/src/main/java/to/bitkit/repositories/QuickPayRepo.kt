@@ -548,6 +548,10 @@ class QuickPayRepo @Inject constructor(
         }
     }
 
+    /**
+     * Whether [op] goes out now. For one whose screen closed it doesn't, and it is given up, so that the next screen of
+     * its request pays instead.
+     */
     private suspend fun tryMarkDispatched(op: InFlightOp): Boolean {
         val settings = readSettings()
         return mutex.withLock {
@@ -556,6 +560,11 @@ class QuickPayRepo @Inject constructor(
             val rejection = sendRejectionLocked(current, settings)
             if (rejection != null) {
                 current.rejection = rejection
+                return@withLock false
+            }
+            if (current.sessionId?.let { sessionFlows[it] } == null) {
+                refundUnsentLocked(current, QuickPaySessionEvent.FallBackToConfirm)
+                removeOpLocked(current)
                 return@withLock false
             }
             current.dispatched = true
@@ -637,7 +646,7 @@ class QuickPayRepo @Inject constructor(
                 parseError = null,
             )
             is QuickPayPayRequest.LnurlPay -> {
-                requestInvoice(session.requestId, request).fold(
+                requestInvoice(session, request)?.fold(
                     onSuccess = { ResolvedInvoice(it.bolt11, request.amountSats, null) },
                     onFailure = {
                         if (sessionFlows[session.id] != null) {
@@ -653,23 +662,28 @@ class QuickPayRepo @Inject constructor(
         }
     }
 
-    /** Asks for the invoice of [requestId] once, for all screens of it. One that fails is asked for again. */
+    /**
+     * Asks for the invoice of the request of [session] once, for all screens of it. One that fails is asked for again.
+     * Null once the screen is closed, which leaves the invoice of the open one alone.
+     */
     private suspend fun requestInvoice(
-        requestId: String,
+        session: QuickPaySession,
         request: QuickPayPayRequest.LnurlPay,
-    ): Result<LightningInvoice> = mutex.withLock {
-        latestInvoice?.takeIf { it.requestId == requestId } ?: RequestedInvoice(
-            requestId = requestId,
+    ): Result<LightningInvoice>? = mutex.withLock {
+        if (sessionFlows[session.id] == null) return@withLock null
+        latestInvoice?.takeIf { it.requestId == session.requestId } ?: RequestedInvoice(
+            requestId = session.requestId,
             answer = scope.async {
+                val fetch = currentCoroutineContext()[Job]
                 lightningRepo.fetchLnurlInvoice(
                     data = request.data,
                     amountMsats = request.data.callbackAmountMsats(request.amountSats),
                 ).onFailure {
-                    mutex.withLock { if (latestInvoice?.requestId == requestId) latestInvoice = null }
+                    mutex.withLock { if (latestInvoice?.answer === fetch) latestInvoice = null }
                 }
             },
         ).also { latestInvoice = it }
-    }.answer.await()
+    }?.answer?.await()
 
     private suspend fun handleDispatchError(
         op: InFlightOp,

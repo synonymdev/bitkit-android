@@ -2,6 +2,7 @@ package to.bitkit.models
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -53,14 +54,18 @@ class PaykitStoreBackup private constructor(
             val version = (root?.get("version") as? JsonPrimitive)?.longOrNull
             val known = version?.takeIf { it in 1..VERSION }?.toInt()
             // Nobody can use a store that isn't all text, and with it nothing could be written any more.
-            val stores = (root?.get("stores") as? JsonObject)?.takeIf { known != null }?.filterValues(::isText)
+            val stores = (root?.get("stores") as? JsonObject)?.takeIf { known != null }
+                ?.filter { (identity, stored) -> isText(identity) && isText(stored) }
             return PaykitStoreBackup(version != null && version > VERSION, known ?: VERSION, stores.orEmpty())
         }
 
-        private fun isText(stored: JsonElement): Boolean {
-            val data = (stored as? JsonObject)?.get("data") as? JsonPrimitive ?: return true
-            return data.content.codePoints().noneMatch { it in HALF_CHARACTERS }
+        private fun isText(stored: JsonElement): Boolean = when (stored) {
+            is JsonObject -> stored.all { (key, value) -> isText(key) && isText(value) }
+            is JsonArray -> stored.all(::isText)
+            is JsonPrimitive -> isText(stored.content)
         }
+
+        private fun isText(string: String): Boolean = string.codePoints().noneMatch { it in HALF_CHARACTERS }
 
         // Only what malformed input throws tells that there is nothing to read. After any other failure, as a lack of
         // memory, the backup can still be a good one.

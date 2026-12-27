@@ -68,6 +68,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -11784,12 +11785,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     private fun swipeToPay() = sut.setSendEvent(SendEvent.SwipeToPay(sut.sendUiState.value.session))
 
-    private suspend fun TestScope.confirmCurrentPayment() {
+    /** Pays what Send shows. With less than all the time to [settle], the payment still waits for how it ends. */
+    private suspend fun TestScope.confirmCurrentPayment(settle: () -> Unit = { advanceUntilIdle() }) {
         swipeToPay()
-        advanceUntilIdle()
+        settle()
         acceptWarnings()
         sut.setSendEvent(SendEvent.PayConfirmed)
-        advanceUntilIdle()
+        settle()
     }
 
     private fun TestScope.acceptWarnings() {
@@ -12499,8 +12501,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                     lnurl = LnurlParams.LnurlPay(data),
                 ),
             )
-            sut.setSendEvent(SendEvent.PayConfirmed)
-            advanceUntilIdle()
+            sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.PayConfirmed)
+                advanceUntilIdle()
+                if (amount == 10uL) assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+                cancelAndIgnoreRemainingEvents()
+            }
             verify(lightningRepo, times(if (amount == 1_000uL) 1 else 0)).fetchLnurlInvoice(any(), any(), anyOrNull())
         }
     }
@@ -13737,12 +13743,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         return told
     }
 
-    private suspend fun stubSentActivity(found: CompletableDeferred<Unit>? = null, sats: ULong = 1_000uL) {
-        val row = mock<LightningActivity> { on { value } doReturn sats }
-        val sent = mock<BitkitActivity.Lightning> { on { v1 } doReturn row }
+    private suspend fun stubSentActivity(
+        found: CompletableDeferred<Unit>? = null,
+        satsOf: (hash: String) -> ULong = { 1_000uL },
+    ) {
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }.doSuspendableAnswer {
             found?.await()
-            Result.success(sent)
+            val sats = satsOf(it.getArgument(0))
+            val row = mock<LightningActivity> { on { value } doReturn sats }
+            Result.success(mock<BitkitActivity.Lightning> { on { v1 } doReturn row })
         }
     }
 
@@ -13896,8 +13905,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { formatMoneyValue(any()) }.thenReturn("5 000")
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         val told = mutableListOf<Toast>()
-        whenever(toastManager.enqueue(any())).thenAnswer { told += it.getArgument<Toast>(0) }
-        suspend fun closeSend(ending: Result<PaykitPayment>) {
+        val shown = mutableListOf<Toast>()
+        val queue = ToastQueueManager(backgroundScope)
+        backgroundScope.launch { queue.currentToast.filterNotNull().collect { shown += it } }
+        whenever(toastManager.enqueue(any())).thenAnswer {
+            val toast = it.getArgument<Toast>(0)
+            told += toast
+            queue.enqueue(toast)
+        }
+        suspend fun closeSend(ending: Result<PaykitPayment>): () -> Unit {
             openContact(private = { listOf(onchainDestination(1u)) })
             enterContactAmount(5_000u)
             val answered = CompletableDeferred<Unit>()
@@ -13907,21 +13923,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             }
             confirmCurrentPayment()
             sut.hideSheet()
-            answered.complete(Unit)
-            advanceUntilIdle()
+            return { answered.complete(Unit) }
         }
-        val ways = mapOf<String, suspend (index: Int) -> Unit>(
-            "Lightning" to { sut.onSendSuccess(sent(NewTransactionSheetType.LIGHTNING, it), isReplaced = true) },
-            "On-chain" to { sut.onSendSuccess(sent(NewTransactionSheetType.ONCHAIN, it), isReplaced = true) },
+        fun closeSent(type: NewTransactionSheetType, index: Int): () -> Unit =
+            { sut.onSendSuccess(sent(type, index), isReplaced = true) }
+        val ways = mapOf<String, suspend (index: Int) -> () -> Unit>(
+            "Lightning" to { closeSent(NewTransactionSheetType.LIGHTNING, it) },
+            "On-chain" to { closeSent(NewTransactionSheetType.ONCHAIN, it) },
             "Refused" to { closeSend(Result.success(refused)) },
             "Not sent" to { closeSend(Result.failure(tooLow)) },
         )
-        for ((way, end) in ways) {
+        for ((way, close) in ways) {
+            val ends = List(2) { close(it) }
+            advanceUntilIdle()
             told.clear()
+            shown.clear()
 
-            repeat(2) { end(it) }
+            for (end in ends) end()
+            advanceTimeBy(10.seconds)
 
-            assertEquals(2, told.distinct().size, "$way: $told")
+            assertEquals(2, told.size, "$way: $told")
+            assertEquals(told, shown, way)
             assertEquals(1, told.distinctBy { it.description to it.testTag }.size, "$way: $told")
         }
     }
@@ -13935,9 +13957,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `a payment by Send of an invoice that Paykit failed to pay before is told once it fails too`() = test {
+        val pending = usePendingPayments()
         val told = stubPaymentMessages()
         whenever { paykitRequests.isAttempted(any(), eq(false)) }.thenReturn(true)
         whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.thenReturn(Result.success("01"))
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        openLightningSend(TestSend(isLink = false), hash = "01", sats = 1_000u)
+        confirmCurrentPayment(settle = { advanceTimeBy(1.seconds) })
+        sut.hideSheet()
+        runCurrent()
+        val toldBefore = told.size
+
+        emitNodeEvent(failed("01"))
+        advanceUntilIdle()
+        assertEquals(listOf<String?>("PaymentFailedToast"), told.drop(toldBefore))
+
+        assertEquals(listOf("FAILED"), failedByPaykit("01", pending), "Paykit's next try is told by its outcome")
+        assertEquals(listOf<String?>("PaymentFailedToast"), told.drop(toldBefore))
+    }
+
+    @Test
+    fun `a payment by Paykit of an invoice that Send couldn't send before is told once it fails`() = test {
+        val pending = usePendingPayments()
+        val told = stubPaymentMessages()
+        whenever { paykitRequests.isAttempted(any(), eq(false)) }.thenReturn(true)
+        whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }
+            .thenReturn(Result.failure(AppError("not sent")))
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
         openLightningSend(TestSend(isLink = false), hash = "01", sats = 1_000u)
         confirmCurrentPayment()
@@ -13945,11 +13990,46 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         val toldBefore = told.size
 
-        // The second one is Paykit's next try, which its outcome tells.
-        repeat(2) { emitNodeEvent(Event.PaymentFailed("01", "01", reason = null)) }
-        advanceUntilIdle()
+        assertEquals(listOf("FAILED"), failedByPaykit("01", pending))
 
-        assertEquals(listOf<String?>("PaymentFailedToast"), told.drop(toldBefore))
+        assertEquals(emptyList(), told.drop(toldBefore))
+    }
+
+    /** Paykit pays the invoice of [hash], and fails once Send closed. Returns what its outcome tells. */
+    private suspend fun TestScope.failedByPaykit(hash: String, pending: PendingPaymentRepo): List<String> {
+        val told = mutableListOf<String>()
+        val answer = payContactBy(ContactWay.INVOICE, hash)
+        val attempt = ContactWay.INVOICE.stubAttempt(hash)
+        sut.hideSheet()
+        emitNodeEvent(failed(hash))
+        val outcome = PaymentOutcome.Failed("attempt", "no route")
+        outcomeEffects(pending, told).apply(outcome, payment = null, attempt = attempt)
+        answer.complete(PaykitPayment(PaykitPayResult.Outcome(outcome), attempt))
+        advanceUntilIdle()
+        return told
+    }
+
+    @Test
+    fun `a QuickPay that fails while its screen is built anew is told by that screen only`() = test {
+        val told = stubPaymentMessages()
+        openLightningSend(TestSend(isLink = false, isQuickPay = true), hash = "01", sats = 1_000u)
+        val requestId = assertNotNull(sut.quickPayData.value).id
+        // The invoice of an LNURL, which Send doesn't know.
+        val failed = QuickPayCompletionOutcome(
+            kind = QuickPayCompletionKind.SETTLED_FAILURE,
+            invoicePaymentHash = "03",
+            requestId = requestId,
+        )
+        whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+            .thenReturn(failed)
+        for (isOpen in listOf(true, false)) {
+            if (!isOpen) sut.hideSheet()
+
+            emitNodeEvent(Event.PaymentFailed("03", "03", PaymentFailureReason.ROUTE_NOT_FOUND))
+            advanceUntilIdle()
+
+            assertEquals(if (isOpen) emptyList() else listOf("PaymentFailedToast"), told, "Open: $isOpen")
+        }
     }
 
     /** A Lightning send, of an invoice or of a link with a fixed amount. */
@@ -14161,13 +14241,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `another payment that ends leaves a contact's one as it is until its own end`() = test {
         val told = stubPaymentMessages()
-        stubSentActivity(sats = 2_000u)
+        var ownHash = ""
+        stubSentActivity { if (it == ownHash) 2_000uL else 1_000uL }
         val effects = mutableListOf<SendEffect>()
         val collected = launch { sut.sendEffect.collect { effects += it } }
         for (way in ContactWay.entries) {
             for (isEventFirst in listOf(true, false)) {
                 val name = "$way $isEventFirst"
-                val ownHash = "${testSendHash++}"
+                ownHash = "${testSendHash++}"
                 val others = List(4) { "${testSendHash++}" }
                 val quickPays = openQuickPays(count = 5)
                 val answer = payContactBy(way, ownHash)
@@ -14193,6 +14274,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
                 effects.clear()
                 assertOnlyTold(told, effects, name, succeeded(quickPays[0]))
+                assertEquals(success, sut.successSendUiState.value, name)
 
                 toldBefore = told.size
                 if (isEventFirst) answer.complete(PaykitPayment(PAID, attempt)) else reportSuccess()
@@ -14238,6 +14320,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                     .thenReturn(shownFailure)
                 emitNodeEvent(failed(quickPays[0]))
                 advanceUntilIdle()
+                assertEquals(emptyList(), effects, name)
 
                 if (isEventFirst) emitNodeEvent(failed(hash))
                 advanceUntilIdle()
@@ -18076,10 +18159,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `an end that Send closed on before its screen showed it is told then`() = test {
-        val pending = usePendingPayments()
         val told = toldByToasts()
         for (way in PendingWay.entries) {
             for ((outcome, toast) in endToasts) {
+                val pending = usePendingPayments()
                 openPending(way)
                 told.clear()
 
@@ -18096,10 +18179,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `an end that came while the payment was still being made is told once Send closes`() = test {
-        val pending = usePendingPayments()
         val told = toldByToasts()
         for (way in PendingWay.entries) {
             for ((outcome, toast) in endToasts) {
+                val pending = usePendingPayments()
                 openPending(way) {
                     told.clear()
                     outcomeEffects(pending, told).apply(outcome, payment = null, attempt = null, isShown = true)
@@ -18166,10 +18249,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `the end a payment answers with is told otherwise when Send closed just before`() = test {
-        val pending = usePendingPayments()
         val told = toldByToasts()
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         for ((outcome, toast) in endToasts) {
+            val pending = usePendingPayments()
             whenever { payReviewedRequest() }.doSuspendableAnswer {
                 told.clear()
                 outcomeEffects(pending, told).apply(outcome, payment = null, attempt = null, isShown = true)
