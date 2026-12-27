@@ -8674,27 +8674,83 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `pruneEmptyAddressTypesAfterRestore should remove empty non-selected types`() = test {
         startNodeForTesting()
-        whenever(settingsStore.data).thenReturn(
-            flowOf(
-                SettingsData(
-                    selectedAddressType = "nativeSegwit",
-                    addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy")
-                )
+        val settings = storeSettings(
+            SettingsData(
+                selectedAddressType = "nativeSegwit",
+                addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy"),
             )
         )
         whenever(lightningService.getBalanceForAddressType(AddressType.P2TR))
             .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
         whenever(lightningService.getBalanceForAddressType(AddressType.P2PKH))
             .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
-        whenever { settingsStore.update(any()) }.thenReturn(Unit)
 
         val result = sut.pruneEmptyAddressTypesAfterRestore()
+
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
 
         assertTrue(result.isSuccess)
         verify(lightningService).removeAddressTypeFromMonitor(AddressType.P2TR)
         verify(lightningService).removeAddressTypeFromMonitor(AddressType.P2PKH)
         // Selected type (nativeSegwit/P2WPKH) must not be removed
         verify(lightningService, times(0)).removeAddressTypeFromMonitor(AddressType.P2WPKH)
+    }
+
+    @Test
+    fun `pruning keeps what the settings gained while it read the balances`() = test {
+        startNodeForTesting()
+        val settings = storeSettings(
+            SettingsData(
+                selectedAddressType = "nativeSegwit",
+                addressTypesToMonitor = listOf("nativeSegwit", "taproot", "legacy"),
+            )
+        )
+        whenever(lightningService.getBalanceForAddressType(AddressType.P2TR))
+            .thenReturn(AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL))
+        whenever(lightningService.getBalanceForAddressType(AddressType.P2PKH)).doSuspendableAnswer {
+            settings.value = settings.value.copy(
+                selectedAddressType = "taproot",
+                addressTypesToMonitor = settings.value.addressTypesToMonitor + "nestedSegwit",
+            )
+            AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL)
+        }
+
+        sut.pruneEmptyAddressTypesAfterRestore()
+
+        assertEquals(listOf("nativeSegwit", "taproot", "nestedSegwit"), settings.value.addressTypesToMonitor)
+        verify(lightningService).removeAddressTypeFromMonitor(AddressType.P2PKH)
+        verify(lightningService, never()).removeAddressTypeFromMonitor(AddressType.P2TR)
+    }
+
+    @Test
+    fun `no address type is changed while empty ones are pruned`() = test {
+        startNodeForTesting()
+        storeSettings(
+            SettingsData(
+                selectedAddressType = "nativeSegwit",
+                addressTypesToMonitor = listOf("nativeSegwit", "legacy"),
+            )
+        )
+        var change: Result<Unit>? = null
+        whenever(lightningService.getBalanceForAddressType(AddressType.P2PKH)).doSuspendableAnswer {
+            change = sut.setMonitoring(AddressType.P2TR, enabled = true)
+            AddressTypeBalance(totalSats = 0uL, spendableSats = 0uL)
+        }
+
+        sut.pruneEmptyAddressTypesAfterRestore()
+
+        assertTrue(requireNotNull(change).isFailure)
+        verify(lightningService, never()).addAddressTypeToMonitor(any())
+        assertFalse(sut.isChangingAddressType())
+    }
+
+    private fun storeSettings(initial: SettingsData): MutableStateFlow<SettingsData> {
+        val settings = MutableStateFlow(initial)
+        whenever(settingsStore.data).thenReturn(settings)
+        whenever { settingsStore.update(any()) }.thenAnswer {
+            settings.value = it.getArgument<(SettingsData) -> SettingsData>(0)(settings.value)
+        }
+        return settings
     }
 
     @Test

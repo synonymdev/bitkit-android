@@ -1671,13 +1671,23 @@ class LightningRepo @Inject constructor(
     }
 
     suspend fun pruneEmptyAddressTypesAfterRestore(): Result<Unit> = withContext(bgDispatcher) {
-        if (isChangingAddressType.get()) return@withContext Result.success(Unit)
+        // A change by the user has the list for itself, and so has this
+        if (!isChangingAddressType.compareAndSet(false, true)) return@withContext Result.success(Unit)
+        val hasRemoved = try {
+            removeEmptyAddressTypes()
+        } finally {
+            isChangingAddressType.set(false)
+        }
+        if (hasRemoved) sync().onFailure { Logger.warn("Sync after prune failed", it, context = TAG) }
+        Result.success(Unit)
+    }
 
+    private suspend fun removeEmptyAddressTypes(): Boolean {
         val settings = settingsStore.data.first()
         val selectedType = settings.selectedAddressType.toAddressType() ?: AddressType.P2WPKH
-        val monitored = settings.addressTypesToMonitor.toMutableList()
+        val monitored = settings.addressTypesToMonitor
 
-        val toRemove = monitored.filter { typeStr ->
+        val empty = monitored.filter { typeStr ->
             if (typeStr == DEFAULT_ADDRESS_TYPE_STRING) return@filter false
             if (typeStr == settings.selectedAddressType) return@filter false
             val type = typeStr.toAddressType() ?: return@filter false
@@ -1687,19 +1697,21 @@ class LightningRepo @Inject constructor(
                 monitored.any { it != typeStr && it.toAddressType() in NATIVE_WITNESS_TYPES }
             wouldLeaveNativeWitness
         }
+        if (empty.isEmpty()) return false
 
-        if (toRemove.isEmpty()) return@withContext Result.success(Unit)
-
-        val newMonitored = monitored.filter { it !in toRemove }
-        settingsStore.update { it.copy(addressTypesToMonitor = newMonitored) }
-        for (typeStr in toRemove) {
+        // The settings can have changed while the balances were read, as by a restore
+        var removed = emptyList<String>()
+        settingsStore.update { current ->
+            removed = empty.filter { it in current.addressTypesToMonitor && it != current.selectedAddressType }
+            current.copy(addressTypesToMonitor = current.addressTypesToMonitor - removed.toSet())
+        }
+        for (typeStr in removed) {
             val type = typeStr.toAddressType() ?: continue
             runCatching { onchainBackend.removeMonitoredAddressType(type) }.onFailure {
                 Logger.error("Failed to remove address type $typeStr from monitor", it, context = TAG)
             }
         }
-        sync().onFailure { Logger.warn("Sync after prune failed", it, context = TAG) }
-        Result.success(Unit)
+        return removed.isNotEmpty()
     }
 
     private fun isLastRequiredNativeWitnessWallet(addressType: AddressType, monitoredTypes: List<String>): Boolean {
