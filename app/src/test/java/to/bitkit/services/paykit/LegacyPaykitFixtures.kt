@@ -24,6 +24,8 @@ internal fun legacyAttempt(
     asset = asset,
     admittedAt = at,
     outcome = outcome,
+    isAutomatic = false,
+    note = null,
 )
 
 internal fun legacyReceipt(
@@ -48,4 +50,5 @@ internal fun legacyReceipt(
     asset = asset,
     preparedLocally = preparedLocally,
     recordedAt = at,
+    note = null,
 )
