@@ -282,6 +282,32 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a caller that leaves does not end a change of the monitored types half way`() = test {
+        startNode()
+        val telling = CompletableDeferred<Unit>()
+        whenever(lightningService.addAddressTypeToMonitor(any())).doSuspendableAnswer { telling.await() }
+
+        val added = launch { sut.setMonitoring(TAPROOT, enabled = true) }
+        runCurrent()
+        added.cancel()
+        telling.complete(Unit)
+        added.join()
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+        assertEquals(listOf(SEGWIT, TAPROOT), loaded)
+
+        val removing = CompletableDeferred<Unit>()
+        whenever(lightningService.removeAddressTypeFromMonitor(any())).doSuspendableAnswer { removing.await() }
+        val removed = launch { sut.setMonitoring(TAPROOT, enabled = false) }
+        runCurrent()
+        removed.cancel()
+        removing.complete(Unit)
+        removed.join()
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
+        assertEquals(listOf(SEGWIT), loaded)
+        assertFalse(sut.isChangingAddressType())
+    }
+
+    @Test
     fun `a monitored type is added in the same order, and taken back when the node refuses`() = test {
         startNode()
 
