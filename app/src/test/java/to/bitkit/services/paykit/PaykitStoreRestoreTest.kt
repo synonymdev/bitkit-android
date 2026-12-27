@@ -361,13 +361,15 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
             "The removal comes after more pages than it takes" to Pair(5) { more },
             "It fails" to Pair(1) { throw WalletException.RetryLater(failure("offline")) },
         )
+        val failures = mutableListOf<Throwable>()
         for ((case, firstRead) in firstReads) {
             val (times, read) = firstRead
+            failures.clear()
             val wallet = mock<NativeWallet>()
             val host = mock<WalletHost>()
             whenever(host.restore(APP_ID, COPY.data)).thenReturn(wallet)
             val restore = PaykitStoreRestore(
-                steps = PaykitSdkStoreRestoreSteps(host) { _, _ -> },
+                steps = PaykitSdkStoreRestoreSteps(host, onFailed = { failures += it }) { _, _ -> },
                 stateStore = stateStore,
                 deleteStore = { markersAtDeletion += it.takeIf { stateStore.state === it } },
                 load = { COPY },
@@ -380,6 +382,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
 
             assertTrue(restore.isStillInstalled(checkNotNull(restore.restore(IDENTITY))), case)
             assertEquals(true, stateStore.state?.isRestoredUnread, case)
+            assertEquals(if (case == "It fails") 1 else 0, failures.size, case)
 
             assertFalse(restore.isStillInstalled(wallet), case)
             assertNull(stateStore.state, case)
@@ -395,7 +398,7 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         whenever(host.restore(APP_ID, COPY.data)).thenReturn(wallet)
         whenever(wallet.receive()).thenAnswer { throw WalletException.Recovery(failure("left")) }
         val restore = PaykitStoreRestore(
-            steps = PaykitSdkStoreRestoreSteps(host) { _, _ -> },
+            steps = PaykitSdkStoreRestoreSteps(host, onFailed = {}) { _, _ -> },
             stateStore = stateStore,
             deleteStore = { markersAtDeletion += it.takeIf { stateStore.state === it } },
             load = { COPY },

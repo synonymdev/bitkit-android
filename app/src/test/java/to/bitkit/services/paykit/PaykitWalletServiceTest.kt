@@ -6460,6 +6460,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wait a server asked for doesn't start anew after what follows the read`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+        val wallet = mock<NativeWallet>()
+        val reads = mutableListOf<Long>()
+        stubReads(wallet) {
+            reads += testScheduler.currentTime / 1_000
+            if (reads.size == 1) throw refusalFor(60.seconds) else awaitCancellation()
+        }
+        whenever(wallet.accountLoss()).doSuspendableAnswer {
+            delay(40.seconds)
+            null
+        }
+
+        service.runWallet(wallet)
+        advanceTimeBy(150.seconds)
+
+        assertEquals(listOf(0L, 70L), reads)
+        service.shutdown()
+    }
+
+    @Test
     fun `the feed is read again only once the wait a server asked for is over, also for try again`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
         val wallet = mock<NativeWallet>()

@@ -587,6 +587,10 @@ class PaykitWalletService @Inject constructor(
     // When a server that asked to wait, as it refused a read of the open wallet, may be asked again.
     private val mayReadAt = AtomicReference<TimeMark?>()
 
+    // The failure that a wait was noted for last.
+    @Volatile
+    private var lastRefusal: Throwable? = null
+
     private fun TimeMark?.remaining(): Duration =
         this?.let { -it.elapsedNow() }?.coerceAtLeast(Duration.ZERO) ?: Duration.ZERO
 
@@ -2425,7 +2429,11 @@ class PaykitWalletService @Inject constructor(
         val host = host(handle, paymentMethod(), state)
         openSigningWallet = PaykitSigningWallet(host, identity, signInId.value, handle::revoke)
         val restore = PaykitStoreRestore(
-            steps = PaykitSdkStoreRestoreSteps(host, storeBackups::onRead),
+            steps = PaykitSdkStoreRestoreSteps(
+                host,
+                onFailed = ::noteWait,
+                onRead = storeBackups::onRead,
+            ),
             stateStore = stateStore,
             deleteStore = ::dropRemoved,
             load = ::loadStoreBackup,
@@ -2832,8 +2840,15 @@ class PaykitWalletService @Inject constructor(
 
     // [error] ended a read, or the look at whom the user blocked after it.
     private fun noteUnreachedRead(error: Throwable) {
-        error.retryAfter()?.let(::noteReadWait)
+        noteWait(error)
         if (couldNotReach(error)) noteFirstReadUnreached()
+    }
+
+    // A failed read says it as it ends and once a loss was looked for, and the wait counts from the first time.
+    private fun noteWait(error: Throwable) {
+        val wait = error.takeIf { it !== lastRefusal }?.retryAfter() ?: return
+        lastRefusal = error
+        noteReadWait(wait)
     }
 
     // The feed and the look at whom the user blocked can be refused at the same time, and the longer wait counts.
@@ -2844,7 +2859,10 @@ class PaykitWalletService @Inject constructor(
 
     // Also for a wait that a server asks for meanwhile.
     private suspend fun awaitMayRead() {
-        while (mayReadAt.get().remaining() > Duration.ZERO) delay(mayReadAt.get().remaining())
+        do {
+            val remaining = mayReadAt.get().remaining()
+            delay(remaining)
+        } while (remaining > Duration.ZERO)
     }
 
     // Whom the user blocked is asked only once there is a sign-in, see [noteFirstRead].
@@ -3304,7 +3322,7 @@ class PaykitWalletService @Inject constructor(
         }
             .onFailure {
                 // First, as a closing wallet cuts off what follows.
-                it.retryAfter()?.let(::noteReadWait)
+                noteWait(it)
                 lookForLoss(wallet, lossVersion, it)
             }
             .getOrThrow()
