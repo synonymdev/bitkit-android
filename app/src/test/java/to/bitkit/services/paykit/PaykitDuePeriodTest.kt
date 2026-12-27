@@ -9,6 +9,7 @@ import com.synonym.paykit.AllowanceTotals
 import com.synonym.paykit.AllowanceView
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.FeedWake
+import com.synonym.paykit.KeptPeer
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
@@ -206,7 +207,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         whenever(wallet.requests()).thenReturn(requestList())
         whenever(wallet.recurringRequests()).thenReturn(recurringRequestList())
         whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
-        whenever(wallet.admits(any())).thenReturn(true)
+        whenever(wallet.keptPeer(any())).thenReturn(KeptPeer.KEPT)
         whenever(wallet.notices()).thenReturn(emptyList())
         whenever(wallet.allowances()).thenReturn(allowanceList(activeAllowance()))
         whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Done(mock()))
@@ -355,7 +356,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             hasUnjudgedMessage = { _, _ -> false },
             isAppOnScreen = isAppOnScreen,
             deletedContacts = { emptySet() },
-            contacts = { emptyList() },
+            contactsNow = { emptyList() },
             hasPendingRemoval = { false },
             checks = { emptyList() },
         )
