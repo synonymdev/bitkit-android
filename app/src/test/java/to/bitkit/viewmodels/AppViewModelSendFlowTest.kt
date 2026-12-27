@@ -13741,12 +13741,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         return told
     }
 
-    private suspend fun stubSentActivity(found: CompletableDeferred<Unit>? = null, sats: ULong = 1_000uL) {
-        val row = mock<LightningActivity> { on { value } doReturn sats }
-        val sent = mock<BitkitActivity.Lightning> { on { v1 } doReturn row }
+    private suspend fun stubSentActivity(
+        found: CompletableDeferred<Unit>? = null,
+        satsOf: (hash: String) -> ULong = { 1_000uL },
+    ) {
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }.doSuspendableAnswer {
             found?.await()
-            Result.success(sent)
+            val sats = satsOf(it.getArgument(0))
+            val row = mock<LightningActivity> { on { value } doReturn sats }
+            Result.success(mock<BitkitActivity.Lightning> { on { v1 } doReturn row })
         }
     }
 
@@ -14188,13 +14191,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `another payment that ends leaves a contact's one as it is until its own end`() = test {
         val told = stubPaymentMessages()
-        stubSentActivity(sats = 2_000u)
+        var ownHash = ""
+        stubSentActivity { if (it == ownHash) 2_000uL else 1_000uL }
         val effects = mutableListOf<SendEffect>()
         val collected = launch { sut.sendEffect.collect { effects += it } }
         for (way in ContactWay.entries) {
             for (isEventFirst in listOf(true, false)) {
                 val name = "$way $isEventFirst"
-                val ownHash = "${testSendHash++}"
+                ownHash = "${testSendHash++}"
                 val others = List(4) { "${testSendHash++}" }
                 val quickPays = openQuickPays(count = 5)
                 val answer = payContactBy(way, ownHash)
@@ -14220,6 +14224,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
                 effects.clear()
                 assertOnlyTold(told, effects, name, succeeded(quickPays[0]))
+                assertEquals(success, sut.successSendUiState.value, name)
 
                 toldBefore = told.size
                 if (isEventFirst) answer.complete(PaykitPayment(PAID, attempt)) else reportSuccess()
@@ -14265,6 +14270,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                     .thenReturn(shownFailure)
                 emitNodeEvent(failed(quickPays[0]))
                 advanceUntilIdle()
+                assertEquals(emptyList(), effects, name)
 
                 if (isEventFirst) emitNodeEvent(failed(hash))
                 advanceUntilIdle()
