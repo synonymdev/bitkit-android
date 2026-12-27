@@ -32,9 +32,11 @@ import to.bitkit.onchain.FakeOnchainSendWallet
 import to.bitkit.onchain.OnchainOutpoint
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainReadinessState
 import to.bitkit.onchain.OnchainScanHold
 import to.bitkit.onchain.OnchainScanRunning
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainUnavailableCause
 import to.bitkit.onchain.OnchainWait
 import to.bitkit.onchain.OnchainWalletPhase
 import to.bitkit.onchain.OnchainWalletScanOwed
@@ -54,6 +56,7 @@ import to.bitkit.viewmodels.SanityWarning
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
@@ -635,6 +638,54 @@ class SendPendingViewModelTest : BaseUnitTest() {
         sut.abandonExpired(requiresPin = false, useBiometrics = false)
         advanceUntilIdle()
         assertEquals(AbandonError.CatchingUp, sut.uiState.value.abandonError)
+    }
+
+    @Test
+    fun `a refused cancel and a refused retry are over when the scan ended`() = test {
+        val original = offerCancel()
+        listOf<(OnchainReadinessState) -> OnchainReadinessState>(
+            { it.copy(isScanRunning = true) },
+            { it.copy(phase = OnchainWalletPhase.CatchingUp) },
+            { it.copy(phase = OnchainWalletPhase.Unavailable(OnchainUnavailableCause.OTHER)) },
+        ).forEach { busy ->
+            onchainReadiness.update(busy)
+            sut.abandonExpired(requiresPin = false, useBiometrics = false)
+            assertNotNull(sut.uiState.value.abandonError?.wait)
+            // One that only changes what it waits for is not over
+            onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
+            advanceUntilIdle()
+            assertNotNull(sut.uiState.value.abandonError)
+
+            onchainReadiness.update { OnchainReadinessState() }
+            advanceUntilIdle()
+            assertNull(sut.uiState.value.abandonError)
+        }
+
+        onchainReadiness.update { it.copy(phase = OnchainWalletPhase.CatchingUp) }
+        sut.retryOriginal(2uL) { _, _ -> error("Nothing may be sent") }
+        assertEquals(RetryRefusal(OnchainWait.CATCHING_UP), sut.uiState.value.retryRefusal)
+        onchainReadiness.update { OnchainReadinessState() }
+        advanceUntilIdle()
+        assertNull(sut.uiState.value.retryRefusal)
+        assertEquals(original, sut.uiState.value.abandonableAttempt)
+    }
+
+    @Test
+    fun `coins that changed stay the answer to a retry after the scan, without the request to wait`() = test {
+        val original = pendingOriginal()
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        onchainReadiness.update { it.copy(isScanRunning = true) }
+        val coinsGone = OnchainSendNotDispatchedError(OnchainWalletException.UtxoNotSpendable())
+        sut.retryOriginal(2uL) { _, _ -> Result.failure(coinsGone) }
+        advanceUntilIdle()
+        assertEquals(RetryRefusal(OnchainWait.SCANNING), sut.uiState.value.retryRefusal)
+
+        onchainReadiness.update { it.copy(isScanRunning = false) }
+        advanceUntilIdle()
+
+        assertEquals(RetryRefusal(wait = null), sut.uiState.value.retryRefusal)
     }
 
     @Test

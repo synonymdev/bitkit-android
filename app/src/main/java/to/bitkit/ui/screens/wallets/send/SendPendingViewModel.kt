@@ -15,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
@@ -34,6 +35,7 @@ import to.bitkit.onchain.OnchainWait
 import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.onchain.OnchainWalletStarter
+import to.bitkit.onchain.waitAfter
 import to.bitkit.onchain.waitForUser
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
@@ -84,6 +86,20 @@ class SendPendingViewModel @Inject constructor(
                 if (offersCancel) scanHold = onchainWalletStarter.get().holdScan(OnchainScanHold.OFFERED_CANCEL)
             }
         }
+        viewModelScope.launch {
+            onchainReadiness.state.map { it.waitAfter() == null }.distinctUntilChanged().drop(1).filter { it }
+                .collect { forgetWait() }
+        }
+    }
+
+    // What a refusal asked to wait for is over: another try can go ahead, and nothing asks to keep the app open
+    private fun forgetWait() = _uiState.update {
+        val isRetryOver = it.retryRefusal?.wait?.isReason == true
+        it.copy(
+            abandonError = it.abandonError?.takeIf { error -> error.wait == null },
+            retryRefusal = if (isRetryOver) null else it.retryRefusal?.copy(wait = null),
+            recoveryError = if (isRetryOver) null else it.recoveryError,
+        )
     }
 
     fun init(paymentHash: String, amount: Long) {
