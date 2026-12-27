@@ -54,4 +54,19 @@ class PaykitSharedReadTest : BaseUnitTest() {
             assertEquals(2 to 1L, read.value to read.atMs)
         }
     }
+
+    @Test
+    fun `a read during which the clock is set back counts as of then, and for who asks next`() = test {
+        var nowMs = 5L
+        var reads = 0
+        val wallet = mock<NativeWallet>()
+        val sut = PaykitSharedRead(CoroutineScope(testDispatcher + SupervisorJob()), { 0L }, { nowMs }) {
+            nowMs = 1L
+            ++reads
+        }
+        repeat(2) {
+            val read = sut.timed(wallet)
+            assertEquals(1 to 1L, read.value to read.atMs)
+        }
+    }
 }

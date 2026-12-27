@@ -500,7 +500,9 @@ internal class PaykitLastListed<T>(private val key: (T) -> String) {
         wallet: NativeWallet,
         atMs: Long,
     ): Read<T> {
-        val before = if (from === wallet) kept else emptyMap()
+        // A clock set back since then would have what is still ahead expired, also once that time comes again.
+        val before = (if (from === wallet) kept else emptyMap())
+            .mapValues { (_, it) -> if (it.readAtMs > atMs) Kept(it.entry, atMs) else it }
         val read = listed.associate {
             val key = key(it)
             key to Kept(it, readAtMs = if (isComplete) atMs else before[key]?.readAtMs ?: 0L)
@@ -508,9 +510,7 @@ internal class PaykitLastListed<T>(private val key: (T) -> String) {
         val unread = if (isComplete && leftOut == 0uL) emptyMap() else before - read.keys
         from = wallet
         kept = read + unread
-        // A clock set back since then would have what is still ahead expired.
-        val unreadSinceMs = unread.mapValues { it.value.readAtMs.coerceAtMost(atMs) }
-        return Read(listed + unread.values.map { it.entry }, unreadSinceMs)
+        return Read(listed + unread.values.map { it.entry }, unread.mapValues { it.value.readAtMs })
     }
 }
 

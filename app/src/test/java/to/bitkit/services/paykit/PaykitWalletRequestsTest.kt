@@ -3107,19 +3107,34 @@ class PaykitWalletRequestsTest {
 
     @Test
     fun `a request Paykit can't open right now isn't expired by a clock that was ahead when it was read`() = runTest {
-        var nowMs = 2_000L
+        var nowMs = 0L
         val clock = object : Clock {
             override fun now() = Instant.fromEpochMilliseconds(nowMs)
         }
-        sut = createSut(clock = clock)
         val open = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 1_000uL)
-        whenever(wallet.requests()).thenReturn(requestList(open))
-        assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.incomingRequests().single().status)
+        // Left out at once, or first in a list that isn't complete.
+        for (next in listOf(requestList(leftOut = 1uL), requestList(open, complete = false))) {
+            sut = createSut(clock = clock)
+            nowMs = 2_000L
+            whenever(wallet.requests()).thenReturn(requestList(open))
+            assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.incomingRequests().single().status)
 
-        nowMs = 500L
-        whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
-        sut.notifyChanged()
-        assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status)
+            nowMs = 500L
+            whenever(wallet.requests()).thenReturn(next)
+            sut.notifyChanged()
+            val shown = if (next.complete) sut.incomingRequests() else sut.receivedSoFar()
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, shown.single().status)
+
+            // Nor by the time that comes again, until the record is read.
+            nowMs = 1_000L
+            whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
+            sut.notifyChanged()
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.incomingRequests().single().status)
+
+            whenever(wallet.requests()).thenReturn(requestList(open))
+            sut.notifyChanged()
+            assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.incomingRequests().single().status)
+        }
     }
 
     @Test
