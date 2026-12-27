@@ -30,6 +30,7 @@ import to.bitkit.models.addressTypeFromAddress
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toSettingsString
 import to.bitkit.onchain.OnchainAddress
+import to.bitkit.onchain.OnchainReservedIndexesUnreadable
 import to.bitkit.services.CoreService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -704,7 +705,9 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     /** An unreadable ledger may hold reserved or quarantined addresses: fail closed until a reset replaces it. */
     private suspend fun requireReadableLedger() = locked {
-        check(it.receiptSourceReadable) { "Address reservation ledger is unreadable" }
+        if (!it.receiptSourceReadable) {
+            throw OnchainReservedIndexesUnreadable(IllegalStateException("Address reservation ledger is unreadable"))
+        }
     }
 
     private suspend fun persist(data: PrivatePaykitReservationData) {

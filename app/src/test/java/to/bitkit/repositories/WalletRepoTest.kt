@@ -76,6 +76,8 @@ import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainReadiness
+import to.bitkit.onchain.OnchainReservedIndexesUnreadable
+import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.onchain.OnchainWalletService
 import to.bitkit.onchain.toReading
@@ -270,15 +272,28 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
         sut.loadFromCache()
         whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress())
-            .thenReturn(Result.failure(OnchainWalletScanOwed()))
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        val isError = mapOf(
+            OnchainWalletScanOwed() to false,
+            OnchainWalletNotOpen() to true,
+            OnchainReservedIndexesUnreadable(IllegalStateException()) to true,
+        )
 
-        assertTrue(sut.refreshReceiveState().isSuccess)
+        isError.forEach { (reason, isSavingsError) ->
+            whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress())
+                .thenReturn(Result.failure(reason))
 
-        assertEquals("", sut.walletState.value.onchainAddress)
-        assertEquals(INVOICE, sut.walletState.value.bolt11)
-        assertFalse(sut.walletState.value.hasReceiveInvoiceError)
+            assertTrue(sut.refreshReceiveState().isSuccess, "$reason")
+
+            val state = sut.walletState.value
+            assertEquals("", state.onchainAddress)
+            assertEquals(INVOICE, state.bolt11)
+            assertFalse(state.hasReceiveInvoiceError)
+            assertEquals(isSavingsError, state.hasOnchainAddressError, "$reason")
+        }
+
+        sut.setOnchainAddress(ADDRESS)
+        assertFalse(sut.walletState.value.hasOnchainAddressError)
     }
 
     @Test

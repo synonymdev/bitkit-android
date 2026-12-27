@@ -54,9 +54,13 @@ class OnchainAddressWaitTest {
     }
 
     @Test
-    fun `only a wallet that is not that far is no error`() {
-        assertTrue(IllegalStateException(OnchainWalletScanOwed()).isOnchainWalletNotReady())
-        assertTrue(OnchainWalletNotOpen().isOnchainWalletNotReady())
-        assertFalse(IllegalStateException("other").isOnchainWalletNotReady())
+    fun `an address that is missing alone is told from any other error, and one that will come from one that fails`() {
+        val owed = IllegalStateException(OnchainWalletScanOwed())
+        val alone = listOf(OnchainWalletNotOpen(), OnchainReservedIndexesUnreadable(IllegalStateException()))
+
+        (alone + owed).forEach { assertTrue(it.isOnlyOnchainAddressMissing(), "$it") }
+        assertFalse(IllegalStateException("other").isOnlyOnchainAddressMissing())
+        assertTrue(owed.isOnchainScanOwed())
+        alone.forEach { assertFalse(it.isOnchainScanOwed(), "$it") }
     }
 }

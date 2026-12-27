@@ -114,6 +114,16 @@ class OnchainReceiveViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an address the invoice could not get is an error with a retry although the wallet waits for nothing`() = test {
+        sut.addressWait.launchIn(backgroundScope)
+        walletState.update { it.copy(hasOnchainAddressError = true) }
+        assertEquals(OnchainAddressWait.FAILED, sut.addressWait.value)
+
+        walletState.update { it.copy(onchainAddress = ADDRESS) }
+        assertEquals(OnchainAddressWait.NONE, sut.addressWait.value)
+    }
+
+    @Test
     fun `a retry loads until it ended and takes the address`() = test {
         sut.addressWait.launchIn(backgroundScope)
         givenAddress()

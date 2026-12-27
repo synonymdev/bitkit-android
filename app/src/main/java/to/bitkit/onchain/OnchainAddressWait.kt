@@ -25,6 +25,10 @@ fun OnchainReadinessState.addressWait(): OnchainAddressWait = when {
     else -> OnchainAddressWait.LOADING
 }
 
-/** Whether no address could be had because the on-chain wallet is not that far, which is not an error to show. */
-fun Throwable.isOnchainWalletNotReady(): Boolean =
-    generateSequence(this) { it.cause }.any { it is OnchainWalletScanOwed || it is OnchainWalletNotOpen }
+/** Whether only the on-chain address is missing: receiving on Lightning and Spark goes on without one. */
+fun Throwable.isOnlyOnchainAddressMissing(): Boolean = generateSequence(this) { it.cause }.any {
+    it is OnchainWalletScanOwed || it is OnchainWalletNotOpen || it is OnchainReservedIndexesUnreadable
+}
+
+/** Whether the address comes by itself once the wallet has looked, so that its absence is no error to show. */
+fun Throwable.isOnchainScanOwed(): Boolean = generateSequence(this) { it.cause }.any { it is OnchainWalletScanOwed }

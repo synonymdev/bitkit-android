@@ -65,7 +65,8 @@ import to.bitkit.models.toDerivationPath
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainReadiness
-import to.bitkit.onchain.isOnchainWalletNotReady
+import to.bitkit.onchain.isOnchainScanOwed
+import to.bitkit.onchain.isOnlyOnchainAddressMissing
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.CoreService
 import to.bitkit.usecases.DeriveBalanceStateUseCase
@@ -786,10 +787,15 @@ class WalletRepo @Inject constructor(
     private suspend fun refreshAddressForInvoice(): Result<Unit> {
         val result = refreshAddressIfNeeded()
         val error = result.exceptionOrNull() ?: return result
-        // Lightning and Spark receive do not wait for the on-chain wallet
-        if (getOnchainAddress().isNotEmpty() || error.isOnchainWalletNotReady()) return Result.success(Unit)
-        return result
+        if (getOnchainAddress().isNotEmpty()) return Result.success(Unit)
+        if (!error.isOnlyOnchainAddressMissing()) return result
+        goOnWithoutAddress(error)
+        return Result.success(Unit)
     }
+
+    // Lightning and Spark receive do not need the on-chain wallet
+    private fun goOnWithoutAddress(error: Throwable) =
+        _walletState.update { it.copy(hasOnchainAddressError = !error.isOnchainScanOwed()) }
 
     private fun invalidateSettledReceiveInvoice(settledBolt11: String): Boolean {
         while (true) {
@@ -972,7 +978,7 @@ class WalletRepo @Inject constructor(
 
     suspend fun setOnchainAddress(address: String) {
         cacheStore.setOnchainAddress(address)
-        _walletState.update { it.copy(onchainAddress = address) }
+        _walletState.update { it.copy(onchainAddress = address, hasOnchainAddressError = false) }
     }
 
     /** Takes a new receive address once no import of another device's reservations is under way. */
@@ -1059,7 +1065,7 @@ class WalletRepo @Inject constructor(
             _walletState.update {
                 it.copy(onchainAddress = "", bolt11 = "", bolt11PaymentHash = "", isBolt11OnSpark = false, bip21 = "")
             }
-            newAddress().onFailure { if (!it.isOnchainWalletNotReady()) throw it }
+            newAddress().onFailure { if (it.isOnlyOnchainAddressMissing()) goOnWithoutAddress(it) else throw it }
             updateBip21InvoiceLocked().getOrThrow()
             Unit
         }.onFailure {
@@ -1415,6 +1421,8 @@ data class WalletState(
     val isBolt11OnSpark: Boolean = false,
     val bip21: String = "",
     val hasReceiveInvoiceError: Boolean = false,
+    /** There is no [onchainAddress] for another reason than that the wallet has yet to look for its payments. */
+    val hasOnchainAddressError: Boolean = false,
     val isReceiveInvoiceUpdating: Boolean = false,
     val bip21AmountSats: ULong? = null,
     val bip21Description: String = "",

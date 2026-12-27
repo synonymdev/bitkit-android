@@ -23,7 +23,7 @@ import to.bitkit.onchain.OnchainScanHold
 import to.bitkit.onchain.OnchainShownAddresses
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.onchain.addressWait
-import to.bitkit.onchain.isOnchainWalletNotReady
+import to.bitkit.onchain.isOnchainScanOwed
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -46,11 +46,16 @@ class OnchainReceiveViewModel @Inject constructor(
     private val isRetrying = MutableStateFlow(false)
     private val hasFailed = MutableStateFlow(false)
 
+    /** Why there is no address, told by whoever asked for it last. */
+    private val hasAddressError: Flow<Boolean> =
+        combine(hasFailed, walletRepo.walletState) { hasFailed, state -> hasFailed || state.hasOnchainAddressError }
+            .distinctUntilChanged()
+
     private val address: Flow<String> = walletRepo.walletState.map { it.onchainAddress }.distinctUntilChanged()
 
     /** Always [OnchainAddressWait.NONE] while there is an address to show. */
     val addressWait: StateFlow<OnchainAddressWait> =
-        combine(readiness.state, address, isRetrying, hasFailed) { state, address, isRetrying, hasFailed ->
+        combine(readiness.state, address, isRetrying, hasAddressError) { state, address, isRetrying, hasFailed ->
             val wait = state.addressWait()
             when {
                 address.isNotEmpty() -> OnchainAddressWait.NONE
@@ -95,7 +100,7 @@ class OnchainReceiveViewModel @Inject constructor(
 
     private suspend fun takeAddress() {
         val error = walletRepo.replaceReusableReceiveAddress().exceptionOrNull()
-        hasFailed.update { error != null && !error.isOnchainWalletNotReady() }
+        hasFailed.update { error != null && !error.isOnchainScanOwed() }
     }
 
     /**

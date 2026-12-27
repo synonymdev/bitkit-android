@@ -34,6 +34,7 @@ import to.bitkit.models.BackupCategory
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.isOnlyOnchainAddressMissing
 import to.bitkit.services.CoreService
 import to.bitkit.test.BaseUnitTest
 import java.io.IOException
@@ -731,7 +732,8 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
 
         assertTrue(runCatching { sut.isUnavailableForReusableReceive(PRIVATE_ADDRESS) }.isFailure)
         assertTrue(sut.currentOrRotatedAddress(CONTACT_KEY).isFailure)
-        assertTrue(sut.nextReusableReceiveAddress(AddressType.P2WPKH).isFailure)
+        val refusal = sut.nextReusableReceiveAddress(AddressType.P2WPKH).exceptionOrNull()
+        assertTrue(checkNotNull(refusal).isOnlyOnchainAddressMissing(), "$refusal")
         assertTrue(sut.backupSnapshot().isFailure)
         assertTrue(runCatching { sut.quarantinedPublicAddressesSnapshot() }.isFailure)
         verify(lightningRepo, never()).newAddressInfoForType(any())
