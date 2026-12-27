@@ -262,6 +262,35 @@ class SendErrorNavigationTest {
     }
 
     @Test
+    fun `back from a withdrawal leads to its own amount alone`() {
+        setContent(SendRoute.Recipient)
+        val shown = listOf(
+            listOf(SendRoute.Amount),
+            listOf(SendRoute.Amount, SendRoute.WithdrawConfirm),
+            listOf(SendRoute.Amount, SendRoute.WithdrawConfirm, SendRoute.WithdrawError),
+            listOf(SendRoute.Amount, SendRoute.Confirm, SendRoute.PinCheck),
+        )
+        for (screens in shown) {
+            for (isFixed in listOf(true, false)) {
+                for (isOnlySend in listOf(true, false)) {
+                    show(listOfNotNull(SendRoute.Recipient.takeUnless { isOnlySend }) + screens)
+
+                    composeRule.runOnUiThread {
+                        navController.navigateOverSendApproval(SendRoute.WithdrawConfirm, leavesAmount = isFixed)
+                    }
+                    composeRule.waitForIdle()
+
+                    val name = "fixed '$isFixed' over $screens, only send '$isOnlySend'"
+                    val lower = navController.previousBackStackEntry?.destination
+                    assertTrue(navController.currentDestination?.hasRoute<SendRoute.WithdrawConfirm>() == true, name)
+                    assertEquals(!isFixed, lower?.hasRoute<SendRoute.Amount>() == true, name)
+                    assertEquals(isFixed && !isOnlySend, lower?.hasRoute<SendRoute.Recipient>() == true, name)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `another payment leaves no earlier QuickPay, withdrawal or error behind`() {
         setContent(SendRoute.Recipient)
         val payments = mapOf<SendRoute, NavHostController.() -> Unit>(

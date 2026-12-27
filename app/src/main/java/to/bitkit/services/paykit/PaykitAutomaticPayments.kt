@@ -230,6 +230,9 @@ class PaykitAutomaticPayments internal constructor(
     // The requests never tried again, by key: that holds until the app restarts also when it can't be written down.
     private val settled = ConcurrentHashMap.newKeySet<String>()
 
+    // The requests that the log names as left to the user, by key: once for each until the app restarts.
+    private val loggedForUser = ConcurrentHashMap.newKeySet<String>()
+
     // The Allowances that paid when a request was refused, by its key: it is tried once more when those change.
     private val refusedUnder = ConcurrentHashMap<String, Set<String>>()
 
@@ -579,8 +582,10 @@ class PaykitAutomaticPayments internal constructor(
     private val List<PaykitIncomingRequest>.keys: Set<String> get() = map { it.key }.toSet()
 
     private suspend fun payCovered(atStart: List<PaykitAllowance>) {
+        val received = requests().receivedRequests()
+        received.forEach { logLeftToUser(it, atStart) }
         // Allowances pay only bitcoin amounts.
-        val unanswered = unanswered(requests().receivedRequests(), atStart)
+        val unanswered = unanswered(received, atStart)
             .mapNotNull { request -> request.sats?.let { request to it } }
         var hasStarted = false
         for ((request, sats) in unanswered) {
@@ -604,6 +609,17 @@ class PaykitAutomaticPayments internal constructor(
         if (!hasStarted) return
         // The Allowances show what they paid.
         allowances.refresh()
+    }
+
+    // The code of a refused one is logged where Paykit refuses it.
+    private fun logLeftToUser(request: PaykitIncomingRequest, paying: List<PaykitAllowance>) {
+        val reason = when {
+            request.status == PaykitIncomingRequest.Status.HELD -> "held"
+            request.status == PaykitIncomingRequest.Status.PAYABLE && request.manualOnly -> "manualOnly"
+            else -> return
+        }
+        if (!paying.anyCovers(request) || !loggedForUser.add(request.key)) return
+        Logger.info("Left a request an allowance covers to the user as '$reason'", context = TAG)
     }
 
     /** Whether a payment was begun, which its Allowance then shows. */

@@ -2,8 +2,11 @@ package to.bitkit.repositories
 
 import android.app.Application
 import androidx.datastore.core.DataStore
+import app.cash.turbine.TurbineTestContext
 import app.cash.turbine.test
+import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlPayData
+import com.synonym.bitkitcore.NetworkType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -75,6 +79,8 @@ class QuickPayRepoTest : BaseUnitTest() {
     companion object {
         private const val TEST_BOLT11 = "lnbcrt1quickpay"
         private const val TEST_HASH = "quickpay-invoice-hash"
+        private const val NEXT_BOLT11 = "lnbcrt1quickpaynext"
+        private const val NEXT_HASH = "quickpay-next-invoice-hash"
         private val IOS_LEDGER_JSON = """
             {
               "version": 1,
@@ -1309,6 +1315,485 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `two screens of a request share one invoice and one payment`() = test {
+        stubLnurlSends()
+        val answer = holdLnurlInvoices()
+        val sessions = List(2) { QuickPaySession(requestId = "request") }
+        val events = sessions.map { sut.attach(it) }
+        sessions.forEach { backgroundScope.launch { sut.payNow(it, testLnurlRequest()) } }
+        advanceTimeBy(1)
+
+        events[1].test {
+            answer.complete(Unit)
+            advanceTimeBy(1)
+            assertEquals(TEST_HASH, cacheStore.data.first().quickPayLedger!!.records.single().invoicePaymentHash)
+            sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+            assertEquals(QuickPaySessionEvent.Success(TEST_HASH, amountWithFee = 500L), awaitItem())
+        }
+        verifyLnurlPayment(invoices = 1)
+        assertEquals(250L, spentCents())
+    }
+
+    @Test
+    fun `a screen that opens again pays the invoice that its request got meanwhile`() = test {
+        stubLnurlSends()
+        val answer = holdLnurlInvoices()
+        val first = QuickPaySession(requestId = "request")
+        sut.attach(first)
+        backgroundScope.launch { sut.payNow(first, testLnurlRequest()) }
+        sut.detach(first)
+        answer.complete(Unit)
+        advanceTimeBy(1)
+        verify(lightningRepo, never()).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+
+        payOnNewScreen()
+        assertTrue(sut.hasOpen(TEST_HASH))
+        verifyLnurlPayment(invoices = 1)
+    }
+
+    @Test
+    fun `a screen gets the invoice of its request also when the one that asked for it is cancelled`() = test {
+        stubLnurlSends()
+        val answer = holdLnurlInvoices()
+        val sessions = List(2) { QuickPaySession(requestId = "request") }
+        sessions.forEach { sut.attach(it) }
+        val payments = sessions.map { backgroundScope.launch { sut.payNow(it, testLnurlRequest()) } }
+        advanceTimeBy(1)
+        payments.first().cancel()
+        answer.complete(Unit)
+        advanceTimeBy(1)
+
+        assertTrue(sut.hasOpen(TEST_HASH))
+        verifyLnurlPayment(invoices = 1)
+    }
+
+    @Test
+    fun `an invoice that fails is told on each screen of its request, which asks again when it opens again`() = test {
+        stubLnurlSends()
+        val answer = CompletableDeferred<Unit>()
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }.doSuspendableAnswer {
+            if (answer.isCompleted) return@doSuspendableAnswer testLnurlInvoices().first()
+            answer.await()
+            Result.failure(AppError("No invoice"))
+        }
+        val sessions = List(2) { QuickPaySession(requestId = "request") }
+        val shown = mutableListOf<QuickPaySessionEvent>()
+        for (session in sessions) {
+            val events = sut.attach(session)
+            backgroundScope.launch { events.collect { shown += it } }
+            backgroundScope.launch { sut.payNow(session, testLnurlRequest()) }
+        }
+        advanceTimeBy(1)
+        answer.complete(Unit)
+        advanceTimeBy(1)
+        assertEquals(listOf("No invoice", "No invoice"), shown.map { (it as QuickPaySessionEvent.Error).error.message })
+
+        payOnNewScreen()
+        assertTrue(sut.hasOpen(TEST_HASH))
+        verifyLnurlPayment(invoices = 2)
+    }
+
+    @Test
+    fun `an invoice asked for before a wipe is not paid after it`() = test {
+        stubLnurlSends()
+        val answer = holdLnurlInvoices()
+        val first = QuickPaySession(requestId = "request")
+        sut.attach(first)
+        backgroundScope.launch { sut.payNow(first, testLnurlRequest()) }
+        advanceTimeBy(1)
+
+        sut.resetForWipe()
+        answer.complete(Unit)
+        advanceTimeBy(1)
+        verify(lightningRepo, never()).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+
+        payOnNewScreen()
+        verifyLnurlPayment(invoices = 2)
+    }
+
+    @Test
+    fun `a request paid while another of its screens still prepares shows its success there`() = test {
+        payBesideHeldScreen { held ->
+            sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+            held.complete(Unit)
+            assertEquals(QuickPaySessionEvent.Success(TEST_HASH, amountWithFee = 500L), awaitItem())
+        }
+        assertEquals(250L, spentCents())
+    }
+
+    @Test
+    fun `a request that fails while another of its screens still prepares shows its failure there`() = test {
+        payBesideHeldScreen { held ->
+            sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = false)
+            held.complete(Unit)
+            assertIs<QuickPayPaymentFailedError>(assertIs<QuickPaySessionEvent.Error>(awaitItem()).error)
+        }
+        assertEquals(0L, spentCents())
+    }
+
+    @Test
+    fun `a payment that takes long is shown as pending on the open screen of its request`() = test {
+        payBesideHeldScreen(isHeldClosed = true) { held ->
+            held.complete(Unit)
+            advanceTimeBy(LightningRepo.SEND_LN_TIMEOUT)
+            val pending = QuickPaySessionEvent.Pending(TEST_HASH, amount = 500L, paymentRequest = TEST_BOLT11)
+            assertEquals(pending, awaitItem())
+        }
+    }
+
+    @Test
+    fun `a payment that succeeds is shown on the open screen of its request`() = test {
+        payBesideHeldScreen(isHeldClosed = true) { held ->
+            held.complete(Unit)
+            advanceTimeBy(1)
+            sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+            assertEquals(QuickPaySessionEvent.Success(TEST_HASH, amountWithFee = 500L), awaitItem())
+        }
+    }
+
+    @Test
+    fun `a payment that fails is shown on the open screen of its request`() = test {
+        payBesideHeldScreen(isHeldClosed = true) { held ->
+            held.complete(Unit)
+            advanceTimeBy(1)
+            sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = false)
+            assertIs<QuickPayPaymentFailedError>(assertIs<QuickPaySessionEvent.Error>(awaitItem()).error)
+        }
+    }
+
+    @Test
+    fun `a payment of an invoice given out twice is shown on the open screen of its request`() = test {
+        payBesideHeldScreen(isHeldClosed = true, heldRequestId = "other") { held ->
+            held.complete(Unit)
+            advanceTimeBy(1)
+            sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+            assertEquals(QuickPaySessionEvent.Success(TEST_HASH, amountWithFee = 500L), awaitItem())
+        }
+    }
+
+    @Test
+    fun `a closed screen that starts late leaves the payment to the open screen of its request`() = test {
+        stubLnurlSends()
+        val (closed, open) = List(2) { QuickPaySession(requestId = "request") }
+        sut.attach(closed)
+        sut.detach(closed)
+
+        sut.attach(open).test {
+            backgroundScope.launch { sut.payNow(open, testLnurlRequest()) }
+            advanceTimeBy(1)
+            sut.payNow(closed, testLnurlRequest())
+            sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+            assertEquals(QuickPaySessionEvent.Success(TEST_HASH, amountWithFee = 500L), awaitItem())
+        }
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
+    /**
+     * Pays a request on one screen while another one, of it or of [heldRequestId], is held before it has its invoice,
+     * which is the same. Follows the events of the held screen, or of the paying one when the held one [isHeldClosed].
+     */
+    private suspend fun TestScope.payBesideHeldScreen(
+        isHeldClosed: Boolean = false,
+        heldRequestId: String = "request",
+        assertShown: suspend TurbineTestContext<QuickPaySessionEvent>.(CompletableDeferred<Unit>) -> Unit,
+    ) {
+        stubLnurlSends()
+        val invoice = testLnurlInvoices().first()
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }.thenReturn(invoice)
+        val held = CompletableDeferred<Unit>()
+        val heldSettings = flow {
+            held.await()
+            emit(settingsData.value)
+        }
+        whenever(settingsStore.data).thenReturn(heldSettings, settingsData)
+        val (waiting, paying) = listOf(heldRequestId, "request").map { QuickPaySession(requestId = it) }
+        val events = listOf(waiting, paying).map { sut.attach(it) }
+        backgroundScope.launch { sut.payNow(waiting, testLnurlRequest()) }
+        advanceTimeBy(1)
+        if (isHeldClosed) sut.detach(waiting)
+
+        events[if (isHeldClosed) 1 else 0].test {
+            backgroundScope.launch { sut.payNow(paying, testLnurlRequest()) }
+            advanceTimeBy(1)
+            assertTrue(sut.hasOpen(TEST_HASH))
+            assertShown(held)
+        }
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
+    /** Pays the request on a screen that opens for it now. */
+    private fun TestScope.payOnNewScreen() {
+        val session = QuickPaySession(requestId = "request")
+        sut.attach(session)
+        backgroundScope.launch { sut.payNow(session, testLnurlRequest()) }
+        advanceTimeBy(1)
+    }
+
+    /** Checks that one payment went out and that its request asked for as many [invoices]. */
+    private suspend fun verifyLnurlPayment(invoices: Int) {
+        verify(lightningRepo, times(invoices)).fetchLnurlInvoice(any(), any(), anyOrNull())
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
+    /** Holds the invoices of [testLnurlInvoices] back until the returned answer is completed. */
+    private fun holdLnurlInvoices(): CompletableDeferred<Unit> {
+        val answer = CompletableDeferred<Unit>()
+        val invoices = testLnurlInvoices().iterator()
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }.doSuspendableAnswer {
+            answer.await()
+            invoices.next()
+        }
+        return answer
+    }
+
+    private fun testLnurlRequest() = QuickPayPayRequest.LnurlPay(data = testLnurlPayData(), amountSats = 500u)
+
+    @Test
+    fun `a request keeps its payment when its screen opens again`() = test {
+        val request = QuickPayPayRequest.LnurlPay(data = testLnurlPayData(), amountSats = 500u)
+        val dispatched = stubLnurlSends()
+        val first = QuickPaySession(requestId = "request")
+        sut.attach(first)
+        backgroundScope.launch { sut.payNow(first, request) }
+        dispatched.await()
+        sut.detach(first)
+
+        val second = QuickPaySession(requestId = "request")
+        sut.attach(second).test {
+            sut.payNow(second, request)
+            advanceTimeBy(LightningRepo.SEND_LN_TIMEOUT)
+            assertEquals(TEST_HASH, assertIs<QuickPaySessionEvent.Pending>(awaitItem()).paymentHash)
+        }
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        assertEquals(250L, spentCents())
+    }
+
+    @Test
+    fun `a request paid while no screen was attached shows its success on the next one`() = test {
+        val request = QuickPayPayRequest.LnurlPay(data = testLnurlPayData(), amountSats = 500u)
+        val dispatched = stubLnurlSends()
+        val first = QuickPaySession(requestId = "request")
+        sut.attach(first)
+        backgroundScope.launch { sut.payNow(first, request) }
+        dispatched.await()
+        sut.detach(first)
+        advanceTimeBy(1)
+        sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true, feePaidMsat = 2_000u)
+
+        val second = QuickPaySession(requestId = "request")
+        sut.attach(second).test {
+            sut.payNow(second, request, canDispatch = { false })
+            assertEquals(QuickPaySessionEvent.Success(TEST_HASH, amountWithFee = 502L), awaitItem())
+        }
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        assertEquals(250L, spentCents())
+    }
+
+    @Test
+    fun `a request that failed while no screen was attached shows its failure until it is tried again`() = test {
+        val request = QuickPayPayRequest.LnurlPay(data = testLnurlPayData(), amountSats = 500u)
+        val dispatched = stubLnurlSends()
+        val first = QuickPaySession(requestId = "request")
+        sut.attach(first)
+        backgroundScope.launch { sut.payNow(first, request) }
+        dispatched.await()
+        sut.detach(first)
+        advanceTimeBy(1)
+        sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = false)
+
+        repeat(2) {
+            val rebuilt = QuickPaySession(requestId = "request")
+            sut.attach(rebuilt).test {
+                sut.payNow(rebuilt, request)
+                assertIs<QuickPayPaymentFailedError>(assertIs<QuickPaySessionEvent.Error>(awaitItem()).error)
+            }
+            sut.detach(rebuilt)
+        }
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+
+        val retried = QuickPaySession(requestId = "tried again")
+        sut.attach(retried)
+        backgroundScope.launch { sut.payNow(retried, request) }
+        advanceTimeBy(1)
+        verify(lightningRepo, times(2)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `a request refused as already paid shows that again when its screen opens again`() = test {
+        val (bolt11, hash) = testInvoice()
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer { Result.failure(PaymentPendingException(hash)) }
+        paymentRows = listOf(succeededRow(hash))
+        repeat(2) {
+            val session = QuickPaySession(requestId = "request")
+            sut.attach(session).test {
+                sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+                assertIs<QuickPayAlreadyPaidError>(assertIs<QuickPaySessionEvent.Error>(awaitItem()).error)
+            }
+            sut.detach(session)
+            advanceTimeBy(1)
+        }
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `a request that follows an earlier payment shows that one's success when its screen opens again`() = test {
+        stubLnurlSends()
+        for ((bolt11, requestId) in listOf(TEST_BOLT11 to "earlier", NEXT_BOLT11 to "next")) {
+            val session = QuickPaySession(requestId = requestId)
+            sut.attach(session)
+            backgroundScope.launch { sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11, amountSats = 500u)) }
+            advanceTimeBy(1)
+            sut.detach(session)
+        }
+        val follows = QuickPayPayRequest.Bolt11(TEST_BOLT11, amountSats = 500u)
+        val first = QuickPaySession(requestId = "follows")
+        sut.attach(first)
+        sut.payNow(first, follows)
+        sut.detach(first)
+        advanceTimeBy(1)
+        sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+
+        val rebuilt = QuickPaySession(requestId = "follows")
+        sut.attach(rebuilt).test {
+            sut.payNow(rebuilt, follows)
+            assertEquals(QuickPaySessionEvent.Success(TEST_HASH, amountWithFee = 500L), awaitItem())
+        }
+        verify(lightningRepo, times(2)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `a payment's result isn't kept past a wipe`() = test {
+        val request = QuickPayPayRequest.Bolt11(TEST_BOLT11, amountSats = 500u)
+        stubLnurlSends()
+        val first = QuickPaySession(requestId = "request")
+        sut.attach(first)
+        backgroundScope.launch { sut.payNow(first, request) }
+        advanceTimeBy(1)
+        sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+
+        sut.resetForWipe()
+
+        val second = QuickPaySession(requestId = "request")
+        sut.attach(second).test {
+            sut.payNow(second, request, canDispatch = { false })
+            assertEquals(QuickPaySessionEvent.FallBackToConfirm, awaitItem())
+        }
+    }
+
+    @Test
+    fun `an open payment isn't kept past a wipe, so the next wallet can pay its invoice`() = test {
+        val request = QuickPayPayRequest.Bolt11(TEST_BOLT11, amountSats = 500u)
+        stubLnurlSends()
+        val first = QuickPaySession()
+        sut.attach(first)
+        backgroundScope.launch { sut.payNow(first, request) }
+        advanceTimeBy(1)
+        assertTrue(sut.hasOpen(TEST_HASH))
+
+        sut.resetForWipe()
+        cacheStore.reset()
+
+        assertFalse(sut.hasOpen(TEST_HASH))
+        val second = QuickPaySession()
+        sut.attach(second).test {
+            backgroundScope.launch { sut.payNow(second, request) }
+            advanceTimeBy(1)
+            verify(lightningRepo, times(2)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+            sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+            assertEquals(QuickPaySessionEvent.Success(TEST_HASH, amountWithFee = 500L), awaitItem())
+        }
+        verify(pendingPaymentRepo, never()).track(any())
+        assertEquals(250L, spentCents())
+    }
+
+    @Test
+    fun `a payment that still waits to go out isn't sent after a wipe`() = test {
+        val nodeReady = CompletableDeferred<Unit>()
+        var isSent = false
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer {
+            withContext(NonCancellable) { nodeReady.await() }
+            isSent = it.getArgument<suspend () -> Boolean>(3)()
+            if (isSent) Result.success("pid") else Result.failure(PaymentAbortedBeforeSend())
+        }
+        val session = QuickPaySession()
+        sut.attach(session)
+        backgroundScope.launch { sut.payNow(session, QuickPayPayRequest.Bolt11(TEST_BOLT11, amountSats = 500u)) }
+        advanceTimeBy(1)
+
+        sut.resetForWipe()
+        cacheStore.reset()
+        nodeReady.complete(Unit)
+        advanceTimeBy(1)
+
+        assertFalse(isSent)
+        assertEquals(0L, spentCents())
+    }
+
+    @Test
+    fun `an open settings check isn't kept past a wipe`() = test {
+        stubSettingsUpdate()
+        settingsData.value = pinSettings(quickPayAmount = 1)
+        sut.requestSettingsChange(QuickPayChange.Amount(20)).await().getOrThrow()
+        assertNotNull(sut.pendingSettingsChange.value)
+
+        sut.resetForWipe()
+        advanceTimeBy(1)
+
+        assertNull(sut.pendingSettingsChange.value)
+    }
+
+    @Test
+    fun `a payment that ends names the request it belongs to`() = test {
+        stubLnurlSends()
+        for ((requestId, bolt11) in listOf("first" to TEST_BOLT11, "follows" to TEST_BOLT11, "other" to NEXT_BOLT11)) {
+            val session = QuickPaySession(requestId = requestId)
+            sut.attach(session)
+            backgroundScope.launch { sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11, amountSats = 500u)) }
+            advanceTimeBy(1)
+        }
+
+        val paid = sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true)
+        val failed = sut.signalCompletion(paymentId = null, paymentHash = NEXT_HASH, success = false)
+
+        assertEquals("follows", paid.requestId)
+        assertEquals("other", failed.requestId)
+        assertNull(sut.signalCompletion(paymentId = null, paymentHash = TEST_HASH, success = true).requestId)
+    }
+
+    private fun stubLnurlSends(): CompletableDeferred<Unit> {
+        val invoices = testLnurlInvoices()
+        val dispatched = CompletableDeferred<Unit>()
+        whenever { lightningRepo.fetchLnurlInvoice(any(), any(), anyOrNull()) }.thenReturn(invoices[0], invoices[1])
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer { invocation ->
+            val onBeforeSend = invocation.getArgument<suspend () -> Boolean>(3)
+            if (!onBeforeSend()) return@doSuspendableAnswer Result.failure(PaymentAbortedBeforeSend())
+            dispatched.complete(Unit)
+            Result.success("pid")
+        }
+        return dispatched
+    }
+
+    private fun testLnurlInvoices() = listOf(TEST_BOLT11, NEXT_BOLT11).map { bolt11 ->
+        LightningInvoice(
+            bolt11 = bolt11,
+            paymentHash = byteArrayOf(),
+            amountSatoshis = 500u,
+            timestampSeconds = 0u,
+            expirySeconds = 3_600u,
+            isExpired = false,
+            description = null,
+            networkType = NetworkType.REGTEST,
+            payeeNodeId = null,
+        ).let { Result.success(it) }
+    }
+
+    @Test
     fun `detachAll does not sweep a session attached after snapshot`() = test {
         val first = QuickPaySession()
         sut.attach(first)
@@ -2288,7 +2773,7 @@ class QuickPayRepoTest : BaseUnitTest() {
             lightningRepo = lightningRepo,
             pendingPaymentRepo = pendingPaymentRepo,
             invoiceParser = QuickPayInvoiceParser { bolt11 ->
-                bolt11.takeIf { it == TEST_BOLT11 }?.let { TEST_HASH }
+                mapOf(TEST_BOLT11 to TEST_HASH, NEXT_BOLT11 to NEXT_HASH)[bolt11]
             },
             paymentLookup = paymentLookup,
             ioDispatcher = testDispatcher,

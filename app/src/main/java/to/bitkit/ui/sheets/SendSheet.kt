@@ -103,6 +103,7 @@ import to.bitkit.ui.utils.navigationWithDefaultTransitions
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.LnurlParams
 import to.bitkit.viewmodels.QuickPayData
+import to.bitkit.viewmodels.QuickPayRequest
 import to.bitkit.viewmodels.SendEffect
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
@@ -338,14 +339,28 @@ internal fun NavController.navigateToSendAmount(startDestination: SendRoute) {
     }
 }
 
-/** Shows [route] in place of the review, PIN or signing of the send before it. */
-internal fun NavController.navigateOverSendApproval(route: SendRoute) {
+/** Shows [route] in place of the review, PIN or signing of the send before it, and of its amount if [leavesAmount]. */
+internal fun NavController.navigateOverSendApproval(route: SendRoute, leavesAmount: Boolean = false) {
     // QuickPay that is shown takes the next payment itself.
     val isReused = route == SendRoute.QuickPay && currentDestination?.hasRoute<SendRoute.QuickPay>() == true
     if (isReused) return navigateTo(route)
     leaveSendApproval()
+    if (leavesAmount) popBackStack(SendRoute.Amount, inclusive = true)
     if (route == SendRoute.QuickPay) leavePayableScreens()
     replaceSendConfirmation(route)
+}
+
+/**
+ * The request that the QuickPay of [entry] shows, also once it is over. The one on top takes the [latest], and one that
+ * leaves keeps its own.
+ */
+@Composable
+internal fun NavController.shownQuickPayRequest(entry: NavBackStackEntry, latest: QuickPayRequest?): QuickPayRequest? {
+    var shown by remember { mutableStateOf(latest) }
+    LaunchedEffect(latest) {
+        if (latest != null && currentBackStackEntry?.id == entry.id) shown = latest
+    }
+    return shown
 }
 
 /** Leaves every screen that can pay, as what QuickPay pays is paid by QuickPay alone. */
@@ -522,11 +537,10 @@ fun SendSheet(
     LaunchedEffect(startDestination) {
         // always reset state on new user-initiated send
         if (startDestination == SendRoute.Recipient) {
-            if (!appViewModel.resetSendState(hardwareWalletId = hardwareWalletId)) {
+            if (!appViewModel.beginSend(hardwareWalletId)) {
                 appViewModel.hideSheet()
                 return@LaunchedEffect
             }
-            appViewModel.resetQuickPay()
             routingCacheResetAttempted = false
         }
     }
@@ -614,7 +628,9 @@ fun SendSheet(
 
                         is SendEffect.NavigateToQuickPay -> navController.navigateOverSendApproval(SendRoute.QuickPay)
                         is SendEffect.NavigateToWithdrawConfirm -> navController.navigateOverSendApproval(
-                            SendRoute.WithdrawConfirm
+                            SendRoute.WithdrawConfirm,
+                            // A fixed amount isn't entered, so an amount below it is that of another send.
+                            leavesAmount = !appViewModel.sendUiState.value.isAmountEditable,
                         )
                         is SendEffect.NavigateToWithdrawError -> navController.navigateTo(SendRoute.WithdrawError)
                         is SendEffect.NavigateToFee -> navController.navigateTo(SendRoute.FeeRate)
@@ -962,13 +978,11 @@ fun SendSheet(
                 }
                 composableWithDefaultTransitions<SendRoute.QuickPay> {
                     val quickPayRequest by appViewModel.quickPayData.collectAsStateWithLifecycle()
-                    var displayedRequest by remember { mutableStateOf(quickPayRequest) }
-                    LaunchedEffect(quickPayRequest) {
-                        if (quickPayRequest != null) displayedRequest = quickPayRequest
-                    }
-                    val request = displayedRequest ?: return@composableWithDefaultTransitions
+                    val request = navController.shownQuickPayRequest(it, quickPayRequest)
+                        ?: return@composableWithDefaultTransitions
                     key(request.id) {
                         SendQuickPayScreen(
+                            requestId = request.id,
                             quickPayData = request.data,
                             replaysOpenPayment = request.replaysOpenPayment,
                             isRequestActive = quickPayRequest?.id == request.id,
@@ -1135,6 +1149,7 @@ fun SendSheet(
                                             return@onSuccess
                                         }
                                         appViewModel.setSendEvent(SendEvent.ClearPayConfirmation)
+                                        if (route.retryRoute == SendRetryRoute.QuickPay) appViewModel.retryQuickPay()
                                         navController.navigateTo(route.retryRoute.sendRoute) {
                                             popUpTo(navController.graph.id) { inclusive = true }
                                         }
