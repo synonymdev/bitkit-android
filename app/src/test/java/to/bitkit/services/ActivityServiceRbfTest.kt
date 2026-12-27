@@ -80,17 +80,6 @@ class ActivityServiceRbfTest : BaseUnitTest() {
     private val genericWrites = mutableListOf<String>()
 
     @Test
-    fun `recordRbfBoost calls the atomic core API with the requested wallet and rate`() = test {
-        val record = binding.methods.single { it.name.startsWith("recordRbfBoost") }
-        ServiceQueue.CORE.background {
-            mockStatic(binding).use { native ->
-                sut.recordRbfBoost("payment-a", "b", 25uL, "trezor:test")
-                native.verify { record.invoke(null, "trezor:test", "payment-a", "b", 25L) }
-            }
-        }
-    }
-
-    @Test
     fun `publication keeps the recorded replacement fee rate`() = test {
         whenever(cache.data).thenReturn(flowOf(AppCacheData()))
         withActivities { saved, _ ->

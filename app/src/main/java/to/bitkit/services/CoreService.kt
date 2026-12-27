@@ -107,7 +107,6 @@ import com.synonym.bitkitcore.applyOnchainWalletEvents as coreApplyOnchainWallet
 import com.synonym.bitkitcore.getLnurlInvoiceForPayData as coreGetLnurlInvoiceForPayData
 import com.synonym.bitkitcore.getTransactionDetails as getBitkitCoreTransactionDetails
 import com.synonym.bitkitcore.markActivityAsSeen as coreMarkActivityAsSeen
-import com.synonym.bitkitcore.recordRbfBoost as coreRecordRbfBoost
 
 // region Core
 
@@ -443,18 +442,6 @@ class ActivityService(
     suspend fun upsert(activity: Activity) = ServiceQueue.CORE.background {
         invalidatePaykitContactBackfill()
         upsertActivity(activity)
-    }
-
-    suspend fun recordRbfBoost(
-        originalActivityId: String,
-        replacementTxId: String,
-        feeRate: ULong,
-        walletId: String = defaultWalletId,
-    ) = ServiceQueue.CORE.background {
-        val original = getActivityById(walletId, originalActivityId) as? Activity.Onchain
-        if (original?.v1?.confirmed == true) throw RbfOriginalConfirmed()
-        invalidatePaykitContactBackfill()
-        coreRecordRbfBoost(walletId, originalActivityId, replacementTxId, feeRate)
     }
 
     suspend fun upsertList(activities: List<Activity>) = ServiceQueue.CORE.background {

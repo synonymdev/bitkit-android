@@ -3902,9 +3902,6 @@ class LightningRepo @Inject constructor(
         return _lightningState.value.nodeLifecycleState.isRunning() && lightningService.canReceive()
     }
 
-    /** Whether the wallet's own events link a fee bump to what it replaced, so the app records nothing itself. */
-    val onchainEventsLinkReplacements: Boolean get() = onchainBackend.linksReplacements
-
     /**
      * A transaction of the send that is still unresolved is not boosted: Payment Pending has the retry, which
      * keeps the send's record.

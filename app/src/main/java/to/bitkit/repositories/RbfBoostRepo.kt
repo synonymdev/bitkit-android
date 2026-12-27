@@ -177,11 +177,6 @@ class RbfBoostRepo @Inject constructor(
             Logger.debug("RBF replacement publication still pending after ${started.elapsedNow()}", context = TAG)
         }
         try {
-            // A wallet whose events link a replacement to what it replaced writes this itself.
-            if (!lightningRepo.onchainEventsLinkReplacements) {
-                activityRepo.recordRbfBoost(attempt.original, replacement, attempt.quote.feeRate).getOrThrow()
-            }
-            requireCurrent(expectedGeneration)
             activityRepo.publishRbfBoost(attempt.original.txId, replacement).recoverCatching {
                 if (it !is RbfReplacementNotListed && it.cause !is RbfReplacementNotListed) throw it
                 // The wallet's events took longer than the wait for them. After a second one the boost shows as
