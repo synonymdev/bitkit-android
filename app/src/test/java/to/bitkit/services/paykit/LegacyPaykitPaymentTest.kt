@@ -146,6 +146,22 @@ class LegacyPaykitPaymentTest {
     }
 
     @Test
+    fun `periods with one start and different ends are different ones`() {
+        val week = JUNE.copy(second = "2026-06-08T00:00:00Z")
+        val paid = legacyAttempt("june", ALICE, "r", JUNE)
+        val open = legacyAttempt("week", ALICE, "r", week, outcome = UNRESOLVED, isAutomatic = true)
+
+        val received = state(listOf(paid), legacyReceipt("week", ALICE, "r", week))
+        val confirmed = state(listOf(paid, open), legacyReceipt("receipt", ALICE, "r", week))
+        val unconfirmed = state(listOf(open), legacyReceipt("june", ALICE, "r", JUNE))
+
+        val both = mapOf("june" to LegacyPaykitPayment.Kind.PAID, "week" to LegacyPaykitPayment.Kind.PAID)
+        assertEquals(both, received.kinds())
+        assertEquals(both, confirmed.kinds())
+        assertEquals(both + ("week" to LegacyPaykitPayment.Kind.PENDING), unconfirmed.kinds())
+    }
+
+    @Test
     fun `a receipt is a payment received, or one made that no attempt tells of`() {
         val old = state(
             listOf(legacyAttempt("a", ALICE, "r"), legacyAttempt("failed", BOB, "f", outcome = FAILED)),
@@ -202,3 +218,4 @@ class LegacyPaykitPaymentTest {
 }
 
 private val FAILED = LegacyPaykitPaymentOutcome.FAILED
+private val UNRESOLVED = LegacyPaykitPaymentOutcome.UNRESOLVED

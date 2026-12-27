@@ -74,7 +74,7 @@ data class LegacyPaykitImportState(
  * attempt that succeeded for the same is left out.
  */
 internal fun LegacyPaykitBackup.payments(): Map<String, LegacyPaykitPayment> {
-    val confirmed = receipts.filterNot { it.preparedLocally }.mapNotNull { it.occasion() }.toSet()
+    val confirmed = receipts.filterNot { it.preparedLocally }.map { it.occasion() }.toSet()
     val succeeded = paymentAttempts.filter { it.outcome == LegacyPaykitPaymentOutcome.SUCCEEDED }
         .map { it.occasion() }.toSet()
     val attempts = paymentAttempts.filterNot {
@@ -87,7 +87,7 @@ internal fun LegacyPaykitBackup.payments(): Map<String, LegacyPaykitPayment> {
             else -> LegacyPaykitPayment.Kind.PENDING
         }
         val isAutoPaid = attempt.isAutomatic && kind == LegacyPaykitPayment.Kind.PAID
-        val paidFor = paidFor(attempt.paymentRequestId, attempt.periodStartsAt, attempt.periodEndsAt)
+        val paidFor = attempt.occasion().paidFor
         payment(attempt.counterparty, attempt.amount, attempt.asset, attempt.admittedAt, kind, paidFor)
             ?.let { attempt to it.copy(note = attempt.note.orEmpty(), isAutoPaid = isAutoPaid) }
     }
@@ -95,7 +95,7 @@ internal fun LegacyPaykitBackup.payments(): Map<String, LegacyPaykitPayment> {
     val attempted = others.map { (attempt, _) -> attempt.occasion() }.toSet()
     val received = receipts.filter { it.preparedLocally || it.occasion() !in attempted }.mapNotNull { receipt ->
         val kind = if (receipt.preparedLocally) LegacyPaykitPayment.Kind.RECEIVED else LegacyPaykitPayment.Kind.PAID
-        val paidFor = paidFor(receipt.paymentRequestId, receipt.periodStartsAt, receipt.periodEndsAt)
+        val paidFor = receipt.occasion().paidFor
         payment(receipt.counterparty, receipt.amount, receipt.asset, receipt.recordedAt, kind, paidFor)
             ?.let { receipt.receiptId to it.copy(note = receipt.note.orEmpty()) }
     }
@@ -146,14 +146,17 @@ private fun receiptId(occasionKey: String, payment: String): String {
     return UUID(high, low).toString()
 }
 
-/** What one payment was for: a request, or one period of a subscription. */
-private data class Occasion(val counterparty: String, val requestId: String, val startsAt: Instant?)
+/**
+ * What one payment was for: a request, or one period of a subscription. [paidFor] is empty for a receipt without a
+ * request.
+ */
+private data class Occasion(val counterparty: String, val paidFor: String)
 
 private fun LegacyPaykitPaymentAttempt.occasion() =
-    Occasion(counterparty, paymentRequestId, periodStartsAt?.let(::instant))
+    Occasion(counterparty, paidFor(paymentRequestId, periodStartsAt, periodEndsAt))
 
 private fun LegacyPaykitReceipt.occasion() =
-    paymentRequestId?.let { Occasion(counterparty, it, periodStartsAt?.let(::instant)) }
+    Occasion(counterparty, paidFor(paymentRequestId, periodStartsAt, periodEndsAt))
 
 /** Has both ends of a period in Unix milliseconds, as one moment can be written in several ways. */
 private fun paidFor(requestId: String?, startsAt: String?, endsAt: String?): String {
