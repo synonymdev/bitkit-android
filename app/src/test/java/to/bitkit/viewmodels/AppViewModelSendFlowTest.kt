@@ -307,6 +307,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
@@ -17122,7 +17123,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a request past its deadline closes its review as expired also while its record can't be opened`() = test {
         val bolt11 = "lnbcrt1unreadpastdeadline"
-        val request = incomingRequest().copy(expiresAtMs = Long.MAX_VALUE)
+        // Only the list tells of a deadline here, not the review's own request.
+        val request = incomingRequest()
         stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
         openRequest(request, lightningDestination(bolt11))
@@ -17161,6 +17163,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         advanceTimeBy(1.hours)
 
+        assertNull(sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
+    }
+
+    @Test
+    fun `a request closes its review at its deadline also after the clock was set back`() = test {
+        var behind = Duration.ZERO
+        readClock = { Instant.fromEpochMilliseconds(testScheduler.currentTime) - behind }
+        val bolt11 = "lnbcrt1clocksetback"
+        val request = incomingRequest().copy(expiresAtMs = testScheduler.currentTime + 1.hours.inWholeMilliseconds)
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        stubDestinations { listOf(lightningDestination(bolt11)) }
+        sut.setIsAuthenticated(true)
+        sut.openPaymentRequest(request)
+        advanceTimeBy(1.minutes)
+        whenever { paykitRequests.incomingRequests() }.thenAnswer { throw PaykitWalletClosedError() }
+        clearInvocations(toastManager)
+
+        behind = 10.minutes
+        advanceTimeBy(1.hours)
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        verify(toastManager, never()).enqueue(any())
+
+        advanceTimeBy(10.minutes)
         assertNull(sut.currentSheet.value)
         verify(toastManager).enqueue(check { assertEquals("PaymentRequestExpiredToast", it.testTag) })
     }

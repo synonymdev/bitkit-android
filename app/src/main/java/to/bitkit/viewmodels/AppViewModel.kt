@@ -2824,8 +2824,14 @@ class AppViewModel @Inject constructor(
         // A wallet that can't be read tells of no change at the deadline of the request under review.
         viewModelScope.launch {
             currentSheet.map { (it as? Sheet.Send)?.request }.distinctUntilChanged().collectLatest { request ->
-                val leftMs = request?.expiresAtMs?.let { it - clock.nowMs() }?.takeIf { it > 0 } ?: return@collectLatest
-                delay(leftMs)
+                val expiresAtMs = request?.expiresAtMs ?: return@collectLatest
+                var leftMs = expiresAtMs - clock.nowMs()
+                if (leftMs <= 0) return@collectLatest
+                // A wait can end a little early, or after the clock was set back.
+                while (leftMs > 0) {
+                    delay(leftMs)
+                    leftMs = expiresAtMs - clock.nowMs()
+                }
                 // On its own, as it closes the sheet, which ends this wait.
                 viewModelScope.launch { closeEndedRequestReview() }
             }
