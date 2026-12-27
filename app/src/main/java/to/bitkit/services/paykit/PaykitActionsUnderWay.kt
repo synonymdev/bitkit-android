@@ -69,6 +69,9 @@ class PaykitActionsUnderWay(
 
         var isListed = false
 
+        /** See [onAnswered]. */
+        var isAnswered = false
+
         /** See [tellsUnconfirmed]. */
         var isTold = false
 
@@ -152,11 +155,18 @@ class PaykitActionsUnderWay(
     }
 
     /**
+     * Paykit answered the call on [subject], and kept nothing of it to send it later. What is read after that can take
+     * long, and the action stays under way until then.
+     */
+    fun onAnswered(subject: Subject) = synchronized(lock) { entries[subject]?.isAnswered = true }
+
+    /**
      * Whether the user is to be told that what is under way on [subject] isn't confirmed yet: once for each action, and
-     * not after its call went through.
+     * not after Paykit answered or its call went through.
      */
     fun tellsUnconfirmed(subject: Subject): Boolean = synchronized(lock) {
-        val entry = entries[subject]?.takeIf { it.endedAt == null && !it.isTold } ?: return@synchronized false
+        val entry = entries[subject]?.takeIf { it.endedAt == null && !it.isAnswered && !it.isTold }
+            ?: return@synchronized false
         entry.isTold = true
         true
     }

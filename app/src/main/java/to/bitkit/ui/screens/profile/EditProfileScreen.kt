@@ -31,6 +31,8 @@ import coil3.compose.AsyncImage
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableMap
 import to.bitkit.R
+import to.bitkit.ext.DatePattern
+import to.bitkit.ext.formatted
 import to.bitkit.models.PROFILE_LINKS_MAX_COUNT
 import to.bitkit.models.isValidProfileName
 import to.bitkit.ui.components.AddLinkSheet
@@ -46,12 +48,14 @@ import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.ScreenColumn
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
+import java.time.Instant
 
 @Composable
 fun EditProfileScreen(
     viewModel: EditProfileViewModel,
     onBackClick: () -> Unit,
     onExitProfile: () -> Unit,
+    onManageSubscriptions: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -84,6 +88,11 @@ fun EditProfileScreen(
         onRetryDelete = viewModel::retryDeleteProfile,
         onDismissDeleteFailureDialog = viewModel::dismissDeleteFailureDialog,
         onDisconnectProfile = viewModel::disconnectProfile,
+        onManageSubscriptions = {
+            viewModel.dismissSubscriptionsDialog()
+            onManageSubscriptions()
+        },
+        onDismissSubscriptionsDialog = viewModel::dismissSubscriptionsDialog,
         onDismissAddLinkSheet = viewModel::dismissAddLinkSheet,
         onSaveLink = viewModel::addLink,
         onDismissAddTagSheet = viewModel::dismissAddTagSheet,
@@ -110,6 +119,8 @@ private fun Content(
     onRetryDelete: () -> Unit,
     onDismissDeleteFailureDialog: () -> Unit,
     onDisconnectProfile: () -> Unit,
+    onManageSubscriptions: () -> Unit,
+    onDismissSubscriptionsDialog: () -> Unit,
     onDismissAddLinkSheet: () -> Unit,
     onSaveLink: (String, String) -> Unit,
     onDismissAddTagSheet: () -> Unit,
@@ -205,8 +216,19 @@ private fun Content(
     if (uiState.showDeleteDialog) {
         AppAlertDialog(
             title = stringResource(removal.confirmTitle),
-            text = stringResource(removal.confirmDescription),
-            confirmText = stringResource(removal.confirmText),
+            text = stringResource(
+                if (uiState.endsSubscriptions) {
+                    R.string.profile__delete_subscriptions_description
+                } else {
+                    removal.confirmDescription
+                }
+            ),
+            confirmText = stringResource(
+                if (uiState.endsSubscriptions) R.string.wallet__send_review else removal.confirmText
+            ),
+            dismissText = stringResource(
+                if (uiState.endsSubscriptions) R.string.common__cancel else R.string.common__dialog_cancel
+            ),
             onConfirm = onConfirmDelete,
             onDismiss = onDismissDeleteDialog,
         )
@@ -215,7 +237,7 @@ private fun Content(
     if (uiState.showDeleteFailureDialog) {
         AppAlertDialog(
             title = stringResource(removal.errorTitle),
-            text = stringResource(uiState.deleteFailureDescription ?: removal.errorDescription),
+            text = stringResource(removal.errorDescription),
             confirmText = stringResource(R.string.common__retry),
             dismissText = stringResource(R.string.profile__sign_out),
             onConfirm = onRetryDelete,
@@ -225,6 +247,24 @@ private fun Content(
                 dismissOnClickOutside = true,
                 dismissOnBackPress = true,
             ),
+        )
+    }
+
+    if (uiState.showSubscriptionsDialog) {
+        val expires = uiState.subscriptionsEndAt?.let {
+            stringResource(
+                R.string.subscriptions__expires_date,
+                Instant.ofEpochMilli(it.toEpochMilliseconds()).formatted(DatePattern.DATE_FORMAT),
+            )
+        }
+        AppAlertDialog(
+            title = stringResource(removal.errorTitle),
+            text = listOfNotNull(stringResource(R.string.profile__delete_active_subscription), expires)
+                .joinToString("\n"),
+            confirmText = stringResource(R.string.profile__manage_subscriptions),
+            dismissText = stringResource(R.string.common__cancel),
+            onConfirm = onManageSubscriptions,
+            onDismiss = onDismissSubscriptionsDialog,
         )
     }
 
@@ -305,6 +345,8 @@ private fun Preview() {
             onRetryDelete = {},
             onDismissDeleteFailureDialog = {},
             onDisconnectProfile = {},
+            onManageSubscriptions = {},
+            onDismissSubscriptionsDialog = {},
             onDismissAddLinkSheet = {},
             onSaveLink = { _, _ -> },
             onDismissAddTagSheet = {},

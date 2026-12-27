@@ -1894,6 +1894,7 @@
     <string name="profile__delete_error_description">No hem pogut eliminar les dades del teu perfil. Torna-ho a provar o desconnecta aquest pubky de Bitkit.</string>
     <string name="profile__delete_error_title">No s\'ha pogut eliminar el perfil</string>
     <string name="profile__delete_profile">Eliminar perfil</string>
+    <string name="profile__delete_subscriptions_description">Això cancel·larà totes les teves subscripcions actives i eliminarà el teu perfil.</string>
     <string name="profile__delete_success">Perfil eliminat</string>
     <string name="profile__deriving_keys">Derivant les teves claus…</string>
     <string name="profile__disconnect_error">No s\'ha pogut desconnectar el perfil</string>
@@ -1916,6 +1917,7 @@
     <string name="profile__link_error_label_stored">No es pot desar l\'etiqueta d\'aquest enllaç. Elimina l\'enllaç i torna\'l a afegir.</string>
     <string name="profile__link_error_url_invalid">Introdueix un enllaç web vàlid, com ara example.com.</string>
     <string name="profile__link_error_url_length">L\'enllaç ha de tenir 300 caràcters o menys.</string>
+    <string name="profile__manage_subscriptions">Gestionar subscripcions</string>
     <string name="profile__pubky_copied">pubky copiat al porta-retalls</string>
     <string name="profile__public_key">Clau pública</string>
     <string name="profile__restore_nav_title">Restaurar perfil</string>

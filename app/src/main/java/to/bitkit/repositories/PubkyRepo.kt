@@ -130,6 +130,7 @@ import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import com.synonym.bitkitcore.PubkyProfileLink as CorePubkyProfileLink
 
 /**
@@ -156,7 +157,13 @@ sealed class PubkyContactError(message: String) : AppError(message) {
     data object InvalidFormat : PubkyContactError("Invalid pubky key format")
     data object SignInChanged : PubkyContactError("Pubky sign-in changed while saving the contact")
     data object NotSaved : PubkyContactError("Contact is no longer saved")
-    data object ActiveSubscription : PubkyContactError("An active subscription needs the contact")
+
+    /** A subscription still runs; [endsAt] is when the last one ends, null unless each has an end date. */
+    data class ActiveSubscription(val endsAt: Instant? = null) :
+        PubkyContactError("An active subscription needs the contact")
+
+    /** Subscriptions still run that deleting the profile would end, which the user wasn't told. */
+    data object SubscriptionsToEnd : PubkyContactError("The profile has active subscriptions")
 }
 
 private fun Throwable.hasCause(error: AppError): Boolean =
@@ -1902,10 +1909,12 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    /** Deletes the profile as [deleteProfile] does, and once more with a fresh session where one can help. */
     suspend fun deleteProfileWithSessionRetry(
         signIn: PubkySignIn? = currentSignIn(),
+        endsSubscriptions: Boolean = false,
     ): Result<Unit> = withContext(ioDispatcher) {
-        val initialResult = deleteProfileOnce(signIn)
+        val initialResult = deleteProfileOnce(signIn, endsSubscriptions)
         if (initialResult.isSuccess) return@withContext initialResult
         // The deletion's own sign-out failed and ended the sign-in itself: its error is the result, never a retry.
         (initialResult.exceptionOrNull() as? SignOutFailure)?.let { return@withContext Result.failure(it.error) }
@@ -1917,8 +1926,10 @@ class PubkyRepo @Inject constructor(
         // nothing the wallet still waits for, as reading its feed takes none.
         val error = initialResult.exceptionOrNull()
         val isPaused = error != null && PaykitWalletService.isFromPause(error)
+        val isSubscribed = error is PubkyContactError.ActiveSubscription ||
+            error == PubkyContactError.SubscriptionsToEnd
         val isServerBehind = error is PaykitRequestsError.NotUpToDate || error is PaykitRequestsError.DeletionTimeout
-        if (isPaused || error == PubkyContactError.ActiveSubscription || isServerBehind) {
+        if (isPaused || isSubscribed || isServerBehind) {
             return@withContext initialResult
         }
 
@@ -1934,7 +1945,7 @@ class PubkyRepo @Inject constructor(
         if (!refreshed.getOrDefault(false)) return@withContext initialResult
 
         // The retry keeps the starting sign-in: one made meanwhile is another identity's, not this deletion's.
-        deleteProfile(signIn)
+        deleteProfile(signIn, endsSubscriptions)
     }
 
     /**
@@ -1943,19 +1954,23 @@ class PubkyRepo @Inject constructor(
      * Without a sign-in, as while a deferred restore waits, it changes nothing and fails with
      * [PubkyIdentityUnavailableError], so the profile and contacts are never left behind by a bare sign-out.
      * Each destructive step runs through [whileSignedIn], so none acts on an identity this deletion did not start on.
+     * The subscriptions still running end first, once the user was told so, as [endsSubscriptions] says.
      */
-    suspend fun deleteProfile(signIn: PubkySignIn? = currentSignIn()): Result<Unit> =
+    suspend fun deleteProfile(
+        signIn: PubkySignIn? = currentSignIn(),
+        endsSubscriptions: Boolean = false,
+    ): Result<Unit> =
         // A sign-out failure is its own error: SignInChanged when another sign-out overtook it, else what to report.
-        deleteProfileOnce(signIn).recoverCatching { throw (it as? SignOutFailure)?.error ?: it }
+        deleteProfileOnce(signIn, endsSubscriptions).recoverCatching { throw (it as? SignOutFailure)?.error ?: it }
 
-    private suspend fun deleteProfileOnce(signIn: PubkySignIn?): Result<Unit> {
+    private suspend fun deleteProfileOnce(signIn: PubkySignIn?, endsSubscriptions: Boolean): Result<Unit> {
         var isSettled = false
         // A retry after the profile went keeps it gone.
         val isMarkedDeleted = signIn != null &&
             runSuspendCatching { settingsStore.deletedPubkyProfile.first() }.getOrNull() == signIn.publicKey
         val progress = DeletionProgress(isMarkedDeleted)
         try {
-            return deleteProfileSteps(signIn, progress).also { isSettled = true }
+            return deleteProfileSteps(signIn, endsSubscriptions, progress).also { isSettled = true }
         } finally {
             // A cancelled deletion that left the profile publishes its public endpoints again.
             if (!isSettled && progress.isOnlyWithdrawn && signIn != null) {
@@ -1966,11 +1981,12 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun deleteProfileSteps(
         signIn: PubkySignIn?,
+        endsSubscriptions: Boolean,
         progress: DeletionProgress,
     ): Result<Unit> = identityChange {
         profileDeletions.update { it.plusElement(signIn) }
         try {
-            deleteProfileAndSignOut(signIn, progress)
+            deleteProfileAndSignOut(signIn, endsSubscriptions, progress)
         } finally {
             profileDeletions.update { it.minusElement(signIn) }
         }
@@ -2000,7 +2016,11 @@ class PubkyRepo @Inject constructor(
         val isOnlyWithdrawn: Boolean get() = hasWithdrawn && !isProfileDeleted
     }
 
-    private suspend fun deleteProfileAndSignOut(signIn: PubkySignIn?, progress: DeletionProgress) {
+    private suspend fun deleteProfileAndSignOut(
+        signIn: PubkySignIn?,
+        endsSubscriptions: Boolean,
+        progress: DeletionProgress,
+    ) {
         if (signIn == null) throw PubkyIdentityUnavailableError
         withContext(ioDispatcher) {
             requireNotNull(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)) {
@@ -2010,7 +2030,7 @@ class PubkyRepo @Inject constructor(
             whileSignedIn(signIn) {
                 // Known also while the wallet is closed, as while the user goes on with it here.
                 requireNotPaused()
-                requireDeletableWallet(signIn)
+                requireDeletableWallet(signIn, endsSubscriptions)
             }
             whileSignedIn(signIn) { clearSessionContactProfiles() }
             whileSignedIn(signIn) {
@@ -2057,9 +2077,9 @@ class PubkyRepo @Inject constructor(
      * profile goes without one only where this phone can't have any: another phone can be using it, also while this one
      * never opened its wallet.
      */
-    private suspend fun requireDeletableWallet(signIn: PubkySignIn) {
+    private suspend fun requireDeletableWallet(signIn: PubkySignIn, endsSubscriptions: Boolean) {
         if (awaitWallet(signIn)) {
-            paykitWalletService.requireDeletableProfile()
+            paykitWalletService.requireDeletableProfile(endsSubscriptions)
         } else if (paykitWalletService.mayHoldWallet(signIn.publicKey)) {
             throw PaykitWalletClosedError()
         }

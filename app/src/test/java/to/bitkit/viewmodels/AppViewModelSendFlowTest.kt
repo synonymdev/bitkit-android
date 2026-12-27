@@ -15389,6 +15389,18 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a message that something isn't confirmed yet goes with its identity`() = test {
+        pubkyPublicKey.value = testPublicKey
+        runCurrent()
+        clearInvocations(toastManager)
+
+        pubkyPublicKey.value = null
+        runCurrent()
+
+        verify(toastManager).dismissTagged("PaymentRequestUnconfirmedToast")
+    }
+
+    @Test
     fun `ended plans are told only to their identity, with the app open and unlocked`() = test {
         val title = "Subscriptions"
         whenever(context.getString(R.string.subscriptions__title)).thenReturn(title)
@@ -20630,6 +20642,39 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an lnurl that never tells its limits leaves a contact's other way, and alone can't be checked`() = test {
+        val unchecked = "Can't check this contact's details now."
+        whenever(context.getString(R.string.wallet__payment_request_identity_unconfirmed)).thenReturn(unchecked)
+        balanceState.value = BalanceState(maxSendLightningSats = 5_000u, maxSendOnchainSats = 100_000u)
+        val lnurl = limitedLnurlDestination()
+        val silent = CompletableDeferred<Unit>()
+        whenever { coreService.decode(lnurl.payload) }.doSuspendableAnswer {
+            withContext(NonCancellable) { silent.await() }
+            throw AppError("Too late")
+        }
+
+        try {
+            openContact(private = { listOf(lnurl) })
+            verify(toastManager).enqueue(check { assertEquals(unchecked, it.description) })
+            assertNull(sut.currentSheet.value)
+            clearInvocations(toastManager)
+
+            openContact(private = { listOf(lnurl, onchainDestination(1u)) })
+            assertEquals(SendRoute.Amount, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+            assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+            verify(toastManager, never()).enqueue(any())
+
+            sut.hideSheet()
+            advanceUntilIdle()
+            openRequest(incomingRequest(), lnurl)
+            assertNull(sut.currentSheet.value)
+            verify(toastManager).enqueue(check { assertEquals("PaymentRequestContactToast", it.testTag) })
+        } finally {
+            silent.complete(Unit)
+        }
+    }
+
+    @Test
     fun `a contact with an lnurl and usdt opens on spending when it covers the lnurl minimum`() = test {
         balanceState.value = BalanceState(maxSendLightningSats = 5_000u)
         usdtState.value = UsdtWalletState(balance = 50_000_000u)
@@ -20817,6 +20862,44 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
         verifyBlocking(paykitRequests) {
             payContact(eq(testPublicKey), eq(plan), eq(usdt.copy(amount = PaykitUsdtProfile.amount(5_000_000u))), any())
+        }
+    }
+
+    @Test
+    fun `an amount of a contact changed or left while it is looked up is told no failure`() = test {
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        usdtState.value = UsdtWalletState(balance = 50_000_000u)
+        val lnurl = limitedLnurlDestination()
+        val lookups = listOf<Triple<PaykitDestination, () -> Unit, () -> Unit>>(
+            Triple(lnurl, { sut.setSendEvent(SendEvent.AmountChange(6_000u)) }) {
+                sut.setSendEvent(SendEvent.AmountChange(7_000u))
+            },
+            Triple(lnurl, { sut.setSendEvent(SendEvent.AmountChange(6_000u)) }, sut::onAmountLeft),
+            Triple(usdtDestination(1u), { sut.onUsdtAmountChange("5") }) { sut.onUsdtAmountChange("6") },
+            Triple(usdtDestination(1u), { sut.onUsdtAmountChange("5") }, sut::onAmountLeft),
+        )
+
+        for ((destination, enter, leave) in lookups) {
+            openContact(private = { listOf(destination) })
+            enter()
+            advanceUntilIdle()
+            val answer = CompletableDeferred<Unit>()
+            whenever { paykitRequests.contactDestinations(any(), any(), any(), any()) }.doSuspendableAnswer {
+                answer.await()
+                refuse("wait_ended")
+            }
+            sut.setSendEvent(SendEvent.AmountContinue)
+            sut.setSendEvent(SendEvent.AmountContinue)
+            runCurrent()
+            leave()
+            runCurrent()
+            answer.complete(Unit)
+            advanceUntilIdle()
+
+            verify(toastManager, never()).enqueue(any())
+            assertFalse(sut.sendUiState.value.isLoading)
+            sut.hideSheet()
+            advanceUntilIdle()
         }
     }
 

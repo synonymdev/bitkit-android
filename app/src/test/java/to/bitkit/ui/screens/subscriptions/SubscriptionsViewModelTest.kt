@@ -483,7 +483,9 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         for (id in listOf(running.key, sentSubscription.id)) {
             ToastEventBus.events.test {
                 assertTrue(sut.cancel(sut.subscription(id))?.isSuccess == true)
-                assertEquals(UNCONFIRMED, awaitItem().let { it.title to it.description })
+                val told = awaitItem()
+                assertEquals(UNCONFIRMED, told.title to told.description)
+                assertEquals("PaymentRequestUnconfirmedToast", told.testTag)
                 sut.tellUnconfirmed(Subject.Subscription(id))
                 expectNoEvents()
             }

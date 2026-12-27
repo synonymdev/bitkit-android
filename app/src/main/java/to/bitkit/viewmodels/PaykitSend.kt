@@ -124,6 +124,8 @@ data class PaykitRouteUi(
     val lnurl: LnurlParams.LnurlPay? = null,
     /** Set while Spending pays the on-chain endpoint. */
     val spendingOnchain: SpendingOnchain? = null,
+    /** Set when the only way is an LNURL whose service gave no answer. */
+    val isUnanswered: Boolean = false,
 ) {
     /**
      * What Spending pays at most to reach the on-chain endpoint, and the pubky of the swap provider when one carries

@@ -120,6 +120,9 @@ class PaykitWalletAllowancesTest {
 
     /** The Allowances whose payments under way were told to stop. */
     private val ending = mutableListOf<String>()
+
+    /** The Allowances about which Paykit answered what the user did. */
+    private val answered = mutableListOf<String>()
     private var isSettingUnread = false
     private var isWalletExpected = false
     private var onReceive: suspend () -> Unit = {}
@@ -148,6 +151,7 @@ class PaykitWalletAllowancesTest {
         onMessageLeft = { messagesLeft += it },
         isWalletExpected = { isWalletExpected },
         onEnding = { ending += it },
+        onAnswered = { answered += it },
     )
 
     @Test
@@ -336,6 +340,35 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.allowances()).thenReturn(allowanceList(accepted.copy(status = AllowanceStatus.ENDED)))
         repeat(2) { sut.afterReceive(wallet) }
         verify(wallet, times(2)).endAllowance(RECORD)
+    }
+
+    @Test
+    fun `an answer to the user counts before the Allowances are read again, and none counts without one`() = runTest {
+        val id = RECORD.toHex()
+        whenever(wallet.acceptAllowance(any())).thenReturn("message")
+        whenever(wallet.rejectAllowance(any())).thenReturn("message")
+        whenever(wallet.endAllowance(any())).thenReturn("message")
+        for ((view, call) in listOf<Pair<AllowanceView, suspend () -> Result<Unit>>>(
+            offer() to { sut.accept(id) },
+            offer() to { sut.reject(id) },
+            allowance(AllowanceStatus.ACCEPTED) to { sut.end(id) },
+        )) {
+            answered.clear()
+            var known = emptyList<String>()
+            whenever(wallet.allowances()).thenAnswer {
+                known = answered.toList()
+                allowanceList(view)
+            }
+            assertTrue(call().isSuccess)
+            assertEquals(listOf(id), known)
+        }
+
+        val noAnswer = noAnswer()
+        whenever(wallet.allowances()).thenReturn(allowanceList(offer()))
+        whenever(wallet.rejectAllowance(any())).thenAnswer { throw noAnswer }
+        answered.clear()
+        assertEquals<Throwable?>(noAnswer, sut.reject(id).exceptionOrNull())
+        assertEquals(emptyList(), answered)
     }
 
     @Test

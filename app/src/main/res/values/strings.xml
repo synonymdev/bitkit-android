@@ -900,6 +900,7 @@
     <string name="profile__delete_error_description">We couldn\'t delete your profile data. Retry, or disconnect this pubky from Bitkit.</string>
     <string name="profile__delete_error_title">Unable to Delete Profile</string>
     <string name="profile__delete_profile">Delete Profile</string>
+    <string name="profile__delete_subscriptions_description">This will cancel all your active subscriptions and delete your profile.</string>
     <string name="profile__delete_success">Profile deleted</string>
     <string name="profile__deriving_keys">Deriving your keys…</string>
     <string name="profile__disconnect_error">Failed to disconnect profile</string>
@@ -923,6 +924,7 @@
     <string name="profile__link_error_label_stored">This link\'s label can\'t be saved. Remove the link and add it again.</string>
     <string name="profile__link_error_url_invalid">Enter a valid web link, such as example.com.</string>
     <string name="profile__link_error_url_length">Link must be 300 characters or fewer.</string>
+    <string name="profile__manage_subscriptions">Manage Subscriptions</string>
     <string name="profile__nav_title">Profile</string>
     <string name="profile__pay_contacts_description">Use Bitkit with your contacts to send payments directly, anytime, anywhere.</string>
     <string name="profile__pay_contacts_headline">Let your\ncontacts\n&lt;accent&gt;pay you&lt;/accent&gt;</string>

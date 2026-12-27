@@ -1912,6 +1912,7 @@
     <string name="profile__delete_error_description">Не удалось удалить данные вашего профиля. Повторите попытку или отключите этот pubky от Bitkit.</string>
     <string name="profile__delete_error_title">Не Удалось Удалить Профиль</string>
     <string name="profile__delete_profile">Удалить Профиль</string>
+    <string name="profile__delete_subscriptions_description">Это отменит все ваши активные подписки и удалит ваш профиль.</string>
     <string name="profile__delete_success">Профиль удалён</string>
     <string name="profile__deriving_keys">Создание ваших ключей…</string>
     <string name="profile__disconnect_error">Не удалось отключить профиль</string>
@@ -1934,6 +1935,7 @@
     <string name="profile__link_error_label_stored">Не удаётся сохранить метку этой ссылки. Удалите ссылку и добавьте её снова.</string>
     <string name="profile__link_error_url_invalid">Введите корректную веб-ссылку, например example.com.</string>
     <string name="profile__link_error_url_length">Ссылка должна содержать не более 300 символов.</string>
+    <string name="profile__manage_subscriptions">Управлять Подписками</string>
     <string name="profile__pubky_copied">pubky скопирован в буфер обмена</string>
     <string name="profile__public_key">Публичный Ключ</string>
     <string name="profile__restore_nav_title">Восстановить Профиль</string>

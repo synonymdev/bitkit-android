@@ -1937,6 +1937,7 @@ private fun NavGraphBuilder.profile(
                     }
                     navController.navigateTo(nextRoute) { popUpTo(Routes.Home) }
                 },
+                onManageSubscriptions = { navController.navigateTo(Routes.Subscriptions()) },
             )
         }
     }

@@ -68,8 +68,15 @@ class PaykitActionsUnderWayTest {
                 call.await()
                 assertEquals(listOf(true, false), isTold)
             }
-            val listed = start(Action.ACCEPT, subject, CompletableDeferred(Unit), isListed = false)
-            listed.await()
+            val reads = CompletableDeferred<Unit>()
+            val answered = start(Action.ACCEPT, subject, reads, isListed = false)
+            sut.onAnswered(subject)
+            val isUnconfirmed = sut.tellsUnconfirmed(subject)
+            val isUnderWay = subject in sut.actions.value
+            reads.complete(Unit)
+            answered.await()
+            assertFalse(isUnconfirmed, "Paykit answered, and what is read after that takes long")
+            assertTrue(isUnderWay, "No second one meanwhile")
             assertTrue(subject in sut.actions.value)
             assertFalse(sut.tellsUnconfirmed(subject), "It went through")
         }

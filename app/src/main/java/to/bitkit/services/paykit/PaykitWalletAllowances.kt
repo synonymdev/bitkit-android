@@ -119,6 +119,8 @@ class PaykitWalletAllowances internal constructor(
     private val isWalletExpected: suspend () -> Boolean = { false },
     /** The user ends the Allowance with this ID, so a payment under it that is being prepared stops. */
     private val onEnding: (String) -> Unit = {},
+    /** Paykit answered what the user did about the Allowance with this ID. */
+    private val onAnswered: (String) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "PaykitWalletAllowances"
@@ -181,6 +183,7 @@ class PaykitWalletAllowances internal constructor(
         requests: Lazy<PaykitWalletRequests>,
         walletBackup: PaykitWalletBackupStore,
         settingsStore: SettingsStore,
+        underWay: PaykitActionsUnderWay,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().listedWallet },
@@ -196,6 +199,7 @@ class PaykitWalletAllowances internal constructor(
         onMessageLeft = { walletService.get().onMessageLeft(it) },
         isWalletExpected = { walletService.get().isWalletExpected() },
         onEnding = { requests.get().closeAllowance(it) },
+        onAnswered = { underWay.onAnswered(PaykitActionsUnderWay.Subject.Allowance(it)) },
     )
 
     private val scope = CoroutineScope(ioDispatcher + SupervisorJob())
@@ -660,6 +664,7 @@ class PaykitWalletAllowances internal constructor(
         } else {
             accepting(wallet) { wallet.acceptAllowance(id.fromHex()) }
         }
+        onAnswered(id)
     }
 
     // The answer to an earlier yes can be lost, or come long after its sheet closed. The row still asks until the feed
@@ -671,6 +676,7 @@ class PaykitWalletAllowances internal constructor(
     suspend fun reject(id: String): Result<Unit> = act { wallet ->
         entry(id, wallet) { it.isAnswerable }
         sendingForUser(wallet) { wallet.rejectAllowance(id.fromHex()) }
+        onAnswered(id)
     }
 
     /**
@@ -700,6 +706,7 @@ class PaykitWalletAllowances internal constructor(
                 return@act
             }
         }.getOrThrow()
+        onAnswered(id)
         // Paykit can have kept it, and sends it with the next read of the feed.
         onMessageLeft(true)
     }

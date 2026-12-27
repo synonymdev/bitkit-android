@@ -96,6 +96,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.check
 import org.mockito.kotlin.clearInvocations
@@ -267,6 +268,7 @@ class PaykitWalletRequestsTest {
         isReconciledSinceLoss: (NativeWallet) -> Boolean = { true },
         underWay: PaykitActionsUnderWay = PaykitActionsUnderWay(),
         storeWrites: StateFlow<Long> = MutableStateFlow(0L),
+        readContacts: suspend () -> List<String> = { savedContacts },
     ) = PaykitWalletRequests(
         wallet = openWallet,
         orders = orders,
@@ -291,7 +293,7 @@ class PaykitWalletRequestsTest {
         onPaused = onPaused,
         onReadAnswered = { readsAnswered++ },
         onStoreRead = { wallet, report -> storeReads += wallet to report },
-        savedContacts = { savedContacts },
+        savedContacts = { readContacts() },
         isListSender = { it in listSenders },
         onListsReceived = { wallet, senders -> onListsReceived(wallet, senders) },
         listedWallet = listedWallet,
@@ -680,10 +682,9 @@ class PaykitWalletRequestsTest {
                 storeWrites = writes,
             )
             val late = CompletableDeferred<Unit>()
-            val refusal = failure("waiting_for_list")
             whenever(wallet.contactDestinationPreview(any(), any(), any())).doSuspendableAnswer {
                 late.await()
-                throw WalletException.RetryLater(refusal)
+                listOf(shown(reviewed))
             }
             fun open() = async { PaykitContactPayment.resolve(sut, PAYER) }
             val opened = open()
@@ -709,6 +710,32 @@ class PaykitWalletRequestsTest {
         }
 
     @Test
+    fun `whether one is a contact stays unknown once nothing comes for nine seconds`() = runTest {
+        val contacts = CompletableDeferred<List<String>>()
+        val sut = createSut(
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            canPayWithoutRequest = true,
+            readContacts = { contacts.await() },
+        )
+        val refusal = WalletException.Permanent(failure("no_destination"))
+        whenever(wallet.contactDestinationPreview(any(), any(), any())).thenAnswer { throw refusal }
+
+        val asked = async { runCatching { sut.isContact(PAYER) } }
+        val opened = async { PaykitContactPayment.resolve(sut, PAYER) }
+        advanceTimeBy(9.1.seconds)
+        val isOver = listOf(asked.isCompleted, opened.isCompleted)
+        contacts.complete(emptyList())
+
+        assertEquals(listOf(true, true), isOver)
+        assertIs<PaykitRequestsError.NoAnswer>(asked.await().exceptionOrNull())
+        val unconfirmed = PaykitContactPayment.Failure(R.string.wallet__payment_request_identity_unconfirmed)
+        assertEquals<PaykitContactPayment>(unconfirmed, opened.await())
+        val previews = argumentCaptor<PaymentOptions>()
+        verify(wallet, atLeastOnce()).contactDestinationPreview(any(), any(), previews.capture())
+        assertTrue(previews.allValues.none { it.publicEndpointsConfirmed }, "Never at its public details")
+    }
+
+    @Test
     fun `the feed is readable only once a read of it worked, and one just made is enough`() = runTest {
         val clock = object : Clock {
             override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
@@ -725,6 +752,9 @@ class PaykitWalletRequestsTest {
             read = { throw refusal }
             assertFalse(sut.isFeedReadable())
         }
+        val stopped = receiveReport(stopped = true)
+        read = { stopped }
+        assertFalse(sut.isFeedReadable())
 
         read = { report }
         clearInvocations(wallet)
@@ -1189,6 +1219,7 @@ class PaykitWalletRequestsTest {
             requests = Lazy { sut },
             walletBackup = walletBackup,
             settingsStore = mock { on { areAllowancesEnabled } doReturn flowOf(true) },
+            underWay = PaykitActionsUnderWay(),
             ioDispatcher = Dispatchers.Unconfined,
         )
     }

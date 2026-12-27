@@ -57,6 +57,7 @@ import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.LnurlInvoiceTimeoutError
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendInput
@@ -115,6 +116,9 @@ class PaykitLivePaymentRails @Inject constructor(
 
         /** Well below the 30 seconds Paykit waits for a payment method. */
         private val ADDRESS_LOOKUP_TIMEOUT = 10.seconds
+
+        /** How long the service of an LNURL has to say what it takes, before it is asked for an invoice. */
+        private val LNURL_LIMITS_TIMEOUT = 9.seconds
 
         /** Spark has no limit of its own for a quote, which can take it minutes. */
         private val SPENDING_QUOTE_TIMEOUT = 3.minutes
@@ -314,7 +318,9 @@ class PaykitLivePaymentRails @Inject constructor(
     }
 
     override suspend fun invoice(lnurl: String, amountMsats: ULong, comment: String?): String {
-        val scan = runSuspendCatching { coreService.get().decode(lnurl) }
+        // On a job of its own, as the call itself doesn't end with its caller. No invoice is asked for after its time.
+        val decoding = scope.async { runSuspendCatching { coreService.get().decode(lnurl) } }
+        val scan = (withTimeoutOrNull(LNURL_LIMITS_TIMEOUT) { decoding.await() } ?: throw LnurlInvoiceTimeoutError())
             .getOrElse { if (it is DecodingException.InvalidFormat) null else throw it }
         val data = (scan as? Scanner.LnurlPay)?.data
         val limits = PaykitLnurlLimits(minMsats = data?.minSendable ?: 0uL, maxMsats = data?.maxSendable ?: 0uL)

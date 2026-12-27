@@ -740,6 +740,10 @@ data class PaykitSentRequest(
      * decides once nothing waits any more.
      */
     val isCancelKept: Boolean = false,
+    /** The message that tells the payer of this wallet's cancel; null for one that Paykit kept or that never was. */
+    val cancelMsgId: String? = null,
+    /** When that message was sent; null for one from before this was saved. */
+    val cancelSentAtMs: Long? = null,
     /** The message that carries its receipt, once [PaykitReceipts] keeps it. */
     val receiptMsgId: String? = null,
     /** A subscription's frequency; null for a one-time request. */

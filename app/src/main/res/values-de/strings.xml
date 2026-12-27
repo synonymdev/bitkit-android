@@ -1894,6 +1894,7 @@
     <string name="profile__delete_error_description">Wir konnten deine Profildaten nicht löschen. Versuche es erneut oder trenne diesen pubky von Bitkit.</string>
     <string name="profile__delete_error_title">Profil kann nicht gelöscht werden</string>
     <string name="profile__delete_profile">Profil löschen</string>
+    <string name="profile__delete_subscriptions_description">Dadurch werden alle deine aktiven Abonnements gekündigt und dein Profil wird gelöscht.</string>
     <string name="profile__delete_success">Profil gelöscht</string>
     <string name="profile__deriving_keys">Deine Schlüssel werden abgeleitet…</string>
     <string name="profile__disconnect_error">Profil konnte nicht getrennt werden</string>
@@ -1916,6 +1917,7 @@
     <string name="profile__link_error_label_stored">Die Bezeichnung dieses Links kann nicht gespeichert werden. Entferne den Link und füge ihn erneut hinzu.</string>
     <string name="profile__link_error_url_invalid">Gib einen gültigen Weblink ein, z. B. example.com.</string>
     <string name="profile__link_error_url_length">Der Link darf höchstens 300 Zeichen lang sein.</string>
+    <string name="profile__manage_subscriptions">Abonnements verwalten</string>
     <string name="profile__pubky_copied">pubky in die Zwischenablage kopiert</string>
     <string name="profile__public_key">Öffentlicher Schlüssel</string>
     <string name="profile__restore_nav_title">Profil wiederherstellen</string>
