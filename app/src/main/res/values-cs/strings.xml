@@ -1896,6 +1896,7 @@
     <string name="profile__delete_error_description">Data vašeho profilu se nepodařilo smazat. Zkuste to znovu, nebo tento pubky od Bitkitu odpojte.</string>
     <string name="profile__delete_error_title">Profil nelze smazat</string>
     <string name="profile__delete_profile">Smazat profil</string>
+    <string name="profile__delete_subscriptions_description">Tímto zrušíte všechna svá aktivní předplatná a smažete svůj profil.</string>
     <string name="profile__delete_success">Profil smazán</string>
     <string name="profile__deriving_keys">Odvozování vašich klíčů…</string>
     <string name="profile__disconnect_error">Profil se nepodařilo odpojit</string>
@@ -1918,6 +1919,7 @@
     <string name="profile__link_error_label_stored">Popisek tohoto odkazu nelze uložit. Odkaz odstraňte a přidejte znovu.</string>
     <string name="profile__link_error_url_invalid">Zadejte platný webový odkaz, například example.com.</string>
     <string name="profile__link_error_url_length">Odkaz může mít nejvýše 300 znaků.</string>
+    <string name="profile__manage_subscriptions">Spravovat předplatná</string>
     <string name="profile__pubky_copied">pubky zkopírován do schránky</string>
     <string name="profile__public_key">Veřejný klíč</string>
     <string name="profile__restore_nav_title">Obnovit profil</string>

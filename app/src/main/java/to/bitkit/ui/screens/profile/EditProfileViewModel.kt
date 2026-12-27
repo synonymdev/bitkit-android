@@ -55,6 +55,7 @@ import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
+import kotlin.time.Instant
 
 @HiltViewModel
 class EditProfileViewModel @Inject constructor(
@@ -70,6 +71,7 @@ class EditProfileViewModel @Inject constructor(
     private var signInWait: Job? = null
     private var loadJob: Job? = null
     private var loadGeneration = 0
+    private var deleteQuestion: Job? = null
 
     private val _uiState = MutableStateFlow(EditProfileUiState())
     val uiState = _uiState.asStateFlow()
@@ -136,7 +138,14 @@ class EditProfileViewModel @Inject constructor(
         signInWait = viewModelScope.launch {
             pubkyRepo.signIn.first { it?.publicKey == publicKey }
             // The delete dialogs act on the sign-in the screen loaded, so none stays open while the restored one loads.
-            _uiState.update { it.copy(isLoading = true, showDeleteDialog = false, showDeleteFailureDialog = false) }
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    showDeleteDialog = false,
+                    showDeleteFailureDialog = false,
+                    showSubscriptionsDialog = false,
+                )
+            }
             loadProfile()
         }
     }
@@ -252,7 +261,12 @@ class EditProfileViewModel @Inject constructor(
             viewModelScope.launch { ToastEventBus.sendPaused(PaykitRequestsError.WalletPaused(), context) }
             return
         }
-        _uiState.update { it.copy(showDeleteDialog = true) }
+        if (deleteQuestion?.isActive == true) return
+        deleteQuestion = viewModelScope.launch {
+            val endsSubscriptions = paykitWalletService.hasSubscriptionsToEnd()
+            if (_uiState.value.isBusy || _uiState.value.isLoading) return@launch
+            _uiState.update { it.copy(showDeleteDialog = true, endsSubscriptions = endsSubscriptions) }
+        }
     }
 
     fun dismissDeleteDialog() {
@@ -371,6 +385,10 @@ class EditProfileViewModel @Inject constructor(
         _uiState.update { it.copy(showDeleteFailureDialog = false) }
     }
 
+    fun dismissSubscriptionsDialog() {
+        _uiState.update { it.copy(showSubscriptionsDialog = false) }
+    }
+
     fun disconnectProfile() {
         viewModelScope.launch {
             if (_uiState.value.isBusy) return@launch
@@ -423,11 +441,12 @@ class EditProfileViewModel @Inject constructor(
             it.copy(
                 showDeleteDialog = false,
                 showDeleteFailureDialog = false,
+                showSubscriptionsDialog = false,
                 isDeleting = true,
             )
         }
         try {
-            val result = pubkyRepo.deleteProfileWithSessionRetry(signIn)
+            val result = pubkyRepo.deleteProfileWithSessionRetry(signIn, _uiState.value.endsSubscriptions)
             if (result.isSuccess) {
                 ToastEventBus.send(
                     type = Toast.ToastType.SUCCESS,
@@ -441,9 +460,7 @@ class EditProfileViewModel @Inject constructor(
                 val error = requireNotNull(result.exceptionOrNull()) { "Profile delete failed without an error" }
                 Logger.error("Failed to delete profile", error, context = TAG)
                 if (ToastEventBus.sendPaused(error, context)) return
-                val description = R.string.profile__delete_active_subscription
-                    .takeIf { error == PubkyContactError.ActiveSubscription }
-                _uiState.update { it.copy(showDeleteFailureDialog = true, deleteFailureDescription = description) }
+                _uiState.update { it.failedToDelete(error) }
             }
         } finally {
             _uiState.update { it.copy(isDeleting = false) }
@@ -472,13 +489,24 @@ data class EditProfileUiState(
     val isSaving: Boolean = false,
     val isDeleting: Boolean = false,
     val showDeleteDialog: Boolean = false,
+    /** Whether the user is told that the deletion ends the active subscriptions, which it does only then. */
+    val endsSubscriptions: Boolean = false,
     val showDeleteFailureDialog: Boolean = false,
-    /** Replaces the removal's own failure text, as when a subscription must be canceled first. */
-    @StringRes val deleteFailureDescription: Int? = null,
+    /** Shown where a subscription keeps the profile, in place of the failure dialog. */
+    val showSubscriptionsDialog: Boolean = false,
+    /** When the last one that keeps the profile ends, where each has an end date. */
+    val subscriptionsEndAt: Instant? = null,
     val showAddLinkSheet: Boolean = false,
     val showAddTagSheet: Boolean = false,
 ) {
     val isBusy: Boolean get() = isSaving || isDeleting
+
+    fun failedToDelete(error: Throwable): EditProfileUiState = when (error) {
+        PubkyContactError.SubscriptionsToEnd -> copy(showDeleteDialog = true, endsSubscriptions = true)
+        is PubkyContactError.ActiveSubscription ->
+            copy(showSubscriptionsDialog = true, subscriptionsEndAt = error.endsAt)
+        else -> copy(showDeleteFailureDialog = true)
+    }
 
     /**
      * The links pubky.app would refuse, by index. A save sends the links only once they differ from the stored ones

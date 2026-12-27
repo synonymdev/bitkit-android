@@ -1895,6 +1895,7 @@
     <string name="profile__delete_error_description">Non è stato possibile eliminare i dati del tuo profilo. Riprova, oppure disconnetti questo pubky da Bitkit.</string>
     <string name="profile__delete_error_title">Impossibile Eliminare il Profilo</string>
     <string name="profile__delete_profile">Elimina Profilo</string>
+    <string name="profile__delete_subscriptions_description">Questa operazione annullerà tutti i tuoi abbonamenti attivi ed eliminerà il tuo profilo.</string>
     <string name="profile__delete_success">Profilo eliminato</string>
     <string name="profile__deriving_keys">Derivazione delle chiavi…</string>
     <string name="profile__disconnect_error">Impossibile disconnettere il profilo</string>
@@ -1917,6 +1918,7 @@
     <string name="profile__link_error_label_stored">L\'etichetta di questo link non può essere salvata. Rimuovi il link e aggiungilo di nuovo.</string>
     <string name="profile__link_error_url_invalid">Inserisci un link web valido, ad esempio example.com.</string>
     <string name="profile__link_error_url_length">Il link deve avere al massimo 300 caratteri.</string>
+    <string name="profile__manage_subscriptions">Gestisci Abbonamenti</string>
     <string name="profile__pubky_copied">pubky copiato negli appunti</string>
     <string name="profile__public_key">Chiave Pubblica</string>
     <string name="profile__restore_nav_title">Ripristina Profilo</string>

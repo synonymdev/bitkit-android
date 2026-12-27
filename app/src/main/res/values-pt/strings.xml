@@ -1875,6 +1875,7 @@
     <string name="profile__delete_error_description">Não foi possível eliminar os dados do seu perfil. Tente novamente ou desligue este pubky da Bitkit.</string>
     <string name="profile__delete_error_title">Não foi possível eliminar o perfil</string>
     <string name="profile__delete_profile">Eliminar perfil</string>
+    <string name="profile__delete_subscriptions_description">Isto irá cancelar todas as suas subscrições ativas e eliminar o seu perfil.</string>
     <string name="profile__delete_success">Perfil eliminado</string>
     <string name="profile__deriving_keys">A derivar as suas chaves…</string>
     <string name="profile__disconnect_error">Falha ao desligar o perfil</string>
@@ -1898,6 +1899,7 @@
     <string name="profile__link_error_label_stored">Não é possível guardar a etiqueta desta ligação. Remova a ligação e adicione-a novamente.</string>
     <string name="profile__link_error_url_invalid">Introduza uma ligação web válida, como example.com.</string>
     <string name="profile__link_error_url_length">A ligação deve ter no máximo 300 caracteres.</string>
+    <string name="profile__manage_subscriptions">Gerir subscrições</string>
     <string name="profile__pubky_copied">pubky copiado para a área de transferência</string>
     <string name="profile__public_key">Chave pública</string>
     <string name="profile__restore_nav_title">Restaurar perfil</string>

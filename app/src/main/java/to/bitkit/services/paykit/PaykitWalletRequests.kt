@@ -977,10 +977,94 @@ class PaykitWalletRequests internal constructor(
      * The other side of each subscription still running, whichever side pays it. Only one the Subscriptions screen
      * shows counts, as the user can end no other: not one of a blocked contact, nor one without an order here.
      */
-    suspend fun activeSubscriptions(): Set<String> {
+    suspend fun activeSubscriptions(): Set<String> = shownActive().map { it.counterparty }.toSet()
+
+    private suspend fun shownActive(): List<PaykitSubscription> {
         val shown = recurringRequests().mapNotNull { it.toSubscription() } +
             sentRequests().mapNotNull { it.toSubscription() }
-        return shown.filter { it.state == PaykitSubscription.State.ACTIVE }.map { it.counterparty }.toSet()
+        return shown.filter { it.state == PaykitSubscription.State.ACTIVE }
+    }
+
+    /**
+     * The subscriptions still running, whichever side pays them, for a profile deletion, which has to end each. Unlike
+     * [activeSubscriptions] it has those with a blocked contact too, as they go on, and one whose cancel isn't
+     * recorded yet: until then another app of the user pays it.
+     */
+    suspend fun runningSubscriptions(): PaykitRunningSubscriptions = withContext(ioDispatcher) {
+        val wallet = openWallet()
+        val shown = shownActive().map { it.id }.toSet()
+        val read = recurringRead.timed(wallet)
+        val list = read.value.whole(wallet)
+        val nowMs = clock.nowMs()
+        val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
+        val received = listedRecurring.complete(list.entries, list.complete, list.leftOut, wallet, read.atMs).entries
+            .mapNotNull { entry ->
+                val payee = PubkyPublicKeyFormat.fromBytes(entry.id.payee) ?: return@mapNotNull null
+                val request = if (isCancelUnrecorded(entry)) {
+                    entry.copy(status = RecurringRequestStatus.SUBSCRIBED)
+                } else {
+                    entry
+                }
+                PaykitIncomingRequest.from(request, payee, nowMs).toSubscription()?.running(shown)?.copy(
+                    received = entry.id,
+                    mayBePaid = entry.periods.any { it.mayBePaid || it.beingPaidHere } ||
+                        beingPaid.any { PaykitIncomingRequest.isOf(it, PaykitIncomingRequest.key(entry.id)) },
+                )
+            }
+        val created = synchronized(ordersLock) { orders.load() }.mapNotNull { it.toSubscription()?.running(shown) }
+        val records = runSuspendCatching { activityRead.of(wallet) }.onFailure {
+            Logger.warn("Failed to list what was sold: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }.getOrNull()
+        val isWhole = list.leftOut == 0uL && records != null && records.complete && records.leftOut == 0uL
+        PaykitRunningSubscriptions(received + created, isWhole)
+    }
+
+    private fun PaykitSubscription.running(shown: Set<String>): PaykitRunningSubscription? =
+        takeIf { it.state == PaykitSubscription.State.ACTIVE }
+            ?.let { PaykitRunningSubscription(id = it.id, endsAt = it.endsAt, isShown = it.id in shown) }
+
+    // Paykit names who canceled a request only once its server has recorded that.
+    private fun isCancelUnrecorded(request: RecurringRequest): Boolean =
+        request.status == RecurringRequestStatus.CANCELLED && request.stoppedBy == null &&
+            request.acceptanceCreatedAtMs != null
+
+    /**
+     * Ends [subscription] as the user would by hand; one that ended meanwhile is no error. Returns the message that
+     * tells the payer of one this identity created, null for any other and for a cancel that Paykit kept.
+     */
+    suspend fun end(subscription: PaykitRunningSubscription): String? = try {
+        if (subscription.received == null) {
+            cancelSubscription(subscription.id)
+        } else {
+            endSubscription(subscription.received)
+            null
+        }
+    } catch (_: PaykitRequestsError.Unavailable) {
+        null
+    }
+
+    /**
+     * Whether a payer may still have to hear that this identity canceled a subscription, and could pay it until then:
+     * Paykit kept the cancel, or tries to send it, or can't say. One it gave up on doesn't count any more, nor does
+     * one it no longer knows, unless it is of [justSent].
+     */
+    suspend fun isCancelOnItsWay(wallet: NativeWallet, justSent: Set<String> = emptySet()): Boolean =
+        withContext(ioDispatcher) {
+            synchronized(ordersLock) { orders.load() }.any { order ->
+                order.isCancelKept || order.cancelMsgId?.let { isOnItsWay(it, wallet, it in justSent) } == true
+            }
+        }
+
+    private suspend fun isOnItsWay(msgId: String, wallet: NativeWallet, isJustSent: Boolean): Boolean {
+        val delivery = runSuspendCatching { wallet.messageDelivery(msgId) }.getOrElse {
+            Logger.warn("Failed to look up a cancel: '${PaykitWalletService.describe(it)}'", context = TAG)
+            return true
+        }
+        return when (delivery) {
+            is MessageDelivery.Accepted -> false
+            is MessageDelivery.Failed, null -> isJustSent
+            else -> true
+        }
     }
 
     /**
@@ -2719,19 +2803,22 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Ends a subscription this identity proposed, whether or not the payer accepted it. Fails with
-     * [PaykitRequestsError.Unavailable] when it was canceled before, as by the payer.
+     * [PaykitRequestsError.Unavailable] when it was canceled before, as by the payer. Returns the message that tells
+     * the payer, null when Paykit kept it to send it later.
      */
-    suspend fun cancelSubscription(id: String) = withContext(ioDispatcher + NonCancellable) {
+    suspend fun cancelSubscription(id: String): String? = withContext(ioDispatcher + NonCancellable) {
         val wallet = openWallet()
         // One whose record isn't known yet can't be cancelled at the payer, so it isn't shown cancelled either.
         if (order(id)?.record == null && follow(ownActivity(wallet), wallet)) notifyChanged()
         val record = order(id)?.record ?: throw PaykitRequestsError.UnknownRequest()
         var isKept = false
-        fun markCancelled() = mutateOrders(wallet) { orders ->
-            orders.map {
-                if (it.id == id) it.copy(status = PaykitSentRequest.Status.CANCELLED, isCancelKept = isKept) else it
-            }
-        }
+        var msgId: String? = null
+        fun PaykitSentRequest.cancelled() = copy(
+            status = PaykitSentRequest.Status.CANCELLED,
+            isCancelKept = isKept,
+            cancelMsgId = msgId ?: cancelMsgId,
+        )
+        fun markCancelled() = mutateOrders(wallet) { orders -> orders.map { if (it.id == id) it.cancelled() else it } }
         val hadEnded = ending(
             onKept = {
                 isKept = true
@@ -2741,11 +2828,12 @@ class PaykitWalletRequests internal constructor(
             },
             // A record that isn't found doesn't say so: the payer can still have the subscription.
             ended = setOf(CANCELLED),
-        ) { wallet.cancelSentRequest(record.fromHex(), null) }
+        ) { msgId = wallet.cancelSentRequest(record.fromHex(), null) }
         onStoreChanged()
         if (!isKept) markCancelled()
         notifyChanged()
         if (hadEnded) throw PaykitRequestsError.Unavailable()
+        msgId
     }
 
     /**

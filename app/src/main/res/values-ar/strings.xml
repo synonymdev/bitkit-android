@@ -1880,6 +1880,7 @@
     <string name="profile__delete_error_description">تعذر علينا حذف بيانات ملفك الشخصي. أعد المحاولة، أو افصل هذا الـ pubky عن Bitkit.</string>
     <string name="profile__delete_error_title">تعذر حذف الملف الشخصي</string>
     <string name="profile__delete_profile">حذف الملف الشخصي</string>
+    <string name="profile__delete_subscriptions_description">سيؤدي هذا إلى إلغاء جميع اشتراكاتك النشطة وحذف ملفك الشخصي.</string>
     <string name="profile__delete_success">تم حذف الملف الشخصي</string>
     <string name="profile__deriving_keys">جارٍ اشتقاق مفاتيحك…</string>
     <string name="profile__disconnect_error">فشل فصل الملف الشخصي</string>
@@ -1903,6 +1904,7 @@
     <string name="profile__link_error_label_stored">لا يمكن حفظ تصنيف هذا الرابط. احذف الرابط وأضفه مرة أخرى.</string>
     <string name="profile__link_error_url_invalid">أدخل رابط ويب صالحًا، مثل example.com.</string>
     <string name="profile__link_error_url_length">يجب ألا يزيد الرابط عن 300 حرفًا.</string>
+    <string name="profile__manage_subscriptions">إدارة الاشتراكات</string>
     <string name="profile__pubky_copied">تم نسخ pubky إلى الحافظة</string>
     <string name="profile__public_key">المفتاح العام</string>
     <string name="profile__restore_nav_title">استعادة الملف الشخصي</string>

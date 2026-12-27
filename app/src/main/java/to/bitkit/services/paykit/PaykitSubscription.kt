@@ -6,6 +6,7 @@ import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.Recurrence
 import com.synonym.paykit.RecurrenceUnit
 import com.synonym.paykit.RequestConversion
+import com.synonym.paykit.RequestId
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -196,6 +197,23 @@ data class PaykitSubscription(
 
     private fun isPast(date: Instant?, now: Instant): Boolean = date != null && date <= now
 }
+
+/** A subscription that still runs, whichever side pays it, as a profile deletion looks at it, which has to end it. */
+data class PaykitRunningSubscription(
+    /** As [PaykitSubscription.id]. */
+    val id: String,
+    /** The request the user subscribed to, null for a subscription this identity created. */
+    val received: RequestId? = null,
+    /** Its fixed end date, before which the user can't end it. */
+    val endsAt: Instant? = null,
+    /** Whether the Subscriptions screen shows it as active: not one with a blocked contact, nor one just canceled. */
+    val isShown: Boolean = true,
+    /** Whether a payment of it is under way here or may have gone out. */
+    val mayBePaid: Boolean = false,
+)
+
+/** The running [subscriptions], and whether each record could be read, as another one may be one more of them. */
+data class PaykitRunningSubscriptions(val subscriptions: List<PaykitRunningSubscription>, val isWhole: Boolean)
 
 /**
  * Null for a one-time request, for an amount Bitkit can't show, and for a proposal Paykit takes no answer to, as one

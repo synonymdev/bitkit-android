@@ -33,6 +33,7 @@ import com.synonym.paykit.RequestId
 import com.synonym.paykit.SentMessage
 import com.synonym.paykit.SentRequest
 import com.synonym.paykit.ShownDestination
+import com.synonym.paykit.StoppedBy
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
@@ -787,6 +788,197 @@ class PaykitWalletSubscriptionsTest {
         sut.followOrders(wallet)
 
         assertTrue(sut.activeSubscriptions().isEmpty())
+    }
+
+    @Test
+    fun `a subscription the user pays runs until its end is recorded, also with a blocked payee`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        withDays {
+            val running = subscription()
+            val canceled = running.copy(status = RecurringRequestStatus.CANCELLED)
+            val until = SubscriptionFrequency.DAILY.recurrence(0L).copy(endsAt = DAY.toULong())
+            val runs = PaykitRunningSubscription(REQUEST_KEY, received = running.id)
+            val hidden = runs.copy(isShown = false)
+            val expected = listOf(
+                running to runs,
+                running.copy(divergent = true) to runs,
+                running.copy(status = RecurringRequestStatus.HELD) to runs,
+                running.copy(recurrence = until) to runs.copy(endsAt = Instant.fromEpochMilliseconds(DAY)),
+                running.copy(status = RecurringRequestStatus.BLOCKED) to hidden,
+                running.copy(status = RecurringRequestStatus.BLOCKED, periods = listOf(beingPaid(day(0)))) to
+                    runs.copy(mayBePaid = true),
+                running.copy(periods = listOf(beingPaid(day(0)))) to runs.copy(mayBePaid = true),
+                running.copy(periods = listOf(beingPaid(day(0)).copy(beingPaidHere = false))) to
+                    runs.copy(mayBePaid = true),
+                // Until it is recorded, another app of the user can still pay it.
+                canceled to hidden,
+                canceled.copy(stoppedBy = StoppedBy.PAYER) to null,
+                canceled.copy(stoppedBy = StoppedBy.PAYEE) to null,
+                // Nor did the user subscribe to a proposal whose decline isn't recorded.
+                canceled.copy(acceptanceCreatedAtMs = null) to null,
+                running.copy(status = RecurringRequestStatus.ENDED) to null,
+                running.copy(status = RecurringRequestStatus.OPEN, acceptanceCreatedAtMs = null) to null,
+                // The Subscriptions screen can't show it.
+                running.copy(amount = Amount("doge", "1")) to null,
+            )
+            for ((request, subscription) in expected) {
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(request))
+                sut.notifyChanged()
+
+                val found = sut.runningSubscriptions()
+
+                assertEquals(listOfNotNull(subscription), found.subscriptions, "$request")
+                assertTrue(found.isWhole)
+            }
+        }
+    }
+
+    @Test
+    fun `a subscription this identity created runs until it is canceled, also with a blocked payer`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        val runs = PaykitRunningSubscription("id")
+        orders.save(listOf(created()))
+        sut.followOrders(wallet)
+        assertEquals(listOf(runs), sut.runningSubscriptions().subscriptions)
+
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+        sut.notifyChanged()
+        assertEquals(listOf(runs.copy(isShown = false)), sut.runningSubscriptions().subscriptions)
+
+        sut.cancelSubscription("id")
+        assertEquals(emptyList(), sut.runningSubscriptions().subscriptions)
+    }
+
+    @Test
+    fun `a record that can't be opened may be one more running subscription`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        assertTrue(sut.runningSubscriptions().isWhole)
+
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(leftOut = 1uL))
+        sut.notifyChanged()
+        assertFalse(sut.runningSubscriptions().isWhole)
+
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList())
+        whenever(wallet.payeeActivity()).thenReturn(activityList(leftOut = 1uL))
+        sut.notifyChanged()
+        assertFalse(sut.runningSubscriptions().isWhole)
+
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(complete = false))
+        sut.notifyChanged()
+        assertFailsWith<PaykitRequestsError.RecordsNotListed> { sut.runningSubscriptions() }
+    }
+
+    @Test
+    fun `a running subscription ends on the side it is on, and one that ended before is no error`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenReturn("message")
+        orders.save(listOf(created()))
+        val request = RequestId(PAYER_BYTES, HASH)
+        val received = PaykitRunningSubscription(REQUEST_KEY, received = request)
+        val created = PaykitRunningSubscription("id")
+
+        assertNull(sut.end(received))
+        assertEquals("message", sut.end(created))
+
+        verify(wallet).cancelRequest(request, null)
+        verify(wallet).cancelSentRequest(RECORD, null)
+
+        val ended = WalletException.Permanent(failure("cancelled"))
+        whenever(wallet.cancelRequest(any(), anyOrNull())).thenAnswer { throw ended }
+        whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw ended }
+        assertNull(sut.end(received))
+        assertNull(sut.end(created))
+
+        val refused = WalletException.NotSent(failure("transport"))
+        whenever(wallet.cancelRequest(any(), anyOrNull())).thenAnswer { throw refused }
+        whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw refused }
+        assertFailsWith<WalletException.NotSent> { sut.end(received) }
+        assertFailsWith<WalletException.NotSent> { sut.end(created) }
+    }
+
+    @Test
+    fun `a cancel by hand is on its way until the payer's server has it, also once the app was closed`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenReturn("message")
+        orders.save(listOf(created()))
+        assertFalse(sut.isCancelOnItsWay(wallet))
+
+        sut.cancelSubscription("id")
+
+        // Only its file is left.
+        orders = PaykitJsonFile(File(folder.root, "sent.json"), ListSerializer(PaykitSentRequest.serializer())) {
+            emptyList()
+        }
+        val opened = createSut()
+        val deliveries = listOf(
+            MessageDelivery.Kept(ByteArray(1)) to true,
+            MessageDelivery.Queued(1uL, null) to true,
+            MessageDelivery.WaitingForAdmission(1uL, 1uL) to true,
+            MessageDelivery.CertificateNotCurrent(1uL, 1uL) to true,
+            MessageDelivery.Other to true,
+            MessageDelivery.Accepted(1uL) to false,
+            MessageDelivery.Failed("expired", 1uL) to false,
+            null to false,
+        )
+        for ((delivery, isOnItsWay) in deliveries) {
+            whenever(wallet.messageDelivery("message")).thenReturn(delivery)
+
+            assertEquals(isOnItsWay, opened.isCancelOnItsWay(wallet), "$delivery")
+
+            // One just sent has to arrive.
+            val hasArrived = delivery is MessageDelivery.Accepted
+            assertEquals(!hasArrived, opened.isCancelOnItsWay(wallet, justSent = setOf("message")), "$delivery")
+        }
+    }
+
+    @Test
+    fun `a cancel whose way can't be looked up counts as on its way`() = runTest {
+        orders.save(listOf(created().copy(status = PaykitSentRequest.Status.CANCELLED, cancelMsgId = "message")))
+        whenever(wallet.messageDelivery("message"))
+            .thenAnswer { throw WalletException.RetryLater(failure("transport_no_answer")) }
+
+        assertTrue(sut.isCancelOnItsWay(wallet))
+    }
+
+    @Test
+    fun `a cancel that Paykit kept is on its way until a read of the feed decides it`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        orders.save(listOf(created()))
+        read()
+        val kept = keptError()
+        whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw kept }
+
+        assertNull(sut.end(PaykitRunningSubscription("id")))
+
+        assertTrue(sut.isCancelOnItsWay(wallet))
+        assertEquals(emptyList(), sut.runningSubscriptions().subscriptions)
+
+        // Refused for good, so its payer has it still.
+        read()
+        assertFalse(sut.isCancelOnItsWay(wallet))
+        assertEquals(listOf("id"), sut.runningSubscriptions().subscriptions.map { it.id })
+    }
+
+    @Test
+    fun `the message of a cancel stays with its subscription, and one saved without it still loads`() = runTest {
+        val canceled = created().copy(status = PaykitSentRequest.Status.CANCELLED, record = RECORD.toHex())
+        orders.save(listOf(canceled))
+        val file = File(folder.root, "sent.json")
+        assertFalse("cancelMsgId" in file.readText())
+        fun load() = PaykitJsonFile(file, ListSerializer(PaykitSentRequest.serializer())) { emptyList() }.load()
+        assertEquals(listOf(canceled), load())
+
+        val sent = canceled.copy(cancelMsgId = "message")
+        orders.save(listOf(sent))
+        assertEquals(listOf(sent), load())
+
+        // A wallet backup has no subscription in it, and the records it is restored with say nothing of the message.
+        val backup = sut.backup()
+        assertTrue(backup.isEmpty())
+        sut.restore(backup.mapNotNull { (id, request) -> request.toOrder(id) }, wallet)
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.CANCELLED)))
+        sut.followOrders(wallet)
+        assertEquals("message", orders.load().single().cancelMsgId)
     }
 
     @Test
