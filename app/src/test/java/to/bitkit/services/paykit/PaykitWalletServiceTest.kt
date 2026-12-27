@@ -58,6 +58,7 @@ import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
 import dagger.Lazy
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -165,6 +166,7 @@ import java.io.File
 import java.io.IOException
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -243,6 +245,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             afterAnswer()
             report
         }
+        onBlocking { receiveAside(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).receive() }
         onBlocking { followDeliveries(any()) } doReturn false
         onBlocking { missingPayments(any()) } doReturn 0
         onBlocking { payments(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).payments() }
@@ -6240,6 +6243,57 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `no wallet pays by itself any more once its identity ends here, unless that fails`() = test {
+        val service = createSut(testDispatcher)
+        val wallet = runningWallet(service)
+        service.isInUse = true
+        assertSame(wallet, service.allowanceWallet)
+
+        service.tearingDown {
+            assertSame(wallet, service.payingWallet)
+            assertNull(service.allowanceWallet)
+        }
+        assertSame(wallet, service.allowanceWallet)
+
+        var isAsked = false
+        whenever { publicEndpoints.withdraw(wallet) }.thenAnswer {
+            assertNull(service.allowanceWallet)
+            isAsked = true
+        }
+        service.signOut()
+        assertTrue(isAsked)
+    }
+
+    @Test
+    fun `a wallet reads the feed as any other when it is open for a push message or a withdrawal alone`() = test {
+        stubWakeEnrollment()
+        val service = createSut(testDispatcher)
+        val asides = mutableListOf<Boolean>()
+        val awakened = mock<NativeWallet>()
+        val report = report()
+        whenever(awakened.receive()).doSuspendableAnswer {
+            asides += service.isOpenHere(awakened)
+            report
+        }
+        whenever(awakened.requests()).thenReturn(requestList())
+        service.openForWake { awakened }
+        val withdrawing = installedWallet(service)
+        val refusals = ArrayDeque(listOf(WalletException.RetryLater(failure("record_read_owed"))))
+        whenever { publicEndpoints.withdraw(withdrawing) }.thenAnswer { refusals.removeFirstOrNull()?.let { throw it } }
+        whenever(withdrawing.receive()).doSuspendableAnswer {
+            asides += service.isOpenHere(withdrawing)
+            report
+        }
+        service.signOut()
+
+        assertEquals(listOf(true, true), asides)
+        for (wallet in listOf(awakened, withdrawing)) {
+            verifyBlocking(requests) { receiveAside(wallet) }
+            assertFalse(service.isOpenHere(wallet))
+        }
+    }
+
+    @Test
     fun `a teardown of the open wallet handles what the read for a refused withdrawal brings`() = test {
         val service = createSut(testDispatcher)
         val wallet = runningWallet(service)
@@ -7651,6 +7705,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         order.verify(automaticPayments).noteGone(eq(listOf(ALICE)), any())
         order.verify(wallet).block(BOB_BYTES)
         order.verify(automaticPayments).noteGone(eq(listOf(BOB)), any())
+    }
+
+    @Test
+    fun `a contact is noted as gone also when their removal may still take effect, not once it is refused`() = test {
+        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        val refused = WalletException.Permanent(failure("refused"))
+        val ends = listOf(
+            WalletException.OutcomeUnknown(failure("transport_no_answer")) to true,
+            CancellationException("closed") to true,
+            refused to false,
+        )
+        var error: Throwable = refused
+        runningWallet {
+            whenever(it.allowList()).thenReturn(list)
+            whenever(it.removeKeptPeer(ALICE_BYTES)).thenAnswer { throw error }
+            whenever(it.block(BOB_BYTES)).thenAnswer { throw error }
+        }
+        for ((end, isNoted) in ends) {
+            error = end
+            clearInvocations(automaticPayments)
+
+            assertFails { sut.deleteContact(ALICE) }
+            assertFails { sut.importBlocks(listOf(BOB), takenOver = emptySet()) }
+
+            val count = if (isNoted) times(1) else never()
+            verify(automaticPayments, count).noteGone(eq(listOf(ALICE)), any())
+            verify(automaticPayments, count).noteGone(eq(listOf(BOB)), any())
+        }
     }
 
     @Test

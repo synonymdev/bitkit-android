@@ -14,6 +14,7 @@ import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PeriodView
 import com.synonym.paykit.RecurringRequest
 import com.synonym.paykit.RecurringRequestStatus
+import com.synonym.paykit.RequestId
 import com.synonym.paykit.ResumeOutcome
 import com.synonym.paykit.ResumeUnavailable
 import com.synonym.paykit.SentAllowance
@@ -119,7 +120,7 @@ class PaykitWalletAllowancesTest {
     /** Whether a read of the feed got to its end since the wallet opened, and whether the next one does. */
     private var wasReadWhole = true
     private var readsWhole = false
-    private var requestsOf: (String) -> Set<String> = { emptySet() }
+    private var requestsOf: (String) -> List<PaykitIncomingRequest> = { emptyList() }
     private val sut by lazy { create() }
 
     // Also as after the app was closed, when only the files are left.
@@ -1089,16 +1090,34 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.PROPOSED)))
         sut.refresh()
         val counterparty = checkNotNull(sut.entries.value).single().counterparty
-        val requests = mutableMapOf(counterparty to setOf("open"))
+        val open = request(1)
+        val requests = mutableMapOf(counterparty to listOf(open))
         requestsOf = { requests[it].orEmpty() }
         whenever(wallet.acceptExecutableAllowance(any(), any())).doSuspendableAnswer {
-            requests[counterparty] = setOf("open", "after")
+            requests[counterparty] = listOf(open, request(2))
             "message"
         }
 
         assertTrue(sut.accept(RECORD.toHex()).isSuccess)
 
-        assertEquals(setOf("open"), journal.load().manualRequests)
+        assertEquals(setOf(open.key), journal.load().manualRequests)
+    }
+
+    @Test
+    fun `what another allowance with the contact covers stays that one's when the user accepts`() = runTest {
+        val other = allowance(AllowanceStatus.ACCEPTED, consented = true).copy(record = ByteArray(8) { 4 })
+        whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.PROPOSED), other))
+        journal.update { it.copy(startedAtMs = mapOf(other.record.toHex() to 5L)) }
+        sut.refresh()
+        val before = request(1, createdAtMs = 4L)
+        val covered = request(2, createdAtMs = 5L)
+        requestsOf = { listOf(before, covered) }
+
+        assertTrue(sut.accept(RECORD.toHex()).isSuccess)
+
+        val kept = journal.load()
+        assertEquals(setOf(before.key), kept.manualRequests)
+        assertEquals(mapOf(covered.key to setOf(other.record.toHex())), kept.coveredBefore)
     }
 
     @Test
@@ -1123,7 +1142,7 @@ class PaykitWalletAllowancesTest {
     fun `nothing is accepted or resumed while what was asked for before can't be noted`() = runTest {
         whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.PROPOSED)))
         sut.refresh()
-        requestsOf = { setOf("open") }
+        requestsOf = { listOf(request(1)) }
         failWrites()
         assertTrue(sut.accept(RECORD.toHex()).isFailure)
 
@@ -1149,7 +1168,7 @@ class PaykitWalletAllowancesTest {
             call()
             assertFalse(File(folder.root, "allowances.json").exists())
         }
-        requestsOf = { setOf("open") }
+        requestsOf = { listOf(request(1)) }
 
         whileNextOpens(allowance(AllowanceStatus.PROPOSED)) { assertTrue(sut.accept(RECORD.toHex()).isFailure) }
         whileNextOpens(allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true)) {
@@ -2475,6 +2494,17 @@ class PaykitWalletAllowancesTest {
     private fun pauseReason(): PaykitAllowancePause? = sut.automaticPaymentPause.value?.reason
 
     private fun offer() = allowance(AllowanceStatus.PROPOSED).copy(role = AllowanceRole.ALLOWEE)
+
+    private fun request(seed: Int, createdAtMs: Long = 1L) = PaykitIncomingRequest(
+        id = RequestId(ByteArray(32) { 1 }, ByteArray(32) { seed.toByte() }),
+        payee = CONTACT,
+        amount = PaykitBitcoin.amount(1_000uL),
+        note = "",
+        createdAtMs = createdAtMs,
+        expiresAtMs = null,
+        status = PaykitIncomingRequest.Status.PAYABLE,
+        manualOnly = false,
+    )
 
     private fun allowance(
         status: AllowanceStatus,

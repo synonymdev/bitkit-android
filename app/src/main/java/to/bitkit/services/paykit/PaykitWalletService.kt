@@ -27,6 +27,7 @@ import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletNoticeKind
 import com.synonym.paykit.WalletStore
 import dagger.Lazy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -712,15 +713,29 @@ class PaykitWalletService @Inject constructor(
     /** The open wallet while it may pay. */
     val payingWallet: NativeWallet? get() = nativeWallet.takeUnless { isPaused.value }
 
+    /**
+     * The [payingWallet] while it may pay by itself: not out of use, as for the store's last backup, nor once a
+     * sign-out or anything else that ends the identity's use of Paykit here has begun.
+     */
+    val allowanceWallet: NativeWallet? get() = payingWallet.takeIf { isInUse && it !== endingWallet }
+
     // The installed wallet while it is open for a withdrawal alone.
     @Volatile
     private var withdrawingWallet: NativeWallet? = null
+
+    // The installed wallet while it is open for a push message alone.
+    @Volatile
+    private var wakeWallet: NativeWallet? = null
 
     /** Whether the wallet the contacts' payment lists belong to is open, be it only to withdraw them. */
     internal val canWriteLists: Boolean get() = nativeWallet != null || withdrawingWallet != null
 
     /** Whether [wallet] is the open one, be it only for a withdrawal, or null while none is. */
     internal fun isOpen(wallet: NativeWallet?): Boolean = wallet === (nativeWallet ?: withdrawingWallet)
+
+    /** Whether [wallet] is open, be it only for a push message or a withdrawal, and no other phone goes on with it. */
+    internal fun isOpenHere(wallet: NativeWallet): Boolean =
+        (wallet === wakeWallet || isOpen(wallet)) && !isPaused.value
 
     private val takeBackMutex = Mutex()
 
@@ -1247,22 +1262,21 @@ class PaykitWalletService @Inject constructor(
         state.scopes == PaykitEnrollmentState.SCOPES && state.appId != null && !state.isRemoved && store.exists
 
     private suspend fun readForWake(wallet: NativeWallet): List<PaykitIncomingRequest>? = try {
+        wakeWallet = wallet
         runSuspendCatching {
             var reads = 0
             do {
-                val report = wallet.receive()
+                val report = requests.get().receiveAside(wallet)
                 // Closed before a backup can start, but a new receive key it read has the next open make one.
                 storeBackups.onRead(wallet, report)
                 reads++
             } while (report.more && !report.stopped && reads < WAKE_READS)
             // Its requests are the other phone's to answer.
             if (checkPause(wallet)) return@runSuspendCatching null
-            val nowMs = nowMillis()
-            wallet.requests().whole(wallet).entries.mapNotNull { request ->
-                PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
-            }.filter { it.status == PaykitIncomingRequest.Status.PAYABLE }
+            wallet.oneTimeRequests(nowMillis()).filter { it.status == PaykitIncomingRequest.Status.PAYABLE }
         }.onFailure { Logger.warn("Failed to read Paykit for a wake: '${describe(it)}'", context = TAG) }.getOrNull()
     } finally {
+        wakeWallet = null
         withContext(NonCancellable) {
             runSuspendCatching { wallet.shutdown() }
                 .onFailure { Logger.warn("Failed to shut down Paykit after a wake: '${describe(it)}'", context = TAG) }
@@ -1735,8 +1749,9 @@ class PaykitWalletService @Inject constructor(
             contactsMutex.withLock {
                 allowList(wallet).toPeers().missingBlocks(publicKeys, takenOver).forEach { publicKey ->
                     requireStillOpen(wallet)
-                    contactLists.get().removing(wallet, publicKey) { wallet.block(peer(publicKey)) }
-                    noteRemoved(wallet, peer(publicKey))
+                    contactLists.get().removing(wallet, publicKey) {
+                        noting(wallet, peer(publicKey)) { wallet.block(it) }
+                    }
                     requests.get().notifyChanged()
                 }
             }
@@ -1884,12 +1899,22 @@ class PaykitWalletService @Inject constructor(
         contactLists.get().removing(wallet, checkNotNull(PubkyPublicKeyFormat.fromBytes(peer))) {
             requireStillOpen(wallet)
             val allowed = allowList(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }
-            if (allowed?.reply != null) wallet.removeReply(peer)
-            requireStillOpen(wallet)
-            // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
-            if (allowed?.kept == true) wallet.removeKeptPeer(peer)
+            noting(wallet, peer) {
+                if (allowed?.reply != null) wallet.removeReply(peer)
+                requireStillOpen(wallet)
+                // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
+                if (allowed?.kept == true) wallet.removeKeptPeer(peer)
+            }
         }
-        noteRemoved(wallet, peer)
+    }
+
+    // Notes that [peer] is gone once [remove] ended, also when that was cut off or may still take effect: Paykit can
+    // send it again with any later call.
+    private suspend fun noting(wallet: NativeWallet, peer: ByteArray, remove: suspend (ByteArray) -> Unit) {
+        val removal = runCatching { remove(peer) }
+        val error = removal.exceptionOrNull()
+        if (error == null || error is CancellationException || error.leavesMessage()) noteRemoved(wallet, peer)
+        removal.getOrThrow()
     }
 
     // Before any of [peers] is a contact again, unless [list] has them as one: a reply grant alone also admits someone
@@ -2229,7 +2254,7 @@ class PaykitWalletService @Inject constructor(
         runSuspendCatching { publicEndpoints.get().withdraw(wallet) }.onFailure {
             if (it !is WalletException.RetryLater || it.failure.code() != READ_OWED_CODE) throw it
             // What the feed brings a wallet opened for this alone is left to the next one that runs.
-            if (wallet === nativeWallet) requests.get().readFeed(wallet) else wallet.receive()
+            requests.get().run { if (wallet === nativeWallet) readFeed(wallet) else receiveAside(wallet) }
             publicEndpoints.get().withdraw(wallet)
         }
     }

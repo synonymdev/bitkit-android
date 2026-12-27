@@ -653,11 +653,9 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    /** The keys of the one-time requests [payee] made so far. */
-    suspend fun requestsOf(payee: String): Set<String> =
-        receivedRequests(isShared = false)
-            .filter { PubkyPublicKeyFormat.matches(it.payee, payee) }
-            .mapTo(mutableSetOf()) { it.key }
+    /** The one-time requests [payee] made so far. */
+    suspend fun requestsOf(payee: String): List<PaykitIncomingRequest> =
+        receivedRequests(isShared = false).filter { PubkyPublicKeyFormat.matches(it.payee, payee) }
 
     /**
      * The one-time requests, without the open, held and ended ones of payees this identity blocked, as on Bitkit 3.2.
@@ -1316,7 +1314,7 @@ class PaykitWalletRequests internal constructor(
         request: PaykitIncomingRequest,
         allowanceId: String,
         sats: ULong,
-        isStillCovered: suspend () -> Boolean,
+        isStillCovered: suspend (NativeWallet) -> Boolean,
     ): PaykitAutomaticPayResult = withContext(ioDispatcher) {
         val wallet = openWallet()
         val id = request.id
@@ -1336,7 +1334,7 @@ class PaykitWalletRequests internal constructor(
             val payment = payReviewed(plan, PaidObligation(id.requestHash), wallet, screen = { false }) {
                 // Or further on in the feed: it is paid once that is read.
                 if (mayBringMore(wallet)) throw NotBegun(PaykitAutomaticPayResult.WAITING)
-                val isCovered = runSuspendCatching { isStillCovered() }.getOrElse {
+                val isCovered = runSuspendCatching { isStillCovered(wallet) }.getOrElse {
                     val description = PaykitWalletService.describe(it)
                     Logger.warn("Failed to tell whether to pay under an allowance: '$description'", context = TAG)
                     throw NotBegun(PaykitAutomaticPayResult.WAITING)
@@ -2774,10 +2772,8 @@ class PaykitWalletRequests internal constructor(
      * Reads the feed of [wallet]. Nothing is paid under an Allowance meanwhile, nor after a read that left more.
      * [onAnswered] gets the wallet's answer before anything else happens with it.
      */
-    suspend fun receive(wallet: NativeWallet, onAnswered: (WalletReceiveReport) -> Unit = {}): WalletReceiveReport {
-        val begun = reads.updateAndGet { FeedReads(it.begun + 1, it.underWay + 1) }
-        return try {
-            onReading(wallet) { begun.underWay == 1 && reads.get() == begun }
+    suspend fun receive(wallet: NativeWallet, onAnswered: (WalletReceiveReport) -> Unit = {}): WalletReceiveReport =
+        reading(wallet) { begun ->
             val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
             val start = underWay.feedReadBegins()
             readOnce(wallet).also { report ->
@@ -2794,6 +2790,22 @@ class PaykitWalletRequests internal constructor(
                 if (report.hasRefusedKept()) underWay.onRefused()
                 if (hasAllOwn) underWay.feedWasRead(start)
             }
+        }
+
+    /**
+     * Reads the feed of [wallet], which is open for that or a withdrawal alone. What the read brings is left to the
+     * next wallet, also for the lists.
+     */
+    suspend fun receiveAside(wallet: NativeWallet): WalletReceiveReport = reading(wallet) { wallet.receive() }
+
+    private suspend fun reading(
+        wallet: NativeWallet,
+        read: suspend (FeedReads) -> WalletReceiveReport,
+    ): WalletReceiveReport {
+        val begun = reads.updateAndGet { FeedReads(it.begun + 1, it.underWay + 1) }
+        return try {
+            onReading(wallet) { begun.underWay == 1 && reads.get() == begun }
+            read(begun)
         } finally {
             reads.updateAndGet { it.copy(underWay = it.underWay - 1) }
         }

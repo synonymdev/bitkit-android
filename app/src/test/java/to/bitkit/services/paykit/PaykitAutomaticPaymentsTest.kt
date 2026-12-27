@@ -63,6 +63,7 @@ import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -86,6 +87,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
@@ -138,6 +141,9 @@ class PaykitAutomaticPaymentsTest {
     private val paid = mutableListOf<Triple<String, String, PaykitPaymentPlan?>>()
     private var isReconciled = true
     private var isInUse = true
+
+    /** The wallet is open without paying by itself, as for a push message alone. */
+    private var isOpenAside = false
     private var isAdmitted = true
 
     /** The contacts of whom a message waits to be judged. */
@@ -161,7 +167,9 @@ class PaykitAutomaticPaymentsTest {
     }
     private val journal by lazy {
         PaykitAllowanceJournal(
-            PaykitJsonFile(file("allowances"), PaykitAllowanceState.serializer()) { PaykitAllowanceState() },
+            PaykitJsonFile(file("allowances"), PaykitAllowanceState.serializer(), canWrite = { !isOpenAside }) {
+                PaykitAllowanceState()
+            },
         )
     }
     private var running = Running()
@@ -288,6 +296,24 @@ class PaykitAutomaticPaymentsTest {
         isInUse = true
         sut.afterReceive()
         assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
+    fun `nothing is paid once its wallet stopped paying, also while the contact is asked for`() = runTest {
+        deleted = setOf(PAYEE)
+        // The last thing asked of the wallet, about a deleted contact that is back.
+        val contactsNow: suspend (NativeWallet) -> List<String> = {
+            openWallet = { null }
+            listOf(PAYEE)
+        }
+        running = Running { createSut(contactsNow = contactsNow) }
+        startPaying()
+        receive(1)
+
+        sut.afterReceive()
+
+        assertNull(openWallet())
+        assertEquals(emptyList(), paid)
     }
 
     // The wallet of an identity that is back opens also when what it left couldn't be brought back, as on a full phone.
@@ -955,11 +981,31 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a removal that couldn't be noted is noted before anything is paid, also after the wallet closed`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        val request = receive(1)
+        // Each file is first written beside itself.
+        val inTheWay = File(folder.root, "allowances.json.tmp").also { it.mkdir() }
+        assertFailsWith<IOException> { sut.noteGone(listOf(PAYEE)) { true } }
+        sut.reset()
+
+        // Another app of the identity saved them again.
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+
+        inTheWay.delete()
+        nowMs += MINUTE
+        assertPaysOnlyLater(request, later = 2)
+    }
+
+    @Test
     fun `a contact isn't noted as gone once their wallet closed, as the file is the next identity's`() = runTest {
         startPaying()
         val kept = journal.read()
 
         assertFailsWith<PaykitWalletClosedError> { sut.noteGone(listOf(PAYEE)) { false } }
+        sut.afterReceive()
 
         assertEquals(kept, journal.read())
     }
@@ -3170,6 +3216,155 @@ class PaykitAutomaticPaymentsTest {
         }
 
     @Test
+    fun `a wallet that is open for a push message or a withdrawal alone looks before its read as well`() = runTest {
+        nowMs = 60 * MINUTE
+        entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+        // As far ahead as a clock may be.
+        val earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+        var together: String? = null
+        onReceive = {
+            entries.value = listOf(allowance(acceptedAtMs = nowMs))
+            together = receive(2)
+            report()
+        }
+        openWallet = { null }
+        isOpenAside = true
+        requests.receiveAside(nativeWallet)
+        openWallet = { nativeWallet }
+        isOpenAside = false
+        restart()
+
+        sut.afterReceive()
+
+        assertEquals(listOf(together), paid.map { it.first })
+        assertLeftToUser(earlier)
+    }
+
+    @Test
+    fun `a wallet that is open for a push message alone doesn't read when its look can't be kept`() = runTest {
+        // Paykit can't read every Allowance, so the look misses something.
+        isListWhole = false
+        openWallet = { null }
+        isOpenAside = true
+        // Each file is first written beside itself.
+        File(folder.root, "allowances.json.tmp").mkdir()
+
+        assertFailsWith<IOException> { requests.receiveAside(nativeWallet) }
+
+        verify(nativeWallet, never()).receive()
+    }
+
+    @Test
+    fun `a look while allowances were off for a moment doesn't count`() = runTest {
+        nowMs = 60 * MINUTE
+        entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+        // Switched off and on again.
+        onListed = { enabledAtMs.value = nowMs }
+        var earlier: String? = null
+        onReceive = {
+            onReceive = { report() }
+            // As far ahead as a clock may be.
+            earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+            entries.value = listOf(allowance(acceptedAtMs = nowMs))
+            report()
+        }
+        requests.receive(nativeWallet)
+        restart()
+
+        assertPaysOnlyLater(checkNotNull(earlier), later = 2)
+    }
+
+    @Test
+    fun `what a contact asks for before their acceptance came stays the user's, also while Paykit checks it`() =
+        runTest {
+            requests.onSynced()
+            nowMs = 60 * MINUTE
+            val checked = AllowanceStatus.AWAITING_CONFLICT_CHECK
+            entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = checked))
+            // As far ahead as a clock may be.
+            val earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+            onReceive = {
+                entries.value = listOf(allowance(acceptedAtMs = nowMs))
+                report()
+            }
+            requests.receive(nativeWallet)
+
+            assertPaysOnlyLater(earlier, later = 2)
+        }
+
+    @Test
+    fun `a request an allowance covers isn't paid under another whose acceptance came in later`() = runTest {
+        nowMs = 60 * MINUTE
+        val first = allowance(acceptedAtMs = nowMs)
+        entries.value = listOf(first)
+        startPaying()
+        payingWallet.isReady = false
+        nowMs += MINUTE
+        val request = receive(1)
+        sut.afterReceive()
+        assertAwaited(request)
+        onReceive = {
+            entries.value = listOf(first.copy(lifecycle = AllowanceStatus.ENDED), first.copy(id = "0505"))
+            report()
+        }
+        requests.receive(nativeWallet)
+        payingWallet.isReady = true
+
+        assertPaysOnlyLater(request, later = 2)
+    }
+
+    @Test
+    fun `a request stays its allowance's as another one with the contact starts, also during a new check of it`() =
+        runTest {
+            for ((index, isChecked) in listOf(false, true).withIndex()) {
+                paid.clear()
+                received.clear()
+                nowMs += 60 * MINUTE
+                val first = allowance(acceptedAtMs = nowMs).copy(id = "0$index")
+                // One the user accepts pays only what comes after that.
+                val second = first.copy(id = "1$index", isProposedByMe = false)
+                entries.value = listOf(first)
+                startPaying()
+                payingWallet.isReady = false
+                nowMs += MINUTE
+                val request = receive(2 * index + 1)
+                sut.afterReceive()
+                val checked = first.copy(lifecycle = AllowanceStatus.AWAITING_CONFLICT_CHECK)
+                entries.value = listOf(if (isChecked) checked else first, second)
+                repeat(2) { sut.afterReceive() }
+                assertNotNull(journal.read().startedAtMs[second.id])
+
+                entries.value = listOf(first, second)
+                payingWallet.isReady = true
+                sut.afterReceive()
+
+                assertEquals(listOf(request), paid.map { it.first }, "checked $isChecked")
+                verify(nativeWallet).payUnderAllowance(any(), eq(first.id.fromHex()), anyOrNull())
+            }
+        }
+
+    @Test
+    fun `a request isn't the user's for its amount while Paykit checks an allowance again that can pay it`() = runTest {
+        val events = events()
+        nowMs = 60 * MINUTE
+        val first = allowance(acceptedAtMs = nowMs)
+        val small = first.copy(id = "0505", perPaymentMaxSats = 500uL)
+        entries.value = listOf(first, small)
+        startPaying()
+        entries.value = listOf(first.copy(lifecycle = AllowanceStatus.AWAITING_CONFLICT_CHECK), small)
+        nowMs += MINUTE
+        val request = receive(1)
+        repeat(2) { sut.afterReceive() }
+        assertEquals(emptyList(), paid)
+        assertEquals(emptyList(), events)
+
+        entries.value = listOf(first, small)
+        sut.afterReceive()
+
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
     fun `a look that can't be kept ends the read only of a wallet that could pay by itself`() = runTest {
         val proposed = allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED)
         val paymentsOff = { openWallet = { null } }
@@ -4134,6 +4329,7 @@ class PaykitAutomaticPaymentsTest {
         contactsNow = contactsNow,
         hasPendingRemoval = { isRemovalPending },
         checks = { checks() },
+        isOpenHere = { isOpenAside || it === openWallet() },
         clock = clock,
     )
 
@@ -4151,8 +4347,8 @@ class PaykitAutomaticPaymentsTest {
         return PaykitAutomaticPayments(
             walletService = Lazy {
                 mock {
-                    on { payingWallet } doReturn nativeWallet
-                    on { isInUse } doAnswer { this@PaykitAutomaticPaymentsTest.isInUse }
+                    on { allowanceWallet } doAnswer { nativeWallet.takeIf { isInUse } }
+                    on { isOpenHere(any()) } doReturn true
                     on { isReconciled(any()) } doReturn true
                     onBlocking { warnedPayments() } doSuspendableAnswer {
                         leftRecords.paymentChecks(nativeWallet.identity())
