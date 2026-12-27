@@ -1184,8 +1184,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 any(), any(),
             )
         ).doSuspendableAnswer { send(it.getArgument(BEFORE_ONCHAIN_SUBMIT)) }
-        val savings = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 1u)
-        val spending = checkNotNull(rails.stagedPlan())
+        val spending = spendingPlan()
+        val savings = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, 1_000uL, satsPerVbyte = 1u, payee = ALICE)
         val method = sut.paymentMethod()
         val wallet = runningWallet()
 
@@ -1269,10 +1269,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(requests.journal).thenReturn(journal)
         whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
         whenever(rails.isNodeRunning()).thenReturn(true)
-        whenever(rails.stagedPlan()).thenReturn(PaykitPaymentPlan.spending(1_000uL, onchainFeeCapSats = null))
+        whenever(rails.stagedPlan()).thenReturn(spendingPlan())
         whenever(rails.paymentHash("bolt11")).thenReturn("aa".repeat(32))
         return journal
     }
+
+    private fun spendingPlan() = PaykitPaymentPlan.spending(1_000uL, onchainFeeCapSats = null).copy(payee = ALICE)
 
     private fun payment(attemptId: String) = MethodPayment(
         BOB_BYTES,
@@ -9947,7 +9949,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             whenever(requests.journal).thenReturn(journal)
             whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
             whenever(rails.isNodeRunning()).thenReturn(true)
-            whenever(rails.stagedPlan()).thenReturn(PaykitPaymentPlan.spending(1_000uL, onchainFeeCapSats = null))
+            whenever(rails.stagedPlan()).thenReturn(spendingPlan())
             whenever(rails.paymentHash("bolt11")).thenReturn("aa".repeat(32))
             var sends = 0
             whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any())).doSuspendableAnswer {

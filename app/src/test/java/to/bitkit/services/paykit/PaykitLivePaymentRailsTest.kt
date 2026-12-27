@@ -77,6 +77,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.toHex
 import to.bitkit.models.BalanceState
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
@@ -1901,7 +1902,8 @@ class PaykitLivePaymentRailsTest {
 
     /** A payment for each way an on-chain send goes out. */
     private fun onchainPlans(): Map<PaykitRailOnchainSend.Route, PaykitPaymentPlan> {
-        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL)
+        val payee = PubkyPublicKeyFormat.fromBytes(ByteArray(32))
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, payee = payee)
         val spending = plan.copy(viaSpending = true, spendingFeeCapSats = 10_000uL)
         return mapOf(
             PaykitRailOnchainSend.Route.SAVINGS to plan.copy(satsPerVbyte = 1u),

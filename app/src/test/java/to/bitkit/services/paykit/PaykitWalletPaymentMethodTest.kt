@@ -557,6 +557,22 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `the user's choice for one contact pays no other one`() = runTest {
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+        val payment = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)
+        val plan = checkNotNull(rails.plan)
+
+        rails.plan = plan.copy(payee = PubkyPublicKeyFormat.fromBytes(PAYER))
+        assertFailsWith<MethodException.NotSubmitted> { sut.pay(payment) }
+        assertNull(sut.payment(payment.attemptId))
+        assertEquals(0, rails.lightningSends)
+
+        rails.plan = plan
+        assertIs<MethodOutcome.Paid>(sut.pay(payment))
+        assertEquals(1, rails.lightningSends)
+    }
+
+    @Test
     fun `transfer refuses endpoints and amounts the method doesn't pay`() {
         assertFailsWith<MethodException.NotSubmitted> { sut.transfer("other", "x", PaykitBitcoin.amount(1uL)) }
         assertFailsWith<MethodException.NotSubmitted> {
@@ -2939,7 +2955,7 @@ class PaykitWalletPaymentMethodTest {
 
         override fun isNodeRunning() = nodeRuns
         override fun spendableSats() = spendable
-        override fun stagedPlan() = plan
+        override fun stagedPlan() = plan?.let { it.copy(payee = it.payee ?: PubkyPublicKeyFormat.fromBytes(PAYEE)) }
         override fun preview() = preview
         override fun estimatedSats(amount: Amount) = estimate
         override fun began(attemptId: String) {

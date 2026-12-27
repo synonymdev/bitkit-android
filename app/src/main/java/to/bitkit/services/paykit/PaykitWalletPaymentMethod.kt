@@ -30,6 +30,7 @@ import org.lightningdevkit.ldknode.OutPoint
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
@@ -358,7 +359,7 @@ data class PaykitPaymentPlan(
     val signedTransaction: PaykitSignedTransaction? = null,
     /** What the payment is for; null when nobody asked for it. */
     val request: PaykitReviewedRequest? = null,
-    /** The public key of whom it pays. */
+    /** The public key of whom it pays, and nobody else. */
     val payee: String? = null,
 ) {
     companion object {
@@ -698,10 +699,12 @@ class PaykitWalletPaymentMethod(
         }
     }
 
-    // The choice staged for this payment, which the attempt keeps. Without one for its rail and amount nothing is paid:
-    // the user, or an allowance the user gave, decides each payment. Only an attempt already begun needs none.
+    // The choice staged for this payment, which the attempt keeps. Without one for its rail, amount and payee nothing
+    // is paid: the user, or an allowance the user gave, decides each payment. Only an attempt already begun needs none.
     private fun planFor(rail: PaykitMethodAttempt.Rail, payment: MethodPayment): PaykitPaymentPlan? {
-        rails.stagedPlan()?.takeIf { it.covers(rail) && it.isFor(payment.amount) }?.let { return it }
+        val payee = PubkyPublicKeyFormat.fromBytes(payment.payee)
+        rails.stagedPlan()?.takeIf { it.covers(rail) && it.isFor(payment.amount) && it.payee == payee }
+            ?.let { return it }
         if (!isBegun(payment)) throw MethodException.NotSubmitted(UNREVIEWED)
         return null
     }
