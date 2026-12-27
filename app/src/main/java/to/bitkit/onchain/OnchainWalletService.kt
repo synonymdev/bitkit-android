@@ -60,6 +60,8 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.inject.Inject
@@ -77,6 +79,12 @@ class OnchainWalletCore @Inject constructor(
     companion object {
         /** The name bitkit-core gives the store file in its directory. */
         private const val STORE_FILE_NAME = "onchain_wallet.sqlite"
+
+        /** Another wallet's store that stood in the way of this one, see [moveStoreAside]. */
+        private const val MOVED_STORE_FILE_NAME = "onchain_wallet.other.sqlite"
+
+        /** What SQLite adds to a store's name for its rollback journal. */
+        private const val JOURNAL_SUFFIX = "-journal"
     }
 
     /**
@@ -106,12 +114,42 @@ class OnchainWalletCore @Inject constructor(
 
     suspend fun deleteStore(storagePath: String) = onchainWalletDeleteStore(storagePath)
 
+    /**
+     * Renames the store and its journal, in the place of the ones that were moved before. Does nothing without a
+     * store. The journal goes first: one that stayed could be taken for the next store's. When the app dies between
+     * the two renames, the next call finds a moved journal without a moved store, which is this store's, and keeps it.
+     */
+    fun moveStoreAside(storagePath: String) {
+        val store = File(storagePath, STORE_FILE_NAME)
+        if (!store.exists()) return
+        val moved = File(storagePath, MOVED_STORE_FILE_NAME)
+        if (moved.exists()) deleteMovedStore(storagePath)
+        val journal = File(store.path + JOURNAL_SUFFIX)
+        if (journal.exists()) rename(journal, File(moved.path + JOURNAL_SUFFIX))
+        rename(store, moved)
+    }
+
+    /** Deletes the store that [moveStoreAside] moved, if any. */
+    fun deleteMovedStore(storagePath: String) {
+        val moved = File(storagePath, MOVED_STORE_FILE_NAME)
+        // The journal first, so that none is left alone and taken for another store's
+        Files.deleteIfExists(File(moved.path + JOURNAL_SUFFIX).toPath())
+        Files.deleteIfExists(moved.toPath())
+    }
+
+    private fun rename(from: File, to: File) {
+        Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
+
     suspend fun addressBalanceSats(address: String, electrumUrl: String): ULong =
         onchainGetAddressInfo(address, electrumUrl, Env.network.toCoreNetwork()).balance
 }
 
 sealed class OnchainWalletOpenError(message: String, cause: Throwable) : AppError(message, cause) {
-    /** The store was written with another seed or for another network. It is left as it is. */
+    /**
+     * The store was written with another seed or for another network. It is left as it is, and
+     * [OnchainWalletService.moveStoreAside] makes room for this wallet's.
+     */
     class StoreOfAnotherWallet(cause: Throwable) : OnchainWalletOpenError("Store belongs to another wallet", cause)
 
     /** The store was written by a newer version of the app. It is left as it is. */
@@ -300,7 +338,7 @@ class OnchainWalletService @Inject constructor(
         storeTurn.withLock { stopLocked() }.getOrThrow()
     }
 
-    /** Stops the wallet of [walletIndex] if it is open, then deletes its created mark, its store and its floors. */
+    /** Stops the wallet of [walletIndex] if it is open, then deletes its created mark, its stores and its floors. */
     suspend fun wipe(walletIndex: Int) = withContext(NonCancellable) {
         storeTurn.withLock {
             // Before anything is deleted: with floors that cannot be read now, the store would go and its record stay
@@ -310,12 +348,30 @@ class OnchainWalletService @Inject constructor(
             stopUnstopped()
             withContext(ioDispatcher) { createdMark.delete(walletIndex) }
             core.deleteStore(core.storagePath(walletIndex))
+            // It has the public keys and the history of another wallet the user had here
+            withContext(ioDispatcher) { core.deleteMovedStore(core.storagePath(walletIndex)) }
             // A new store numbers its events from the start, so a failure counted for the old one could be taken for
             // an event of the new one. Before the record goes: a wipe that dies here is run again in full.
             pump.forgetFailures(walletIndex)
             floorStore.update(walletIndex) { null }
         }
         Logger.info("Wiped on-chain wallet '$walletIndex'", context = TAG)
+    }
+
+    /**
+     * For [OnchainWalletOpenError.StoreOfAnotherWallet]: renames the store that is in the way, so that the next [open]
+     * makes one for the seed the user has. Nothing of it is lost: it stays until a wipe, or until another one is
+     * moved. The next open finds the store gone and decides what the wallet owes, so this writes no record.
+     */
+    suspend fun moveStoreAside(walletIndex: Int) = withContext(NonCancellable) {
+        storeTurn.withLock {
+            if (opened?.walletIndex == walletIndex) stopLocked().getOrThrow()
+            stopUnstopped()
+            withContext(ioDispatcher) { core.moveStoreAside(core.storagePath(walletIndex)) }
+            // The store that replaces it numbers its events from the start
+            pump.forgetFailures(walletIndex)
+        }
+        Logger.error("Moved the on-chain store of another wallet aside for wallet '$walletIndex'", context = TAG)
     }
 
     /** What the rest of the app does when the wallet's transactions change. See [OnchainEventEffects]. */

@@ -2213,6 +2213,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         inOrder(wallet, core) {
             verify(wallet).stop()
             verify(core).deleteStore(STORE_PATH)
+            verify(core).deleteMovedStore(STORE_PATH)
         }
         assertNull(floors())
         assertFalse(STORE_PATH in stores)
@@ -2243,6 +2244,68 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertFailsWith<OnchainWalletException.StoreInUse> { sut.wipe(0) }
 
         assertEquals(7u, floors()?.floorOf(SEGWIT))
+    }
+
+    @Test
+    fun `a wipe that cannot delete the store that was moved aside keeps the floors and can run again`() = test {
+        givenUsedWallet()
+        doAnswer { throw IOException("EIO") }.doNothing().whenever(core).deleteMovedStore(STORE_PATH)
+
+        assertFailsWith<IOException> { sut.wipe(0) }
+        assertEquals(7u, floors()?.floorOf(SEGWIT))
+
+        sut.wipe(0)
+        assertNull(floors())
+    }
+
+    @Test
+    fun `a store of another wallet is moved aside and the next open owes the widest scan`() = test {
+        stores += STORE_PATH
+        val stuck = wallet()
+        whenever(stuck.stop()).thenAnswer { throw OnchainWalletException.Internal("panic") }.thenReturn(Unit)
+        whenever(core.moveStoreAside(STORE_PATH)).thenAnswer { stores -= STORE_PATH }
+        stubOpen(stuck, OnchainWalletException.SeedMismatch(), wallet())
+        sut.open(0)
+        assertFailsWith<OnchainWalletOpenError.StoreOfAnotherWallet> { sut.open(0) }
+
+        sut.moveStoreAside(0)
+        val result = sut.open(0)
+
+        inOrder(stuck, core, pump) {
+            verify(stuck, times(2)).stop()
+            verify(core).moveStoreAside(STORE_PATH)
+            verify(pump).forgetFailures(0)
+        }
+        assertEquals(WIDEST_STOP_GAP, result.owedScanStopGap)
+        verify(core, never()).deleteStore(any())
+    }
+
+    @Test
+    fun `a wallet created here owes nothing after another wallet's store was moved aside`() = test {
+        stores += STORE_PATH
+        createdMark.write(0, MNEMONIC, null)
+        whenever(core.moveStoreAside(STORE_PATH)).thenAnswer { stores -= STORE_PATH }
+        stubOpen(OnchainWalletException.NetworkMismatch(), wallet())
+        assertFailsWith<OnchainWalletOpenError.StoreOfAnotherWallet> { sut.open(0) }
+
+        sut.moveStoreAside(0)
+
+        assertEquals(OnchainWalletOpenResult(), sut.open(0))
+    }
+
+    @Test
+    fun `an open wallet is stopped before its store is moved, and one that does not stop keeps it`() = test {
+        val wallet = wallet()
+        whenever(wallet.stop()).thenAnswer { throw OnchainWalletException.Internal("panic") }.thenReturn(Unit)
+        stubOpen(wallet, wallet())
+        sut.open(0)
+
+        assertFailsWith<OnchainWalletException.Internal> { sut.moveStoreAside(0) }
+        verify(core, never()).moveStoreAside(any())
+
+        sut.moveStoreAside(0)
+        verify(core).moveStoreAside(STORE_PATH)
+        assertFailsWith<OnchainWalletNotOpen> { sut.balance() }
     }
 
     @Test
