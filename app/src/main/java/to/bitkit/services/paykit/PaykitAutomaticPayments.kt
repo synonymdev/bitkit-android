@@ -267,7 +267,8 @@ class PaykitAutomaticPayments internal constructor(
     // Counts the reads that brought all there is. Only used under [reviewMutex].
     private var wholeReads = 0L
 
-    // Names the last look of [onReading] that wasn't complete, until a complete one that began after it.
+    // Names the last look of [onReading] that wasn't complete, until a complete one that began after it. Once the app
+    // restarted only the journal says that there was one, see [noteLook].
     private val missedLook = AtomicReference<Any?>()
 
     // The wallet whose stored requests were looked at, see [noteStored].
@@ -287,21 +288,29 @@ class PaykitAutomaticPayments internal constructor(
      * Some reads wait for the stored requests as well, which the payment needs too, see [noteStored].
      */
     suspend fun onReading(wallet: NativeWallet, isAlone: () -> Boolean) = withContext(ioDispatcher) {
-        if (wallet !== this@PaykitAutomaticPayments.wallet()) return@withContext missedLook.set(Any())
         val missed = missedLook.get()
         var isComplete = false
         try {
+            if (wallet !== this@PaykitAutomaticPayments.wallet()) return@withContext
             logged("Failed to note which allowances have to wait") {
                 val isStoredNoted = noteStored(wallet)
                 val kept = journal.read()
                 val listed = allowances.listed(wallet)
                 val new = listed.entries.filter { it.isAllower && it.acceptedAtMs != null && kept.isNew(it) }
-                startAnew(new.filter { missed != null || it.awaitsMessage(wallet) })
+                startAnew(new.filter { missed != null || kept.hasMissedLook || it.awaitsMessage(wallet) })
                 isComplete = isStoredNoted && listed.hasAll && isAlone()
             }
         } finally {
-            // Another one that wasn't complete can have ended since this one began.
-            if (isComplete) missedLook.compareAndSet(missed, null) else missedLook.set(Any())
+            noteLook(missed, isComplete)
+        }
+    }
+
+    // Kept before the read goes on, as the app can close before the next look. [missed] is the one that wasn't complete
+    // as this look began: another one can have ended since.
+    private suspend fun noteLook(missed: Any?, isComplete: Boolean) {
+        if (isComplete) missedLook.compareAndSet(missed, null) else missedLook.set(Any())
+        logged("Failed to note whether the allowances were looked at") {
+            journal.update { it.copy(hasMissedLook = missedLook.get() != null) }
         }
     }
 
@@ -421,7 +430,7 @@ class PaykitAutomaticPayments internal constructor(
         // What is there as one starts stays the user's, also what a feed read still under way has brought.
         val received = requests().receivedRequests(isShared = starting.isEmpty())
         // Asked after the requests are read: a read that judged one of them has had its look by then.
-        val hasMissed = missedLook.get() != null
+        val hasMissed = missedLook.get() != null || journal.read().hasMissedLook
         val (ended, open) = received.partition { it.hasEnded }
         val early = open.withoutAllowance(wallet, listed)
         // The next read can bring an Allowance.

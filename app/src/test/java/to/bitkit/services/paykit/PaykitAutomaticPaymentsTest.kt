@@ -2918,10 +2918,12 @@ class PaykitAutomaticPaymentsTest {
             { onListed = { throw failure.also { onListed = {} } } },
             { onUnjudgedAsked = { throw failure.also { onUnjudgedAsked = {} } } },
         )
-        // The acceptance comes with the read that follows the look, or with the one after it.
-        val cases = looks.flatMap { look -> listOf(true, false).map { look to it } }
+        // The acceptance comes with the read that follows the look, after which the app can close again, or with the
+        // one after it.
+        val reads = listOf(true to false, true to true, false to false)
+        val cases = looks.flatMap { look -> reads.map { (isFirst, closes) -> Triple(look, isFirst, closes) } }
         for ((index, case) in cases.withIndex()) {
-            val (failLook, isFirstRead) = case
+            val (failLook, isFirstRead, closesAfter) = case
             paid.clear()
             received.clear()
             nowMs += 60 * MINUTE
@@ -2939,6 +2941,7 @@ class PaykitAutomaticPaymentsTest {
                 report()
             }
             requests.receive(nativeWallet)
+            if (closesAfter) restart()
 
             assertPaysOnlyLater(earlier, later = 2 * index + 2)
         }
