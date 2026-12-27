@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.Amount
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -38,12 +39,14 @@ class PaykitContactPaymentTest : BaseUnitTest() {
     private var usesUsdt = false
     private var isSaved = false
     private var hasSentList = false
+    private var isFeedReadable = true
     private val receivedLists = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val requests = mock<PaykitWalletRequests> {
         on { isUsdtEnabled } doReturn { usesUsdt }
         on { receivedLists } doReturn receivedLists
         on { isContact(CONTACT) } doAnswer { isSaved }
         on { hasSentList(CONTACT) } doAnswer { hasSentList }
+        on { isFeedReadable() } doAnswer { isFeedReadable }
         on { refusalCode(any()) } doAnswer { (it.arguments.first() as? Refusal)?.code }
     }
 
@@ -114,6 +117,68 @@ class PaykitContactPaymentTest : BaseUnitTest() {
         assertEquals(3, asks)
         assertEquals(0L, currentTime)
         verifyPublicNeverRead()
+    }
+
+    @Test
+    fun `a contact isn't said to have no list while the wallet can't read its feed`() = test {
+        isSaved = true
+        isFeedReadable = false
+        whenever { requests.refusalCode(any<PaykitRequestsError.NoAnswer>()) }.thenReturn("transport_no_answer")
+        stub(private = { throw Refusal("waiting_for_list") }, public = { listOf(destination(isPublic = true)) })
+        val unconfirmed = R.string.wallet__payment_request_identity_unconfirmed
+        for (hadList in listOf(false, true)) {
+            hasSentList = hadList
+
+            assertEquals(PaykitContactPayment.Failure(unconfirmed), resolve(), "$hadList")
+            assertEquals(unconfirmed, requests.failureMessage(CONTACT, Refusal("waiting_for_list")), "$hadList")
+        }
+        verifyPublicNeverRead()
+        assertEquals(0L, currentTime, "None can arrive, so none is waited for")
+    }
+
+    @Test
+    fun `a first list that the wallet's read brings opens the contact`() = test {
+        isSaved = true
+        val kept = destination(isPublic = false)
+        stub(private = { if (hasSentList) listOf(kept) else throw Refusal("waiting_for_list") })
+        whenever { requests.isFeedReadable() }.thenAnswer {
+            hasSentList = true
+            receivedLists.update { it + (CONTACT to 1) }
+            true
+        }
+
+        assertEquals(PaykitContactPayment.Open(listOf(kept)), resolve())
+    }
+
+    @Test
+    fun `what the wallet does before is stopped for as long as the details are asked for`() = test {
+        isSaved = true
+        hasSentList = true
+        val ended = mutableListOf<Long>()
+        whenever { requests.stopWaitsBeforePreview(any()) }.doSuspendableAnswer {
+            try {
+                awaitCancellation()
+            } finally {
+                ended += currentTime
+            }
+        }
+        whenever { requests.contactDestinations(any(), any(), any(), any()) }.doSuspendableAnswer {
+            delay(7.seconds)
+            throw Refusal("waiting_for_list")
+        }
+
+        resolve()
+        assertEquals(listOf(7_000L), ended, "Not during the wait for a list")
+
+        PaykitContactPayment.hasPublicDestinations(requests, CONTACT)
+        assertEquals(2, ended.size)
+
+        val left = async { resolve() }
+        advanceTimeBy(3.seconds)
+        assertEquals(2, ended.size)
+        left.cancel()
+        runCurrent()
+        assertEquals(3, ended.size)
     }
 
     @Test
@@ -248,7 +313,8 @@ class PaykitContactPaymentTest : BaseUnitTest() {
 
     @Test
     fun `details that can't be read now never lead to the public ones`() = test {
-        val failures = listOf(null, "identity_unconfirmed", "identity_unavailable", "dispatch_unavailable")
+        val failures =
+            listOf(null, "identity_unconfirmed", "identity_unavailable", "dispatch_unavailable", "transport_no_answer")
         for (code in failures) {
             stub(private = { throw Refusal(code) }, public = { listOf(destination(true)) })
 

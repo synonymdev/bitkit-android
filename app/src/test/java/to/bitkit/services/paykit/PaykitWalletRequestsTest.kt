@@ -606,6 +606,100 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a contact opens once the record of the payment before it is no longer waited for`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), canPayWithoutRequest = true)
+        val turn = Mutex()
+        val stopped = CompletableDeferred<Unit>()
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            turn.withLock {
+                sut.journal.begin(lightningAttempt())
+                stage.began("attempt")
+                sut.journal.running.start("attempt")
+                sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.PAID) }
+                sut.journal.running.end("attempt")
+                stopped.await()
+                PaymentResult(PaymentDecision.Outcome(PaymentOutcome.PaidOutcomeUnwritten("attempt")), emptyList())
+            }
+        }
+        whenever(wallet.contactDestinationPreview(any(), any(), any())).doSuspendableAnswer {
+            turn.withLock { throw WalletException.RetryLater(failure("waiting_for_list")) }
+        }
+        val stops = stopsOf(wallet) { stopped.complete(Unit) }
+        sut.pay(RequestId(PAYER_BYTES, HASH), byHand)
+        advanceTimeBy(20.seconds)
+        assertEquals(emptyList(), stops, "Not after a payment by itself")
+
+        val opened = async { PaykitContactPayment.resolve(sut, PAYER) }
+        advanceTimeBy(5.5.seconds)
+        val isOpened = opened.isCompleted
+        stopped.complete(Unit)
+
+        assertIs<PaykitContactPayment.Failure>(opened.await())
+        assertTrue(isOpened)
+        assertEquals(listOf(25L), stops)
+        verify(wallet).payRequest(any(), any())
+        assertEquals(PaykitMethodAttempt.State.PAID, sut.journal.attempt("attempt")?.state)
+        advanceTimeBy(20.seconds)
+        assertEquals(listOf(25L), stops, "Not after its answer")
+    }
+
+    @Test
+    fun `nothing is stopped for a contact while any payment is made, nor after it was left`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val stops = stopsOf(wallet)
+        // One from before says nothing.
+        sut.journal.running.start("earlier")
+        sut.journal.running.end("earlier")
+        var isShown = true
+        val waiting = launch { sut.stopWaitsBeforePreview { isShown } }
+
+        advanceTimeBy(5.5.seconds)
+        assertEquals(listOf(5L), stops)
+        sut.journal.running.start("other")
+        advanceTimeBy(10.seconds)
+        sut.journal.running.end("other")
+        assertEquals(listOf(5L), stops)
+        // It returned at 15.5, which the look at 16 sees.
+        advanceTimeBy(6.seconds)
+        assertEquals(listOf(5L, 21L), stops)
+
+        isShown = false
+        advanceTimeBy(10.seconds)
+        assertEquals(listOf(5L, 21L), stops)
+        assertTrue(waiting.isCompleted)
+    }
+
+    @Test
+    fun `the feed is readable only once a read of it worked, and one just made is enough`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), clock = clock)
+        val report = receiveReport()
+        val refusals = listOf(
+            WalletException.RetryLater(failure("transport")),
+            WalletException.OutcomeUnknown(failure("transport_no_answer")),
+        )
+        var read: suspend () -> WalletReceiveReport = { report }
+        whenever(wallet.receive()).doSuspendableAnswer { read() }
+        for (refusal in refusals) {
+            read = { throw refusal }
+            assertFalse(sut.isFeedReadable())
+        }
+
+        read = { report }
+        clearInvocations(wallet)
+        assertTrue(sut.isFeedReadable())
+        assertTrue(sut.isFeedReadable())
+        verify(wallet).receive()
+
+        advanceTimeBy(1.minutes)
+        read = { awaitCancellation() }
+        assertFalse(withTimeout(10.seconds) { sut.isFeedReadable() })
+        assertFalse(createSut(openWallet = { null }).isFeedReadable())
+    }
+
+    @Test
     fun `a payment tried again waits for the read under way, and goes out once that is answered`() = runTest {
         val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
         val answer = CompletableDeferred<WalletReceiveReport>()

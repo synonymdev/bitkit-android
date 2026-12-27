@@ -407,6 +407,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { isAutomatic(any(), any()) } doReturn false
         on { isAttempted(any(), any()) } doReturn false
         on { changes } doReturn requestChanges
+        on { isFeedReadable() } doReturn true
         on { refusalCode(any()) } doAnswer { (it.arguments.first() as? Refusal)?.code }
         on { refusal(any()) } doAnswer { (it.arguments.first() as? Refusal)?.result }
     }

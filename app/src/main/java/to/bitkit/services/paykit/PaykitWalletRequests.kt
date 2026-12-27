@@ -1222,6 +1222,31 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
+    /**
+     * Runs beside a wait of the user for [contactDestinations], until cancelled or no longer [isShown]. The wallet can
+     * still record a payment before it gets to that, which is given up on, see [stopDispatchWaits]: the payment stays
+     * as it was shown, and the resumes record it later. Never while the payment method pays anything.
+     */
+    suspend fun stopWaitsBeforePreview(isShown: () -> Boolean) = withContext(ioDispatcher) {
+        val wallet = listedWallet() ?: return@withContext
+        var seen = journal.running.events()
+
+        fun isPaying(): Boolean {
+            val since = seen
+            seen = journal.running.events()
+            return journal.running.isAnyMoving(since)
+        }
+        stopDispatchWaits(isShown, ::isPaying) { wallet.stopWaitingForDispatch() }
+    }
+
+    /**
+     * Whether the wallet's feed can be read, by a read made just now or anew. Paykit says that it waits for a contact's
+     * details also when it couldn't ask for them.
+     */
+    suspend fun isFeedReadable(): Boolean = withContext(ioDispatcher) {
+        listedWallet()?.let { readForUser(it) }?.isSuccess == true
+    }
+
     // One that may be paid since the server lost the account has ways only where the user reviews it, which says so.
     private suspend fun preview(
         preview: PaykitPreview,
@@ -1501,11 +1526,13 @@ class PaykitWalletRequests internal constructor(
         return isAnswered || isReadToPayAnswered(wallet) == true
     }
 
+    private suspend fun isReadToPayAnswered(wallet: NativeWallet): Boolean? = readForUser(wallet)?.let(::isAnswered)
+
     /** Null once the read went on for too long without any sign of an answer. */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun isReadToPayAnswered(wallet: NativeWallet): Boolean? {
-        val read = flow { emit(isAnswered(joinReadToPay(wallet).await())) }
-        val silence = storeWrites.transformLatest<Long, Boolean?> {
+    private suspend fun readForUser(wallet: NativeWallet): Result<PaykitFeedReadEnd>? {
+        val read = flow { emit(joinReadToPay(wallet).await()) }
+        val silence = storeWrites.transformLatest<Long, Result<PaykitFeedReadEnd>?> {
             delay(ANSWER_WAIT)
             emit(null)
         }

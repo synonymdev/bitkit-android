@@ -3076,8 +3076,11 @@ class AppViewModel @Inject constructor(
         val ask: suspend (Boolean) -> List<PaykitDestination> = { isPublic ->
             paykitRequests.contactDestinations(key, amount, isPublic, isEntered = true)
         }
-        if (payment.isPublic && !paykitRequests.isContact(key)) return ask(true)
-        return PaykitContactPayment.privateWhileSent(paykitRequests, ask)
+        val session = sendSession
+        return PaykitContactPayment.stoppingWaits(paykitRequests, isShown = { session == sendSession }) {
+            if (payment.isPublic && !paykitRequests.isContact(key)) return@stoppingWaits ask(true)
+            PaykitContactPayment.privateWhileSent(paykitRequests, ask)
+        }
     }
 
     /** Savings and hardware wallets pay on-chain only, so without that Spending pays what is left. */
