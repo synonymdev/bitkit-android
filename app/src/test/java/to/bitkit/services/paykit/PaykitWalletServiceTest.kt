@@ -2279,6 +2279,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an app ring approved for a pubky made in bitkit that is given up ends its session`() = feedTest {
+        installUnreadable()
+        keepEnrollment(ringEnrollment())
+        val enrolled = openWallet()
+        val service = createSut(StandardTestDispatcher(testScheduler))
+
+        withHost(onLoad = { throw unreadable() }, enrolled = enrolled) { _, _ ->
+            service.start(DISPATCH_ORIGIN)
+            runCurrent()
+        }
+
+        // Revoking the session sets the client up first.
+        verifyBlocking(pubkyService) { initialize() }
+        assertSame(enrolled, service.nativeWallet)
+        val next = assertNotNull(savedEnrollment())
+        assertEquals("0304" to null, next.appId to next.ringSession)
+        assertTrue(next.isReplacement)
+        // The next app writes with the identity's own session, so its host is another one.
+        verifyBlocking(pubkyRepo, times(2)) { ensureDispatchSession(eq(SECRET_KEY), any()) }
+        verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
+    }
+
+    @Test
     fun `ring is asked for a pubky made in bitkit only once no start is under way`() = feedTest {
         val service = unenrolledPhone()
         whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))

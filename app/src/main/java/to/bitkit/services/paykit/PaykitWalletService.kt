@@ -2670,7 +2670,11 @@ class PaykitWalletService @Inject constructor(
             val taken = back?.takeIf { app.refusedStore == null }?.let { restore.takeBack(app, it) }
             taken ?: PaykitStoreReplacement(replacementSteps(host), stateStore, restore).open(app, back)
         }
-        if (opened == null && own?.appId != null) giveUpApp(key.ringPubky)
+        if (opened == null && own?.appId != null) {
+            giveUpApp(key.ringPubky)
+            // [host] still answers with the session Ring granted that app, which ended.
+            if (own.ringSession != null) return null
+        }
         val approved = opened ?: installApproved(identity)
         // Another caller can have ended the approval meanwhile. The key Ring shares enrolls nothing then.
         if (approved == null && key.ringPubky != null && isRemovedByRing(key.ringPubky)) {
@@ -2817,8 +2821,11 @@ class PaykitWalletService @Inject constructor(
         Logger.warn("Gave up a Paykit app whose store can't be read and has no usable backup", context = TAG)
         // The identity still lists it, so what it sent can be paid.
         state.appId?.let { requests.get().onAppRemoved(it, wallet = null, endsSent = false) }
-        if (ringPubky == null) return stateStore.save(state)
         stateStore.save(state.withoutRingSession())
+        if (ringPubky == null) {
+            state.ringSession?.let { ringSignIn.revoke(it) }
+            return
+        }
         // Not awaited: it waits for this start.
         scope.launch { disconnectRemoved(state, ringPubky) }
         throw WalletException.NotSigner()
