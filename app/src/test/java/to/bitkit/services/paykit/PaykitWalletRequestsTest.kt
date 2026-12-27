@@ -6288,6 +6288,20 @@ class PaykitWalletRequestsTest {
         }
     }
 
+    /** A list without any payment shows that it is loading until that is told. */
+    @Test
+    fun `whether older payments are still to load is asked again after a while when it can't be told`() = runTest {
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val changes = changesSeen()
+        whenever(wallet.requests()).thenReturn(requestList())
+        whenever(wallet.payeeActivity()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
+
+        assertFailsWith<WalletException.RetryLater> { sut.isHistoryLoading() }
+        assertEquals(0, changes.size)
+        advanceTimeBy(31.seconds)
+        assertEquals(1, changes.size)
+    }
+
     @Test
     fun `older payments that can't be loaded don't stay loading, unless a later update brings one`() = runTest {
         whenever(wallet.requests()).thenReturn(requestList(notLoaded = 2uL))

@@ -2451,9 +2451,9 @@ class PaykitWalletRequests internal constructor(
      * Whether older payments, whose records moved to the user's homeserver, are being loaded from there, as after a
      * restore. No more once an update of them ended without any, as what is still missing then may never come.
      */
-    suspend fun isHistoryLoading(): Boolean {
+    suspend fun isHistoryLoading(): Boolean = askedReload.reading {
         val wallet = openWallet()
-        return stalledHistory.get() !== wallet && missingPayments(wallet) > 0
+        stalledHistory.get() !== wallet && missingPayments(wallet) > 0
     }
 
     /** How many older payments are still to load. */
