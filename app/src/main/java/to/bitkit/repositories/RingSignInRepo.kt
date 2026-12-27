@@ -163,13 +163,15 @@ class RingSignInRepo @Inject constructor(
     ): Boolean = signInMutex.withLock {
         resuming?.cancelAndJoin()
         val pubky = paykitWalletService.signedInPubky() ?: return@withLock true
+        // Said here, as a sign-out can take the key away before Ring is asked.
+        val isOwn = paykitWalletService.ringPubky() == null
         // Also with an approval that is here already: Ring isn't opened for that one, see [askRing].
         val isOpen = paykitWalletService.ringSignIn.isOpenFor(pubky)
         // What is known already comes first: a start that can't reach anybody doesn't tell that Ring manages it.
         val mustAsk = isOpen || paykitWalletService.needsRingApproval() || isManagedByRing()
         // The identity may have signed out, or another signed in, before the wallet answered.
         if (!mustAsk || paykitWalletService.signedInPubky() != pubky) return@withLock true
-        askRing(pubky, awaitRing).also { if (it) openApproved(open) }
+        askRing(pubky, isOwn, awaitRing).also { if (it) openApproved(open) }
     }
 
     /** Opens Ring again for the request [signIn] waits with. It makes no new one and ends none. */
@@ -231,9 +233,13 @@ class RingSignInRepo @Inject constructor(
     private suspend fun isManagedByRing(): Boolean =
         withTimeoutOrNull(START_TIMEOUT) { paykitWalletService.start() } == true
 
-    private suspend fun askRing(pubky: String, awaitRing: suspend () -> Boolean = ::awaitApproval): Boolean {
-        // Null when Ring has approved already.
-        pubkyRepo.ringSignInLink(pubky).getOrThrow()?.let { link ->
+    private suspend fun askRing(
+        pubky: String,
+        isOwn: Boolean = false,
+        awaitRing: suspend () -> Boolean = ::awaitApproval,
+    ): Boolean {
+        // Null when Ring has approved already, or the user signed out.
+        pubkyRepo.ringSignInLink(pubky, isOwn).getOrThrow()?.let { link ->
             // The caller may have stopped during a step that is whole once started. Ring opens for none that left.
             currentCoroutineContext().ensureActive()
             sharedPubkyClient.openRing(link).onFailure { paykitWalletService.ringSignIn.cancel() }.getOrThrow()

@@ -90,6 +90,7 @@ class RingSignInRepoTest : BaseUnitTest() {
     private suspend fun signInWithOwnPubky(isManagedByRing: Boolean = true) {
         doReturn(PUBKY).whenever(paykitWalletService).signedInPubky()
         doReturn(isManagedByRing).whenever(paykitWalletService).needsRingApproval()
+        whenever(pubkyRepo.ringSignInLink(PUBKY, isOwn = true)).thenReturn(Result.success(LINK))
         whenever(paykitWalletService.start()).thenReturn(isManagedByRing)
     }
 
@@ -276,7 +277,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         assertTrue(sut.reopenRing(PUBKY).isSuccess)
 
         verify(sharedPubkyClient, times(1)).openRing(any())
-        verify(pubkyRepo, never()).ringSignInLink(any())
+        verify(pubkyRepo, never()).ringSignInLink(any(), any())
         verify(ringSignIn, never()).cancel()
     }
 
@@ -476,6 +477,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         ending = PaykitRingSignInResult.Approved("session")
         assertEquals(true, sut.retryPaykitWallet().getOrThrow())
 
+        verify(pubkyRepo, times(3)).ringSignInLink(PUBKY, isOwn = true)
         verify(sharedPubkyClient, times(3)).openRing(LINK)
         verify(paykitWalletService).startIfInUse()
         verify(pubkyRepo, never()).adoptRingIdentity(any(), any())

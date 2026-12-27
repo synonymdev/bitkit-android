@@ -1191,12 +1191,13 @@ class PubkyRepo @Inject constructor(
 
     /**
      * The link to open Pubky Ring with, so it approves Bitkit for [pubky], or null once it has. A sign-in still open
-     * for [pubky] keeps its link.
+     * for [pubky] keeps its link. [isOwn] says that it is the signed-in one and made in Bitkit: null then also once
+     * it signed out.
      */
-    suspend fun ringSignInLink(pubky: String): Result<String?> = identityChange {
+    suspend fun ringSignInLink(pubky: String, isOwn: Boolean = false): Result<String?> = identityChange {
         withContext(ioDispatcher) {
             val dispatchOrigin = checkNotNull(Env.paykitDispatchOrigin) { "No Paykit Dispatch" }
-            paykitWalletService.beginRingSignIn(pubky, dispatchOrigin)
+            paykitWalletService.beginRingSignIn(pubky, dispatchOrigin, isOwn)
         }
     }
 

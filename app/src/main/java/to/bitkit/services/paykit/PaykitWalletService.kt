@@ -2723,9 +2723,12 @@ class PaykitWalletService @Inject constructor(
         }.onFailure { Logger.warn("Failed to end a refused Paykit enrollment: '${describe(it)}'", context = TAG) }
     }
 
-    /** Begins a sign-in through Ring, see [PaykitRingSignIn.begin]. */
-    suspend fun beginRingSignIn(pubky: String, dispatchOrigin: String): String? {
-        if (isOwn(pubky)) return mutex.withLock { beginOwnRingSignIn(pubky, dispatchOrigin) }
+    /**
+     * Begins a sign-in through Ring, see [PaykitRingSignIn.begin]. With [isOwn] it is a retry for the signed-in pubky
+     * that was made in Bitkit, which begins nothing once that one signed out.
+     */
+    suspend fun beginRingSignIn(pubky: String, dispatchOrigin: String, isOwn: Boolean = false): String? {
+        if (isOwn) return mutex.withLock { beginOwnRingSignIn(pubky, dispatchOrigin) }
         // Also one of another identity, whose files go where this app's store will be. Without one it waits for no
         // start under way.
         if (removedGoingAside() != null) mutex.withLock { finishRemovedAside() }
@@ -2735,7 +2738,7 @@ class PaykitWalletService @Inject constructor(
     }
 
     // Under the lock, as Bitkit also opens the wallet of its own pubky by itself: a start under way would delete the
-    // keys Ring is asked for, or enroll meanwhile. The next one finds the request. Null once the user signed out.
+    // keys Ring is asked for, or enroll meanwhile. The next one finds the request.
     private suspend fun beginOwnRingSignIn(pubky: String, dispatchOrigin: String): String? {
         if (!isOwn(pubky)) return null
         finishRemovedAside()

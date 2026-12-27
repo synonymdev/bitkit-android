@@ -2320,7 +2320,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val start = async { service.start(DISPATCH_ORIGIN) }
             runCurrent()
 
-            val request = async { runCatching { service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN) } }
+            val request = async { runCatching { service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN, isOwn = true) } }
             runCurrent()
             val begunMeanwhile = begun
             answered.complete(Unit)
@@ -2330,11 +2330,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertEquals(1, begunMeanwhile, "The start's own")
             assertEquals(2, begun)
 
-            // Signed out while it waited for the start.
-            whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY, null)
-            assertNull(service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN))
+            // The user signed out before the retry got here. It is no sign-in then, which would bring the pubky back.
+            whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
+            assertNull(service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN, isOwn = true))
             assertEquals(2, begun)
         }
+        verifyBlocking(keychain, never()) { upsertString(eq(Keychain.Key.PAYKIT_RING_SIGN_IN.name), any()) }
     }
 
     /** A phone where Alice, whose key it has, signs in without an app of hers. */
