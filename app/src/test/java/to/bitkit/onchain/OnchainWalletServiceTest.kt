@@ -3106,6 +3106,29 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the look waits while an address type that was used is switched off`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        openImported()
+        reserved = mapOf(AddressType.P2TR to 3u)
+        syncAndScan()
+        verify(pump, never()).hideUnlisted(any())
+
+        // Its floor is in the record, with or without a reservation
+        reserved = emptyMap()
+        floorStore.update(0) { it?.raise(TAPROOT, 3u) }
+        syncAndScan()
+        verify(pump, never()).hideUnlisted(any())
+
+        sut.addMonitoredAddressType(AddressType.P2TR)
+        val both = listOf(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
+        whenever(wallet.listMonitoredAddressTypes()).thenReturn(both)
+        whenever(wallet.fullScan(WIDEST_STOP_GAP)).thenReturn(fullScanResult(both.map { OnchainWalletAccount(it, 0u) }))
+        syncAndScan()
+        verify(pump).hideUnlisted(wallet)
+    }
+
+    @Test
     fun `the look waits while the watch-only accounts cannot be read`() = test {
         stores += STORE_PATH
         givenFloors(
