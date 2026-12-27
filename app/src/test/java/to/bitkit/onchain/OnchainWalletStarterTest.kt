@@ -416,16 +416,24 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(open.isCompleted)
         assertEquals(2, count("open"))
 
-        // The React Native restore has the channel state: without a limit, as the node's start
-        openIndex = null
-        restoringRemote.value = true
-        val late = async { sut.ensureOpen() }
-        advance(5.minutes)
-        assertFalse(late.isCompleted)
-        restoringRemote.value = false
-        settle()
-        assertTrue(late.isCompleted)
     }
+
+    @Test
+    fun `an open waits for a remote React Native restore to its end, and not for the node that comes after it`() =
+        starterTest {
+            restoring.value = true
+            restoringRemote.value = true
+            givenStarted()
+            advance(5.minutes)
+            assertEquals(0, count("open"))
+
+            // The flag of this restore stays until the node runs, and the node starts after the open
+            restoring.value = false
+            settle()
+
+            assertTrue(restoringRemote.value)
+            assertEquals(1, count("open"))
+        }
 
     @Test
     fun `an open loads the types and accounts the settings name and removes none`() = starterTest {

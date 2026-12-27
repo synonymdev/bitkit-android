@@ -244,10 +244,15 @@ class OnchainWalletStarter @Inject constructor(
     }
 
     private suspend fun awaitRestore() {
-        val ended = withTimeoutOrNull(RESTORE_WAIT) { backupRepo.get().restoreInProgress.first { !it } }
+        val isRestoring = backupRepo.get().restoreInProgress
+        val ended = withTimeoutOrNull(RESTORE_WAIT) { isRestoring.first { !it } }
         if (ended != null) return
-        // This one has the channel state, and the node's start waits for it without a limit too
-        migrationService.get().isRestoringFromRNRemoteBackup.first { !it }
+        if (migrationService.get().isRestoringFromRNRemoteBackup.value) {
+            // This one has the channel state, and the node's start waits for it without a limit too. Its flag is no end
+            // to wait for: only a running node clears it, and the node starts after this open.
+            isRestoring.first { !it }
+            return
+        }
         Logger.warn("Opened the on-chain wallet before the restore ended", context = TAG)
     }
 
