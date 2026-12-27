@@ -72,6 +72,7 @@ import to.bitkit.models.PaymentEvent
 import to.bitkit.models.WalletScope
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
+import to.bitkit.onchain.toReading
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.CoreService
 import to.bitkit.services.OnchainService
@@ -368,7 +369,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
         whenever(lightningRepo.lightningState).thenReturn(nodeState)
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(
+        whenever(lightningRepo.getBalanceReading()).thenReturn(
             Result.success(
                 BalanceDetails(
                     totalOnchainBalanceSats = 50_000uL,
@@ -377,7 +378,7 @@ class WalletRepoTest : BaseUnitTest() {
                     totalLightningBalanceSats = 20_000uL,
                     lightningBalances = emptyList(),
                     pendingBalancesFromChannelClosures = emptyList(),
-                ),
+                ).toReading(),
             ),
         )
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
@@ -399,8 +400,8 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(119_865uL, sut.balanceState.value.totalLightningSats)
 
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(
-            Result.failure(NodeNotRunningError("getBalancesAsync", NodeLifecycleState.Stopped)),
+        whenever(lightningRepo.getBalanceReading()).thenReturn(
+            Result.failure(NodeNotRunningError("getBalanceReading", NodeLifecycleState.Stopped)),
         )
         for (remaining in listOf(98_659uL, 97_653uL, 0uL)) {
             sparkState.update { it.copy(balanceSats = remaining, pendingDepositSats = 100uL) }
@@ -424,7 +425,7 @@ class WalletRepoTest : BaseUnitTest() {
         sparkExitState.value = SparkExitState(record = SparkExitFixtures.record(SparkExitRecord.Phase.Done))
         val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
         whenever(lightningRepo.lightningState).thenReturn(nodeState)
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(
+        whenever(lightningRepo.getBalanceReading()).thenReturn(
             Result.success(
                 BalanceDetails(
                     totalOnchainBalanceSats = 50_000uL,
@@ -433,7 +434,7 @@ class WalletRepoTest : BaseUnitTest() {
                     totalLightningBalanceSats = 20_000uL,
                     lightningBalances = emptyList(),
                     pendingBalancesFromChannelClosures = emptyList(),
-                ),
+                ).toReading(),
             ),
         )
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
@@ -455,8 +456,8 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(119_865uL, sut.balanceState.value.totalLightningSats)
 
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(
-            Result.failure(NodeRunTimeoutError("getBalancesAsync")),
+        whenever(lightningRepo.getBalanceReading()).thenReturn(
+            Result.failure(NodeRunTimeoutError("getBalanceReading")),
         )
         sparkState.update { it.copy(balanceSats = 50_000uL, pendingDepositSats = 100uL) }
         testScheduler.runCurrent()
@@ -472,13 +473,13 @@ class WalletRepoTest : BaseUnitTest() {
             on { isUsable } doReturn true
             on { nextOutboundHtlcLimitMsat } doReturn 55_000_000uL
         }
-        whenever(lightningRepo.getBalancesAsync()).doSuspendableAnswer {
+        whenever(lightningRepo.getBalanceReading()).doSuspendableAnswer {
             nodeState.value = LightningState(
                 nodeLifecycleState = NodeLifecycleState.Running,
                 channels = listOf(recovered).toImmutableList(),
             )
             sut.refreshMaxSendLightning()
-            Result.failure(NodeRunTimeoutError("getBalancesAsync"))
+            Result.failure(NodeRunTimeoutError("getBalanceReading"))
         }
         sparkState.update { it.copy(balanceSats = 40_000uL) }
         testScheduler.runCurrent()
@@ -506,7 +507,7 @@ class WalletRepoTest : BaseUnitTest() {
         val state = MutableStateFlow(SparkState())
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         whenever(deriveBalanceStateUseCase.invoke()).thenReturn(
-            Result.failure(NodeNotRunningError("getBalancesAsync", NodeLifecycleState.Stopped)),
+            Result.failure(NodeNotRunningError("getBalanceReading", NodeLifecycleState.Stopped)),
         )
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(balance = restored)))
         sut = createSut(spark = sparkRepoWith(state))
@@ -545,7 +546,7 @@ class WalletRepoTest : BaseUnitTest() {
         }
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         whenever(deriveBalanceStateUseCase.invoke()).thenReturn(
-            Result.failure(NodeRunTimeoutError("getBalancesAsync")),
+            Result.failure(NodeRunTimeoutError("getBalanceReading")),
         )
         val sparkState = MutableStateFlow(SparkState(isReady = true, balanceSats = 100_000uL))
         val spark = sparkRepoWith(sparkState)
@@ -565,7 +566,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.syncBalances()
         assertEquals(exiting, cached.balance)
         whenever(deriveBalanceStateUseCase.invoke()).thenReturn(
-            Result.failure(NodeRunTimeoutError("getBalancesAsync")),
+            Result.failure(NodeRunTimeoutError("getBalanceReading")),
         )
         sparkExitState.value = SparkExitState()
         sparkState.update { it.copy(isExiting = false) }
@@ -588,7 +589,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(deriveBalanceStateUseCase.invoke()).thenReturn(Result.success(recovered))
         sut.syncBalances()
         whenever(deriveBalanceStateUseCase.invoke()).thenReturn(
-            Result.failure(NodeRunTimeoutError("getBalancesAsync")),
+            Result.failure(NodeRunTimeoutError("getBalanceReading")),
         )
         sparkState.update { it.copy(balanceSats = 120_000uL) }
         testScheduler.runCurrent()
@@ -796,7 +797,7 @@ class WalletRepoTest : BaseUnitTest() {
         }
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         whenever(deriveBalanceStateUseCase.invoke()).thenReturn(
-            Result.failure(NodeNotRunningError("getBalancesAsync", NodeLifecycleState.Stopped)),
+            Result.failure(NodeNotRunningError("getBalanceReading", NodeLifecycleState.Stopped)),
         )
         val state = MutableStateFlow(SparkState(isReady = true, balanceSats = 5_000uL))
         sut = createSut(spark = sparkRepoWith(state))
@@ -2033,7 +2034,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(2_000u, sut.balanceState.value.maxSendLightningSats)
         assertEquals(100_000u, sut.balanceState.value.totalOnchainSats)
         verify(lightningRepo, never()).getChannels()
-        verify(lightningRepo, never()).getBalances()
+        verify(lightningRepo, never()).getBalanceReading()
     }
 
     @Test

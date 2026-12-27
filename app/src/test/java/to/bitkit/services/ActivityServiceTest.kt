@@ -33,6 +33,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.ext.create
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.WalletScope
+import to.bitkit.onchain.LdkOnchainReader
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.receiptResolverFixture
 import kotlin.test.assertEquals
@@ -69,6 +70,7 @@ class ActivityServiceTest : BaseUnitTest() {
             cacheStore = cacheStore,
             lightningService = lightningService,
             onchainBackend = mock(),
+            onchainReader = LdkOnchainReader(lightningService),
             settingsStore = mock(),
             privatePaykitContactResolver = javax.inject.Provider { receiptResolverFixture(testDispatcher) },
         )

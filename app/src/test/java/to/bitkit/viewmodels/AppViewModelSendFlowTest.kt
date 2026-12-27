@@ -29,6 +29,7 @@ import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.LnurlWithdrawData
 import com.synonym.bitkitcore.NetworkType
 import com.synonym.bitkitcore.OnChainInvoice
+import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaykitEndpoint
 import com.synonym.bitkitcore.PaykitRoute
 import com.synonym.bitkitcore.PaymentState
@@ -11316,6 +11317,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `confirmed onchain payment leaves the receive sheet for its address open`() = test {
+        val sheet = Sheet.Receive()
+        val address = "bcrt1qcurrent"
+        walletState.value = WalletState(onchainAddress = address)
+        sut.showSheet(sheet)
+        advanceUntilIdle()
+
+        emitNodeEvent(
+            Event.OnchainTransactionConfirmed(
+                txid = "txid",
+                blockHash = "block-hash",
+                blockHeight = 100u,
+                confirmationTime = 0uL,
+                details = TransactionDetails(
+                    amountSats = 1_000L,
+                    inputs = emptyList(),
+                    outputs = listOf(TxOutput("0014", null, address, 1_000L, 0u)),
+                ),
+            ),
+        )
+        advanceUntilIdle()
+
+        assertTrue(sut.currentSheet.value === sheet)
+    }
+
+    @Test
     fun `received onchain payment preserves a receive sheet for another address`() = test {
         val sheet = Sheet.Receive()
         walletState.value = WalletState(onchainAddress = "bcrt1qcurrent")
@@ -11424,6 +11451,213 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             verify(toastManager).enqueue(argThat { testTag == expectedTag })
         }
     }
+
+    @Test
+    fun `replacement of a payment boosted here shows no toast and reads it before the activity changes`() = test {
+        advanceUntilIdle()
+        val boosted = mock<OnchainActivity> {
+            on { isBoosted } doReturn true
+            on { txType } doReturn PaymentType.SENT
+        }
+        whenever(activityRepo.getOnchainActivityByTxId("boosted")).thenReturn(boosted)
+        whenever(activityRepo.isReceivedTransaction("boosted")).thenReturn(false)
+        whenever(activityRepo.isLocalRbfBoost("boosted")).thenReturn(false)
+
+        emitNodeEvent(Event.OnchainTransactionReplaced("boosted", listOf("replacement")))
+        advanceUntilIdle()
+
+        verify(toastManager, never()).enqueue(argThat { testTag == "TransactionReplacedToast" })
+        verify(activityRepo, never()).isReceivedTransaction("boosted")
+        inOrder(activityRepo, walletRepo, privatePaykitRepo) {
+            verify(activityRepo).getOnchainActivityByTxId("boosted")
+            verify(activityRepo).handleOnchainTransactionReplaced("boosted", listOf("replacement"))
+            verify(walletRepo).syncBalances()
+            verify(privatePaykitRepo).handleOnchainActivity(emptyList())
+        }
+    }
+
+    @Test
+    fun `external replacement asks about the payment only after the activity and the balance changed`() = test {
+        advanceUntilIdle()
+        whenever(activityRepo.isReceivedTransaction("external")).thenReturn(true)
+        whenever(activityRepo.isLocalRbfBoost("external")).thenReturn(false)
+
+        emitNodeEvent(Event.OnchainTransactionReplaced("external", listOf("replacement")))
+        advanceUntilIdle()
+
+        inOrder(activityRepo, walletRepo, privatePaykitRepo, toastManager) {
+            verify(activityRepo).handleOnchainTransactionReplaced("external", listOf("replacement"))
+            verify(walletRepo).syncBalances()
+            verify(privatePaykitRepo).handleOnchainActivity(emptyList())
+            verify(activityRepo).isReceivedTransaction("external")
+            verify(activityRepo).isLocalRbfBoost("external")
+            verify(toastManager).enqueue(argThat { testTag == "ReceivedTransactionReplacedToast" })
+        }
+    }
+
+    @Test
+    fun `evicted transaction shows the removed toast after the activity and the balance changed`() = test {
+        advanceUntilIdle()
+        whenever(activityRepo.wasTransactionReplaced("evicted")).thenReturn(false)
+
+        emitNodeEvent(Event.OnchainTransactionEvicted("evicted"))
+        advanceUntilIdle()
+
+        inOrder(activityRepo, walletRepo, toastManager) {
+            verify(activityRepo).handleOnchainTransactionEvicted("evicted")
+            verify(walletRepo).syncBalances()
+            verify(activityRepo).wasTransactionReplaced("evicted")
+            verify(toastManager).enqueue(argThat { testTag == "TransactionRemovedToast" })
+        }
+        verify(privatePaykitRepo, never()).handleOnchainActivity(emptyList())
+    }
+
+    @Test
+    fun `evicted transaction that was replaced shows no toast`() = test {
+        advanceUntilIdle()
+        whenever(activityRepo.wasTransactionReplaced("evicted")).thenReturn(true)
+
+        emitNodeEvent(Event.OnchainTransactionEvicted("evicted"))
+        advanceUntilIdle()
+
+        verify(activityRepo).handleOnchainTransactionEvicted("evicted")
+        verify(toastManager, never()).enqueue(argThat { testTag == "TransactionRemovedToast" })
+    }
+
+    @Test
+    fun `reorged transaction shows the unconfirmed toast and leaves the balance alone`() = test {
+        advanceUntilIdle()
+        clearInvocations(walletRepo)
+
+        emitNodeEvent(Event.OnchainTransactionReorged("reorged"))
+        advanceUntilIdle()
+
+        inOrder(activityRepo, privatePaykitRepo, toastManager) {
+            verify(activityRepo).handleOnchainTransactionReorged("reorged")
+            verify(privatePaykitRepo).handleOnchainActivity(emptyList())
+            verify(toastManager).enqueue(argThat { testTag == "TransactionUnconfirmedToast" })
+        }
+        verify(walletRepo, never()).syncBalances()
+    }
+
+    @Test
+    fun `received onchain payment hands its output addresses to private paykit after the sheet`() = test {
+        isPaykitEnabled.value = true
+        advanceUntilIdle()
+        clearInvocations(paykitReceiptRepo)
+        val sheetDetails = onchainSheet("received", 1_000L)
+        whenever(notifyPaymentReceivedHandler(any()))
+            .thenReturn(Result.success(NotifyPaymentReceived.Result.ShowSheet(sheetDetails)))
+        val outputs = listOf("bcrt1qfirst", null, "bcrt1qsecond").map { TxOutput("0014", null, it, 500L, 0u) }
+        val event = Event.OnchainTransactionReceived(
+            txid = "received",
+            details = TransactionDetails(amountSats = 1_000L, inputs = emptyList(), outputs = outputs),
+        )
+
+        emitNodeEvent(event)
+        advanceUntilIdle()
+
+        val command = NotifyPaymentReceived.Command.Onchain(txid = "received", details = event.details)
+        inOrder(notifyPaymentReceivedHandler, paykitReceiptRepo, privatePaykitRepo) {
+            verify(notifyPaymentReceivedHandler).invoke(command)
+            verify(notifyPaymentReceivedHandler).present(eq(command), any(), any())
+            // The event goes on by itself; the receipts are read in a coroutine of their own
+            verify(privatePaykitRepo).handleOnchainActivity(listOf("bcrt1qfirst", "bcrt1qsecond"))
+            verify(paykitReceiptRepo).reconcile()
+        }
+        assertEquals(sheetDetails, sut.transactionSheet.value)
+    }
+
+    @Test
+    fun `onchain payment claimed elsewhere shows no sheet and still reconciles the receipts`() = test {
+        isPaykitEnabled.value = true
+        advanceUntilIdle()
+        clearInvocations(paykitReceiptRepo)
+        whenever(notifyPaymentReceivedHandler(any()))
+            .thenReturn(Result.success(NotifyPaymentReceived.Result.ShowSheet(onchainSheet("claimed", 1_000L))))
+        whenever(notifyPaymentReceivedHandler.present(any(), any(), any())).thenReturn(false)
+
+        emitNodeEvent(receivedOnchain("claimed"))
+        advanceUntilIdle()
+
+        verify(paykitReceiptRepo).reconcile()
+        assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
+    }
+
+    @Test
+    fun `onchain payment that is not shown reconciles no receipts and still reaches private paykit`() = test {
+        isPaykitEnabled.value = true
+        advanceUntilIdle()
+        clearInvocations(paykitReceiptRepo)
+
+        emitNodeEvent(receivedOnchain("skipped"))
+        advanceUntilIdle()
+
+        verify(notifyPaymentReceivedHandler, never()).present(any(), any(), any())
+        verify(paykitReceiptRepo, never()).reconcile()
+        verify(privatePaykitRepo).handleOnchainActivity(emptyList())
+    }
+
+    @Test
+    fun `onchain payment during a migration is not checked and still reaches private paykit`() = test {
+        whenever(migrationService.needsPostMigrationSync()).thenReturn(true)
+
+        emitNodeEvent(receivedOnchain("migrating"))
+        advanceUntilIdle()
+
+        verify(notifyPaymentReceivedHandler, never()).invoke(any())
+        verify(privatePaykitRepo).handleOnchainActivity(emptyList())
+    }
+
+    @Test
+    fun `private paykit waits until the received onchain payment was checked`() = test {
+        val check = CompletableDeferred<Unit>()
+        whenever(notifyPaymentReceivedHandler(any())).doSuspendableAnswer {
+            check.await()
+            Result.success(NotifyPaymentReceived.Result.Skip)
+        }
+
+        emitNodeEvent(receivedOnchain("slow"))
+        advanceUntilIdle()
+        verify(privatePaykitRepo, never()).handleOnchainActivity(any())
+
+        check.complete(Unit)
+        advanceUntilIdle()
+        verify(privatePaykitRepo).handleOnchainActivity(emptyList())
+    }
+
+    @Test
+    fun `confirmed onchain payment leaves the balance and private paykit alone`() = test {
+        advanceUntilIdle()
+        clearInvocations(walletRepo, privatePaykitRepo)
+
+        emitNodeEvent(
+            Event.OnchainTransactionConfirmed(
+                txid = "confirmed",
+                blockHash = "block-hash",
+                blockHeight = 100u,
+                confirmationTime = 0uL,
+                details = TransactionDetails(amountSats = 1_000L, inputs = emptyList(), outputs = emptyList()),
+            ),
+        )
+        advanceUntilIdle()
+
+        verify(activityRepo).handleOnchainTransactionConfirmed(eq("confirmed"), any())
+        verify(walletRepo, never()).syncBalances()
+        verify(privatePaykitRepo, never()).handleOnchainActivity(any())
+    }
+
+    private fun receivedOnchain(txid: String) = Event.OnchainTransactionReceived(
+        txid = txid,
+        details = TransactionDetails(amountSats = 1_000L, inputs = emptyList(), outputs = emptyList()),
+    )
+
+    private fun onchainSheet(txid: String, sats: Long) = NewTransactionSheetDetails(
+        type = NewTransactionSheetType.ONCHAIN,
+        direction = NewTransactionSheetDirection.RECEIVED,
+        paymentHashOrTxId = txid,
+        sats = sats,
+    )
 
     @Test
     fun `confirmed-only onchain receive shows the sheet after updating the activity`() = test {

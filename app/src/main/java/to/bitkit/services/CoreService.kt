@@ -105,8 +105,10 @@ import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainReader
 import to.bitkit.onchain.OnchainSpender
 import to.bitkit.onchain.OnchainStoredTransaction
+import to.bitkit.onchain.toCoreDetails
 import to.bitkit.repositories.PrivatePaykitContactResolver
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -116,8 +118,6 @@ import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.random.Random
 import com.synonym.bitkitcore.TransactionDetails as BitkitCoreTransactionDetails
-import com.synonym.bitkitcore.TxInput as BitkitCoreTxInput
-import com.synonym.bitkitcore.TxOutput as BitkitCoreTxOutput
 import com.synonym.bitkitcore.applyOnchainWalletEvents as coreApplyOnchainWalletEvents
 import com.synonym.bitkitcore.getLnurlInvoiceForPayData as coreGetLnurlInvoiceForPayData
 import com.synonym.bitkitcore.getTransactionDetails as getBitkitCoreTransactionDetails
@@ -130,6 +130,7 @@ import com.synonym.bitkitcore.recordRbfBoost as coreRecordRbfBoost
 class CoreService @Inject constructor(
     private val lightningService: LightningService,
     private val onchainBackend: OnchainBackend,
+    private val onchainReader: OnchainReader,
     private val cacheStore: CacheStore,
     private val settingsStore: SettingsStore,
     private val privatePaykitContactResolver: Provider<PrivatePaykitContactResolver>,
@@ -143,6 +144,7 @@ class CoreService @Inject constructor(
             cacheStore = cacheStore,
             lightningService = lightningService,
             onchainBackend = onchainBackend,
+            onchainReader = onchainReader,
             settingsStore = settingsStore,
             privatePaykitContactResolver = privatePaykitContactResolver,
         )
@@ -422,6 +424,7 @@ class ActivityService(
     private val cacheStore: CacheStore,
     private val lightningService: LightningService,
     private val onchainBackend: OnchainBackend,
+    private val onchainReader: OnchainReader,
     private val settingsStore: SettingsStore,
     private val privatePaykitContactResolver: Provider<PrivatePaykitContactResolver>,
 ) {
@@ -580,37 +583,6 @@ class ActivityService(
         ).map { it.walletId() }.toSet()
     }
 
-    private fun mapToCoreTransactionDetails(
-        txid: String,
-        details: TransactionDetails,
-    ): BitkitCoreTransactionDetails {
-        val inputs = details.inputs.map { input ->
-            BitkitCoreTxInput(
-                txid = input.txid,
-                vout = input.vout,
-                scriptsig = input.scriptsig,
-                witness = input.witness,
-                sequence = input.sequence,
-            )
-        }
-        val outputs = details.outputs.map { output ->
-            BitkitCoreTxOutput(
-                scriptpubkey = output.scriptpubkey,
-                scriptpubkeyType = output.scriptpubkeyType,
-                scriptpubkeyAddress = output.scriptpubkeyAddress,
-                value = output.value,
-                n = output.n,
-            )
-        }
-        return BitkitCoreTransactionDetails(
-            walletId = defaultWalletId,
-            txId = txid,
-            amountSats = details.amountSats,
-            inputs = inputs,
-            outputs = outputs,
-        )
-    }
-
     suspend fun getTransactionDetails(
         txid: String,
         walletId: String = defaultWalletId,
@@ -626,9 +598,7 @@ class ActivityService(
         ) {
             return cached
         }
-        return lightningService.getTransactionDetails(txid, coreService.walletIndex)
-            ?.let { mapToCoreTransactionDetails(txid, it) }
-            ?: cached
+        return onchainReader.transactionDetails(txid, coreService.walletIndex) ?: cached
     }
 
     suspend fun getActivity(id: String, walletId: String = defaultWalletId): Activity? = ServiceQueue.CORE.background {
@@ -2012,7 +1982,7 @@ class ActivityService(
             ServiceQueue.CORE.background {
                 receipt.requireCurrent()
                 runSuspendCatching {
-                    val coreDetails = mapToCoreTransactionDetails(txid, details)
+                    val coreDetails = details.toCoreDetails(txid)
                     invalidatePaykitContactBackfill()
                     receipt.commit { upsertTransactionDetails(listOf(coreDetails)) }
 
@@ -2047,7 +2017,7 @@ class ActivityService(
             ServiceQueue.CORE.background {
                 receipt.requireCurrent()
                 runSuspendCatching {
-                    val coreDetails = mapToCoreTransactionDetails(txid, details)
+                    val coreDetails = details.toCoreDetails(txid)
                     invalidatePaykitContactBackfill()
                     receipt.commit { upsertTransactionDetails(listOf(coreDetails)) }
 

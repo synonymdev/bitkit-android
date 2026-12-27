@@ -2,9 +2,6 @@ package to.bitkit.ui.sheets
 
 import com.synonym.bitkitcore.LnurlWithdrawData
 import org.junit.Test
-import org.lightningdevkit.ldknode.NodeStatus
-import org.mockito.kotlin.doReturn
-import org.mockito.kotlin.mock
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
@@ -44,16 +41,14 @@ class SendSheetSyncOverlayTest {
 
     @Test
     fun `a wallet synced on an earlier run has savings history before this run syncs`() {
-        val synced = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1uL }
-        val neverSynced = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn null }
         val running = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
 
-        assertTrue(running.copy(nodeStatus = synced).hasSavingsHistory)
-        assertFalse(running.copy(nodeStatus = synced).hasSyncedSavings)
-        assertFalse(running.copy(nodeStatus = neverSynced).hasSavingsHistory)
+        assertTrue(running.copy(lastOnchainSyncTime = 1uL).hasSavingsHistory)
+        assertFalse(running.copy(lastOnchainSyncTime = 1uL).hasSyncedSavings)
+        assertFalse(running.copy(lastOnchainSyncTime = null).hasSavingsHistory)
         assertFalse(running.hasSavingsHistory)
-        assertTrue(running.copy(nodeStatus = neverSynced, lastSuccessfulSyncAt = 1L).hasSavingsHistory)
-        assertFalse(LightningState(nodeStatus = synced).hasSavingsHistory)
+        assertTrue(running.copy(lastOnchainSyncTime = null, lastSuccessfulSyncAt = 1L).hasSavingsHistory)
+        assertFalse(LightningState(lastOnchainSyncTime = 1uL).hasSavingsHistory)
     }
 
     @Test

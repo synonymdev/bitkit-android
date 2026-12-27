@@ -154,7 +154,6 @@ import to.bitkit.models.LdkNodeEvent
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
-import to.bitkit.models.NodeEvent
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAmountConversion
@@ -188,9 +187,14 @@ import to.bitkit.models.toTxType
 import to.bitkit.nearby.isAddresslessWithoutInvoice
 import to.bitkit.nfc.isRefusedScan
 import to.bitkit.nfc.nfcPaymentRequest
+import to.bitkit.onchain.LdkOnchainEventAdapter
+import to.bitkit.onchain.OnchainEventEffects
+import to.bitkit.onchain.OnchainEventNotice
+import to.bitkit.onchain.OnchainListedTransaction
 import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainSendOutcome
 import to.bitkit.onchain.OnchainUtxo
+import to.bitkit.onchain.toListedTransaction
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
@@ -681,10 +685,10 @@ class AppViewModel @Inject constructor(
                 update.settledReceiveInvoice?.bolt11 in bolt11s || event.paymentHash in paymentHashes
 
             is LdkNodeEvent -> {
-                val received = event.event as? Event.OnchainTransactionReceived
-                received != null && (
+                val listed = event.event.toListedTransaction()
+                listed != null && !listed.isConfirmed && (
                     update.settledReceiveAddress?.address in onchainAddresses ||
-                        received.details.outputs.any { it.scriptpubkeyAddress in onchainAddresses }
+                        listed.outputAddresses.any { it in onchainAddresses }
                     )
             }
 
@@ -853,6 +857,13 @@ class AppViewModel @Inject constructor(
 
     /** The height each on-chain sync pass reported since the node started: the extra wallets sync apart. */
     private val onchainSyncedSinceStart = mutableMapOf<SyncType, UInt>()
+    private val ldkOnchainEvents = LdkOnchainEventAdapter(
+        activityRepo = activityRepo,
+        walletRepo = walletRepo,
+        privatePaykitRepo = privatePaykitRepo,
+        notifyPaymentReceivedHandler = notifyPaymentReceivedHandler,
+        receivedSheet = { command -> prepareReceivedSheet(command) { true } },
+    )
     private var addressValidationJob: Job? = null
 
     /**
@@ -2967,17 +2978,11 @@ class AppViewModel @Inject constructor(
             is Event.ChannelClosed -> handleChannelClosed(event)
             is Event.ChannelPending -> handleChannelPending()
             is Event.ChannelReady -> handleChannelReady()
-            is Event.OnchainTransactionConfirmed -> handleOnchainTransactionConfirmed(event, publicPaykitAdmission)
-            is Event.OnchainTransactionEvicted -> handleOnchainTransactionEvicted(event)
-            is Event.OnchainTransactionReceived -> handleOnchainTransactionReceived(
-                event,
-                receiveSheetToClose,
-                publicPaykitAdmission,
-            )
-            is Event.OnchainTransactionReorged -> handleOnchainTransactionReorged(event)
-            is Event.OnchainTransactionReplaced -> handleOnchainTransactionReplaced(event)
             is Event.SyncCompleted -> handleSyncCompleted(event, publicPaykitAdmission)
-            else -> Unit
+            else -> {
+                closeSettledReceiveSheet(receiveSheetToClose)
+                ldkOnchainEvents.handle(event, onchainEventEffects(publicPaykitAdmission))
+            }
         }
     }
 
@@ -3319,35 +3324,46 @@ class AppViewModel @Inject constructor(
         )
     }
 
-    private suspend fun handleOnchainTransactionConfirmed(
-        event: Event.OnchainTransactionConfirmed,
-        canPublish: () -> Boolean,
-    ) {
-        activityRepo.handleOnchainTransactionConfirmed(event.txid, event.details)
-        notifyPaymentReceived(LdkNodeEvent(event))
-        schedulePublicPaykitRefreshAfterActivitySync(canPublish)
+    /** What the app does when the on-chain wallet's transactions change. None of them waits. */
+    private fun onchainEventEffects(canPublish: () -> Boolean) = OnchainEventEffects(
+        listed = { transactions -> transactions.forEach { followListedTransaction(it, canPublish) } },
+        notice = ::showOnchainNotice,
+        activitiesChanged = { reconcilePaykitReceipts() },
+    )
+
+    private fun followListedTransaction(transaction: OnchainListedTransaction, canPublish: () -> Boolean) {
+        // Starts at once, so the private Paykit address is asked for before anything the event only launched
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            runSuspendCatching {
+                if (!transaction.isConfirmed) {
+                    privatePaykitRepo.handleOnchainActivity(transaction.outputAddresses).onFailure {
+                        Logger.warn(
+                            "Failed to rotate private Paykit address for '${transaction.txid}'",
+                            it,
+                            context = TAG,
+                        )
+                    }
+                }
+                schedulePublicPaykitRefreshAfterActivitySync(canPublish)
+            }.onFailure { Logger.error("LDK event handler error", it, context = TAG) }
+        }
     }
 
-    private suspend fun handleOnchainTransactionEvicted(event: Event.OnchainTransactionEvicted) {
-        activityRepo.handleOnchainTransactionEvicted(event.txid)
-        // A balance derived before the receipt left the mempool would keep a replaced close out of In Transfer.
-        walletRepo.syncBalances()
-        notifyTransactionRemoved(event)
-    }
-
-    private suspend fun handleOnchainTransactionReceived(
-        event: Event.OnchainTransactionReceived,
-        receiveSheetToClose: ReceiveSheetContext?,
-        canPublish: () -> Boolean,
-    ) {
-        closeSettledReceiveSheet(receiveSheetToClose)
-        val addresses = event.details.outputs.mapNotNull { it.scriptpubkeyAddress }
-        notifyPaymentReceived(LdkNodeEvent(event))
-        privatePaykitRepo.handleOnchainActivity(addresses)
-            .onFailure {
-                Logger.warn("Failed to rotate private Paykit address for '${event.txid}'", it, context = TAG)
-            }
-        schedulePublicPaykitRefreshAfterActivitySync(canPublish)
+    private fun showOnchainNotice(notice: OnchainEventNotice) {
+        when (notice) {
+            is OnchainEventNotice.Received -> showTransactionSheet(
+                NewTransactionSheetDetails(
+                    type = NewTransactionSheetType.ONCHAIN,
+                    direction = NewTransactionSheetDirection.RECEIVED,
+                    paymentHashOrTxId = notice.txid,
+                    sats = notice.sats.toLong(),
+                ),
+            )
+            is OnchainEventNotice.ReceivedReplaced -> notifyReceivedTransactionReplaced()
+            is OnchainEventNotice.SentReplaced -> notifySentTransactionReplaced()
+            is OnchainEventNotice.Unconfirmed -> notifyTransactionUnconfirmed()
+            is OnchainEventNotice.Removed -> notifyTransactionRemoved()
+        }
     }
 
     private suspend fun schedulePublicPaykitRefreshAfterActivitySync(canPublish: () -> Boolean) {
@@ -3370,34 +3386,6 @@ class AppViewModel @Inject constructor(
             if (!needsRotation) return
         }
         refreshPublicPaykitEndpointsIfEnabled(canPublish = canPublish)
-    }
-
-    private suspend fun handleOnchainTransactionReorged(event: Event.OnchainTransactionReorged) {
-        activityRepo.handleOnchainTransactionReorged(event.txid)
-        privatePaykitRepo.handleOnchainActivity()
-            .onFailure {
-                Logger.warn("Failed to refresh private Paykit after reorg", it, context = TAG)
-            }
-        notifyTransactionUnconfirmed()
-    }
-
-    private suspend fun handleOnchainTransactionReplaced(event: Event.OnchainTransactionReplaced) {
-        // If the replaced transaction was just boosted via RBF from within the app, we already show a
-        // dedicated boost success toast; suppress the generic "transaction replaced" toast to avoid
-        // flakiness/noise (notably in E2E flows).
-        val shouldSuppressReplacedToast = activityRepo
-            .getOnchainActivityByTxId(event.txid)
-            ?.let { it.isBoosted && it.txType == PaymentType.SENT } == true
-
-        activityRepo.handleOnchainTransactionReplaced(event.txid, event.conflicts)
-        walletRepo.syncBalances()
-        privatePaykitRepo.handleOnchainActivity()
-            .onFailure {
-                Logger.warn("Failed to refresh private Paykit after replacement", it, context = TAG)
-            }
-        if (!shouldSuppressReplacedToast) {
-            notifyTransactionReplaced(event)
-        }
     }
 
     private suspend fun handlePaymentFailed(event: PaymentEvent.Failed) {
@@ -3601,32 +3589,19 @@ class AppViewModel @Inject constructor(
         )
     }
 
-    private suspend fun notifyTransactionRemoved(event: Event.OnchainTransactionEvicted) {
-        if (activityRepo.wasTransactionReplaced(event.txid)) return
-        toast(
-            type = Toast.ToastType.WARNING,
-            title = context.getString(R.string.wallet__toast_transaction_removed_title),
-            description = context.getString(R.string.wallet__toast_transaction_removed_description),
-            testTag = "TransactionRemovedToast",
-        )
-    }
+    private fun notifyTransactionRemoved() = toast(
+        type = Toast.ToastType.WARNING,
+        title = context.getString(R.string.wallet__toast_transaction_removed_title),
+        description = context.getString(R.string.wallet__toast_transaction_removed_description),
+        testTag = "TransactionRemovedToast",
+    )
 
-    private suspend fun notifyPaymentReceived(event: LdkNodeEvent) {
-        if (presentPaymentReceived(event)) reconcilePaykitReceipts()
-    }
-
-    private suspend fun presentPaymentReceived(event: NodeEvent, canPresent: () -> Boolean = { true }): Boolean {
-        val command = NotifyPaymentReceived.Command.from(event) ?: return false
+    private suspend fun presentPaymentReceived(event: PaymentEvent.Received, canPresent: () -> Boolean): Boolean {
+        val command = NotifyPaymentReceived.Command.Lightning(event)
         val sheet = prepareReceivedSheet(command, canPresent) ?: return false
-        if (command is NotifyPaymentReceived.Command.Lightning) {
-            val canPresentImmediately = { deferredLightningReceiptIds.isEmpty() && isLightningReceiptSlotFree() }
-            val presented = presentLightningReceivedSheet(command, sheet) { canPresent() && canPresentImmediately() }
-            if (!presented && !canPresentImmediately() && canPresent()) {
-                deferLightningReceivedSheet(command, canPresent)
-            }
-        } else {
-            notifyPaymentReceivedHandler.present(command, canPresent) { showTransactionSheet(sheet, canPresent) }
-        }
+        val canPresentImmediately = { deferredLightningReceiptIds.isEmpty() && isLightningReceiptSlotFree() }
+        val presented = presentLightningReceivedSheet(command, sheet) { canPresent() && canPresentImmediately() }
+        if (!presented && !canPresentImmediately() && canPresent()) deferLightningReceivedSheet(command, canPresent)
         return true
     }
 
@@ -3695,25 +3670,19 @@ class AppViewModel @Inject constructor(
         testTag = "TransactionUnconfirmedToast",
     )
 
-    private suspend fun notifyTransactionReplaced(event: Event.OnchainTransactionReplaced) {
-        val isReceive = activityRepo.isReceivedTransaction(event.txid)
-        if (activityRepo.isLocalRbfBoost(event.txid)) return
-        toast(
-            type = Toast.ToastType.INFO,
-            title = when (isReceive) {
-                true -> R.string.wallet__toast_received_transaction_replaced_title
-                else -> R.string.wallet__toast_transaction_replaced_title
-            }.let { context.getString(it) },
-            description = when (isReceive) {
-                true -> R.string.wallet__toast_received_transaction_replaced_description
-                else -> R.string.wallet__toast_transaction_replaced_description
-            }.let { context.getString(it) },
-            testTag = when (isReceive) {
-                true -> "ReceivedTransactionReplacedToast"
-                else -> "TransactionReplacedToast"
-            },
-        )
-    }
+    private fun notifyReceivedTransactionReplaced() = toast(
+        type = Toast.ToastType.INFO,
+        title = context.getString(R.string.wallet__toast_received_transaction_replaced_title),
+        description = context.getString(R.string.wallet__toast_received_transaction_replaced_description),
+        testTag = "ReceivedTransactionReplacedToast",
+    )
+
+    private fun notifySentTransactionReplaced() = toast(
+        type = Toast.ToastType.INFO,
+        title = context.getString(R.string.wallet__toast_transaction_replaced_title),
+        description = context.getString(R.string.wallet__toast_transaction_replaced_description),
+        testTag = "TransactionReplacedToast",
+    )
 
     private fun notifyPendingPaymentSucceeded() = PendingPaymentNotification.success(context).let {
         toast(

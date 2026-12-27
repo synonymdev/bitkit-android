@@ -59,6 +59,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.ext.create
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.onchain.LdkOnchainBackend
+import to.bitkit.onchain.LdkOnchainReader
 import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.repositories.LightningRepo
@@ -114,6 +115,7 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
             cacheStore,
             lightningService,
             LdkOnchainBackend(lightningService),
+            LdkOnchainReader(lightningService),
             settingsStore,
             Provider { resolver },
         )

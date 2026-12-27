@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.ChannelDetails
-import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PendingSweepBalance
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.dao.TransferDao
@@ -330,14 +329,14 @@ class TransferRepo @Inject constructor(
 
     /**
      * Dust is judged only on complete evidence: no address type change is staged but not yet applied to the node, the
-     * wallet's payments are readable, and the wallet does not already hold the sweep, which is then real whatever the
-     * change type is now.
+     * wallet's transactions are readable, and the wallet does not already hold the sweep, which is then real whatever
+     * the change type is now.
      */
     private suspend fun canJudgeSweepAsDust(sweepTxid: String?): Boolean {
         if (lightningRepo.isChangingAddressType()) return false
         if (sweepTxid == null) return true
-        val payments = lightningRepo.listPaymentsOrNull() ?: return false
-        return payments.none { (it.kind as? PaymentKind.Onchain)?.txid.equals(sweepTxid, ignoreCase = true) }
+        val walletTxids = lightningRepo.walletTxids() ?: return false
+        return sweepTxid.lowercase() !in walletTxids
     }
 
     private suspend fun persistResolvedChannel(transfer: TransferEntity, channelId: String) {
