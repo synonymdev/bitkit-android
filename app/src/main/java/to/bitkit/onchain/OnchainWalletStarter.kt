@@ -356,7 +356,9 @@ class OnchainWalletStarter @Inject constructor(
 
     /**
      * Raised before a wipe begins and taken down when it ended. Behind it nothing opens, syncs or scans. A wipe that
-     * gave up leaves the wallet open, and then nothing the screens show changes.
+     * gave up leaves the wallet open, and then nothing the screens show changes. A change of the address types it
+     * overtook is in the wallet and not in the settings, so the wallet goes back to them: change would go to a type
+     * that the next open does not load.
      */
     fun setWiping(enabled: Boolean) {
         isWiping = enabled
@@ -366,6 +368,7 @@ class OnchainWalletStarter @Inject constructor(
                 // A wipe deletes the store that was moved, so there is room for another one
                 movedStoreAside = false
             } else if (wallet.openWalletIndex != null) {
+                reconcileWithSettings()
                 refreshFacts()
                 lookAgain(OnchainSyncReason.OPEN)
             } else {
