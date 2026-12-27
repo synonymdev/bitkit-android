@@ -714,10 +714,11 @@ class PaykitWalletService @Inject constructor(
     val payingWallet: NativeWallet? get() = nativeWallet.takeUnless { isPaused.value }
 
     /**
-     * The [payingWallet] while it may pay by itself: not out of use, as for the store's last backup, nor once a
-     * sign-out or anything else that ends the identity's use of Paykit here has begun.
+     * The [payingWallet] while it may pay by itself: not out of use, nor once a sign-out or anything else that ends the
+     * identity's use of Paykit here has begun, though it stays open for the store's last backup.
      */
-    val allowanceWallet: NativeWallet? get() = payingWallet.takeIf { isInUse && it !== endingWallet }
+    val allowanceWallet: NativeWallet?
+        get() = payingWallet.takeIf { isInUse && !hasSignedOut && it !== endingWallet }
 
     // The installed wallet while it is open for a withdrawal alone.
     @Volatile
@@ -1145,6 +1146,8 @@ class PaykitWalletService @Inject constructor(
         val open = mutex.withLock { uncheckedOpen.value } ?: return
         val key = identityKey() ?: return
         if (key.secretKeyHex == open.secretKeyHex) return
+        // At once, though the lock may still be held.
+        endingWallet = open.wallet
         stop {
             if (nativeWallet !== open.wallet) return@stop
             beginIdentityEnd()
@@ -1911,12 +1914,11 @@ class PaykitWalletService @Inject constructor(
             val allowed = allowList(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }
             requireStillOpen(wallet)
             onRemoving(publicKey)
-            noting(wallet, peer) {
-                if (allowed?.reply != null) wallet.removeReply(peer)
-                requireStillOpen(wallet)
-                // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
-                if (allowed?.kept == true) wallet.removeKeptPeer(peer)
-            }
+            // Noted by itself, as what comes after it can fail.
+            if (allowed?.reply != null) noting(wallet, peer) { wallet.removeReply(it) }
+            requireStillOpen(wallet)
+            // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
+            noting(wallet, peer) { if (allowed?.kept == true) wallet.removeKeptPeer(it) }
         }
     }
 
@@ -2219,16 +2221,18 @@ class PaykitWalletService @Inject constructor(
         return PubkyPublicKeyFormat.matches(ringPubky, identity)
     }
 
-    private suspend fun removeStore(remove: () -> Unit) {
+    private suspend fun removeStore(keepsFiles: Boolean = false, remove: () -> Unit) {
         // The app a sign-in through Ring asks for has its keys in the store.
         ringSignIn.cancel()
-        changeStore(remove)
+        changeStore(keepsFiles, remove)
     }
 
-    // Everything read of the store and the files beside it is read again after [change].
-    private suspend fun changeStore(change: () -> Unit) {
+    // Everything read of the store and the files beside it is read again after [change]. With [keepsFiles] the same
+    // identity goes on with these files.
+    private suspend fun changeStore(keepsFiles: Boolean = false, change: () -> Unit) {
         requests.get().betweenOutcomes {
             val result = runCatching(change)
+            if (!keepsFiles && result.isSuccess) automaticPayments.get().forgetRemovals()
             storeBackups.forgetReads()
             requests.get().forgetPayments()
             // The lists drop the requests of the store that went.
@@ -2263,11 +2267,12 @@ class PaykitWalletService @Inject constructor(
     // Paykit reads the feed before this edit, but only so far, and refuses it until a later read reached the end. No
     // read follows a teardown, so one is made here.
     private suspend fun takeDownEndpoints(wallet: NativeWallet) {
-        runSuspendCatching { publicEndpoints.get().withdraw(wallet) }.onFailure {
+        suspend fun withdraw() = requests.get().editingRecord(wallet) { publicEndpoints.get().withdraw(wallet) }
+        runSuspendCatching { withdraw() }.onFailure {
             if (it !is WalletException.RetryLater || it.failure.code() != READ_OWED_CODE) throw it
             // What the feed brings a wallet opened for this alone is left to the next one that runs.
             requests.get().run { if (wallet === nativeWallet) readFeed(wallet) else receiveAside(wallet) }
-            publicEndpoints.get().withdraw(wallet)
+            withdraw()
         }
     }
 
@@ -2650,7 +2655,7 @@ class PaykitWalletService @Inject constructor(
     // the next app has to warn of what the store that went knew.
     private suspend fun finishRemovedAside() {
         val state = removedGoingAside() ?: return
-        removeStore { store.replace(checkNotNull(state.refusedStore)) }
+        removeStore(keepsFiles = true) { store.replace(checkNotNull(state.refusedStore)) }
         // Again, as the removal can have come while the files were away.
         state.removedAppId?.let { requests.get().onAppRemoved(it, wallet = null, endsSent = false) }
         val replaced = state.replaced().let {
@@ -2668,7 +2673,7 @@ class PaykitWalletService @Inject constructor(
 
         override fun asideName(appId: String) = store.asideName(appId)
 
-        override suspend fun setAside(name: String) = removeStore { store.replace(name) }
+        override suspend fun setAside(name: String) = removeStore(keepsFiles = true) { store.replace(name) }
 
         override suspend fun backup(identity: ByteArray): PaykitStoreCopy? {
             keychain.requireWalletRestoreComplete()

@@ -1316,6 +1316,27 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `what an allowance accepted since the last read covers stays its when the user accepts another`() = runTest {
+        val other = allowance(AllowanceStatus.PROPOSED).copy(record = ByteArray(8) { 4 }, proposedHere = true)
+        whenever(wallet.allowances()).thenReturn(allowanceList(allowance(AllowanceStatus.PROPOSED), other))
+        sut.refresh()
+        val accepted = other.copy(status = AllowanceStatus.ACCEPTED, consented = true, acceptanceCreatedAtMs = 5uL)
+        val covered = request(1, createdAtMs = 6L)
+        requestsOf = {
+            // One read of the feed brought both.
+            whenever { wallet.allowances() }
+                .thenReturn(allowanceList(allowance(AllowanceStatus.PROPOSED), accepted))
+            listOf(covered)
+        }
+
+        assertTrue(sut.accept(RECORD.toHex()).isSuccess)
+
+        val kept = journal.load()
+        assertEquals(emptySet(), kept.manualRequests)
+        assertEquals(mapOf(covered.key to setOf(other.record.toHex())), kept.coveredBefore)
+    }
+
+    @Test
     fun `accepting an allowance that Paykit has as accepted already is no error`() = runTest {
         val failure = mock<WalletFailure> { on { code() } doReturn "already_accepted" }
         whenever(wallet.acceptExecutableAllowance(any(), any())).thenAnswer { throw WalletException.NotSent(failure) }
