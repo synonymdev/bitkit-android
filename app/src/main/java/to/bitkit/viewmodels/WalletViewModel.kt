@@ -38,6 +38,7 @@ import to.bitkit.App
 import to.bitkit.R
 import to.bitkit.data.ConnectionRecoveryOwnerChanged
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletChangeStillRunning
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WalletResetRecovery
 import to.bitkit.di.BgDispatcher
@@ -1161,7 +1162,7 @@ class WalletViewModel @Inject constructor(
     fun finishPendingWalletReset(attemptId: String) = viewModelScope.launch {
         if (isWiping.value || !_isFinishingWalletReset.compareAndSet(false, true)) return@launch
         try {
-            walletRepo.wipeWallet(expectedPendingAttemptId = attemptId).onFailure { ToastEventBus.send(it) }
+            walletRepo.wipeWallet(expectedPendingAttemptId = attemptId).onFailure { toastIdentityFailure(it) }
         } finally {
             _isFinishingWalletReset.update { false }
         }
@@ -1184,7 +1185,7 @@ class WalletViewModel @Inject constructor(
 
     private suspend fun createNewWallet(bip39Passphrase: String?) {
         checkCanSetUpWallet().getOrElse {
-            toastSetupFailure(it)
+            toastIdentityFailure(it)
             return
         }
         setInitNodeLifecycleState()
@@ -1196,15 +1197,20 @@ class WalletViewModel @Inject constructor(
                 closeConnectionRecovery()
                 backupRepo.scheduleFullBackup()
             }
-            .onFailure { toastSetupFailure(it) }
+            .onFailure { toastIdentityFailure(it) }
     }
 
-    private suspend fun toastSetupFailure(error: Throwable) {
-        if (error !is WalletAlreadyExists) return ToastEventBus.send(error)
+    /** For a create, restore or wipe that failed: a refusal has a text of its own. */
+    private suspend fun toastIdentityFailure(error: Throwable) {
+        val refusal = when (error) {
+            is WalletAlreadyExists -> R.string.onboarding__error_wallet_exists
+            is WalletChangeStillRunning -> R.string.security__wipe_gate_setup_running
+            else -> return ToastEventBus.send(error)
+        }
         ToastEventBus.send(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.common__error),
-            description = context.getString(R.string.onboarding__error_wallet_exists),
+            description = context.getString(refusal),
         )
     }
 
@@ -1214,7 +1220,7 @@ class WalletViewModel @Inject constructor(
 
     private suspend fun restoreExistingWallet(mnemonic: String, bip39Passphrase: String?) {
         checkCanSetUpWallet().getOrElse {
-            toastSetupFailure(it)
+            toastIdentityFailure(it)
             return
         }
         setInitNodeLifecycleState()
@@ -1232,7 +1238,7 @@ class WalletViewModel @Inject constructor(
         try {
             val result = walletRepo.restoreWallet(mnemonic = mnemonic, bip39Passphrase = bip39Passphrase)
             isRestored = result.isSuccess
-            result.onFailure { toastSetupFailure(it) }
+            result.onFailure { toastIdentityFailure(it) }
         } finally {
             // Also when a wipe ended the restore
             if (!isRestored) withContext(NonCancellable) { releaseRestoreHolds() }

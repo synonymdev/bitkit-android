@@ -597,6 +597,7 @@
     <string name="security__wipe_blocked_title">Wallet gesperrt</string>
     <string name="security__wipe_clear_storage_text">Wenn das weiterhin passiert, lösche den Speicher von Bitkit unter Android-Einstellungen › Apps › Bitkit › Speicher und stelle deine Wallet dann mit deiner Wiederherstellungsphrase wieder her.</string>
     <string name="security__wipe_failed_text">Bitkit konnte das Löschen deiner Wallet-Daten nicht abschließen und versucht es erneut. Lass Bitkit geöffnet oder tippe auf Wiederholen.</string>
+    <string name="security__wipe_gate_setup_running">Es wird noch eine Wallet eingerichtet, daher wurde nichts gelöscht. Bitte versuche es gleich noch einmal.</string>
     <string name="security__wipe_not_started">Das Zurücksetzen konnte nicht gestartet werden. Es wurde nichts gelöscht.</string>
     <string name="security__wipe_running_text">Bitkit löscht alle Wallet-Daten von diesem Gerät. Lass Bitkit geöffnet, bis der Vorgang abgeschlossen ist.</string>
     <string name="security__wipe_title">Bitkit wird zurückgesetzt</string>

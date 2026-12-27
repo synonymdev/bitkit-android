@@ -588,6 +588,7 @@
     <string name="security__wipe_blocked_title">Το πορτοφόλι κλειδώθηκε</string>
     <string name="security__wipe_clear_storage_text">Αν αυτό συνεχίζει να συμβαίνει, διαγράψτε τον αποθηκευτικό χώρο του Bitkit στις Ρυθμίσεις Android › Εφαρμογές › Bitkit › Αποθηκευτικός χώρος και, στη συνέχεια, επαναφέρετε το πορτοφόλι σας με τη φράση ανάκτησης.</string>
     <string name="security__wipe_failed_text">Το Bitkit δεν μπόρεσε να ολοκληρώσει τη διαγραφή των δεδομένων του πορτοφολιού σου και θα προσπαθήσει ξανά. Κράτησε το Bitkit ανοιχτό ή πάτησε Δοκιμάστε Ξανά.</string>
+    <string name="security__wipe_gate_setup_running">Ένα πορτοφόλι ρυθμίζεται ακόμη, γι\' αυτό δεν διαγράφηκε τίποτα. Δοκιμάστε ξανά σε λίγο.</string>
     <string name="security__wipe_not_started">Η επαναφορά δεν μπόρεσε να ξεκινήσει. Δεν διαγράφηκε τίποτα.</string>
     <string name="security__wipe_running_text">Το Bitkit διαγράφει όλα τα δεδομένα πορτοφολιού από αυτή τη συσκευή. Κράτησε το Bitkit ανοιχτό μέχρι να ολοκληρωθεί.</string>
     <string name="security__wipe_title">Επαναφορά του Bitkit</string>

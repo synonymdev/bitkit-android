@@ -594,6 +594,7 @@
     <string name="security__wipe_blocked_title">Monedero bloqueado</string>
     <string name="security__wipe_clear_storage_text">Si esto sigue ocurriendo, borra el almacenamiento de Bitkit en Ajustes de Android › Aplicaciones › Bitkit › Almacenamiento y luego restaura tu billetera con tu frase de recuperación.</string>
     <string name="security__wipe_failed_text">Bitkit no pudo terminar de borrar los datos de su monedero y lo intentará de nuevo. Mantenga Bitkit abierto o vuelva a intentarlo.</string>
+    <string name="security__wipe_gate_setup_running">Todavía se está configurando una billetera, por lo que no se eliminó nada. Inténtelo de nuevo en un momento.</string>
     <string name="security__wipe_not_started">No se pudo iniciar el restablecimiento. No se eliminó nada.</string>
     <string name="security__wipe_running_text">Bitkit está borrando todos los datos del monedero de este dispositivo. Mantenga Bitkit abierto hasta que termine.</string>
     <string name="security__wipe_title">Restableciendo Bitkit</string>

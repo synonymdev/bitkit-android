@@ -610,6 +610,7 @@
     <string name="security__wipe_blocked_title">Carteira bloqueada</string>
     <string name="security__wipe_clear_storage_text">Se isso continuar acontecendo, limpe o armazenamento do Bitkit em Configurações do Android › Apps › Bitkit › Armazenamento e depois restaure sua carteira com sua frase de recuperação.</string>
     <string name="security__wipe_failed_text">A Bitkit não conseguiu concluir a exclusão dos dados da sua carteira e vai tentar novamente. Mantenha a Bitkit aberta ou toque em Tentar novamente.</string>
+    <string name="security__wipe_gate_setup_running">Uma carteira ainda está sendo configurada, por isso nada foi excluído. Tente novamente em instantes.</string>
     <string name="security__wipe_not_started">Não foi possível iniciar a redefinição. Nada foi excluído.</string>
     <string name="security__wipe_running_text">A Bitkit está excluindo todos os dados da carteira deste dispositivo. Mantenha a Bitkit aberta até terminar.</string>
     <string name="security__wipe_title">Redefinindo a Bitkit</string>

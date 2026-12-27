@@ -608,6 +608,7 @@
     <string name="security__wipe_blocked_title">Peněženka uzamčena</string>
     <string name="security__wipe_clear_storage_text">Pokud se to opakuje, vymažte úložiště aplikace Bitkit v Nastavení Androidu › Aplikace › Bitkit › Úložiště a poté obnovte peněženku pomocí fráze pro obnovení.</string>
     <string name="security__wipe_failed_text">Bitkit nedokázal dokončit mazání dat vaší peněženky a zkusí to znovu. Nechte Bitkit otevřený, nebo klepněte na Opakovat.</string>
+    <string name="security__wipe_gate_setup_running">Peněženka se ještě nastavuje, proto nebylo nic smazáno. Zkuste to prosím za chvíli znovu.</string>
     <string name="security__wipe_not_started">Resetování se nepodařilo spustit. Nic nebylo smazáno.</string>
     <string name="security__wipe_running_text">Bitkit maže všechna data peněženky z tohoto zařízení. Nechte Bitkit otevřený, dokud to nedokončí.</string>
     <string name="security__wipe_title">Resetování Bitkitu</string>

@@ -605,6 +605,7 @@
     <string name="security__wipe_blocked_title">Wallet bloccato</string>
     <string name="security__wipe_clear_storage_text">Se continua a succedere, cancella lo spazio di archiviazione di Bitkit in Impostazioni Android › App › Bitkit › Spazio di archiviazione, poi ripristina il tuo wallet con la frase di recupero.</string>
     <string name="security__wipe_failed_text">Bitkit non è riuscito a completare l\'eliminazione dei dati del tuo wallet e riproverà. Tieni Bitkit aperto, oppure tocca Riprova.</string>
+    <string name="security__wipe_gate_setup_running">Un wallet è ancora in fase di configurazione, quindi non è stato eliminato nulla. Riprova tra un momento.</string>
     <string name="security__wipe_not_started">Non è stato possibile avviare il reset. Non è stato eliminato nulla.</string>
     <string name="security__wipe_running_text">Bitkit sta eliminando tutti i dati del wallet da questo dispositivo. Tieni Bitkit aperto finché non ha finito.</string>
     <string name="security__wipe_title">Reset di Bitkit in corso</string>

@@ -41,6 +41,7 @@ import to.bitkit.CurrentActivity
 import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletChangeStillRunning
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WalletResetRecovery
 import to.bitkit.data.keychain.Keychain
@@ -364,6 +365,18 @@ class WalletViewModelTest : BaseUnitTest() {
         isWiping.value = true
         sut.finishPendingWalletReset("original").join()
         verify(walletRepo, never()).wipeWallet(any(), anyOrNull())
+        assertFalse(sut.isFinishingWalletReset.value)
+    }
+
+    @Test
+    fun `a reset that a running change of the wallet holds up asks to try again`() = test {
+        whenever(context.getString(R.string.security__wipe_gate_setup_running)).thenReturn("Try again.")
+        whenever(walletRepo.wipeWallet(any(), anyOrNull())).thenReturn(Result.failure(WalletChangeStillRunning()))
+
+        ToastEventBus.events.test {
+            sut.finishPendingWalletReset("original").join()
+            assertEquals("Try again.", awaitItem().description)
+        }
         assertFalse(sut.isFinishingWalletReset.value)
     }
 
