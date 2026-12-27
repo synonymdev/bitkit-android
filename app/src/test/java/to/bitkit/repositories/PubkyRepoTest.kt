@@ -6171,8 +6171,11 @@ class PubkyRepoTest : BaseUnitTest() {
                 "begins" to none,
                 "removes" to noted,
                 "ended" to none,
+                // Whom the list shows, and then whom the wallet has.
+                "begins" to none,
                 "begins" to none,
                 "removes all" to noted,
+                "ended" to none,
                 "ended" to none,
                 "begins" to none,
                 "removes" to noted,
@@ -6180,6 +6183,49 @@ class PubkyRepoTest : BaseUnitTest() {
             ),
             steps,
         )
+    }
+
+    @Test
+    fun `a deletion is under way while an import has it wait, until it ends without its turn`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        val underWay = mutableListOf<String>()
+        doAnswer {
+            underWay += it.getArgument<List<String>>(0)
+            Unit
+        }.whenever(paykitWalletService).onDeletionBegins(any())
+        doAnswer { it.getArgument<List<String>>(0).forEach { contact -> underWay -= contact } }
+            .whenever(paykitWalletService).onDeletionEnded(any())
+        val finishSave = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.keepContacts(listOf(VALID_CONTACT_KEY_B)))
+            .doSuspendableAnswer { finishSave.await() }
+        val import = async { sut.importContacts(listOf(PubkyProfile.placeholder(VALID_CONTACT_KEY_B))) }
+        runCurrent()
+
+        val deletions = mapOf<String, suspend () -> Result<Unit>>(
+            "a contact" to { sut.removeContact(VALID_CONTACT_KEY_A) },
+            "the profile" to { sut.deleteProfile() },
+        )
+        for ((name, delete) in deletions) {
+            val deletion = launch { delete() }
+            runCurrent()
+            assertEquals(listOf(VALID_CONTACT_KEY_A), underWay, name)
+            deletion.cancelAndJoin()
+            assertEquals(emptyList(), underWay, "$name, cancelled")
+        }
+
+        val deletion = async { sut.removeContact(VALID_CONTACT_KEY_A) }
+        runCurrent()
+        assertEquals(listOf(VALID_CONTACT_KEY_A), underWay)
+        sut.wipeLocalState()
+        finishSave.complete(Unit)
+        assertEquals(PubkyContactError.SignInChanged, deletion.await().exceptionOrNull())
+        assertEquals(emptyList(), underWay, "The sign-in ended")
+
+        assertTrue(import.await().isFailure)
+        verify(paykitWalletService, never()).deleteContact(any())
+        verify(paykitWalletService, never()).deleteAllContacts()
     }
 
     @Test

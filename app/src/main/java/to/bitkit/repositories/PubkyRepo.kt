@@ -2023,7 +2023,8 @@ class PubkyRepo @Inject constructor(
             }
             // The wallet can also hear of the other phone without a refusal.
             requireNotPaused()
-            deleteAllContacts(signIn)
+            // Whom the wallet has besides these is known only once it is asked.
+            whileDeleting(_contacts.value.map { it.publicKey }) { deleteAllContacts(signIn) }
             profileWriteMutex.withLock {
                 whileSignedIn(signIn) { moveProfileDeletionGeneration(signIn) }
                 try {
@@ -2183,7 +2184,9 @@ class PubkyRepo @Inject constructor(
             withTimeoutOrNull(CONTACTS_WALLET_OPEN_TIMEOUT) { paykitWalletService.contacts() }
                 ?: throw PaykitRequestsError.DeletionTimeout()
         }
-        notingDeletion(signIn, contacts) { whileSignedIn(signIn) { paykitWalletService.deleteAllContacts() } }
+        whileDeleting(contacts) {
+            notingDeletion(signIn, contacts) { whileSignedIn(signIn) { paykitWalletService.deleteAllContacts() } }
+        }
     }
 
     private suspend fun deleteAllContacts(signIn: PubkySignIn) = contactWriteMutex.withLock {
@@ -3188,38 +3191,38 @@ class PubkyRepo @Inject constructor(
             // Signed out before the removal began: that is the sign-out's, as one that stops it on the way.
             signIn ?: throw PubkyContactError.SignInChanged
             val prefixedKey = PubkyPublicKeyFormat.canonicalized(publicKey) ?: throw PubkyContactError.InvalidFormat
-            contactWriteMutex.withLock {
-                requireContactWritable(signIn)
-                // Once the removal starts, a cancelled caller still finishes it and its cleanup, as for an add.
-                withContext(NonCancellable) {
-                    // A Ring identity's contacts are in the store alone, which forgets this one below.
-                    if (!keepsRingContacts()) {
-                        // A sign-out closes the wallet under the removal, which then fails as closed: that is the
-                        // sign-out's.
-                        runSuspendCatching {
-                            notingDeletion(signIn, listOf(prefixedKey)) {
-                                paykitWalletService.deleteContact(prefixedKey)
-                            }
-                        }.onFailure {
-                            requireCurrentAfterFailure(signIn)
-                            throw it
-                        }
-                    }
-                    requireCurrent(signIn)
-                    forgetContactProfile(prefixedKey)
-                    forgetDeletedContact(prefixedKey, signIn)
-                    synchronized(contactsLock) {
-                        requireCurrent(signIn)
-                        updateContacts { current -> current.filter { it.publicKey != prefixedKey } }
-                    }
-                }
-            }
+            // From before an import or another change has it wait for its turn.
+            whileDeleting(listOf(prefixedKey)) { removeSavedContact(prefixedKey, signIn) }
             markContactsLoaded(signIn)
             Logger.info("Removed contact '${redacted(prefixedKey)}'", context = TAG)
         }
     }.recoverCatching {
         if (it.hasCause(PubkyContactError.SignInChanged)) throw PubkyContactError.SignInChanged
         throw it
+    }
+
+    private suspend fun removeSavedContact(prefixedKey: String, signIn: PubkySignIn) = contactWriteMutex.withLock {
+        requireContactWritable(signIn)
+        // Once the removal starts, a cancelled caller still finishes it and its cleanup, as for an add.
+        withContext(NonCancellable) {
+            // A Ring identity's contacts are in the store alone, which forgets this one below.
+            if (!keepsRingContacts()) {
+                // A sign-out closes the wallet under the removal, which then fails as closed: that is the sign-out's.
+                runSuspendCatching {
+                    notingDeletion(signIn, listOf(prefixedKey)) { paykitWalletService.deleteContact(prefixedKey) }
+                }.onFailure {
+                    requireCurrentAfterFailure(signIn)
+                    throw it
+                }
+            }
+            requireCurrent(signIn)
+            forgetContactProfile(prefixedKey)
+            forgetDeletedContact(prefixedKey, signIn)
+            synchronized(contactsLock) {
+                requireCurrent(signIn)
+                updateContacts { current -> current.filter { it.publicKey != prefixedKey } }
+            }
+        }
     }
 
     /**
@@ -4647,6 +4650,16 @@ class PubkyRepo @Inject constructor(
         requireCurrent(signIn)
     }
 
+    // No Allowance pays [publicKeys] meanwhile, also while [delete] waits for its turn: the wallet still has them then.
+    private suspend fun whileDeleting(publicKeys: List<String>, delete: suspend () -> Unit) {
+        paykitWalletService.onDeletionBegins(publicKeys)
+        try {
+            delete()
+        } finally {
+            paykitWalletService.onDeletionEnded(publicKeys)
+        }
+    }
+
     /**
      * Notes [publicKeys] as deleted before [delete] takes them out of the wallet, so a deletion the app doesn't see
      * end is known all the same, and no Allowance pays them any more. Nothing is deleted when that can't be noted. Once
@@ -4655,16 +4668,6 @@ class PubkyRepo @Inject constructor(
      * was never sent isn't noted either.
      */
     private suspend fun notingDeletion(signIn: PubkySignIn, publicKeys: List<String>, delete: suspend () -> Unit) {
-        // Before they are noted, as the wallet still has them until the removal arrives.
-        paykitWalletService.onDeletionBegins(publicKeys)
-        try {
-            noteAndDelete(signIn, publicKeys, delete)
-        } finally {
-            paykitWalletService.onDeletionEnded(publicKeys)
-        }
-    }
-
-    private suspend fun noteAndDelete(signIn: PubkySignIn, publicKeys: List<String>, delete: suspend () -> Unit) {
         val identity = ringKey(signIn.publicKey)
         var noted = emptySet<String>()
         updateStoreWhile(signIn) {
