@@ -934,6 +934,7 @@ class PaykitWalletAllowancesTest {
     @Test
     fun `no second allowance goes out while the first try can be the one paykit can't read`() = runTest {
         val failure = WalletException.OutcomeUnknown(mock())
+        readsWhole = true
         whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenAnswer { throw failure }
         whenever(wallet.allowances()).thenReturn(allowanceList())
         assertEquals(failure, sut.propose(CONTACT, TERMS, LIMITS).exceptionOrNull())
