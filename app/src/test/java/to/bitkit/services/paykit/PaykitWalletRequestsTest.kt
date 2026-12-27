@@ -6272,6 +6272,30 @@ class PaykitWalletRequestsTest {
         assertTrue(changes.isNotEmpty())
     }
 
+    /** Its record is looked for only when it is past its expiry as the read begins, so the next read does. */
+    @Test
+    fun `a sent request that expires while the list is read isn't told expired before the next read`() = runTest {
+        var nowMs = 0L
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(nowMs)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        stubSending()
+        sut.sendRequest(PAYER, bitcoin(1_500uL), "coffee", expiresAtMs = 1_000L, listOf(invoice))
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        whenever(wallet.blockedCounterparties()).thenAnswer {
+            nowMs = 1_000
+            emptyList<ByteArray>()
+        }
+        sut.expireReads()
+        val changes = changesSeen()
+
+        assertEquals(listOf(true), sut.sentRequests().map { it.isRecordUnloaded })
+        runCurrent()
+        assertEquals(1, changes.size)
+        assertEquals(listOf(false), sut.sentRequests().map { it.isRecordUnloaded })
+    }
+
     @Test
     fun `an answer that comes while the records are read counts for the sent requests`() = runTest {
         stubSending()

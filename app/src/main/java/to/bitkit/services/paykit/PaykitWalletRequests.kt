@@ -2429,9 +2429,17 @@ class PaykitWalletRequests internal constructor(
         // Last, so that what a read of the feed brings meanwhile counts, such as an acceptance.
         val sent = sentRequests(blocked)
         sentExpiry.schedule(sent.filter { it.isUnanswered }.mapNotNull { it.expiresAtMs }, nowMs)
-        if (listed == null) return@reading sent
-        // One from an older backup is as it was then, and its record, still to load, may say that it was paid since.
-        sent.map { if (it.isOverdue(nowMs) && it.requestHash !in listed) it.copy(isRecordUnloaded = true) else it }
+        val endMs = clock.nowMs()
+        sent.map {
+            // One from an older backup is as it was then, and its record, still to load, may say that it was paid
+            // since. Of one that expired meanwhile the next read, which is due now, looks for the record.
+            val isUnchecked = if (it.isOverdue(nowMs)) {
+                listed != null && it.requestHash !in listed
+            } else {
+                it.isOverdue(endMs)
+            }
+            if (isUnchecked) it.copy(isRecordUnloaded = true) else it
+        }
     }
 
     // The record of a subscription never moves.
