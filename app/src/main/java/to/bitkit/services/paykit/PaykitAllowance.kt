@@ -206,6 +206,11 @@ data class PaykitAllowanceState(
      * file can stay for the next identity.
      */
     val openTries: Map<String, PaykitAllowanceTry> = emptyMap(),
+    /**
+     * Whether the last look before a read of the feed missed something, so a new Allowance starts as if it had stopped,
+     * see [PaykitAutomaticPayments.onReading].
+     */
+    val hasMissedLook: Boolean = false,
 ) {
     /**
      * Since when this wallet pays under [allowance], null for one that starts only now, as after a stop. So does a new

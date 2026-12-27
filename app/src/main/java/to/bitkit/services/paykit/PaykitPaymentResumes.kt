@@ -21,17 +21,32 @@ data class PaykitPaymentNews(
     val undecided: Long = 0L,
     /** How the payment method's attempts turned out, by ID. */
     val results: Map<String, PaykitMethodAttempt.State> = emptyMap(),
+    /** The attempts of the calls that didn't end yet, by ID. */
+    val underWay: Set<String> = emptySet(),
 ) {
-    /** Whether Paykit makes a payment now. It takes no other call meanwhile. */
+    /** Whether Paykit makes a payment now. What news of that one can tell waits until its call ended. */
     val isPaying: Boolean get() = begun != ended
+
+    /** The [results] that no call is still to tell of. */
+    val lateResults: Map<String, PaykitMethodAttempt.State> get() = results - underWay
 
     /** What tells of the payments themselves. */
     val payments: PaykitPaymentNews get() = copy(returns = 0L)
 
     fun begun() = copy(begun = begun + 1)
 
-    /** [isDecided] says whether Paykit knows how the payment did, or made none. */
-    fun ended(isDecided: Boolean) = copy(ended = ended + 1, undecided = if (isDecided) undecided else undecided + 1)
+    /** The payment method began the attempt [attemptId] for a call. */
+    fun began(attemptId: String) = copy(underWay = underWay + attemptId)
+
+    /**
+     * [isDecided] says whether Paykit knows how the payment did, or made none. [attemptId] names the attempt if one
+     * began.
+     */
+    fun ended(isDecided: Boolean, attemptId: String? = null) = copy(
+        ended = ended + 1,
+        undecided = if (isDecided) undecided else undecided + 1,
+        underWay = underWay - setOfNotNull(attemptId),
+    )
 
     /** The call that began last never reached Paykit. */
     fun notBegun() = copy(begun = begun - 1)
@@ -117,7 +132,7 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
                 if (next == null) {
                     pause = (pause * 2).coerceAtMost(LONGEST_PAUSE)
                     ask(awaitsRead = false)
-                } else if (isDue(next).also { seen = next }) {
+                } else if (isDue(next).also { seen = next.copy(results = next.lateResults) }) {
                     pause = FIRST_PAUSE
                     ask(awaitsRead = true)
                 } else if (isReadSince(wholeReads.value)) {
@@ -128,8 +143,12 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
 
         // What is known once there is news, or the read an uncertain payment waits for.
         private suspend fun nextNews(): PaykitPaymentNews = combine(news, wholeReads) { next, reads ->
-            next.takeIf { !it.isPaying && (it != seen || isReadSince(reads)) }
+            next.takeIf { if (it.isPaying) isOfAnother(it) else it != seen || isReadSince(reads) }
         }.filterNotNull().first()
+
+        // While Paykit makes a payment, which can take long, only what tells how another one ended.
+        private fun isOfAnother(next: PaykitPaymentNews): Boolean = next.undecided != seen.undecided ||
+            next.lateResults.any { seen.results[it.key] != it.value }
 
         private fun isReadSince(reads: Long): Boolean = uncertainSince.let { it != null && reads > it }
 
@@ -166,13 +185,16 @@ internal class PaykitPaymentResumes(private val news: StateFlow<PaykitPaymentNew
             if (next.undecided != seen.undecided) return true
             if (next.returns != seen.returns && !isSettled(next)) return true
             if (next.payments == seen.payments) return false
-            val results = next.results.filter { seen.results[it.key] != it.value }
+            val results = next.lateResults.filter { seen.results[it.key] != it.value }
             val known = open.orEmpty()
-            val entries = payments()
+            // Which ones are open can't be told then, so any of them may be.
+            val entries = payments() ?: return true
+            // The one Paykit makes is open too, and isn't asked for before its call ended.
+            if (next.isPaying) return entries.any { it.isBehind(results) }
             // After a question that failed it stays unknown, or nothing would ask that again.
-            if (open != null) open = entries?.open()
+            if (open != null) open = entries.open()
             // A payment Paykit began without asking the payment method is open too, and refused until it is asked.
-            return entries.orEmpty().any { it.isOpen && it.attemptId !in known || it.isBehind(results) }
+            return entries.any { it.isOpen && it.attemptId !in known || it.isBehind(results) }
         }
 
         private fun isSettled(news: PaykitPaymentNews) = settled == Settled(wallet, news.payments)

@@ -55,8 +55,6 @@ data class PaymentRequestItem(
     val isMerchantRequest: Boolean = false,
     /** Why the other side ended it, in its own words. */
     val stopReason: String? = null,
-    /** Whether it opens: of a payment of Bitkit 3.2 there is no more to tell than its card does. */
-    val hasDetails: Boolean = true,
     /** An Allowance is paying it now, so there is nothing to decide and only its details show it. */
     val isUnlisted: Boolean = false,
 ) {
@@ -70,14 +68,14 @@ data class PaymentRequestItem(
                 counterparty = payment.contact,
                 isIncoming = payment.kind != LegacyPaykitPayment.Kind.RECEIVED,
                 amount = Amount(payment.asset, payment.value).toPaykitAmount(),
-                note = "",
+                note = payment.note,
                 createdAtMs = payment.at,
                 statusRes = if (isPending) pendingRes else R.string.wallet__payment_request_status_paid,
                 isActive = false,
                 isPaid = !isPending,
                 isUnconfirmed = isPending,
                 amountStatusRes = pendingRes.takeIf { isPending },
-                hasDetails = false,
+                isAutoPaid = payment.isAutoPaid,
             )
         }
 

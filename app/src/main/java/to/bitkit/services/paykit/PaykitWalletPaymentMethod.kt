@@ -30,6 +30,7 @@ import org.lightningdevkit.ldknode.OutPoint
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
@@ -64,8 +65,11 @@ interface PaykitPaymentRails {
     /** The choice the user made for the payment Paykit is about to make, if one is staged. */
     fun stagedPlan(): PaykitPaymentPlan?
 
-    /** Keeps the saved attempt that pays the staged plan, which Paykit's answer doesn't always name. */
-    fun began(attemptId: String)
+    /**
+     * The attempt that pays the staged [plan] is saved, which Paykit's answer doesn't always name. False when another
+     * one pays it, or it is no longer staged: then nothing may be sent.
+     */
+    fun began(plan: PaykitPaymentPlan, attemptId: String): Boolean
 
     /** Set while Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then. */
     fun preview(): PaykitPreview?
@@ -264,6 +268,8 @@ class PaykitReviewedRequest(
     val note: String = "",
     /** The ID of the Allowance it is paid under, null when the user pays it. */
     val allowance: String? = null,
+    /** Its payment reference as Paykit has it, which the payment made for it has to name. */
+    val paymentReference: String? = null,
 ) {
     @Volatile
     private var isClosed = false
@@ -348,8 +354,8 @@ data class PaykitPaymentPlan(
     /** What the user wrote to the payee of an LNURL-pay endpoint. */
     val comment: String? = null,
     /**
-     * The invoice an LNURL-pay endpoint gave for exactly this payment. It is asked for before Paykit pays, as the
-     * wallet does nothing else until the payment method returns.
+     * The invoice an LNURL-pay endpoint gave for exactly this payment. It is asked for before Paykit pays, which waits
+     * only so long for the payment method.
      */
     val lnurlInvoice: String? = null,
     /** The quote the user reviewed, the only one sent; null to quote the transfer as it is paid. */
@@ -358,8 +364,10 @@ data class PaykitPaymentPlan(
     val signedTransaction: PaykitSignedTransaction? = null,
     /** What the payment is for; null when nobody asked for it. */
     val request: PaykitReviewedRequest? = null,
-    /** The public key of whom it pays. */
+    /** The public key of whom it pays, and nobody else. */
     val payee: String? = null,
+    /** Where it pays, and nowhere else; null under an Allowance, where Paykit picks one of the request's invoices. */
+    val destination: PaykitDestination? = null,
 ) {
     companion object {
         /** Spending as the source: any Lightning endpoint, or an on-chain one within [onchainFeeCapSats]. */
@@ -376,6 +384,21 @@ data class PaykitPaymentPlan(
         amount ?: return false
         if (rail == PaykitMethodAttempt.Rail.USDT) return PaykitUsdtProfile.units(amount) == usdtUnits
         return PaykitBitcoin.satsRoundedUp(amount) == amountSats
+    }
+
+    /**
+     * Whether [payment] is the one the user reviewed, or one that Paykit makes under the plan's Allowance. Paykit hands
+     * over the reference of the request a payment is for, and none for a payment without a request. Two requests with
+     * the same reference look the same, see [PaykitRunningPays.refuse].
+     */
+    fun isFor(payment: MethodPayment): Boolean {
+        val allowance = request?.allowance
+        val isStartedAlike = payment.userStarted == (allowance == null) &&
+            payment.allowanceRecordKey?.toHex() == allowance
+        val isSentThere = destination?.let { it.endpoint == payment.endpoint && it.payload == payment.payload }
+            ?: (allowance != null)
+        return isStartedAlike && isSentThere && request?.paymentReference == payment.paymentReference &&
+            isFor(payment.amount) && payee == PubkyPublicKeyFormat.fromBytes(payment.payee)
     }
 
     /** Whether the user picked something only a payment from savings or from a hardware wallet can honor. */
@@ -698,10 +721,12 @@ class PaykitWalletPaymentMethod(
         }
     }
 
-    // The choice staged for this payment, which the attempt keeps. Without one for its rail and amount nothing is paid:
-    // the user, or an allowance the user gave, decides each payment. Only an attempt already begun needs none.
+    // The choice staged for this payment, which the attempt keeps. Without one for exactly this payment nothing is
+    // paid: the user, or an allowance the user gave, decides each payment. Only an attempt already begun needs none.
     private fun planFor(rail: PaykitMethodAttempt.Rail, payment: MethodPayment): PaykitPaymentPlan? {
-        rails.stagedPlan()?.takeIf { it.covers(rail) && it.isFor(payment.amount) }?.let { return it }
+        // Read before it is asked whether this payment is refused, which it is before the next one is staged.
+        val plan = rails.stagedPlan()?.takeIf { it.covers(rail) && it.isFor(payment) }
+        if (plan != null && !running.isRefused(payment.attemptId)) return plan
         if (!isBegun(payment)) throw MethodException.NotSubmitted(UNREVIEWED)
         return null
     }
@@ -731,7 +756,10 @@ class PaykitWalletPaymentMethod(
         try {
             val (attempt, isNew) = begin(fresh)
             // Not before it is saved: one that couldn't be, as once its wallet closed, never began and isn't pending.
-            if (plan != null) rails.began(attempt.attemptId)
+            if (isNew && plan != null && !rails.began(plan, attempt.attemptId)) {
+                markFailed(attempt, UNREVIEWED)
+                throw MethodException.NotSubmitted(UNREVIEWED)
+            }
             if (isNew) return send(attempt)
             running.end(fresh.attemptId)
             isMarked = false

@@ -20,6 +20,9 @@ class LegacyPaykitPaymentTest {
         val JUNE = "2026-06-01T00:00:00Z" to "2026-07-01T00:00:00Z"
         val JULY = "2026-07-01T00:00:00Z" to "2026-08-01T00:00:00Z"
 
+        /** [JUNE] written another way. */
+        val SAME_JUNE = "2026-06-01T02:00:00+02:00" to "2026-06-30T20:00:00-04:00"
+
         fun state(attempts: List<LegacyPaykitPaymentAttempt> = emptyList(), vararg receipts: LegacyPaykitReceipt) =
             LegacyPaykitBackup(emptyList(), emptyList(), attempts, receipts.toList())
 
@@ -32,13 +35,70 @@ class LegacyPaykitPaymentTest {
             listOf(legacyAttempt("a", ALICE, amount = "0.00015", asset = "btc", at = "2026-06-23T08:30:00.250999Z"))
         )
 
-        val payment = LegacyPaykitPayment(ALICE, "0.00015", "btc", 1_782_203_400_250, LegacyPaykitPayment.Kind.PAID)
+        val kind = LegacyPaykitPayment.Kind.PAID
+        val payment = LegacyPaykitPayment(ALICE, "0.00015", "btc", 1_782_203_400_250, kind, paidFor = "request-a")
         assertEquals(mapOf("a" to payment), old.payments())
         assertEquals(
             Json.parseToJsonElement(
                 """{"contact":"$ALICE","value":"0.00015","asset":"btc","at":1782203400250,"kind":"paid"}"""
             ),
-            Json.encodeToJsonElement(payment),
+            Json.encodeToJsonElement(payment.copy(paidFor = "")),
+        )
+    }
+
+    @Test
+    fun `a payment made tells what for, a request or one period of a subscription, also a pending one`() {
+        val old = state(
+            listOf(
+                legacyAttempt("once", ALICE, "r1"),
+                legacyAttempt("june", ALICE, "r2", JUNE),
+                legacyAttempt("confirmed", ALICE, "r2", JULY, outcome = UNRESOLVED),
+                legacyAttempt("open", ALICE, "r3", outcome = UNRESOLVED),
+                legacyAttempt("failed", ALICE, "r4", outcome = FAILED),
+            ),
+            legacyReceipt("receipt", ALICE, "r2", JULY),
+            legacyReceipt("no attempt", BOB, "r2", SAME_JUNE),
+            legacyReceipt("no times", BOB, "r6", "June" to "July"),
+            legacyReceipt("without a request", ALICE, request = null),
+            legacyReceipt("received", BOB, "r5", preparedLocally = true),
+        )
+
+        assertEquals(
+            mapOf(
+                "once" to "r1",
+                "june" to "r2|1780272000000|1782864000000",
+                "confirmed" to "r2|1782864000000|1785542400000",
+                "open" to "r3",
+                "no attempt" to "r2|1780272000000|1782864000000",
+                "no times" to "r6|June|July",
+            ),
+            old.payments().mapValues { it.value.paidFor }.filterValues { it.isNotEmpty() },
+        )
+    }
+
+    @Test
+    fun `a payment keeps its note, and that an Allowance made it, however old it is`() {
+        val old = state(
+            listOf(
+                legacyAttempt("period", ALICE, "r", JUNE, isAutomatic = true, note = "Coffee club"),
+                legacyAttempt("by hand", ALICE, note = "Lunch"),
+                legacyAttempt("no message", ALICE),
+                legacyAttempt("open", ALICE, outcome = LegacyPaykitPaymentOutcome.UNRESOLVED, isAutomatic = true),
+            ),
+            legacyReceipt("received", BOB, preparedLocally = true, note = "Concert tickets"),
+        )
+
+        val shown = old.payments().mapValues { (_, payment) -> payment.note to payment.isAutoPaid }
+
+        assertEquals(
+            mapOf(
+                "period" to ("Coffee club" to true),
+                "by hand" to ("Lunch" to false),
+                "no message" to ("" to false),
+                "open" to ("" to false),
+                "received" to ("Concert tickets" to false),
+            ),
+            shown,
         )
     }
 
@@ -52,8 +112,7 @@ class LegacyPaykitPaymentTest {
                 legacyAttempt("next", ALICE, "r", JULY, outcome = LegacyPaykitPaymentOutcome.UNRESOLVED),
                 legacyAttempt("failed", ALICE, outcome = LegacyPaykitPaymentOutcome.FAILED),
             ),
-            // The same start, written another way.
-            legacyReceipt("receipt", ALICE, "r", JUNE.copy(first = "2026-06-01T02:00:00+02:00")),
+            legacyReceipt("receipt", ALICE, "r", SAME_JUNE),
         )
 
         assertEquals(
@@ -66,6 +125,42 @@ class LegacyPaykitPaymentTest {
             ),
             old.kinds(),
         )
+    }
+
+    @Test
+    fun `a receipt tells nothing of an unresolved attempt beside the one that went through`() {
+        for (period in listOf(null, JUNE)) {
+            val old = state(
+                listOf(
+                    legacyAttempt("automatic", ALICE, "r", period, outcome = UNRESOLVED, isAutomatic = true),
+                    legacyAttempt("by hand", ALICE, "r", period),
+                ),
+                legacyReceipt("receipt", ALICE, "r", period),
+            )
+
+            val expected = mapOf(
+                "automatic" to LegacyPaykitPayment.Kind.PENDING,
+                "by hand" to LegacyPaykitPayment.Kind.PAID,
+            )
+            assertEquals(expected, old.kinds())
+            assertTrue(old.payments().values.none { it.isAutoPaid })
+        }
+    }
+
+    @Test
+    fun `periods with one start and different ends are different ones`() {
+        val week = JUNE.copy(second = "2026-06-08T00:00:00Z")
+        val paid = legacyAttempt("june", ALICE, "r", JUNE)
+        val open = legacyAttempt("week", ALICE, "r", week, outcome = UNRESOLVED, isAutomatic = true)
+
+        val received = state(listOf(paid), legacyReceipt("week", ALICE, "r", week))
+        val confirmed = state(listOf(paid, open), legacyReceipt("receipt", ALICE, "r", week))
+        val unconfirmed = state(listOf(open), legacyReceipt("june", ALICE, "r", JUNE))
+
+        val both = mapOf("june" to LegacyPaykitPayment.Kind.PAID, "week" to LegacyPaykitPayment.Kind.PAID)
+        assertEquals(both, received.kinds())
+        assertEquals(both, confirmed.kinds())
+        assertEquals(both + ("week" to LegacyPaykitPayment.Kind.PENDING), unconfirmed.kinds())
     }
 
     @Test
@@ -125,3 +220,4 @@ class LegacyPaykitPaymentTest {
 }
 
 private val FAILED = LegacyPaykitPaymentOutcome.FAILED
+private val UNRESOLVED = LegacyPaykitPaymentOutcome.UNRESOLVED
