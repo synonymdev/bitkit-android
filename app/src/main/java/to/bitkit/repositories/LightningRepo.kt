@@ -55,6 +55,7 @@ import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.ClosureReason
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
@@ -913,13 +914,14 @@ class LightningRepo @Inject constructor(
         nodeAddressTypes = wanted
     }
 
-    /** The node still has [type]: so do the setting and the wallet. */
-    private suspend fun keepAddressType(type: AddressType) {
+    /** The node still has [type], or it may hold coins: so do the setting and the wallet have it. */
+    private suspend fun keepAddressType(type: AddressType, isSameWallet: () -> Boolean = { true }) {
         runSuspendCatching {
             settingsStore.update {
+                if (!isSameWallet()) return@update it
                 it.copy(addressTypesToMonitor = (it.addressTypesToMonitor + type.toSettingsString()).distinct())
             }
-            addToWallet(type)
+            if (isSameWallet()) addToWallet(type)
         }.onFailure { Logger.error("Failed to keep an address type", it, context = TAG) }
     }
 
@@ -1663,10 +1665,11 @@ class LightningRepo @Inject constructor(
         monitoredTypes: List<String>,
     ): Result<Unit> = withContext(bgDispatcher) {
         if (!isChangingAddressType.compareAndSet(false, true)) {
-            return@withContext Result.failure(AppError("Address type change already in progress"))
+            return@withContext Result.failure(AddressTypeChangeRunningError())
         }
+        val isSameWallet = notWipedSinceNow()
         try {
-            changeAddressType(selectedType, monitoredTypes)
+            changeAddressType(selectedType, monitoredTypes).orWalletReplaced(isSameWallet)
         } finally {
             isChangingAddressType.set(false)
         }
@@ -1674,53 +1677,60 @@ class LightningRepo @Inject constructor(
 
     /**
      * The wallet goes first, then the setting, then the node, which is told while it runs and else reads the setting
-     * at its next start. It waits for no node. When the node refuses, setting and wallet go back. A caller that leaves
-     * ends nothing in between.
+     * at its next start. It waits for no node. When the node refuses, the old type is selected again, and the new one
+     * stays monitored, see [keepBothTypes]. A caller that leaves ends nothing in between.
      */
     private suspend fun changeAddressType(selectedType: String, monitoredTypes: List<String>): Result<Unit> {
         val isSameWallet = notWipedSinceNow()
-        val previousSettings = settingsStore.data.first()
-        val requiredMonitoredTypes = (monitoredTypes + DEFAULT_ADDRESS_TYPE_STRING).distinct()
+        val oldSelected = settingsStore.data.first().selectedAddressType
+        val oldType = oldSelected.toAddressType() ?: AddressType.P2WPKH
         val addressType = selectedType.toAddressType() ?: AddressType.P2WPKH
-        val oldType = previousSettings.selectedAddressType.toAddressType() ?: AddressType.P2WPKH
-        var isAdded = false
+        // The old one too: its coins count on
+        val required = monitoredTypes + DEFAULT_ADDRESS_TYPE_STRING + selectedType + oldType.toSettingsString()
+        var isTouched = false
 
         return changeInWallet(
             operationName = "updateAddressType",
-            previousSettings = previousSettings,
             isSameWallet = isSameWallet,
-            undoInWallet = {
-                onchainBackend.setPrimaryAddressType(oldType)
-                if (isAdded) onchainBackend.removeMonitoredAddressType(addressType)
+            onFailed = {
+                if (isTouched) {
+                    keepBothTypes(oldSelected, addressType, isSameWallet)
+                    runSuspendCatching { if (isSameWallet()) onchainBackend.setPrimaryAddressType(oldType) }
+                        .onFailure { logAddressTypeLeft(it) }
+                }
             },
         ) {
-            isAdded = addressType !in onchainBackend.monitoredAddressTypes()
+            val isAdded = addressType !in onchainBackend.monitoredAddressTypes()
+            isTouched = true
             onchainBackend.setPrimaryAddressType(addressType)
             val loaded = onchainBackend.monitoredAddressTypes().map { it.toSettingsString() }
-            val newMonitored = (requiredMonitoredTypes + selectedType + loaded).toSet()
             saveAndTellNode(
                 isSameWallet = isSameWallet,
                 save = {
-                    it.copy(
-                        selectedAddressType = selectedType,
-                        addressTypesToMonitor = ALL_ADDRESS_TYPE_STRINGS.filter { type -> type in newMonitored },
-                    )
+                    // Never one less than before: it may hold coins, whether the wallet has it or not
+                    val types = inOrder(it.addressTypesToMonitor + required + loaded)
+                    it.copy(selectedAddressType = selectedType, addressTypesToMonitor = types)
                 },
                 tell = { lightningService.setPrimaryAddressType(addressType) },
-            )
+            ).getOrThrow()
             isAdded
         }
     }
 
+    /** What fails once a wipe began failed because of it, and is no error to tell. */
+    private fun Result<Unit>.orWalletReplaced(isSameWallet: () -> Boolean): Result<Unit> =
+        if (isFailure && !isSameWallet()) Result.failure(WalletReplacedError()) else this
+
+    private fun inOrder(types: Collection<String>): List<String> = ALL_ADDRESS_TYPE_STRINGS.filter { it in types }
+
     /**
-     * Runs [change], which says whether it added a type to the wallet, and takes everything back when it fails. Once a
-     * wipe began nothing is written any more, neither the change nor what was before it.
+     * Runs [change], which says whether it added a type to the wallet, and [onFailed] when it fails. Once a wipe began
+     * nothing is written any more, neither the change nor what was before it.
      */
     private suspend fun changeInWallet(
         operationName: String,
-        previousSettings: SettingsData,
         isSameWallet: () -> Boolean,
-        undoInWallet: suspend () -> Unit,
+        onFailed: suspend () -> Unit,
         change: suspend () -> Boolean,
     ): Result<Unit> = withContext(NonCancellable) {
         withOnchainWallet(operationName) {
@@ -1732,33 +1742,49 @@ class LightningRepo @Inject constructor(
             // An address of the new type is given out after its scan
             if (hasAdded) onchainStarter.get().scanSoon()
         }.onFailure {
-            restoreAddressTypes(previousSettings, isSameWallet)
-            if (isSameWallet()) runSuspendCatching { undoInWallet() }.onFailure { e -> logAddressTypeLeft(e) }
+            if (isSameWallet()) onFailed()
         }.map { }
     }
 
-    /** Saves a change of the address types and tells the node, unless it does not run: then it reads the setting. */
+    /**
+     * Saves a change of the address types and tells the node, unless it does not run: then it reads the setting. It
+     * throws when nothing was saved, and answers with a failure when only the node refused.
+     */
     private suspend fun saveAndTellNode(
         isSameWallet: () -> Boolean,
         save: (SettingsData) -> SettingsData,
         tell: suspend () -> Unit,
-    ) = nodeAddressTypesTurn.withLock {
+    ): Result<Unit> = nodeAddressTypesTurn.withLock {
         settingsStore.update { if (isSameWallet()) save(it) else it }
         if (!isSameWallet()) throw WalletReplacedError()
-        if (!_lightningState.value.nodeLifecycleState.isRunning()) return@withLock
-        tell()
-        nodeAddressTypes = settingsStore.data.first().nodeAddressTypes()
+        if (!_lightningState.value.nodeLifecycleState.isRunning()) return@withLock Result.success(Unit)
+        runSuspendCatching {
+            tell()
+            nodeAddressTypes = settingsStore.data.first().nodeAddressTypes()
+        }
     }
 
-    private suspend fun restoreAddressTypes(previous: SettingsData, isSameWallet: () -> Boolean) = runSuspendCatching {
-        settingsStore.update {
-            if (!isSameWallet()) return@update it
-            it.copy(
-                selectedAddressType = previous.selectedAddressType,
-                addressTypesToMonitor = previous.addressTypesToMonitor,
-            )
-        }
-    }.onFailure { Logger.error("Failed to restore the address types", it, context = TAG) }
+    /**
+     * After a change to [newType] that failed: [oldSelected] is selected again. [newType] stays monitored unless the
+     * wallet surely does not have it. A payment sent meanwhile could have left its change there, and those coins would
+     * be missing after the next open. Its balance is no proof: a payment can be under way.
+     */
+    private suspend fun keepBothTypes(oldSelected: String, newType: AddressType, isSameWallet: () -> Boolean) {
+        val kept = listOfNotNull(oldSelected, newType.toSettingsString().takeIf { mayBeInWallet(newType) })
+        runSuspendCatching {
+            settingsStore.update {
+                if (!isSameWallet()) return@update it
+                it.copy(
+                    selectedAddressType = oldSelected,
+                    addressTypesToMonitor = inOrder(it.addressTypesToMonitor + kept),
+                )
+            }
+        }.onFailure { Logger.error("Failed to restore the address types", it, context = TAG) }
+        if (newType.toSettingsString() in kept) onchainStarter.get().scanSoon()
+    }
+
+    private suspend fun mayBeInWallet(type: AddressType): Boolean =
+        runSuspendCatching { type in onchainBackend.monitoredAddressTypes() }.getOrDefault(true)
 
     // It costs sync time and hides nothing. The next open loads what the setting names.
     private fun logAddressTypeLeft(error: Throwable) {
@@ -1773,10 +1799,11 @@ class LightningRepo @Inject constructor(
 
     suspend fun setMonitoring(addressType: AddressType, enabled: Boolean): Result<Unit> = withContext(bgDispatcher) {
         if (!isChangingAddressType.compareAndSet(false, true)) {
-            return@withContext Result.failure(AppError("Address type change already in progress"))
+            return@withContext Result.failure(AddressTypeChangeRunningError())
         }
+        val isSameWallet = notWipedSinceNow()
         try {
-            changeMonitoring(addressType, enabled)
+            changeMonitoring(addressType, enabled).orWalletReplaced(isSameWallet)
         } finally {
             isChangingAddressType.set(false)
         }
@@ -1785,17 +1812,23 @@ class LightningRepo @Inject constructor(
     private suspend fun changeMonitoring(addressType: AddressType, enabled: Boolean): Result<Unit> =
         if (enabled) startMonitoring(addressType) else stopMonitoring(addressType)
 
-    /** The order of [changeAddressType]. */
+    /**
+     * The order of [changeAddressType]. The type stays on when only the node refuses: the wallet may have found coins
+     * there by then, and the node reads the setting at its next start.
+     */
     private suspend fun startMonitoring(addressType: AddressType): Result<Unit> {
-        var isAdded = false
         val isSameWallet = notWipedSinceNow()
+        var isTouched = false
         return changeInWallet(
             operationName = "setMonitoring",
-            previousSettings = settingsStore.data.first(),
             isSameWallet = isSameWallet,
-            undoInWallet = { if (isAdded) onchainBackend.removeMonitoredAddressType(addressType) },
+            onFailed = {
+                // Loaded although it failed, or not saved
+                if (isTouched && mayBeInWallet(addressType)) keepAddressType(addressType, isSameWallet)
+            },
         ) {
-            isAdded = addressType !in onchainBackend.monitoredAddressTypes()
+            val isAdded = addressType !in onchainBackend.monitoredAddressTypes()
+            isTouched = true
             if (isAdded) onchainBackend.addMonitoredAddressType(addressType)
             saveAndTellNode(
                 isSameWallet = isSameWallet,
@@ -1804,7 +1837,7 @@ class LightningRepo @Inject constructor(
                     it.copy(addressTypesToMonitor = types)
                 },
                 tell = { lightningService.addAddressTypeToMonitor(addressType) },
-            )
+            ).onFailure { Logger.warn("Failed to tell the node of a monitored address type", it, context = TAG) }
             isAdded
         }
     }
@@ -1824,7 +1857,7 @@ class LightningRepo @Inject constructor(
 
     /**
      * Takes a type away: the setting, the node, the wallet last, so that the wallet always has the types the node has.
-     * What the node keeps stays everywhere.
+     * What the node keeps stays everywhere, and so does a type that got money meanwhile: the node can take long.
      */
     private suspend fun dropAddressType(
         typeStr: String,
@@ -1838,19 +1871,33 @@ class LightningRepo @Inject constructor(
                 }
                 if (!isSameWallet()) throw WalletReplacedError()
                 if (_lightningState.value.nodeLifecycleState.isRunning()) {
-                    lightningService.removeAddressTypeFromMonitor(type)
+                    removeFromNode(type)
                     nodeAddressTypes = settingsStore.data.first().nodeAddressTypes()
                 }
             }
         }
         dropped.onFailure {
-            if (isSameWallet()) keepAddressType(type)
+            keepAddressType(type, isSameWallet)
             Logger.error("Failed to stop monitoring '$typeStr'", it, context = TAG)
             return@withContext Result.failure(it)
+        }
+        val balance = getBalanceForAddressType(type).getOrNull()
+        if (balance != 0uL) {
+            keepAddressType(type, isSameWallet)
+            val reason = if (balance == null) "failed to verify balance" else "address type has balance"
+            return@withContext Result.failure(AppError("Cannot disable monitoring: $reason"))
         }
         if (!isSameWallet()) return@withContext Result.failure(WalletReplacedError())
         runSuspendCatching { onchainBackend.removeMonitoredAddressType(type) }.onFailure { logAddressTypeLeft(it) }
         Result.success(Unit)
+    }
+
+    /** A node that does not have [type], as when it refused to add it, has nothing to take away. */
+    private suspend fun removeFromNode(type: AddressType) {
+        runSuspendCatching { lightningService.removeAddressTypeFromMonitor(type) }.onFailure { error ->
+            val causes = generateSequence(error) { it.cause }
+            if (causes.none { it is NodeException.AddressTypeNotMonitored }) throw error
+        }
     }
 
     /** False when the node still starts after [NODE_START_LIMIT]. With a stopped or failed node it ends at once. */
@@ -4507,6 +4554,8 @@ private data class PaymentRoutingRefreshStatus(
 }
 
 class RecoveryModeError : AppError("App in recovery mode, skipping node start")
+
+class AddressTypeChangeRunningError : AppError("Address type change already in progress")
 
 class WalletReplacedError : AppError("The wallet was replaced while its address types were changed")
 
