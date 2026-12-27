@@ -1645,6 +1645,9 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         sut.importLdkIndexes()
 
         assertEquals(emptySet(), record().indexed)
+        // The sync the raised floor owes is not enough here
+        sut.sync()
+        assertEquals(emptySet(), record().syncOwed)
         assertScanOwed()
     }
 
