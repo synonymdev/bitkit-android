@@ -1111,6 +1111,8 @@ fun SendSheet(
                     val sendUiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     val isRetrying by walletViewModel.isRetryingLightningPayment.collectAsStateWithLifecycle()
                     val scope = rememberCoroutineScope()
+                    // The one that failed here, as another can be the current one once it is tried again.
+                    val quickPayId = rememberSaveable { appViewModel.quickPayData.value?.id.orEmpty() }
                     SendErrorScreen(
                         title = stringResource(
                             if (sendUiState.isInitialSubscriptionPayment) {
@@ -1148,8 +1150,9 @@ fun SendSheet(
                                             appViewModel.retryContactPayment()
                                             return@onSuccess
                                         }
+                                        val isQuickPay = route.retryRoute == SendRetryRoute.QuickPay
+                                        if (isQuickPay && !appViewModel.retryQuickPay(quickPayId)) return@onSuccess
                                         appViewModel.setSendEvent(SendEvent.ClearPayConfirmation)
-                                        if (route.retryRoute == SendRetryRoute.QuickPay) appViewModel.retryQuickPay()
                                         navController.navigateTo(route.retryRoute.sendRoute) {
                                             popUpTo(navController.graph.id) { inclusive = true }
                                         }

@@ -8515,7 +8515,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `trying a failed QuickPay again makes it a new request for the same payment`() = test {
+    fun `trying a failed QuickPay again makes it a new request for the same payment, and only once`() = test {
         val bolt11 = "lnbcrt1quickpayagain"
         enableQuickPay()
         stubLightningScan(bolt11 = bolt11, amountSats = 500u)
@@ -8523,11 +8523,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         val failed = assertNotNull(sut.quickPayData.value)
 
-        sut.retryQuickPay()
+        assertTrue(sut.retryQuickPay(failed.id))
 
         val retried = assertNotNull(sut.quickPayData.value)
         assertNotEquals(failed.id, retried.id)
         assertEquals(failed, retried.copy(id = failed.id))
+
+        assertFalse(sut.retryQuickPay(failed.id))
+        assertEquals(retried, sut.quickPayData.value)
     }
 
     @Test
