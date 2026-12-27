@@ -21,6 +21,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -38,6 +39,7 @@ import java.io.IOException
 import java.security.KeyStore
 import java.security.KeyStoreException
 import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -272,6 +274,19 @@ class MigrationServiceTest : BaseUnitTest() {
         }
 
         verifyNoInteractions(saveWalletSeed)
+    }
+
+    @Test
+    fun `an import that a wipe ends is not marked as done, so a wipe that fails loses no old wallet`() = test {
+        givenOldWallet { null }
+        whenever { saveWalletSeed.saveExisting(any(), anyOrNull(), any()) }.thenAnswer {
+            throw CancellationException("Wallet wipe started")
+        }
+
+        withoutLegacyFiles { service ->
+            assertFailsWith<CancellationException> { service.migrateFromReactNative() }
+            assertFalse(service.isMigrationChecked())
+        }
     }
 
     private fun givenOldWallet(passphrase: () -> String?) {

@@ -442,10 +442,11 @@ class MigrationService internal constructor(
             .onFailure { Logger.error("Failed to read '$key' from the old keychain", it, context = TAG) }
             .getOrNull()
 
-    suspend fun migrateFromReactNative() = runCatching {
+    /** A cancelled import has not failed: it is not marked as done, and the next start tries again. */
+    suspend fun migrateFromReactNative() = runSuspendCatching {
         setShowingMigrationLoading(true)
 
-        val seedMigrated = runCatching { migrateSeed() }.map { true }.onFailure {
+        val seedMigrated = runSuspendCatching { migrateSeed() }.map { true }.onFailure {
             if (it is LegacyPassphraseUnreadable) throw it
             Logger.warn("Could not migrate mnemonic: $it. User will need to manually restore.", context = TAG)
         }.getOrDefault(false)
