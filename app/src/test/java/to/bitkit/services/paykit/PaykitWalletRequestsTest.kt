@@ -347,6 +347,15 @@ class PaykitWalletRequestsTest {
         sut.onRead(wallet, sut.receive(wallet))
     }
 
+    /** Reads the feed of [wallet], which Paykit answers with [report]. */
+    private suspend fun PaykitWalletRequests.readFeedAs(
+        report: WalletReceiveReport,
+        wallet: NativeWallet = this@PaykitWalletRequestsTest.wallet,
+    ): PaykitFeedReadEnd {
+        doReturn(report).whenever(wallet).receive()
+        return onRead(wallet, receive(wallet))
+    }
+
     @Test
     fun `the lists count as synced from the first feed read until the wallet closes or opens again`() = runTest {
         val changes = mutableListOf<Unit>()
@@ -432,7 +441,7 @@ class PaykitWalletRequestsTest {
         }
 
         at(1_000L)
-        assertEquals(PaykitFeedReadEnd.COMPLETE, sut.onRead(wallet, receiveReport()))
+        assertEquals(PaykitFeedReadEnd.COMPLETE, sut.readFeedAs(receiveReport()))
         at(5_999L)
         assertEquals(0, reads())
         at(6_000L)
@@ -440,9 +449,50 @@ class PaykitWalletRequestsTest {
         assertEquals(0, reads(), "the payment's own read counts too")
 
         at(20_000L)
-        sut.onRead(wallet, receiveReport(more = true))
-        sut.onRead(mock(), receiveReport())
+        sut.readFeedAs(receiveReport(more = true))
+        sut.readFeedAs(receiveReport(), wallet = mock())
+        doReturn(receiveReport()).whenever(wallet).receive()
         assertEquals(1, reads(), "a read that stopped early, or of another wallet, says nothing")
+
+        at(30_000L)
+        val report = sut.receive(wallet)
+        at(35_000L)
+        sut.onRead(wallet, report)
+        assertEquals(1, reads(), "a read is as old as Paykit's answer")
+    }
+
+    // What follows a read can wait for the network, as when Paykit is asked whether another phone took over.
+    @Test
+    fun `the feed's last answer counts, also when an older read ends after it or nothing follows it`() = runTest {
+        whenever(wallet.payRequest(any(), any())).thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
+        val whole = receiveReport()
+        val parts = listOf(receiveReport(more = true), receiveReport(stopped = true))
+        for (part in parts) {
+            for (endsLate in listOf(true, false)) {
+                val name = "more ${part.more}, stopped ${part.stopped}, an older one ends late $endsLate"
+                doReturn(whole).whenever(wallet).receive()
+                val older = sut.receive(wallet)
+                if (!endsLate) {
+                    sut.onRead(wallet, older)
+                    assertTrue(sut.wasLastReadWhole(wallet), name)
+                    assertTrue(sut.wasLastReadToEnd(wallet), name)
+                }
+
+                doReturn(part).whenever(wallet).receive()
+                val newer = sut.receive(wallet)
+                if (endsLate) {
+                    sut.onRead(wallet, newer)
+                    sut.onRead(wallet, older)
+                }
+                assertFalse(sut.wasLastReadWhole(wallet), name)
+                assertFalse(sut.wasLastReadToEnd(wallet), name)
+
+                clearInvocations(wallet)
+                doReturn(whole).whenever(wallet).receive()
+                assertFailsWith<WalletException.NotSent> { sut.pay(RequestId(PAYER_BYTES, HASH), byHand) }
+                verify(wallet).receive()
+            }
+        }
     }
 
     private val byHand = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
@@ -1081,8 +1131,8 @@ class PaykitWalletRequestsTest {
             return calls.take(calls.indexOf("payRequest")).count { it == "receive" }
         }
 
-        sut.onRead(wallet, end)
-        sut.onRead(wallet, more)
+        sut.readFeedAs(end)
+        sut.readFeedAs(more)
         assertEquals(3, reads(more, more, end, takeMs = 100L), "A cancellation may be further on")
         nowMs += 60_000L
         assertEquals(1, reads(receiveReport(stopped = true, more = true), takeMs = 100L))
@@ -1131,7 +1181,7 @@ class PaykitWalletRequestsTest {
         }
 
         at(1_000L)
-        sut.onRead(wallet, receiveReport())
+        sut.readFeedAs(receiveReport())
         at(5_999L)
         assertEquals(0, reads())
         at(6_000L)
@@ -1425,9 +1475,8 @@ class PaykitWalletRequestsTest {
         suspend fun pay() = sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true }
 
         parts.forEach { part ->
-            sut.onRead(wallet, end)
-            sut.onRead(wallet, part)
-            whenever(wallet.receive()).thenReturn(part)
+            sut.readFeedAs(end)
+            sut.readFeedAs(part)
             assertEquals(PaykitAutomaticPayResult.WAITING, pay())
         }
         verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
@@ -1568,9 +1617,8 @@ class PaykitWalletRequestsTest {
 
     @Test
     fun `nothing is paid under an allowance when a read finds more in the feed at the last moment`() = runTest {
-        val part = receiveReport(more = true)
-        whenever(wallet.receive()).thenReturn(part)
-        sut.onRead(wallet, receiveReport())
+        sut.readFeedAs(receiveReport())
+        doReturn(receiveReport(more = true)).whenever(wallet).receive()
 
         val result = sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) {
             // The read has just ended, and nothing has handled its report yet.
@@ -1589,8 +1637,8 @@ class PaykitWalletRequestsTest {
             .thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
         val id = RequestId(PAYER_BYTES, HASH)
         val report = CompletableDeferred<WalletReceiveReport>()
+        sut.readFeedAs(receiveReport())
         whenever(wallet.receive()).doSuspendableAnswer { report.await() }
-        sut.onRead(wallet, receiveReport())
 
         val result = sut.payUnderAllowance(id, "0303", 5uL) {
             backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { sut.readFeed(wallet) }
@@ -1623,7 +1671,7 @@ class PaykitWalletRequestsTest {
 
     @Test
     fun `a payment under an allowance asks right before it goes out, and pays nothing without a yes`() = runTest {
-        sut.onRead(wallet, receiveReport())
+        sut.readFeedAs(receiveReport())
         val id = RequestId(PAYER_BYTES, HASH)
 
         assertEquals(PaykitAutomaticPayResult.STOPPED, sut.payUnderAllowance(id, "0303", 5uL) { false })
@@ -1957,7 +2005,7 @@ class PaykitWalletRequestsTest {
                 }
             }
             refusing(wallet)
-            sut.onRead(wallet, receiveReport())
+            sut.readFeedAs(receiveReport())
             val both = listOf(RECORD.toHex(), periodRecord.toHex())
 
             repeat(3) { sut.followOrders(wallet) }
@@ -1971,7 +2019,7 @@ class PaykitWalletRequestsTest {
             asked.clear()
             val opened = mock<NativeWallet>()
             refusing(opened)
-            sut.onRead(opened, receiveReport())
+            sut.readFeedAs(receiveReport(), opened)
             sut.followOrders(opened)
             assertEquals(both, asked, "$code, by the wallet opened anew")
         }
@@ -1990,9 +2038,9 @@ class PaykitWalletRequestsTest {
         }
 
         // With records still to be listed, the answer can change by itself.
-        sut.onRead(wallet, receiveReport(recordsUnlisted = "listing"))
+        sut.readFeedAs(receiveReport(recordsUnlisted = "listing"))
         repeat(2) { sut.followOrders(wallet) }
-        sut.onRead(wallet, receiveReport())
+        sut.readFeedAs(receiveReport())
         repeat(2) { sut.followOrders(wallet) }
         assertEquals(3, asked)
 
@@ -6927,7 +6975,7 @@ class PaykitWalletRequestsTest {
     }
 
     private suspend fun followFeedRead(more: Boolean = false) {
-        sut.onRead(wallet, receiveReport(more = more))
+        sut.readFeedAs(receiveReport(more = more))
         sut.afterReceive(wallet)
     }
 
@@ -7696,7 +7744,7 @@ class PaykitWalletRequestsTest {
         whenever(wallet.payeeActivity()).thenReturn(activityList(record))
         val unclear = PaykitSentRequest("id", PAYER, 1uL, "coffee", 0L, invoice = "lnbc")
         orders.save(listOf(unclear))
-        sut.onRead(wallet, receiveReport())
+        sut.readFeedAs(receiveReport())
 
         sut.followOrders(wallet)
         assertEquals(listOf(unclear), orders.load())

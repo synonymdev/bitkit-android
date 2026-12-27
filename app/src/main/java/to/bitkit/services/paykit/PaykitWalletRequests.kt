@@ -1034,7 +1034,7 @@ class PaykitWalletRequests internal constructor(
         val keys: MutableSet<String> = ConcurrentHashMap.newKeySet()
     }
 
-    /** A read of [wallet]'s feed that ended at [atMs], see [wasLastReadWhole] and [wasLastReadToEnd]. */
+    /** A read of [wallet]'s feed that Paykit answered at [atMs], see [wasLastReadWhole] and [wasLastReadToEnd]. */
     private class FeedRead(
         val wallet: NativeWallet,
         val atMs: Long,
@@ -1440,7 +1440,7 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    /** When the read ended that a payment under an Allowance goes by, made now unless one just was, or null. */
+    /** When Paykit answered the read a payment under an Allowance goes by, made now unless one just was, or null. */
     private suspend fun newReadAtMs(wallet: NativeWallet): Long? {
         val last = newRead(wallet)?.takeIf { isReadSinceReturn() }
         // By the read itself, as what follows it can take long.
@@ -2949,7 +2949,8 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * Reads the feed of [wallet]. Nothing is paid under an Allowance meanwhile, nor after a read that left more.
+     * Reads the feed of [wallet]. Nothing is paid under an Allowance meanwhile, nor after a read that left more. One
+     * that reached the end spares a payment right after it a read of its own, unless a later one found more.
      * [onAnswered] gets the wallet's answer before anything else happens with it.
      */
     suspend fun receive(wallet: NativeWallet, onAnswered: (WalletReceiveReport) -> Unit = {}): WalletReceiveReport =
@@ -2959,6 +2960,13 @@ class PaykitWalletRequests internal constructor(
             val returns = paymentNews.value.returns
             readOnce(wallet).also { report ->
                 returnsAtRead = returns
+                // In the order of the answers: what follows this one can take longer than a later read, or fail.
+                lastRead = FeedRead(
+                    wallet = wallet,
+                    atMs = clock.nowMs(),
+                    isWhole = PaykitFeedReadEnd.of(report) == PaykitFeedReadEnd.COMPLETE,
+                    isAtEnd = !report.more && !report.stopped,
+                )
                 onAnswered(report)
                 // Paykit pays nothing before its records are listed.
                 if (report.recordsUnlisted == null) onReadAnswered()
@@ -3047,22 +3055,13 @@ class PaykitWalletRequests internal constructor(
         return kept.filter { it.id !in waiting }.mapTo(mutableSetOf()) { it.id }
     }
 
-    /**
-     * Notes where the read of the feed that just returned [report] ended. One that reached the end spares a payment
-     * right after it a read of its own, unless a later one found more.
-     */
+    /** Takes note of what the read of the feed that returned [report] brought, and answers where it ended. */
     fun onRead(wallet: NativeWallet, report: WalletReceiveReport): PaykitFeedReadEnd =
         PaykitFeedReadEnd.of(report).also {
             // Also one without events can change what is listed, and bring a record that puts a request in more doubt.
             expireReads()
             beforeLoss.set(BeforeLoss(wallet))
             noteReceivedLists(wallet, report)
-            lastRead = FeedRead(
-                wallet = wallet,
-                atMs = clock.nowMs(),
-                isWhole = it == PaykitFeedReadEnd.COMPLETE,
-                isAtEnd = !report.more && !report.stopped,
-            )
         }
 
     private fun noteReceivedLists(wallet: NativeWallet, report: WalletReceiveReport) {
