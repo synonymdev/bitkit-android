@@ -1811,7 +1811,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         assertEquals(MAIN_KEYS, record().imported)
         assertEquals(keys(SEGWIT, TAPROOT), record().syncOwed)
         assertScanOwed(SEGWIT)
-        assertFailsWith<OnchainWalletException.Persistence> { sut.newAddress(TAPROOT) }
+        assertScanOwed(TAPROOT)
 
         // A sync that began without the addresses does not count for them
         sut.sync()

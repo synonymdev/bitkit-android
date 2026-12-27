@@ -575,6 +575,8 @@ class OnchainWalletService @Inject constructor(
         val target = account ?: open.wallet.primaryAccount()
         // Asked each time: another device's reservations can come in at any moment
         applyReservedIndexes(open, listOf(target))
+        // Before the reveal, so that one that keeps failing reads as "not yet" and holds back no cancel
+        if (!record(open).mayHandOut(target)) throw OnchainWalletScanOwed()
         // Never an address at or below the floor: an account whose reveal failed is tried again first
         if (target in open.belowFloor) revealToFloor(open, target).getOrThrow()
         // Once the store has revealed the address, its floor is written whatever happens to the caller

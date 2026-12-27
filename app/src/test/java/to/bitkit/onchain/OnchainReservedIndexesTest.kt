@@ -300,7 +300,7 @@ class OnchainReservedIndexesTest : BaseUnitTest() {
         assertEquals(4u, floor(TAPROOT))
 
         sut.sync()
-        assertFailsWith<IllegalStateException> { sut.newAddress(SEGWIT) }
+        assertFailsWith<OnchainWalletScanOwed> { sut.newAddress(SEGWIT) }
         assertEquals(5u, sut.newAddress(TAPROOT).index)
 
         wallet.revealErrors.clear()
@@ -332,12 +332,12 @@ class OnchainReservedIndexesTest : BaseUnitTest() {
         wallet.revealErrors[SEGWIT] = IllegalStateException("disk full")
         reserve(SEGWIT_KEY to 9)
 
-        assertFailsWith<IllegalStateException> { sut.newAddress() }
+        assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
         assertEquals(9u, floor())
         assertFalse(sut.facts().scanOwed)
         assertTrue(sut.facts().syncOwed)
         val record = record()
-        repeat(3) { assertFailsWith<IllegalStateException> { sut.newAddress() } }
+        repeat(3) { assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() } }
         // Such a sync did not ask for the addresses
         sut.sync()
         assertEquals(record, record())
@@ -423,7 +423,8 @@ class OnchainReservedIndexesTest : BaseUnitTest() {
             wallet.revealHold = hold
             reserve(SEGWIT_KEY to 9)
             val dead = sut
-            val address = async { runSuspendCatching { dead.newAddress() } }
+            assertFailsWith<OnchainWalletScanOwed> { dead.newAddress() }
+            val sync = async { runSuspendCatching { dead.sync() } }
             hold.reached.await()
 
             restart(revealed = if (isRevealed) wallet.revealed.toMap() else emptyMap())
@@ -435,7 +436,7 @@ class OnchainReservedIndexesTest : BaseUnitTest() {
             assertEquals(emptyList(), wallet.scans())
             assertEquals(10u, sut.newAddress().index)
             hold.release()
-            address.await()
+            sync.await()
             sut.wipe(0)
         }
     }
