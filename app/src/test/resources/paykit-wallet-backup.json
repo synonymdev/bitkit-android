@@ -158,7 +158,7 @@
           "at": 1772530200000,
           "kind": "paid",
           "note": "Gym",
-          "paidFor": "aaaabbbb-1111-4222-8333-000000000007|2026-03-01T00:00:00Z|2026-04-01T00:00:00Z"
+          "paidFor": "aaaabbbb-1111-4222-8333-000000000007|1772323200000|1775001600000"
         },
         "ccccdddd-1111-4222-8333-000000000001": {
           "contact": "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady",

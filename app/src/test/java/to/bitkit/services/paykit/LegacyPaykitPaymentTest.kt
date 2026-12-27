@@ -20,6 +20,9 @@ class LegacyPaykitPaymentTest {
         val JUNE = "2026-06-01T00:00:00Z" to "2026-07-01T00:00:00Z"
         val JULY = "2026-07-01T00:00:00Z" to "2026-08-01T00:00:00Z"
 
+        /** [JUNE] written another way. */
+        val SAME_JUNE = "2026-06-01T02:00:00+02:00" to "2026-06-30T20:00:00-04:00"
+
         fun state(attempts: List<LegacyPaykitPaymentAttempt> = emptyList(), vararg receipts: LegacyPaykitReceipt) =
             LegacyPaykitBackup(emptyList(), emptyList(), attempts, receipts.toList())
 
@@ -55,7 +58,8 @@ class LegacyPaykitPaymentTest {
                 legacyAttempt("failed", ALICE, "r4", outcome = FAILED),
             ),
             legacyReceipt("receipt", ALICE, "r2", JULY),
-            legacyReceipt("no attempt", BOB, "r2", JUNE),
+            legacyReceipt("no attempt", BOB, "r2", SAME_JUNE),
+            legacyReceipt("no times", BOB, "r6", "June" to "July"),
             legacyReceipt("without a request", ALICE, request = null),
             legacyReceipt("received", BOB, "r5", preparedLocally = true),
         )
@@ -63,9 +67,10 @@ class LegacyPaykitPaymentTest {
         assertEquals(
             mapOf(
                 "once" to "r1",
-                "june" to "r2|2026-06-01T00:00:00Z|2026-07-01T00:00:00Z",
-                "confirmed" to "r2|2026-07-01T00:00:00Z|2026-08-01T00:00:00Z",
-                "no attempt" to "r2|2026-06-01T00:00:00Z|2026-07-01T00:00:00Z",
+                "june" to "r2|1780272000000|1782864000000",
+                "confirmed" to "r2|1782864000000|1785542400000",
+                "no attempt" to "r2|1780272000000|1782864000000",
+                "no times" to "r6|June|July",
             ),
             old.payments().mapValues { it.value.paidFor }.filterValues { it.isNotEmpty() },
         )
@@ -107,8 +112,7 @@ class LegacyPaykitPaymentTest {
                 legacyAttempt("next", ALICE, "r", JULY, outcome = LegacyPaykitPaymentOutcome.UNRESOLVED),
                 legacyAttempt("failed", ALICE, outcome = LegacyPaykitPaymentOutcome.FAILED),
             ),
-            // The same start, written another way.
-            legacyReceipt("receipt", ALICE, "r", JUNE.copy(first = "2026-06-01T02:00:00+02:00")),
+            legacyReceipt("receipt", ALICE, "r", SAME_JUNE),
         )
 
         assertEquals(

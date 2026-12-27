@@ -150,8 +150,11 @@ private fun LegacyPaykitPaymentAttempt.occasion() =
 private fun LegacyPaykitReceipt.occasion() =
     paymentRequestId?.let { Occasion(counterparty, it, periodStartsAt?.let(::instant)) }
 
-private fun paidFor(requestId: String?, startsAt: String?, endsAt: String?) =
-    requestId?.let { listOfNotNull(it, startsAt, endsAt).joinToString("|") }.orEmpty()
+/** Has both ends of a period in Unix milliseconds, as one moment can be written in several ways. */
+private fun paidFor(requestId: String?, startsAt: String?, endsAt: String?): String {
+    val ends = listOfNotNull(startsAt, endsAt).map { instant(it)?.toEpochMilli()?.toString() ?: it }
+    return requestId?.let { (listOf(it) + ends).joinToString("|") }.orEmpty()
+}
 
 private fun payment(
     counterparty: String,

@@ -599,7 +599,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     fun `what the user's other phone read on the homeserver counts here until this one read it`() = test {
         // As both apps write it.
         val payment = """{"contact":"$SAVED","value":"12.34","asset":"usd","at":1782133200000,"kind":"paid",""" +
-            """"paidFor":"r1|2026-06-01T00:00:00Z|2026-07-01T00:00:00Z"}"""
+            """"paidFor":"r1|1780272000000|1782864000000"}"""
         val read = """{"contacts":{"$SAVED":"Alex","$BLOCKED":""},"blocked":["$REMOVED"],""" +
             """"payments":{"a1":$payment},"hadSubscription":true}"""
         val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!.toHex()
@@ -1315,13 +1315,16 @@ class PaykitLegacyImportTest : BaseUnitTest() {
     @Test
     fun `a payment two copies have under different IDs shows once, whichever came first`() = test {
         val identity = PubkyPublicKeyFormat.toBytes(ACCOUNT)!!
-        for (period in listOf(null, JUNE)) {
+        // The same period, written another way.
+        val sameJune = "2026-06-01T02:00:00+02:00" to "2026-06-30T20:00:00-04:00"
+        for ((period, samePeriod) in listOf(null to null, JUNE to sameJune)) {
             // In the older copy a proof or a receipt tells that the attempt went through, in the newer one it failed.
             val attempt = legacyAttempt("b", SAVED, "r", period)
             val failed = attempt.copy(outcome = LegacyPaykitPaymentOutcome.FAILED)
             val older = state(emptyList(), attempts = listOf(attempt)).rows()
-            val withProof = state(emptyList(), attempts = listOf(failed, legacyAttempt("proof", SAVED, "r", period)))
-            val receipt = legacyReceipt("a", SAVED, "r", period, at = "2026-06-22T13:00:01Z")
+            val proven = legacyAttempt("proof", SAVED, "r", samePeriod)
+            val withProof = state(emptyList(), attempts = listOf(failed, proven))
+            val receipt = legacyReceipt("a", SAVED, "r", samePeriod, at = "2026-06-22T13:00:01Z")
             val withReceipt = state(emptyList(), attempts = listOf(failed), receipts = listOf(receipt))
             for (newer in listOf(withProof.rows(), withReceipt.rows())) {
                 for ((first, second) in listOf(older to newer, newer to older)) {
