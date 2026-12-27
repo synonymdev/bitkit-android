@@ -534,7 +534,9 @@ class QuickPayRepo @Inject constructor(
 
     private suspend fun dispatchBolt11(invoice: ResolvedInvoice, op: InFlightOp, canDispatch: () -> Boolean) {
         var isAuthorizationLapsed = false
-        lightningRepo.payInvoiceAuthorizedAtSubmission(invoice.bolt11, sats = null, canDispatch) {
+        // The payment can wait for long before it is submitted, and its screen can close meanwhile.
+        val canSubmit = { canDispatch() && hasScreen(op) }
+        lightningRepo.payInvoiceAuthorizedAtSubmission(invoice.bolt11, sats = null, canSubmit) {
             isAuthorizationLapsed = !canDispatch()
             !isAuthorizationLapsed && tryMarkDispatched(op)
         }.fold(
@@ -561,6 +563,8 @@ class QuickPayRepo @Inject constructor(
         }
     }
 
+    private fun hasScreen(op: InFlightOp): Boolean = op.sessionId?.let { sessionFlows[it] } != null
+
     /**
      * Whether [op] goes out now. For one whose screen closed it doesn't, and it is given up, so that the next screen of
      * its request pays instead.
@@ -575,7 +579,7 @@ class QuickPayRepo @Inject constructor(
                 current.rejection = rejection
                 return@withLock false
             }
-            if (current.sessionId?.let { sessionFlows[it] } == null) {
+            if (!hasScreen(current)) {
                 refundUnsentLocked(current, QuickPaySessionEvent.FallBackToConfirm)
                 removeOpLocked(current)
                 return@withLock false
@@ -1150,7 +1154,7 @@ class QuickPayRepo @Inject constructor(
         val paymentRequest: String,
         var dispatched: Boolean,
         var requestId: String,
-        var sessionId: String?,
+        @Volatile var sessionId: String?,
         var job: Job?,
         var paymentId: String?,
         var rejection: QuickPayRejection? = null,
