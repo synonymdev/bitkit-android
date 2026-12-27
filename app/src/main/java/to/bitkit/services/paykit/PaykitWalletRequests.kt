@@ -1225,7 +1225,7 @@ class PaykitWalletRequests internal constructor(
             val payee = PubkyPublicKeyFormat.fromBytes(id.payee)
             val invoiced = invoiced(plan, destination)
             if (!isAnsweredBeforePayment(wallet)) return@paying unanswered(PaykitIncomingRequest.key(id))
-            val staged = invoiced.copy(request = reviewed(id, wallet), payee = payee)
+            val staged = invoiced.copy(request = reviewed(id, wallet), payee = payee, destination = destination)
             payReviewed(staged, PaidObligation(id.requestHash), wallet, watched) {
                 wallet.payRequest(id, destination.paymentOptions)
             }
@@ -1248,7 +1248,7 @@ class PaykitWalletRequests internal constructor(
                 val invoiced = invoiced(plan, destination)
                 if (!isAnsweredBeforePayment(wallet)) return@paying unanswered(request.key)
                 val reviewed = PaykitReviewedRequest(request.key, request.expiresAtMs, clock, request.note)
-                val staged = invoiced.copy(request = reviewed, payee = request.payee)
+                val staged = invoiced.copy(request = reviewed, payee = request.payee, destination = destination)
                 payReviewed(staged, PaidObligation(request.id.requestHash, period), wallet, watched) {
                     wallet.payPeriod(request.id, period, destination.paymentOptions)
                 }
@@ -1533,7 +1533,7 @@ class PaykitWalletRequests internal constructor(
                     unanswered += payment
                     Logger.info("Telling Paykit to pay on '${plan.rail}'", context = TAG)
                     try {
-                        pay()
+                        pay().also { if (payment.attemptId == null) refuseLate(it) }
                     } finally {
                         if (payment.attemptId == null) unanswered -= payment
                     }
@@ -1559,6 +1559,12 @@ class PaykitWalletRequests internal constructor(
             if (result == null || result is PaykitPayResult.Pending) keepUnanswered(payment.attemptId, obligation)
             journal.note(end)
         }
+    }
+
+    // The method can still be told to pay it, by then beside another payment to the same contact.
+    private fun refuseLate(answer: PaymentResult) {
+        val outcome = (answer.decision as? PaymentDecision.Outcome)?.outcome ?: return
+        journal.running.refuse(PaykitOutcomeRank.attemptId(outcome))
     }
 
     // Whether Paykit wrote how the payment ended, or made none. Else it has to ask.
@@ -1682,7 +1688,7 @@ class PaykitWalletRequests internal constructor(
                 return@payingAlone PaykitPayment(PaykitPayResult.Refused(DESTINATION_CHANGED), attempt = null)
             }
             val invoiced = invoiced(plan, destination)
-            val reviewed = invoiced.copy(payee = PubkyPublicKeyFormat.fromBytes(payee))
+            val reviewed = invoiced.copy(payee = PubkyPublicKeyFormat.fromBytes(payee), destination = destination)
             payReviewed(reviewed, obligation = null, wallet, watched) {
                 wallet.payWithoutRequest(payee, destination.amount, destination.paymentOptions)
             }

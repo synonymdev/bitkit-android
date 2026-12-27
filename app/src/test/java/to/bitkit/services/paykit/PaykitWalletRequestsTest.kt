@@ -11,7 +11,9 @@ import com.synonym.paykit.EntryReceipt
 import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
+import com.synonym.paykit.MethodException
 import com.synonym.paykit.MethodOutcome
+import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
@@ -135,6 +137,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -364,7 +367,7 @@ class PaykitWalletRequestsTest {
 
         val result = sut.pay(RequestId(PAYER_BYTES, HASH), plan)
 
-        assertEquals(plan, staged?.copy(request = null, payee = null))
+        assertEquals(plan.copy(payee = PAYER, destination = reviewed), staged?.copy(request = null))
         assertNull(stage.current)
         assertEquals(PaykitPayResult.Outcome(outcome), result)
         verify(wallet).acknowledgePaymentOutcome(outcome)
@@ -981,6 +984,47 @@ class PaykitWalletRequestsTest {
         assertEquals(0, reads())
         at(6_000L)
         assertEquals(1, reads())
+    }
+
+    @Test
+    fun `a payment the method gets only after its call ended never takes the place of the next one`() = runTest {
+        val paid = mutableListOf<String>()
+        whenever(rails.isNodeRunning()).thenReturn(true)
+        whenever(rails.stagedPlan()).thenAnswer { stage.current }
+        whenever(rails.began(any(), any())).thenAnswer { stage.began(it.getArgument(0), it.getArgument<String>(1)) }
+        whenever(rails.paymentHash(any())).thenAnswer { it.getArgument<String>(0) }
+        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any()))
+            .thenAnswer { paid += it.getArgument<String>(0) }
+        val sut = createSut()
+        val scope = appScope(Dispatchers.Unconfined, "PaykitWalletRequestsTest")
+        val method = PaykitWalletPaymentMethod(rails, usdt = null, sut.journal, scope, lightningWait = Duration.ZERO)
+        fun payment(id: String) = MethodPayment(
+            payer = ByteArray(32),
+            payee = PAYER_BYTES,
+            endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+            payload = "invoice $id",
+            amount = PaykitBitcoin.amount(5uL),
+            attemptId = id,
+            paymentReference = null,
+            userStarted = false,
+            allowanceRecordKey = ByteArray(32),
+        )
+        fun pending(id: String) = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending(id)), emptyList())
+        var late: Result<MethodOutcome>? = null
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).thenReturn(pending("late"))
+            .doSuspendableAnswer {
+                late = runCatching { method.pay(payment("late")) }
+                method.pay(payment("next"))
+                pending("next")
+            }
+
+        for (hash in listOf(HASH, OTHER_HASH)) {
+            sut.payUnderAllowance(RequestId(PAYER_BYTES, hash), "0303", 5uL) { true }
+        }
+
+        assertIs<MethodException.NotSubmitted>(late?.exceptionOrNull())
+        assertEquals(listOf("invoice next"), paid)
+        assertNull(sut.journal.attempt("late"))
     }
 
     @Test
@@ -1984,7 +2028,7 @@ class PaykitWalletRequestsTest {
         asksMethod.complete(Unit)
         sheet.join()
 
-        assertEquals(plan, staged?.copy(request = null, payee = null))
+        assertEquals(plan.copy(payee = PAYER, destination = reviewed), staged?.copy(request = null))
         assertNull(stage.current)
         verify(wallet).acknowledgePaymentOutcome(outcome)
     }
@@ -2327,7 +2371,7 @@ class PaykitWalletRequestsTest {
 
         assertEquals(PaykitPayment(PaykitPayResult.Outcome(outcome), null), sut.pay(id, plan, ways.last()) { true })
         verify(wallet).payRequest(eq(id), check { assertPays(ways.last(), it) })
-        assertEquals(plan.copy(payee = PAYER), staged?.copy(request = null))
+        assertEquals(plan.copy(payee = PAYER, destination = ways.last()), staged?.copy(request = null))
     }
 
     @Test
@@ -6991,7 +7035,7 @@ class PaykitWalletRequestsTest {
         val result = createSut(canPayWithoutRequest = true).payContact(PAYER, plan)
 
         assertEquals(PaykitPayResult.Outcome(outcome), result)
-        assertEquals(plan.copy(payee = PAYER), staged)
+        assertEquals(plan.copy(payee = PAYER, destination = reviewed), staged)
         assertNull(stage.current)
         verify(wallet).payWithoutRequest(
             payee = check { assertTrue(it.contentEquals(PAYER_BYTES)) },

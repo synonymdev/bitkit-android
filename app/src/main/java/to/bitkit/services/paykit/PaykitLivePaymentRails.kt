@@ -281,7 +281,7 @@ class PaykitLivePaymentRails @Inject constructor(
 
     override fun stagedPlan(): PaykitPaymentPlan? = stage.plans.current
 
-    override fun began(plan: PaykitPaymentPlan, attemptId: String) = stage.plans.began(plan, attemptId)
+    override fun began(plan: PaykitPaymentPlan, attemptId: String): Boolean = stage.plans.began(plan, attemptId)
 
     override fun preview(): PaykitPreview? = stage.plans.preview
 

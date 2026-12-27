@@ -38,7 +38,6 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
@@ -886,22 +885,32 @@ class PaykitPaymentPlans {
 
     // By payee, each held until Paykit answered the payment.
     private val payees = ConcurrentHashMap<String, Mutex>()
-    private val staged = AtomicReference<Staged?>()
+    private val stagedLock = Any()
 
-    val current: PaykitPaymentPlan? get() = staged.get()?.plan
+    @Volatile
+    private var staged: Staged? = null
+
+    val current: PaykitPaymentPlan? get() = staged?.plan
 
     /**
      * The method saved the attempt [attemptId], which pays [plan]. The plan pays no other one, so the next payment can
-     * be staged while Paykit still waits for this one or writes how it ended.
+     * be staged while Paykit still waits for this one or writes how it ended. False when [plan] is no longer staged,
+     * as another attempt pays it or its call ended.
      */
-    fun began(plan: PaykitPaymentPlan, attemptId: String) {
-        val payment = staged.get()?.takeIf { it.plan === plan } ?: return
-        payment.onBegan(attemptId)
-        end(payment)
+    fun began(plan: PaykitPaymentPlan, attemptId: String): Boolean {
+        val payment = staged?.takeIf { it.plan === plan } ?: return false
+        return end(payment) { payment.onBegan(attemptId) }
     }
 
-    private fun end(payment: Staged) {
-        if (staged.compareAndSet(payment, null)) mutex.unlock()
+    // Once for each payment, before the next one is staged. Its call goes on only after [atEnd].
+    private fun end(payment: Staged, atEnd: () -> Unit = {}): Boolean {
+        synchronized(stagedLock) {
+            if (staged !== payment) return false
+            atEnd()
+            staged = null
+        }
+        mutex.unlock()
+        return true
     }
 
     /** Set while Paykit only asks where a payment would go: no plan is staged then, and nothing is paid. */
@@ -933,7 +942,7 @@ class PaykitPaymentPlans {
     ): T = payees.getOrPut(plan.payee.orEmpty()) { Mutex() }.withLock {
         mutex.lock()
         withContext(NonCancellable) {
-            val payment = Staged(plan, onBegan).also { staged.set(it) }
+            val payment = Staged(plan, onBegan).also { staged = it }
             try {
                 body()
             } finally {

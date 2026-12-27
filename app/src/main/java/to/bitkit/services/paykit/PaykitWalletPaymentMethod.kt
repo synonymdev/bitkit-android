@@ -65,8 +65,11 @@ interface PaykitPaymentRails {
     /** The choice the user made for the payment Paykit is about to make, if one is staged. */
     fun stagedPlan(): PaykitPaymentPlan?
 
-    /** The attempt that pays the staged [plan] is saved. Paykit's answer doesn't always name it. */
-    fun began(plan: PaykitPaymentPlan, attemptId: String)
+    /**
+     * The attempt that pays the staged [plan] is saved, which Paykit's answer doesn't always name. False when another
+     * one pays it, or it is no longer staged: then nothing may be sent.
+     */
+    fun began(plan: PaykitPaymentPlan, attemptId: String): Boolean
 
     /** Set while Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then. */
     fun preview(): PaykitPreview?
@@ -361,6 +364,8 @@ data class PaykitPaymentPlan(
     val request: PaykitReviewedRequest? = null,
     /** The public key of whom it pays, and nobody else. */
     val payee: String? = null,
+    /** Where it pays, and nowhere else; null under an Allowance, where Paykit picks one of the request's invoices. */
+    val destination: PaykitDestination? = null,
 ) {
     companion object {
         /** Spending as the source: any Lightning endpoint, or an on-chain one within [onchainFeeCapSats]. */
@@ -377,6 +382,19 @@ data class PaykitPaymentPlan(
         amount ?: return false
         if (rail == PaykitMethodAttempt.Rail.USDT) return PaykitUsdtProfile.units(amount) == usdtUnits
         return PaykitBitcoin.satsRoundedUp(amount) == amountSats
+    }
+
+    /**
+     * Whether [payment] is the one the user reviewed, or one that Paykit makes under an Allowance. It doesn't say for
+     * which request or under which Allowance, see [PaykitRunningPays.refuse].
+     */
+    fun isFor(payment: MethodPayment): Boolean {
+        val isAutomatic = request?.allowance != null
+        val isStartedAlike = payment.userStarted != isAutomatic && (payment.allowanceRecordKey != null) == isAutomatic
+        val isSentThere = destination?.let { it.endpoint == payment.endpoint && it.payload == payment.payload }
+            ?: isAutomatic
+        return isStartedAlike && isSentThere && isFor(payment.amount) &&
+            payee == PubkyPublicKeyFormat.fromBytes(payment.payee)
     }
 
     /** Whether the user picked something only a payment from savings or from a hardware wallet can honor. */
@@ -699,12 +717,12 @@ class PaykitWalletPaymentMethod(
         }
     }
 
-    // The choice staged for this payment, which the attempt keeps. Without one for its rail, amount and payee nothing
-    // is paid: the user, or an allowance the user gave, decides each payment. Only an attempt already begun needs none.
+    // The choice staged for this payment, which the attempt keeps. Without one for exactly this payment nothing is
+    // paid: the user, or an allowance the user gave, decides each payment. Only an attempt already begun needs none.
     private fun planFor(rail: PaykitMethodAttempt.Rail, payment: MethodPayment): PaykitPaymentPlan? {
-        val payee = PubkyPublicKeyFormat.fromBytes(payment.payee)
-        rails.stagedPlan()?.takeIf { it.covers(rail) && it.isFor(payment.amount) && it.payee == payee }
-            ?.let { return it }
+        // Read before it is asked whether this payment is refused, which it is before the next one is staged.
+        val plan = rails.stagedPlan()?.takeIf { it.covers(rail) && it.isFor(payment) }
+        if (plan != null && !running.isRefused(payment.attemptId)) return plan
         if (!isBegun(payment)) throw MethodException.NotSubmitted(UNREVIEWED)
         return null
     }
@@ -734,7 +752,10 @@ class PaykitWalletPaymentMethod(
         try {
             val (attempt, isNew) = begin(fresh)
             // Not before it is saved: one that couldn't be, as once its wallet closed, never began and isn't pending.
-            if (plan != null && isNew) rails.began(plan, attempt.attemptId)
+            if (isNew && plan != null && !rails.began(plan, attempt.attemptId)) {
+                markFailed(attempt, UNREVIEWED)
+                throw MethodException.NotSubmitted(UNREVIEWED)
+            }
             if (isNew) return send(attempt)
             running.end(fresh.attemptId)
             isMarked = false
