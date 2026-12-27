@@ -492,6 +492,34 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a period a whole list gave as due is offered for payment only by a whole list`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        val subscription = OTHER.copy(isSubscribed = true, duePeriods = listOf(BillingPeriod(0uL, 1_000uL)))
+        whenever(requests.changes).thenReturn(changes)
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(requests.recurringRequests()).thenReturn(listOf(subscription))
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        fun offered() = sut.uiState.value.items.single().let { it.statusRes to (it.payable != null) }
+        advanceUntilIdle()
+        val open = R.string.wallet__payment_request_waiting
+        assertEquals(open to true, offered())
+
+        doSuspendableAnswer { throw PaykitRequestsError.RecordsNotListed() }.whenever(requests).recurringRequests()
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(open to false, offered())
+
+        doReturn(listOf(subscription)).whenever(requests).recurringRequests()
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(open to true, offered())
+        sut.viewModelScope.cancel()
+    }
+
+    @Test
     fun `what a whole list already gave as expired stays so while a later one isn't whole`() = test {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
         nowMs = 3_000L
