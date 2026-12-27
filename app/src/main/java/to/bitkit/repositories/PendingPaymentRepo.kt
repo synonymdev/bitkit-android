@@ -67,10 +67,13 @@ class PendingPaymentRepo @Inject constructor() {
 
     /**
      * Send closed, so an end that a screen of its own hasn't shown is told otherwise. Returns whether each payment
-     * whose end was left to such a screen paid: nothing else tells those.
+     * whose end was left to such a screen paid: the caller tells those, and they count as told from then on.
      */
     fun leaveScreen(): List<Boolean> = attempts
-        .getAndUpdate { all -> all.filterValues { it.paymentHash != null || it.isPaid != null } }
+        .getAndUpdate { all ->
+            all.mapValues { (_, it) -> if (it.paymentHash == null) it.copy(isPaid = it.isPaid ?: it.unseenEnd) else it }
+                .filterValues { it.paymentHash != null || it.isPaid != null }
+        }
         .values.filter { it.paymentHash == null && it.isPaid == null }
         .mapNotNull { it.unseenEnd }
 

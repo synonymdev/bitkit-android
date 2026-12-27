@@ -6975,6 +6975,8 @@ class AppViewModel @Inject constructor(
                 if (isReplaced) notifyReplacedPendingSend(pendingHash, pendingSats, settled, mayBeUntold)
                 return@onFailure
             }
+            // One that never went out has no event, so the next failure of its invoice is another payment's.
+            if (error !is LightningPaymentFailedError) failedByEvent.remove(paymentHash, false)
             createdMetadataPaymentId?.let { preActivityMetadataRepo.deletePreActivityMetadata(it) }
             lnurlComment?.let { activityRepo.clearPendingLightningMessage(paymentHash) }
             Logger.error("Error sending lightning payment", error, context = TAG)

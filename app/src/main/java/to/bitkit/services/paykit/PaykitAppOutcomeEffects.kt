@@ -39,7 +39,7 @@ import javax.inject.Singleton
 class PaykitAppOutcomeEffects internal constructor(
     private val checks: PaykitPaymentChecks,
     private val linkContact: suspend (publicKey: String, activity: Activity) -> Unit,
-    private val notify: suspend (Notice, PaykitMethodAttempt?) -> Unit,
+    private val notify: suspend (Notice, Ended) -> Unit,
     private val onchainSend: (attemptId: String) -> PaykitRailOnchainSend? = { null },
     private val requestNote: suspend (PaymentEntry) -> String = { "" },
     private val showNote: suspend (paymentHash: String, note: String) -> Unit = { _, _ -> },
@@ -67,6 +67,9 @@ class PaykitAppOutcomeEffects internal constructor(
         CONTACT_FAILED,
     }
 
+    /** The attempt a notice is about, and why it failed if this phone knows that. */
+    data class Ended(val attemptId: String, val failure: PaykitPaymentFailure? = null)
+
     /** Where a paid attempt shows: a wallet activity, by payment hash or txid, or a USDT transfer. */
     sealed interface Activity {
         data class Wallet(val id: String) : Activity
@@ -91,7 +94,7 @@ class PaykitAppOutcomeEffects internal constructor(
                 is Activity.Usdt -> usdtContacts.set(activity.transferId, publicKey)
             }
         },
-        notify = { notice, attempt ->
+        notify = { notice, ended ->
             val (type, description, testTag) = when (notice) {
                 Notice.PAID -> Triple(
                     Toast.ToastType.SUCCESS,
@@ -101,7 +104,7 @@ class PaykitAppOutcomeEffects internal constructor(
 
                 Notice.FAILED, Notice.CONTACT_FAILED -> Triple(
                     Toast.ToastType.ERROR,
-                    PaykitPaymentFailure.message(attempt?.failure, context),
+                    PaykitPaymentFailure.message(ended.failure, context),
                     "PaymentRequestFailedToast",
                 )
 
@@ -124,7 +127,7 @@ class PaykitAppOutcomeEffects internal constructor(
                 description = description,
                 testTag = testTag,
                 // Nothing else tells it, so a message about another payment waits, also one with the same words.
-                replaceKey = attempt?.attemptId,
+                replaceKey = ended.attemptId,
                 interruptible = false,
             )
         },
@@ -151,7 +154,7 @@ class PaykitAppOutcomeEffects internal constructor(
                 addNote(payment, attempt)
                 when {
                     attempt?.allowance != null -> notifyPaidAutomatically(payment, attempt)
-                    !isToldByApp(attemptId, true, isShown) -> notify(Notice.PAID, attempt)
+                    !isToldByApp(attemptId, true, isShown) -> notify(Notice.PAID, Ended(attemptId))
                 }
             }
 
@@ -160,7 +163,8 @@ class PaykitAppOutcomeEffects internal constructor(
                 // Nobody waits for an automatic payment: its request asks the user now.
                 if (attempt?.allowance == null && !isToldByApp(attemptId, false, isShown)) {
                     val isForNoRequest = payment != null && payment.requestHash == null
-                    notify(if (isForNoRequest) Notice.CONTACT_FAILED else Notice.FAILED, attempt)
+                    val notice = if (isForNoRequest) Notice.CONTACT_FAILED else Notice.FAILED
+                    notify(notice, Ended(attemptId, attempt?.failure))
                 }
             }
 
@@ -178,7 +182,7 @@ class PaykitAppOutcomeEffects internal constructor(
                 val isLeftToRequest = payment?.restored == true && payment.requestHash != null
                 // Nor is there a doubt to tell when only Paykit couldn't record yet that it was paid.
                 val isKnownPaid = attempt?.state == PaykitMethodAttempt.State.PAID || isToldPaid(attemptId)
-                if (!isShown && !isLeftToRequest && !isKnownPaid) notify(Notice.NEEDS_CHECK, attempt)
+                if (!isShown && !isLeftToRequest && !isKnownPaid) notify(Notice.NEEDS_CHECK, Ended(attemptId))
             }
 
             PaykitOutcomeRank.OPEN -> Unit
@@ -197,7 +201,7 @@ class PaykitAppOutcomeEffects internal constructor(
     }
 
     override suspend fun tellPaid(attempt: PaykitMethodAttempt) {
-        if (!isToldByApp(attempt.attemptId, true, false)) notify(Notice.PAID, attempt)
+        if (!isToldByApp(attempt.attemptId, true, false)) notify(Notice.PAID, Ended(attempt.attemptId))
     }
 
     /** The check of a payment whose end nobody told, see [keepUnanswered]. */
