@@ -293,6 +293,30 @@ class PaykitPaymentOutcomesTest {
     }
 
     @Test
+    fun `a failed payment is told as the contact's when it was for no request`() = runTest {
+        val checks = PaykitPaymentChecks(
+            PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
+                emptyList()
+            },
+        )
+        val notices = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+        val effects = PaykitAppOutcomeEffects(
+            checks,
+            linkContact = { _, _ -> },
+            notify = { notice, _ -> notices += notice },
+        )
+        val contact = mock<PaymentEntry> { on { requestHash } doReturn null }
+        val request = mock<PaymentEntry> { on { requestHash } doReturn ByteArray(32) }
+
+        for (payment in listOf(contact, request, null)) {
+            effects.apply(PaymentOutcome.Failed("a1", "not sent"), payment, attempt = null)
+        }
+
+        val failed = PaykitAppOutcomeEffects.Notice.FAILED
+        assertEquals(listOf(PaykitAppOutcomeEffects.Notice.CONTACT_FAILED, failed, failed), notices)
+    }
+
+    @Test
     fun `a payment a restore brought back is left to its request to tell`() = runTest {
         val hash = ByteArray(32) { 1 }
         val needsCheck = listOf(PaykitAppOutcomeEffects.Notice.NEEDS_CHECK)

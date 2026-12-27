@@ -97,13 +97,17 @@ class PendingPaymentRepo @Inject constructor() {
     /**
      * Whether the app itself tells the user that the Paykit attempt [attemptId] ended as [isPaid] says, so Paykit's
      * notice would tell it twice. An attempt still pending here ends with this. [isScreenOpen] says that the screen
-     * that made the payment is still there, also before it follows the attempt.
+     * that made the payment is still there, also before it follows the attempt. When nothing here follows it, the
+     * caller tells it, and only once: that counts as told from then on.
      */
     suspend fun tellsEnd(attemptId: String, isPaid: Boolean, isScreenOpen: Boolean = false): Boolean {
+        var isFollowed = false
         val attempt = attempts.updateAndGet { all ->
-            val followed = all[attemptId] ?: FollowedAttempt(paymentHash = null).takeIf { isScreenOpen }
-            if (followed == null) all else all + (attemptId to followed.copy(unseenEnd = isPaid))
-        }[attemptId] ?: return false
+            isFollowed = isScreenOpen || attemptId in all
+            val followed = all[attemptId] ?: FollowedAttempt(paymentHash = null)
+            all + (attemptId to if (isFollowed) followed.copy(unseenEnd = isPaid) else followed.copy(isPaid = isPaid))
+        }.getValue(attemptId)
+        if (!isFollowed) return false
         if (attempt.isPaid != null) return attempt.isPaid == isPaid
         val resolution = resolution(attempt.paymentHash ?: return true, isPaid)
         resolve(resolution)

@@ -1678,11 +1678,11 @@ class AppViewModel @Inject constructor(
                 return
             }
             if (outcome.sessionNotified) return
-            // Paykit's answer tells the one of the contact in Send, and an Allowance's one is left to its request.
+            // Paykit's answer tells the ones it made, but for an Allowance's one, which is left to its request.
             val isTold = closeActiveSendForFailedPayment(paymentHash, event.reason) ||
                 pendingPaymentRepo.isEndTold(paymentHash, isPaid = false) ||
                 contactPaymentHash().equals(paymentHash, ignoreCase = true) ||
-                paykitRequests.isAutomatic(paymentHash, isPaid = false)
+                paykitRequests.isAttempted(paymentHash, isPaid = false)
             if (isTold) return
         }
         notifyPaymentFailed(event.reason)
@@ -1956,12 +1956,14 @@ class AppViewModel @Inject constructor(
         )
     }
 
+    // As for the others that tell how a payment ended whose screen is gone, a message about another one waits.
     private fun notifyPendingPaymentSucceeded() = PendingPaymentNotification.success(context).let {
         toast(
             type = Toast.ToastType.LIGHTNING,
             title = it.title,
             description = it.body,
             testTag = "PendingPaymentSucceededToast",
+            interruptible = false,
         )
     }
 
@@ -2007,6 +2009,7 @@ class AppViewModel @Inject constructor(
         type = Toast.ToastType.SUCCESS,
         title = context.getString(R.string.wallet__send_sent),
         testTag = "SendSucceededToast",
+        interruptible = false,
     )
 
     private suspend fun notifyPaymentSentOnLightning(
@@ -2021,6 +2024,9 @@ class AppViewModel @Inject constructor(
             txType = PaymentType.SENT,
             retry = true
         ).onSuccess { activity ->
+            val isReplaced = isOfAnotherSend(paymentHash, quickPayId)
+            // Paykit's outcome tells one of its own that Send doesn't show.
+            if (isReplaced && paykitRequests.isAttempted(paymentHash, isPaid = true)) return@onSuccess
             onSendSuccess(
                 NewTransactionSheetDetails(
                     type = NewTransactionSheetType.LIGHTNING,
@@ -2029,7 +2035,7 @@ class AppViewModel @Inject constructor(
                     // A payment made for Paykit shows what was paid, as the answer to it does, without the routing fee.
                     sats = (paykitRequests.lightningAmountSats(paymentHash) ?: activity.totalValue()).toLong(),
                 ),
-                isReplaced = isOfAnotherSend(paymentHash, quickPayId),
+                isReplaced = isReplaced,
             )
         }.onFailure {
             Logger.warn("Failed displaying sheet for event: $event", it, context = TAG)
@@ -2935,6 +2941,9 @@ class AppViewModel @Inject constructor(
     /** Opens Send to pay [publicKey] an amount the user enters, or says why the contact can't be paid now. */
     fun openContactPayment(publicKey: String) {
         if (_openingContact.value != null) return
+        if (paykitRequests.isPayingContact(publicKey)) {
+            return toastPaykitRefusal(PaykitRefusal.EARLIER_WAITS, isRequest = false)
+        }
         val sheet = currentSheet.value
         val walletGeneration = connectionRecovery.currentGeneration()
         paymentRequestJob?.cancel()
@@ -3081,9 +3090,13 @@ class AppViewModel @Inject constructor(
     }
 
     /** Says why a payment's review ends, and notes a request's expiry, so that it isn't told again. */
-    private fun toastRequestRefusal(refusal: PaykitRefusal, request: PaykitIncomingRequest?) {
+    private fun toastRequestRefusal(
+        refusal: PaykitRefusal,
+        request: PaykitIncomingRequest?,
+        interruptible: Boolean = true,
+    ) {
         if (refusal == PaykitRefusal.EXPIRED && request != null) keyToldExpired = request.key
-        toastPaykitRefusal(refusal, isRequest = request != null)
+        toastPaykitRefusal(refusal, isRequest = request != null, interruptible)
     }
 
     /** Why the review of [request], which is over and not paid, closes. [current] is null once it isn't listed. */
@@ -3169,7 +3182,11 @@ class AppViewModel @Inject constructor(
         description = context.getString(R.string.wallet__payment_request_waiting_for_details),
     )
 
-    private fun toastPaykitRefusal(refusal: PaykitRefusal, isRequest: Boolean = true) {
+    private fun toastPaykitRefusal(
+        refusal: PaykitRefusal,
+        isRequest: Boolean = true,
+        interruptible: Boolean = true,
+    ) {
         val description = context.getString(refusal.description(isRequest))
         if (refusal == PaykitRefusal.ALREADY_PAID) {
             toast(type = Toast.ToastType.INFO, title = description, testTag = refusal.testTag)
@@ -3180,6 +3197,7 @@ class AppViewModel @Inject constructor(
             title = context.getString(refusal.title(isRequest)),
             description = description,
             testTag = refusal.testTag,
+            interruptible = interruptible,
         )
     }
 
@@ -3611,7 +3629,7 @@ class AppViewModel @Inject constructor(
             .onSuccess { showContactPayment(it, previewed, state, session) }
             .onFailure {
                 Logger.error("Failed to pay a contact", it, context = TAG)
-                if (it is PaykitRailNotSent) return showUnpreparedContactPayment(it, session)
+                if (it is PaykitRailNotSent) return showUnpreparedContactPayment(it, session, isRequest)
                 if (session == sendSession) {
                     isContactPaymentUnderWay = false
                     toastPaykitRefusal(PaykitRefusal.REFUSED, isRequest)
@@ -3676,7 +3694,29 @@ class AppViewModel @Inject constructor(
     }.recoverCatching { error ->
         PaykitPayment(thrownRefusal(error, payment, plan) ?: throw error, attempt = null)
     }.onSuccess { (result, attempt) ->
-        if (session == sendSession) noteToldEnd(result, attempt, plan.rail)
+        if (session == sendSession) return@onSuccess noteToldEnd(result, attempt, plan.rail)
+        if (result !is PaykitPayResult.Refused) return@onSuccess leaveReviewOf(payment, result)
+        // Nothing else tells that one of a closed sheet was refused before it began.
+        val refusal = result.refusal(payment).takeIf { attempt == null }
+        if (refusal != null) toastRequestRefusal(refusal, payment.request, interruptible = false)
+    }
+
+    /**
+     * Closes another payment to the contact of [payment] that was opened before this one ended with [result], unless
+     * nothing was sent: the user asks for it again if still wanted.
+     */
+    private fun leaveReviewOf(payment: ContactPaymentContext, result: PaykitPayResult) {
+        val rank = (result as? PaykitPayResult.Outcome)?.let { PaykitOutcomeRank.of(it.outcome) }
+        if (rank == PaykitOutcomeRank.FAILED) return
+        // The ID of a request names no contact, so none of these is one.
+        val isOpening = PubkyPublicKeyFormat.matches(_openingContact.value, payment.id)
+        val isShown = currentSheet.value is Sheet.Send &&
+            PubkyPublicKeyFormat.matches(activeContactPayment?.id, payment.id)
+        if (!isOpening && !isShown) return
+        if (isOpening) cancelContactPaymentOpening()
+        if (isShown) hideSheet()
+        // One that went through is told as such.
+        if (rank != PaykitOutcomeRank.PAID) toastPaykitRefusal(PaykitRefusal.EARLIER_WAITS, isRequest = false)
     }
 
     /**
@@ -3914,7 +3954,7 @@ class AppViewModel @Inject constructor(
         setSendEffect(SendEffect.NavigateToError(contactPaymentFailure(attempt)))
     }
 
-    private suspend fun showUnpreparedContactPayment(error: PaykitRailNotSent, session: Long) {
+    private suspend fun showUnpreparedContactPayment(error: PaykitRailNotSent, session: Long, isRequest: Boolean) {
         val minimum = error.minimumSats?.let { formatMoneyValue(it) }
         val details = PaykitPaymentFailure.details(error.failure, context, minimumAmount = minimum)
         if (session == sendSession) {
@@ -3925,9 +3965,10 @@ class AppViewModel @Inject constructor(
         // Paykit was never told to pay, so nothing else says how a payment of a closed sheet ended.
         toast(
             type = Toast.ToastType.ERROR,
-            title = context.getString(R.string.wallet__payment_request),
+            title = context.getString(PaykitRefusal.REFUSED.title(isRequest)),
             description = details.message,
             testTag = "PaymentRequestFailedToast",
+            interruptible = false,
         )
     }
 
@@ -4029,7 +4070,7 @@ class AppViewModel @Inject constructor(
             return
         }
         toastRequestRefusal(refusal, payment.request)
-        if (refusal == PaykitRefusal.WAITING || refusal == PaykitRefusal.CONTACT_UNCHECKED) return offerReviewAgain()
+        if (refusal.keepsReview) return offerReviewAgain()
         hideSheet()
     }
 
@@ -6623,8 +6664,8 @@ class AppViewModel @Inject constructor(
 
     private fun isSendShown(session: Long) = session == sendSession && currentSheet.value is Sheet.Send
 
-    /** Whether Send shows another payment than that of [session] by now, which no screen of that one may cover. */
-    private fun isSendReplaced(session: Long) = session != sendSession && currentSheet.value is Sheet.Send
+    /** Whether the Send of [session] closed or shows another payment by now, which no screen of that one may cover. */
+    private fun isSendReplaced(session: Long) = session != sendSession
 
     private fun showOnchainPaymentFailure(
         error: Throwable,
@@ -6881,6 +6922,8 @@ class AppViewModel @Inject constructor(
         val lnurlComment = savePendingLnurlComment(send, decodedInvoice, paymentHash)
         failedByEvent -= paymentHash
         val result = sendLightning(decodedInvoice.bolt11, paymentAmount) { true }
+        // The payment's own event tells its success only while Send is open.
+        val mayBeUntold = wasPaidBefore || isSendReplaced(session) && currentSheet.value !is Sheet.Send
         result.onSuccess { actualPaymentHash ->
             Logger.info("Lightning send result payment hash: $actualPaymentHash", context = TAG)
             // A repeat sends nothing, so it shows what the earlier payment sent, also when its amount was typed.
@@ -6892,7 +6935,7 @@ class AppViewModel @Inject constructor(
                     paymentHashOrTxId = actualPaymentHash,
                     sats = (sentSats ?: displayAmountSats).toLong(),
                 ),
-                allowDuplicateHash = wasPaidBefore,
+                allowDuplicateHash = mayBeUntold,
                 isReplaced = isSendReplaced(session),
             )
             lnurlComment?.let { activityRepo.setLightningMessageIfEmpty(paymentHash, it) }
@@ -6907,7 +6950,7 @@ class AppViewModel @Inject constructor(
                 if (!isReplaced) setSendEffect(SendEffect.NavigateToPending(pendingHash, pendingSats.toLong()))
                 lnurlComment?.let { activityRepo.setLightningMessageIfEmpty(paymentHash, it) }
                 val settled = resolveSettledPendingSend(pendingHash)
-                if (isReplaced) notifyReplacedPendingSend(pendingHash, pendingSats, settled, wasPaidBefore)
+                if (isReplaced) notifyReplacedPendingSend(pendingHash, pendingSats, settled, mayBeUntold)
                 return@onFailure
             }
             createdMetadataPaymentId?.let { preActivityMetadataRepo.deletePreActivityMetadata(it) }
@@ -6933,7 +6976,7 @@ class AppViewModel @Inject constructor(
         paymentHash: String,
         sats: ULong,
         settled: PendingPaymentResolution?,
-        wasPaidBefore: Boolean,
+        mayBeUntold: Boolean,
     ) {
         when (settled) {
             is PendingPaymentResolution.Success -> onSendSuccess(
@@ -6943,7 +6986,7 @@ class AppViewModel @Inject constructor(
                     paymentHashOrTxId = paymentHash,
                     sats = sats.toLong(),
                 ),
-                allowDuplicateHash = wasPaidBefore,
+                allowDuplicateHash = mayBeUntold,
                 isReplaced = true,
             )
 
@@ -8168,6 +8211,7 @@ class AppViewModel @Inject constructor(
         visibilityTime: Long = Toast.VISIBILITY_TIME_DEFAULT,
         testTag: String? = null,
         replaceKey: String? = null,
+        interruptible: Boolean = true,
     ) {
         toast(
             Toast(
@@ -8178,6 +8222,7 @@ class AppViewModel @Inject constructor(
                 visibilityTime = visibilityTime,
                 testTag = testTag,
                 replaceKey = replaceKey,
+                interruptible = interruptible,
             )
         )
     }
@@ -8504,7 +8549,10 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    /** [isReplaced] says that Send shows another payment by now, so a message tells this one instead of its screen. */
+    /**
+     * [isReplaced] says that the payment's Send closed or shows another one by now, so a message tells this one instead
+     * of its screen.
+     */
     fun onSendSuccess(
         details: NewTransactionSheetDetails,
         allowDuplicateHash: Boolean = false,

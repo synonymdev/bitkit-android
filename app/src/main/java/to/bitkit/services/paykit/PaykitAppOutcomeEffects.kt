@@ -60,7 +60,12 @@ class PaykitAppOutcomeEffects internal constructor(
         }
     }
 
-    enum class Notice { PAID, FAILED, NEEDS_CHECK }
+    enum class Notice {
+        PAID, FAILED, NEEDS_CHECK,
+
+        /** A payment to a contact that failed, for no request. */
+        CONTACT_FAILED,
+    }
 
     /** Where a paid attempt shows: a wallet activity, by payment hash or txid, or a USDT transfer. */
     sealed interface Activity {
@@ -94,7 +99,7 @@ class PaykitAppOutcomeEffects internal constructor(
                     "PaymentRequestPaidToast",
                 )
 
-                Notice.FAILED -> Triple(
+                Notice.FAILED, Notice.CONTACT_FAILED -> Triple(
                     Toast.ToastType.ERROR,
                     PaykitPaymentFailure.message(attempt?.failure, context),
                     "PaymentRequestFailedToast",
@@ -106,11 +111,20 @@ class PaykitAppOutcomeEffects internal constructor(
                     "PaymentRequestNeedsCheckToast",
                 )
             }
+            Logger.info("Telling the end of a payment that no screen shows: '${notice.name}'", context = TAG)
             ToastEventBus.send(
                 type = type,
-                title = context.getString(R.string.wallet__payment_request),
+                title = context.getString(
+                    if (notice == Notice.CONTACT_FAILED) {
+                        R.string.slashtags__error_pay_title
+                    } else {
+                        R.string.wallet__payment_request
+                    }
+                ),
                 description = description,
                 testTag = testTag,
+                // Nothing else tells it, so a message about another payment waits.
+                interruptible = false,
             )
         },
         onchainSend = { rails.get().onchainRecord(it) },
@@ -144,7 +158,8 @@ class PaykitAppOutcomeEffects internal constructor(
                 checks.clear(attemptId)
                 // Nobody waits for an automatic payment: its request asks the user now.
                 if (attempt?.allowance == null && !isToldByApp(attemptId, false, isShown)) {
-                    notify(Notice.FAILED, attempt)
+                    val isForNoRequest = payment != null && payment.requestHash == null
+                    notify(if (isForNoRequest) Notice.CONTACT_FAILED else Notice.FAILED, attempt)
                 }
             }
 
@@ -178,6 +193,10 @@ class PaykitAppOutcomeEffects internal constructor(
         isToldPaid: Boolean,
     ) {
         checks.save(check(attempt, requestHash, periodStartsAt, isToldPaid))
+    }
+
+    override suspend fun tellPaid(attemptId: String) {
+        if (!isToldByApp(attemptId, true, false)) notify(Notice.PAID, null)
     }
 
     /** The check of a payment whose end nobody told, see [keepUnanswered]. */
