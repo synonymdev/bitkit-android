@@ -48,9 +48,9 @@ import kotlin.time.Duration.Companion.seconds
  * the session is still being restored. On screen the requests show before the node runs, and also if it never does; the
  * payment method pays nothing and judges no payment until then. Behind the wipe gate it stays closed. Each node start
  * also reveals the addresses contacts hold, as does a change of the watched address types. It follows all of this for
- * the whole process, so a node stop with no Activity left still closes the wallet. A wipe has the store backed up once
- * more before that. Its dependencies resolve on its own IO scope, so starting it from `App.onCreate` builds no wallet
- * graph there.
+ * the whole process, so a node stop with no Activity left still closes the wallet. A wipe and turning Paykit off have
+ * the store backed up once more before that. Its dependencies resolve on its own IO scope, so starting it from
+ * `App.onCreate` builds no wallet graph there.
  */
 @Singleton
 class PaykitWalletStarter @Inject constructor(
@@ -75,7 +75,7 @@ class PaykitWalletStarter @Inject constructor(
         private val FIRST_RETRY_PAUSE = 1.seconds
         private val LONGEST_RETRY_PAUSE = 30.seconds
 
-        /** How long the last backup of the store may keep the wallet open behind the wipe gate. */
+        /** How long the last backup of the store may keep the wallet open behind the wipe gate or with Paykit off. */
         private val LAST_BACKUP_TIMEOUT = 5.seconds
     }
 
@@ -130,12 +130,12 @@ class PaykitWalletStarter @Inject constructor(
         return wipeCoordinator.get().state.value.isGateUp || !settingsStore.get().isPaykitSwitchOn.first()
     }
 
-    // A wipe deletes the store, which only an open wallet can back up. The gate closes the wallet as the wipe begins,
-    // so the wipe's own last backup could find it closed.
+    // Only an open wallet can back up its store. With Paykit off it stays closed, and the gate closes it as a wipe
+    // begins, whose own last backup could come too late. A sign-out has the store backed up itself.
     private suspend fun finishStoreBackup() {
-        if (!wipeCoordinator.get().state.value.isGateUp) return
+        if (!wipeCoordinator.get().state.value.isGateUp && settingsStore.get().isPaykitSwitchOn.first()) return
         withTimeoutOrNull(LAST_BACKUP_TIMEOUT) { backupRepo.get().finishPaykitStoreBackup() }
-            ?.onFailure { Logger.warn("Failed to back up the Paykit store before a wipe", it, context = TAG) }
+            ?.onFailure { Logger.warn("Failed to back up the Paykit store before it closed", it, context = TAG) }
     }
 
     private suspend fun followUse() {

@@ -166,7 +166,8 @@ class PaykitAutomaticPayments internal constructor(
         contactLists: Lazy<PaykitContactLists>,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
-        wallet = { walletService.get().payingWallet },
+        // Out of use it can stay open for a while, as for the store's last backup.
+        wallet = { walletService.get().run { payingWallet.takeIf { isInUse } } },
         requests = { requests.get() },
         allowances = allowances,
         journal = journal,
