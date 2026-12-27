@@ -265,7 +265,7 @@ interface PaykitEnrollmentSteps<W> {
     /** Starts the account again at the server that lost it, going on as [signerId], and returns the signer as well. */
     suspend fun startAccountAgain(
         identitySecret: ByteArray,
-        signerId: ByteArray?,
+        signerId: ByteArray,
         dispatchOrigin: String,
         loss: AccountLoss?,
     ): LocalSigner
@@ -351,7 +351,7 @@ class PaykitSdkEnrollmentSteps(
 
     override suspend fun startAccountAgain(
         identitySecret: ByteArray,
-        signerId: ByteArray?,
+        signerId: ByteArray,
         dispatchOrigin: String,
         loss: AccountLoss?,
     ) = host.startAccountAgain(identitySecret, signerId, dispatchOrigin, loss)
@@ -424,9 +424,8 @@ class PaykitEnrollmentFlow<W>(
         val approve = suspend {
             runSuspendCatching { approveOnce() }.getOrElse {
                 if (!PaykitWalletService.isStartUnfinished(it)) throw it
-                // Paykit goes on with the start that this device began, so it takes signing over from nobody, also
-                // without a saved ID.
-                val signerId = walletBackup.load().signerId(publicKey)
+                // Without a saved ID Paykit would take signing over from another installation that signs by now.
+                val signerId = walletBackup.load().signerId(publicKey) ?: throw it
                 keep(finishAccountStart(identitySecret, signerId, dispatchOrigin), publicKey)
                 approveOnce()
             }
@@ -507,7 +506,7 @@ class PaykitEnrollmentFlow<W>(
      */
     private suspend fun finishAccountStart(
         identitySecret: ByteArray,
-        signerId: ByteArray?,
+        signerId: ByteArray,
         dispatchOrigin: String,
     ): LocalSigner = steps.startAccountAgain(identitySecret, signerId, dispatchOrigin, loss = null).also {
         Logger.info("Finished a start of the Paykit account that was cut off", context = TAG)

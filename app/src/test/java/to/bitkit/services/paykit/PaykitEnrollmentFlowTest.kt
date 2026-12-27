@@ -21,7 +21,6 @@ import org.mockito.kotlin.mock
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.di.json
 import to.bitkit.ext.toHex
-import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
@@ -349,32 +348,41 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     @Test
     fun `an approval that waits for an account start that was cut off finishes it, and is made again as it was`() =
         test {
-            for (saved in listOf(SAVED_SIGNER_ID, null)) {
-                stateStore.state = null
-                walletBackup.update { PaykitWalletBackup() }
-                if (saved != null) saveSignerId()
-                steps.accountStarts.clear()
-                steps.signedRequests.clear()
-                steps.isStartUnfinished = true
-                steps.approvalError = WalletException.NotSent(mock<WalletFailure>())
+            saveSignerId()
+            steps.isStartUnfinished = true
+            steps.approvalError = WalletException.NotSent(mock<WalletFailure>())
 
-                assertFailsWith<WalletException.NotSent> {
-                    sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { error("asked for a restore") }
-                }
-
-                val start = steps.accountStarts.single()
-                assertContentEquals(saved, start.signerId)
-                assertEquals(ORIGIN to null, start.dispatchOrigin to start.loss)
-                assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES), "Kept at once")
-                assertEquals(2, steps.signedRequests.size)
-                assertEquals(1, steps.signedRequests.toSet().size)
-
-                steps.approvalError = null
-                assertEquals("wallet", sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { error("asked for a restore") })
-                assertEquals(1, steps.accountStarts.size)
+            assertFailsWith<WalletException.NotSent> {
+                sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { error("asked for a restore") }
             }
+
+            val start = steps.accountStarts.single()
+            assertContentEquals(SAVED_SIGNER_ID, start.signerId)
+            assertEquals(ORIGIN to null, start.dispatchOrigin to start.loss)
+            assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES), "Kept at once")
+            assertEquals(2, steps.signedRequests.size)
+            assertEquals(1, steps.signedRequests.toSet().size)
+
+            steps.approvalError = null
+            assertEquals("wallet", sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { error("asked for a restore") })
+            assertEquals(1, steps.accountStarts.size)
             assertEquals(0, steps.restoreAttempts + steps.surveys.size)
         }
+
+    // Paykit would take signing over from whichever installation signs by now.
+    @Test
+    fun `without a saved signer id no approval finishes an account start that was cut off`() = test {
+        steps.isStartUnfinished = true
+
+        val error = assertFailsWith<WalletException.Recovery> {
+            sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { error("asked for a restore") }
+        }
+
+        assertTrue(PaykitWalletService.isStartUnfinished(error))
+        assertEquals(1, steps.approvals)
+        assertEquals(0, steps.accountStarts.size + steps.restoreAttempts + steps.surveys.size)
+        assertNull(walletBackup.load().signerId(IDENTITY_BYTES))
+    }
 
     @Test
     fun `an account start that can't be finished ends the approval, and the next one goes on with it`() = test {
@@ -608,7 +616,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         steps.startError = null
         sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS) { true }
 
-        assertEquals(List(2) { SAVED_SIGNER_ID.toHex() }, steps.accountStarts.map { it.signerId?.toHex() })
+        assertEquals(List(2) { SAVED_SIGNER_ID.toHex() }, steps.accountStarts.map { it.signerId.toHex() })
         assertEquals(List(2) { LOSS }, steps.accountStarts.map { it.loss })
     }
 
@@ -626,7 +634,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         assertEquals(4, steps.accountStarts.size)
         assertEquals(2, steps.surveys.size)
         val calls = steps.accountStarts + steps.surveys
-        assertEquals(setOf(SAVED_SIGNER_ID.toHex()), calls.map { it.signerId?.toHex() }.toSet())
+        assertEquals(setOf(SAVED_SIGNER_ID.toHex()), calls.map { it.signerId.toHex() }.toSet())
         assertEquals(setOf(ORIGIN), calls.map { it.dispatchOrigin }.toSet())
     }
 
@@ -779,7 +787,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         }
     }
 
-    private class StartCall(val signerId: ByteArray?, val dispatchOrigin: String, val loss: AccountLoss? = null)
+    private class StartCall(val signerId: ByteArray, val dispatchOrigin: String, val loss: AccountLoss? = null)
 
     private class FakeSteps : PaykitEnrollmentSteps<String> {
         var startError: WalletException? = null
@@ -869,7 +877,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
 
         override suspend fun startAccountAgain(
             identitySecret: ByteArray,
-            signerId: ByteArray?,
+            signerId: ByteArray,
             dispatchOrigin: String,
             loss: AccountLoss?,
         ): LocalSigner {
