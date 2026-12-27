@@ -345,7 +345,7 @@ class OnchainCoreSendTest : BaseUnitTest() {
     @Test
     fun `a cancel whose coins are not listed is refused, and only a withheld address is replaced`() = test {
         wallet.spendable = listOf(OnchainOutpoint("a3".repeat(32), 0u))
-        assertFailsWith<OnchainWalletScanOwed> {
+        assertFailsWith<OnchainWalletException.UtxoNotSpendable> {
             sut.prepareCancel(open, attempt()) { throw OnchainWalletScanOwed() }
         }
         wallet.spendable = listOf(COIN)
