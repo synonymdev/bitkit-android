@@ -14,12 +14,14 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.testTimeSource
@@ -195,6 +197,24 @@ class PaykitHomeserverTest {
 
             assertContentEquals(byteArrayOf(2), sut.get(OWN, PATH, LIMIT))
             assertContentEquals(byteArrayOf(2), sut.get(OWN, PATH, LIMIT))
+        }
+    }
+
+    @Test
+    fun `a read waits no longer than its limit for a session that is being restored`() = runTest {
+        mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
+            val sut = PaykitHomeserver(appScope(), sessionSecret = { null }, timeSource = testTimeSource) {
+                awaitCancellation()
+            }
+
+            val read = async { runCatching { sut.get(OWN, PRIVATE_PATH, LIMIT) } }
+            advanceTimeBy(LIMIT.toLong())
+            assertFalse(read.isCompleted)
+            runCurrent()
+
+            assertTrue(read.isCompleted)
+            assertIs<HomeserverException.Timeout>(read.await().exceptionOrNull())
         }
     }
 
