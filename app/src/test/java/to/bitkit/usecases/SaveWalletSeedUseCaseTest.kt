@@ -27,7 +27,7 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
         val OF_ANOTHER_WALLET = AppCacheData(
             onchainAddress = "old",
             lastShownOnchainAddress = "old",
-            toldOnchainReceipt = OnchainToldReceipt("old", 5uL),
+            toldOnchainReceipts = listOf(OnchainToldReceipt("old", 5uL)),
             bip21 = "bitcoin:old",
             bolt11 = "lnold",
             balance = BalanceState(totalOnchainSats = 5uL),

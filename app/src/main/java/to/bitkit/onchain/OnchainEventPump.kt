@@ -229,6 +229,9 @@ interface OnchainEventActivities {
     /** The on-chain activities of [txids], by txid. An activity's id can be another value than its txid. */
     suspend fun byTxid(txids: Collection<String>): Map<String, OnchainActivity>
 
+    /** The received payments that pay [address], with what each pays to it. */
+    suspend fun paidTo(address: String): List<OnchainPaidActivity>
+
     /** The inputs and outputs stored for a transaction, or null when no row holds them. */
     suspend fun storedTransaction(txid: String): OnchainStoredTransaction? = null
 
@@ -276,6 +279,8 @@ class CoreOnchainEventActivities @Inject constructor(
     override suspend fun writeDetails(event: OnchainWalletEvent) = activity.rewriteOnchainEventDetails(event, walletId)
 
     override suspend fun byTxid(txids: Collection<String>) = activity.onchainActivitiesByTxId(txids, walletId)
+
+    override suspend fun paidTo(address: String) = activity.onchainPaymentsTo(address, walletId)
 
     override suspend fun storedTransaction(txid: String) = activity.storedOnchainTransaction(txid, walletId)
 
@@ -377,6 +382,23 @@ class OnchainEventPump internal constructor(
 
     /** Marks received payments as boosted by a child transaction, as (parent txid, child txid). */
     suspend fun markBoostedBy(links: List<Pair<String, String>>) = activities.markBoostedBy(links)
+
+    /**
+     * For the receive screen, which sees [sats] at [address] before the wallet lists the payment: returns the part the
+     * user does not know of, 0 for none, and has stored that they are told about it. The caller shows it then, also
+     * when it is cancelled meanwhile.
+     *
+     * It is decided and stored in the pump's turn, so a payment is told here or announced there and never both. When
+     * it cannot be stored nothing is told: the pump announces the payment once the wallet lists it.
+     */
+    suspend fun tellShown(address: String, sats: ULong): ULong {
+        if (sats == 0uL) return 0uL
+        return turn.withLock {
+            runSuspendCatching { shownAddresses.tell(address, sats, activities.paidTo(address)) }
+                .onFailure { Logger.error("Failed to store what is told: ${redacted(it)}", context = TAG) }
+                .getOrDefault(0uL)
+        }
+    }
 
     /**
      * For a wallet whose store was deleted: a new store counts its events from the start again. Waits for a read of
@@ -573,7 +595,7 @@ class OnchainEventPump internal constructor(
         runSuspendCatching { shownAddresses.shown() }
             .onSuccess {
                 drain.shown += it.addresses
-                drain.told = it.told
+                drain.told = it.told.mapTo(mutableSetOf()) { told -> told.address }
             }
             .onFailure { Logger.error("Failed to read the shown addresses: ${redacted(it)}", context = TAG) }
     }
@@ -632,15 +654,16 @@ class OnchainEventPump internal constructor(
 
     /**
      * How much of a payment the receive screen told already, taken off what it told. Every payment to that address
-     * takes its part, also a silent one, so that what is left never hides a later payment. Null when that cannot be
-     * written: the payment is then neither told nor marked, and its next event decides.
+     * takes its part, also a silent one, so that what is left never hides a later payment. One that was announced
+     * before the screen told anything takes nothing. Null when that cannot be written: the payment is then neither
+     * told nor marked, and its next event decides.
      */
-    private suspend fun takeTold(drain: Drain, found: Found): ULong? {
-        val address = drain.told?.address
-        if (address == null || !found.isIncoming) return 0uL
-        val paid = found.paidTo(address)
-        if (paid == 0uL) return 0uL
-        return runSuspendCatching { shownAddresses.takeTold(address, found.event.txid, paid) }
+    private suspend fun takeTold(drain: Drain, found: Found, isAnnounced: Boolean): ULong? {
+        if (!found.isIncoming) return 0uL
+        val paid = drain.told.associateWith { OnchainPaidActivity(found.event.txid, found.paidTo(it), isAnnounced) }
+            .filterValues { it.sats > 0uL }
+        if (paid.isEmpty()) return 0uL
+        return runSuspendCatching { shownAddresses.takeTold(paid) }
             .onFailure { Logger.error("Failed to store what was told: ${redacted(it)}", context = TAG) }
             .getOrNull()
     }
@@ -649,8 +672,7 @@ class OnchainEventPump internal constructor(
         val txid = found.event.txid
         val activity = batch.byTxid[txid]
         val isAnnounced = activity != null && (activity.seenAt != null || activity.id in batch.seen)
-        // Also for one that was announced before: the screen can tell all that is at the address after that
-        val alreadyTold = takeTold(drain, found) ?: return
+        val alreadyTold = takeTold(drain, found, isAnnounced) ?: return
         if (activity == null) return
         // A payment whose own inputs were turned off since stays a payment, and the entry React Native made for the
         // CPFP of an incoming payment stays incoming: core decided, so the activity says which it is
@@ -752,7 +774,9 @@ private class Drain(val wallet: OnchainWalletInterface, val walletIndex: Int) {
 
     /** The addresses the user was shown, at any read of this drain. */
     val shown = mutableSetOf<String>()
-    var told: OnchainToldReceipt? = null
+
+    /** The addresses the receive screen told about. */
+    var told: Set<String> = emptySet()
 
     fun result() = OnchainEventDrainResult(applied, skippedTxids.toList())
 }

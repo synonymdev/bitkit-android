@@ -6,29 +6,39 @@ import to.bitkit.data.CacheStore
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** An activity that paid an address. [isSeen]: the user was told about it, or never will be. */
+data class OnchainPaidActivity(val txid: String, val sats: ULong, val isSeen: Boolean)
+
 /**
- * What the receive screen told the user about money at an address before the wallet listed a payment to it.
+ * What the receive screen told the user about money at an address that the wallet did not list yet.
  *
- * @property sats Everything the user was told about at [address].
- * @property taken What the payments the wallet listed since took off [sats], by txid, so that an event which is read
- * again takes nothing twice.
+ * @property sats All that the screen told about [address]. What the wallet announced itself is not in it.
+ * @property taken What each payment the wallet listed took off [sats], by txid, 0 for one that was known without the
+ * screen. The first answer for a payment stays, so an event that is read again takes nothing twice, and nothing of
+ * what the screen told about another payment.
  */
 @Serializable
 data class OnchainToldReceipt(
     val address: String,
-    val sats: ULong,
+    val sats: ULong = 0uL,
     val taken: Map<String, ULong> = emptyMap(),
 ) {
-    /** The part of a payment of [paidSats] to [address] the user knows of. The first answer for a [txid] stays. */
-    fun known(txid: String, paidSats: ULong): ULong {
-        taken[txid]?.let { return it }
-        val used = taken.values.sum()
-        return minOf(paidSats, if (sats > used) sats - used else 0uL)
-    }
+    /** What the screen told that no listed payment has taken yet. */
+    private val waiting: ULong get() = taken.values.sum().let { if (sats > it) sats - it else 0uL }
 
-    fun take(txid: String, paidSats: ULong): OnchainToldReceipt {
-        val known = known(txid, paidSats)
-        return if (known == 0uL) this else copy(taken = taken + (txid to known))
+    fun known(payment: OnchainPaidActivity): ULong = taken[payment.txid]
+        ?: if (payment.isSeen) 0uL else minOf(payment.sats, waiting)
+
+    fun take(payment: OnchainPaidActivity) = copy(taken = taken + (payment.txid to known(payment)))
+
+    /**
+     * The receipt after the screen told all that is new of the [atAddress] sats: what no activity in [listed] paid
+     * and the screen did not tell. The difference to [sats] is what is new.
+     */
+    fun tell(atAddress: ULong, listed: List<OnchainPaidActivity>): OnchainToldReceipt {
+        val settled = listed.fold(this) { receipt, payment -> receipt.take(payment) }
+        val known = listed.sumOf { it.sats } + settled.waiting
+        return if (atAddress > known) settled.copy(sats = settled.sats + (atAddress - known)) else this
     }
 }
 
@@ -39,12 +49,11 @@ data class OnchainToldReceipt(
 data class OnchainShown(
     val savedAddress: String = "",
     val lastShownAddress: String = "",
-    val told: OnchainToldReceipt? = null,
+    val told: List<OnchainToldReceipt> = emptyList(),
 ) {
     /** The addresses whose payments are news also when a full scan finds them. An address told about was shown. */
-    val addresses get() = setOfNotNull(savedAddress, lastShownAddress, told?.address).filterTo(mutableSetOf()) {
-        it.isNotEmpty()
-    }
+    val addresses: Set<String>
+        get() = (told.map { it.address } + savedAddress + lastShownAddress).filterTo(mutableSetOf()) { it.isNotEmpty() }
 }
 
 /**
@@ -57,11 +66,17 @@ interface OnchainShownAddresses {
     /** Stores the address the receive screen shows. */
     suspend fun setLastShown(address: String)
 
-    /** Stores that the user is told now about [sats] at [address] in all. Before they are told. */
-    suspend fun setTold(address: String, sats: ULong)
+    /**
+     * Stores that the user is told now about the [sats] at [address], and returns the part that is new to them, see
+     * [OnchainToldReceipt.tell]. Only for the pump, in its turn: [listed] must not change before this is stored.
+     */
+    suspend fun tell(address: String, sats: ULong, listed: List<OnchainPaidActivity>): ULong
 
-    /** Takes the payment [txid] of [paidSats] to [address] off what was told, and returns how much of it was told. */
-    suspend fun takeTold(address: String, txid: String, paidSats: ULong): ULong
+    /**
+     * Takes a payment off what was told, and returns how much of it was told. [paid] has a payment for each address
+     * that was told about and that the transaction pays.
+     */
+    suspend fun takeTold(paid: Map<String, OnchainPaidActivity>): ULong
 }
 
 /** [OnchainShownAddresses] in the app's cache, on this phone only. */
@@ -70,26 +85,40 @@ class CachedOnchainShownAddresses @Inject constructor(
     private val cacheStore: CacheStore,
 ) : OnchainShownAddresses {
     override suspend fun shown(): OnchainShown = cacheStore.data.first().let {
-        OnchainShown(it.onchainAddress, it.lastShownOnchainAddress, it.toldOnchainReceipt)
+        OnchainShown(it.onchainAddress, it.lastShownOnchainAddress, it.toldOnchainReceipts)
     }
 
     override suspend fun setLastShown(address: String) =
         cacheStore.update { it.copy(lastShownOnchainAddress = address) }
 
-    override suspend fun setTold(address: String, sats: ULong) = cacheStore.update {
-        val told = it.toldOnchainReceipt?.takeIf { told -> told.address == address }
-        it.copy(
-            toldOnchainReceipt = told?.copy(sats = maxOf(told.sats, sats)) ?: OnchainToldReceipt(address, sats)
-        )
+    override suspend fun tell(address: String, sats: ULong, listed: List<OnchainPaidActivity>): ULong {
+        var part = 0uL
+        cacheStore.update { data ->
+            val before = data.toldOnchainReceipts.find { it.address == address } ?: OnchainToldReceipt(address)
+            val after = before.tell(sats, listed)
+            part = after.sats - before.sats
+            if (part == 0uL) return@update data
+            val others = data.toldOnchainReceipts.filter { it.address != address }
+            data.copy(toldOnchainReceipts = (others + after).takeLast(MAX_RECEIPTS))
+        }
+        return part
     }
 
-    override suspend fun takeTold(address: String, txid: String, paidSats: ULong): ULong {
+    override suspend fun takeTold(paid: Map<String, OnchainPaidActivity>): ULong {
         var known = 0uL
-        cacheStore.update {
-            val told = it.toldOnchainReceipt?.takeIf { told -> told.address == address }
-            known = told?.known(txid, paidSats) ?: 0uL
-            if (told == null) it else it.copy(toldOnchainReceipt = told.take(txid, paidSats))
+        cacheStore.update { data ->
+            known = data.toldOnchainReceipts.sumOf { told -> paid[told.address]?.let(told::known) ?: 0uL }
+            data.copy(
+                toldOnchainReceipts = data.toldOnchainReceipts.map { told ->
+                    paid[told.address]?.let(told::take) ?: told
+                }
+            )
         }
         return known
+    }
+
+    private companion object {
+        /** The app moves on to a new address after each payment, so an older receipt waits for nothing any more. */
+        const val MAX_RECEIPTS = 20
     }
 }

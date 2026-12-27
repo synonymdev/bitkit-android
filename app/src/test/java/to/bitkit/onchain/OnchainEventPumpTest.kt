@@ -10,6 +10,8 @@ import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.TxInput
 import com.synonym.bitkitcore.TxOutput
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -1263,7 +1265,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
 
     @Test
     fun `a payment the receive screen told is marked and not announced`() = pumpTest {
-        shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong()))
+        shown.value = OnchainShown(told = listOf(OnchainToldReceipt("address-of-$SATS", SATS.toULong())))
 
         drain(received(history = true))
 
@@ -1278,7 +1280,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
 
     @Test
     fun `only what goes beyond the told amount is announced`() = pumpTest {
-        shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong() - 1uL))
+        shown.value = OnchainShown(told = listOf(OnchainToldReceipt("address-of-$SATS", SATS.toULong() - 1uL)))
 
         drain(received(history = true))
 
@@ -1287,7 +1289,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
 
     @Test
     fun `a payment that was told in part and is not announced is not marked`() = pumpTest {
-        shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong() - 1uL))
+        shown.value = OnchainShown(told = listOf(OnchainToldReceipt("address-of-$SATS", SATS.toULong() - 1uL)))
 
         // Not announced for another reason than what the screen told
         activities.put(activity(TX).copy(isTransfer = true))
@@ -1299,29 +1301,86 @@ class OnchainEventPumpTest : BaseUnitTest() {
 
     @Test
     fun `a silent payment takes its part of what was told`() = pumpTest {
-        shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong()))
+        shown.value = OnchainShown(told = listOf(OnchainToldReceipt("address-of-$SATS", SATS.toULong())))
 
         drain(confirmed(blockTime = NOW - 2 * HOUR, history = true))
         drain(received(OTHER_TX))
 
         assertEquals(listOf(OTHER_TX), notices.map { it.txid })
-        assertEquals(mapOf(TX to SATS.toULong()), shown.value.told?.taken)
+        assertEquals(mapOf(TX to SATS.toULong(), OTHER_TX to 0uL), shown.value.told.single().taken)
     }
 
     @Test
-    fun `an announced payment takes its part of what was told and a payment out takes nothing`() = pumpTest {
+    fun `an announced payment and a payment out take nothing of what was told`() = pumpTest {
         activities.put(activity(TX, seenAt = 5uL))
-        shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong()))
+        shown.value = OnchainShown(told = listOf(OnchainToldReceipt("address-of-$SATS", SATS.toULong())))
 
         drain(confirmed(TX), received(OTHER_TX, own = true), received(THIRD_TX, sats = -SATS))
 
-        assertEquals(mapOf(TX to SATS.toULong()), shown.value.told?.taken)
+        assertEquals(mapOf(TX to 0uL), shown.value.told.single().taken)
         assertEquals(emptyList(), notices)
     }
 
     @Test
+    fun `a payment the screen tells first is told once`() = pumpTest {
+        assertEquals(SATS.toULong(), pump().tellShown("address-of-$SATS", SATS.toULong()))
+        assertEquals(0uL, pump().tellShown("address-of-$SATS", SATS.toULong()))
+
+        drain(received(history = true), confirmed(history = true))
+
+        assertEquals(emptyList(), notices)
+        assertEquals(0uL, pump().tellShown("address-of-$SATS", SATS.toULong()))
+        // The second payment to the address is told in full, by whoever hears of it first
+        drain(received(OTHER_TX))
+        assertEquals(listOf(OTHER_TX to SATS.toULong()), receivedNotices().map { it.txid to it.sats })
+    }
+
+    @Test
+    fun `a payment the pump announced first is not told by the screen`() = pumpTest {
+        shown.value = OnchainShown(savedAddress = "address-of-$SATS")
+        drain(received(history = true))
+        assertEquals(1, notices.size)
+
+        assertEquals(0uL, pump().tellShown("address-of-$SATS", SATS.toULong()))
+
+        assertEquals(emptyList(), shown.value.told)
+        // The second payment is told by the screen in full, and the first one's block leaves that alone
+        assertEquals(SATS.toULong(), pump().tellShown("address-of-$SATS", 2uL * SATS.toULong()))
+        drain(confirmed(TX), received(OTHER_TX))
+        assertEquals(1, notices.size)
+        assertNotNull(stored(OTHER_TX).seenAt)
+    }
+
+    @Test
+    fun `the screen waits for the read that announces the payment`() = pumpTest {
+        val pump = pump()
+        val telling = CompletableDeferred<ULong>()
+        shown.value = OnchainShown(savedAddress = "address-of-$SATS")
+        // The screen read the balance before the payment is listed, and tells while the pump is about to
+        activities.before["apply"] = {
+            activities.before.clear()
+            CoroutineScope(testDispatcher).launch {
+                telling.complete(pump.tellShown("address-of-$SATS", SATS.toULong()))
+            }
+        }
+        store.pending += received(history = true)
+
+        pump.drain(store, 0)
+
+        assertEquals(0uL, telling.await())
+        assertEquals(1, notices.size)
+    }
+
+    @Test
+    fun `what cannot be stored is not told by the screen`() = pumpTest {
+        shown.writeError = IllegalStateException("disk full")
+
+        assertEquals(0uL, pump().tellShown("address-of-$SATS", SATS.toULong()))
+    }
+
+    @Test
     fun `a told payment that is read again after a death takes nothing twice`() = pumpTest {
-        shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong()))
+        shown.value = OnchainShown(told = listOf(OnchainToldReceipt("address-of-$SATS", SATS.toULong())))
         activities.before["markSeen"] = { throw Died() }
         store.pending += received(history = true)
         assertFailsWith<Died> { pump().drain(store, 0) }
@@ -1331,12 +1390,12 @@ class OnchainEventPumpTest : BaseUnitTest() {
 
         assertEquals(emptyList(), notices)
         assertNotNull(stored().seenAt)
-        assertEquals(mapOf(TX to SATS.toULong()), shown.value.told?.taken)
+        assertEquals(mapOf(TX to SATS.toULong()), shown.value.told.single().taken)
     }
 
     @Test
     fun `what was told that cannot be written announces and marks nothing`() = pumpTest {
-        shown.value = OnchainShown(told = OnchainToldReceipt("address-of-$SATS", SATS.toULong()))
+        shown.value = OnchainShown(told = listOf(OnchainToldReceipt("address-of-$SATS", SATS.toULong())))
         shown.writeError = IllegalStateException("disk full")
 
         drain(received(history = true))
@@ -1476,13 +1535,20 @@ internal class FakeShownAddresses : OnchainShownAddresses {
 
     override suspend fun setLastShown(address: String) = error("not the pump's")
 
-    override suspend fun setTold(address: String, sats: ULong) = error("not the pump's")
-
-    override suspend fun takeTold(address: String, txid: String, paidSats: ULong): ULong {
+    override suspend fun tell(address: String, sats: ULong, listed: List<OnchainPaidActivity>): ULong {
         writeError?.let { throw it }
-        val told = value.told?.takeIf { it.address == address } ?: return 0uL
-        value = value.copy(told = told.take(txid, paidSats))
-        return told.known(txid, paidSats)
+        val before = value.told.find { it.address == address } ?: OnchainToldReceipt(address)
+        val after = before.tell(sats, listed)
+        if (after == before) return 0uL
+        value = value.copy(told = value.told.filter { it.address != address } + after)
+        return after.sats - before.sats
+    }
+
+    override suspend fun takeTold(paid: Map<String, OnchainPaidActivity>): ULong {
+        writeError?.let { throw it }
+        val before = value.told
+        value = value.copy(told = before.map { told -> paid[told.address]?.let(told::take) ?: told })
+        return before.sumOf { told -> paid[told.address]?.let(told::known) ?: 0uL }
     }
 }
 
@@ -1573,6 +1639,10 @@ internal class FakeEventActivities : OnchainEventActivities {
         // The app's own part of the call: an activity the user deleted is deleted again
         deleted.forEach { byId.remove(it) }
     }
+
+    override suspend fun paidTo(address: String) = byId.values
+        .filter { it.txType == PaymentType.RECEIVED && it.doesExist && address == "address-of-${it.value}" }
+        .map { OnchainPaidActivity(it.txId, it.value, isSeen = it.seenAt != null) }
 
     // A row that is stored is written again; one that is not is written and deleted
     override suspend fun writeDetails(event: OnchainWalletEvent) {

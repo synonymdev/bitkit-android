@@ -105,6 +105,7 @@ import to.bitkit.onchain.OnchainAddress
 import to.bitkit.onchain.OnchainBackend
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainOutpoint
+import to.bitkit.onchain.OnchainPaidActivity
 import to.bitkit.onchain.OnchainReader
 import to.bitkit.onchain.OnchainSpender
 import to.bitkit.onchain.OnchainStoredTransaction
@@ -1047,6 +1048,26 @@ class ActivityService(
     ): Map<String, OnchainActivity> = ServiceQueue.CORE.background {
         txids.distinct().mapNotNull { txid -> getActivityByTxId(walletId = walletId, txId = txid)?.let { txid to it } }
             .toMap()
+    }
+
+    /** The received payments that pay [address], with what each pays to it. */
+    suspend fun onchainPaymentsTo(
+        address: String,
+        walletId: String = defaultWalletId,
+    ): List<OnchainPaidActivity> {
+        val received = get(walletId = walletId, filter = ActivityFilter.ONCHAIN)
+            .mapNotNull { (it as? Activity.Onchain)?.v1 }
+            .filter { it.txType == PaymentType.RECEIVED && it.doesExist }
+        if (received.isEmpty()) return emptyList()
+        val outputs = ServiceQueue.CORE.background { getAllTransactionDetails() }
+            .filter { it.walletId == walletId }
+            .associate { it.txId to it.outputs }
+        return received.mapNotNull { payment ->
+            val paid = outputs[payment.txId]?.takeIf { it.isNotEmpty() }
+                ?.filter { it.scriptpubkeyAddress == address && it.value > 0 }?.sumOf { it.value }?.toULong()
+                ?: payment.value.takeIf { payment.address == address } ?: 0uL
+            OnchainPaidActivity(payment.txId, paid, isSeen = payment.seenAt != null).takeIf { paid > 0uL }
+        }
     }
 
     /**

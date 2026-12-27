@@ -9,9 +9,12 @@ import to.bitkit.repositories.withoutPaymentDetails
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 
 class OnchainShownAddressesTest : BaseUnitTest() {
+    private companion object {
+        const val ADDRESS = "address"
+    }
+
     private val cache = CacheStore(InMemoryDataStore(AppCacheData()))
     private val sut = CachedOnchainShownAddresses(cache)
 
@@ -21,7 +24,7 @@ class OnchainShownAddressesTest : BaseUnitTest() {
 
         cache.setOnchainAddress("saved")
         sut.setLastShown("shown")
-        sut.setTold("told", 5uL)
+        sut.tell("told", 5uL, emptyList())
 
         assertEquals(setOf("saved", "shown", "told"), sut.shown().addresses)
 
@@ -32,46 +35,80 @@ class OnchainShownAddressesTest : BaseUnitTest() {
 
     @Test
     fun `each payment takes its part of what was told, once`() = test {
-        assertEquals(0uL, sut.takeTold("address", "aa", 600uL))
-        sut.setTold("address", 1_000uL)
+        assertEquals(0uL, take("aa", 600uL))
+        assertEquals(1_000uL, sut.tell(ADDRESS, 1_000uL, emptyList()))
 
-        assertEquals(600uL, sut.takeTold("address", "aa", 600uL))
-        assertEquals(400uL, sut.takeTold("address", "bb", 600uL))
-        assertEquals(0uL, sut.takeTold("address", "cc", 600uL))
+        assertEquals(600uL, take("aa", 600uL))
+        assertEquals(400uL, take("bb", 600uL))
+        assertEquals(0uL, take("cc", 600uL))
         // Read again after a death
-        assertEquals(600uL, sut.takeTold("address", "aa", 600uL))
-        assertEquals(400uL, sut.takeTold("address", "bb", 600uL))
-        assertEquals(0uL, sut.takeTold("other", "dd", 600uL))
+        assertEquals(600uL, take("aa", 600uL))
+        assertEquals(400uL, take("bb", 600uL))
+        assertEquals(0uL, take("dd", 600uL, address = "other"))
 
-        assertEquals(mapOf("aa" to 600uL, "bb" to 400uL), sut.shown().told?.taken)
+        assertEquals(mapOf("aa" to 600uL, "bb" to 400uL, "cc" to 0uL), sut.shown().told.single().taken)
     }
 
     @Test
-    fun `more told about an address keeps what was taken, and another address starts over`() = test {
-        sut.setTold("address", 1_000uL)
-        sut.takeTold("address", "aa", 1_000uL)
+    fun `only what no activity paid and the screen did not tell is new`() = test {
+        val announced = OnchainPaidActivity("aa", 600uL, isSeen = true)
 
-        sut.setTold("address", 1_500uL)
-        assertEquals(500uL, sut.takeTold("address", "bb", 800uL))
+        assertEquals(0uL, sut.tell(ADDRESS, 600uL, listOf(announced)))
+        assertEquals(emptyList(), sut.shown().told)
+
+        assertEquals(400uL, sut.tell(ADDRESS, 1_000uL, listOf(announced)))
+        assertEquals(0uL, sut.tell(ADDRESS, 1_000uL, listOf(announced)))
+        assertEquals(50uL, sut.tell(ADDRESS, 1_050uL, listOf(announced)))
         // A lower reading takes nothing back
-        sut.setTold("address", 100uL)
-        assertEquals(1_500uL, sut.shown().told?.sats)
+        assertEquals(0uL, sut.tell(ADDRESS, 100uL, listOf(announced)))
 
-        sut.setTold("other", 300uL)
-        assertEquals(OnchainToldReceipt("other", 300uL), sut.shown().told)
+        // Its next event leaves what was told about the other payment alone
+        assertEquals(0uL, take("aa", 600uL, isSeen = true))
+        assertEquals(450uL, take("bb", 450uL))
+        assertEquals(0uL, take("cc", 70uL))
     }
+
+    @Test
+    fun `a payment that was listed before the screen told is not the one it told about`() = test {
+        // A transfer is listed and never marked as seen
+        val transfer = OnchainPaidActivity("aa", 600uL, isSeen = false)
+
+        assertEquals(400uL, sut.tell(ADDRESS, 1_000uL, listOf(transfer)))
+
+        assertEquals(0uL, take("aa", 600uL))
+        assertEquals(400uL, take("bb", 400uL))
+    }
+
+    @Test
+    fun `what was told at one address stays when another address is told about`() = test {
+        sut.tell(ADDRESS, 1_000uL, emptyList())
+        sut.tell("other", 300uL, emptyList())
+
+        assertEquals(1_000uL, take("aa", 1_000uL))
+        assertEquals(300uL, take("bb", 300uL, address = "other"))
+    }
+
+    @Test
+    fun `the newest 20 receipts are kept`() = test {
+        repeat(25) { sut.tell("address-$it", 5uL, emptyList()) }
+
+        assertEquals((5..24).map { "address-$it" }, sut.shown().told.map { it.address })
+    }
+
+    private suspend fun take(txid: String, sats: ULong, isSeen: Boolean = false, address: String = ADDRESS) =
+        sut.takeTold(mapOf(address to OnchainPaidActivity(txid, sats, isSeen)))
 
     @Test
     fun `what was shown survives a restart and leaves the phone in no backup or log`() = test {
         sut.setLastShown("shown")
-        sut.setTold("told", 5uL)
-        sut.takeTold("told", "aa", 5uL)
+        sut.tell("told", 5uL, emptyList())
+        sut.takeTold(mapOf("told" to OnchainPaidActivity("aa", 5uL, isSeen = false)))
         val stored = cache.data.first()
 
         assertEquals(stored, json.decodeFromString<AppCacheData>(json.encodeToString(stored)))
         listOf(stored.withoutDeviceOnlyFields(), stored.withoutPaymentDetails()).forEach {
             assertEquals("", it.lastShownOnchainAddress)
-            assertNull(it.toldOnchainReceipt)
+            assertEquals(emptyList(), it.toldOnchainReceipts)
         }
     }
 }

@@ -43,7 +43,7 @@ class SaveWalletSeedUseCase @Inject constructor(
     private suspend fun save(mnemonic: String, passphrase: String?) {
         // On a phone set up from a backup they are of another wallet
         cacheStore.update {
-            it.resetBip21().copy(balance = null, lastShownOnchainAddress = "", toldOnchainReceipt = null)
+            it.resetBip21().copy(balance = null, lastShownOnchainAddress = "", toldOnchainReceipts = emptyList())
         }
         // Nobody asks for a passphrase that is there without a seed, and the words alone would not restore the wallet
         keychain.delete(Keychain.Key.BIP39_PASSPHRASE.name)

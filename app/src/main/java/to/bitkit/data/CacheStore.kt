@@ -425,7 +425,7 @@ data class AppCacheData(
     /** The on-chain address the receive screen showed last. It stays when [onchainAddress] moves on. */
     val lastShownOnchainAddress: String = "",
     /** What the receive screen told about money at an address before the wallet listed the payment. */
-    val toldOnchainReceipt: OnchainToldReceipt? = null,
+    val toldOnchainReceipts: List<OnchainToldReceipt> = emptyList(),
     val bolt11: String = "",
     val bolt11PaymentHash: String = "",
     val bip21: String = "",
@@ -546,7 +546,7 @@ data class AppCacheData(
         bolt11PaymentHash = "",
         bip21 = "",
         lastShownOnchainAddress = "",
-        toldOnchainReceipt = null,
+        toldOnchainReceipts = emptyList(),
         balance = null,
         usdtDisplayBalance = null,
         backupStatuses = mapOf(),
