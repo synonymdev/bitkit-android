@@ -770,18 +770,21 @@ class PaykitWalletRequests internal constructor(
             .filter { it > read.atMs }.map { it.coerceAtLeast(nowMs + 1) }
         val startsMs = requests.mapNotNull { nextStartMs(it, nowMs) }
         dueChange.schedule(expiriesMs + proposalExpiriesMs + startsMs, nowMs)
-        return PaykitRecurringRead(requests, read.atMs)
+        // The clock can be set back since the read as well.
+        return PaykitRecurringRead(requests, minOf(read.atMs, nowMs))
     }
 
     /**
-     * The recurring requests as [recurringRequests] tells them, also while the list isn't complete. It is only for
+     * The recurring requests as [recurringForLists] tells them, also while the list isn't complete. It is only for
      * showing them: a record still to come may say that a period was paid or a proposal accepted, so no period is due
      * and no other proposal expires meanwhile.
      */
-    suspend fun recurringSoFar(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
+    suspend fun recurringSoFar(): PaykitRecurringRead = withContext(ioDispatcher) {
         val wallet = openWallet()
         val askedAt = news.get()
-        recurringOf(recurringRead.timed(wallet), wallet, askedAt, clock.nowMs())
+        val read = recurringRead.timed(wallet)
+        val nowMs = clock.nowMs()
+        PaykitRecurringRead(recurringOf(read, wallet, askedAt, nowMs), minOf(read.atMs, nowMs))
     }
 
     private suspend fun recurringOf(

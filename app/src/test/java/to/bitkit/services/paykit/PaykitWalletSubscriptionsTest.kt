@@ -993,7 +993,7 @@ class PaykitWalletSubscriptionsTest {
             val subscribed = subscription().copy(periods = listOf(periodView(day(0)), beingPaid(day(2))))
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscribed, complete = false))
 
-            val shown = sut.recurringSoFar().single()
+            val shown = sut.recurringSoFar().requests.single()
             assertEquals(listOf(day(0)), shown.paidPeriods)
             assertEquals(
                 listOf(day(2) to PaykitIncomingRequest.Status.BEING_PAID),
@@ -1023,7 +1023,8 @@ class PaykitWalletSubscriptionsTest {
                 sut = createSut()
                 whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal, complete = false))
                 sut.notifyChanged()
-                assertEquals(PaykitSubscription.State.PROPOSED, sut.recurringSoFar().single().toSubscription()?.state)
+                val shown = sut.recurringSoFar().requests.single().toSubscription()
+                assertEquals(PaykitSubscription.State.PROPOSED, shown?.state)
 
                 whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal))
                 sut.notifyChanged()
@@ -1126,7 +1127,7 @@ class PaykitWalletSubscriptionsTest {
 
                 whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal, complete = false))
                 sut.notifyChanged()
-                val shown = assertNotNull(sut.recurringSoFar().single().toSubscription())
+                val shown = assertNotNull(sut.recurringSoFar().requests.single().toSubscription())
                 assertFalse(shown.isExpired(Instant.fromEpochMilliseconds(nowMs)))
             }
         }
@@ -1156,7 +1157,7 @@ class PaykitWalletSubscriptionsTest {
                 assertTrue(isShownExpired(recurringRequestList(leftOut = 1uL)), "$status, read since")
                 whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal, complete = false))
                 sut.notifyChanged()
-                val soFar = assertNotNull(sut.recurringSoFar().single().toSubscription())
+                val soFar = assertNotNull(sut.recurringSoFar().requests.single().toSubscription())
                 assertTrue(soFar.isExpired(now), "$status, read since, and the list isn't complete any more")
             }
         }
@@ -1211,7 +1212,7 @@ class PaykitWalletSubscriptionsTest {
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(complete = false))
             sut.notifyChanged()
 
-            assertEquals(listed.id, sut.recurringSoFar().single().id)
+            assertEquals(listed.id, sut.recurringSoFar().requests.single().id)
             assertEquals(listOf(listed), sut.lastSubscriptions()?.first?.requests)
         }
     }
