@@ -3501,7 +3501,8 @@ sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : Ap
     class WalletPaused : PaykitRequestsError("Another phone goes on with this wallet")
     class Offline : PaykitRequestsError("The phone has no network, so nothing was sent")
     class PreparationTimeout : PaykitRequestsError("The request wasn't prepared in time, so nothing was sent")
-    class DeletionTimeout : PaykitRequestsError("Paykit's server gave no answer, so contacts may still be there")
+    class DeletionTimeout(cause: Throwable? = null) :
+        PaykitRequestsError("Paykit's server gave no answer, so contacts may still be there", cause)
     class NotUpToDate(cause: Throwable? = null) : PaykitRequestsError("The wallet couldn't read all that waits", cause)
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
     class NoAnswer : PaykitRequestsError("Paykit's server gave no answer, so nothing was paid")

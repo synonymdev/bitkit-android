@@ -4663,7 +4663,10 @@ class PubkyRepo @Inject constructor(
         notifyBackupStateChanged()
         runSuspendCatching { delete() }.onFailure {
             if (it.leavesMessage() || it is PaykitRequestsError.DeletionTimeout) throw it
-            val left = noted intersect runSuspendCatching { paykitWalletService.contacts() }.getOrDefault(emptyList())
+            val contacts = withTimeoutOrNull(CONTACTS_WALLET_OPEN_TIMEOUT) {
+                runSuspendCatching { paykitWalletService.contacts() }.getOrDefault(emptyList())
+            } ?: throw PaykitRequestsError.DeletionTimeout(it)
+            val left = noted intersect contacts
             if (left.isEmpty()) throw it
             updateStoreWhile(signIn) { data ->
                 val deleted = data.deletedContacts[identity].orEmpty() - left

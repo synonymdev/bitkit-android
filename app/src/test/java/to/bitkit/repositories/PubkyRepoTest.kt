@@ -6933,6 +6933,36 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `contacts stay deleted once the wallet can't say whether it has them after a deletion failed`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var contacts: suspend () -> List<String> = { emptyList() }
+        val fail: () -> Unit = {
+            contacts = { awaitCancellation() }
+            throw TestAppError("offline")
+        }
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer { contacts() }
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer { fail() }
+        whenever(paykitWalletService.deleteContact(any())).thenAnswer { fail() }
+        val deletions = mapOf<String, suspend () -> Result<Unit>>(
+            VALID_CONTACT_KEY_A to { sut.deleteProfileWithSessionRetry() },
+            VALID_CONTACT_KEY_B to { sut.removeContact(VALID_CONTACT_KEY_B) },
+        )
+        for ((contact, delete) in deletions) {
+            contacts = { listOf(contact) }
+
+            val deletion = async { delete() }
+            advanceTimeBy(31.seconds)
+
+            assertTrue(deletion.isCompleted)
+            val error = assertIs<PaykitRequestsError.DeletionTimeout>(deletion.await().exceptionOrNull())
+            assertEquals("offline", error.cause?.message)
+            assertTrue(contact in store().deletedContacts[VALID_SELF_KEY].orEmpty())
+        }
+        verify(paykitWalletService).deleteAllContacts()
+    }
+
+    @Test
     fun `a profile deletion stops when a sign-out closes the wallet under it`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val revocationStarted = CompletableDeferred<Unit>()
