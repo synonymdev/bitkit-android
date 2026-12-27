@@ -2431,6 +2431,7 @@ class PaykitWalletService @Inject constructor(
         val restore = PaykitStoreRestore(
             steps = PaykitSdkStoreRestoreSteps(
                 host,
+                mayRead = { mayReadAt.get().remaining() == Duration.ZERO },
                 onFailed = ::noteWait,
                 onRead = storeBackups::onRead,
             ),
