@@ -1529,12 +1529,13 @@ class PaykitWalletRequests internal constructor(
         val payment = UnansweredPayment(screen)
         var result: PaykitPayResult? = null
         // A call that gives no answer, or whose caller left, decided nothing.
-        var end: (PaykitPaymentNews) -> PaykitPaymentNews = { it.ended(isDecided = false) }
+        var end: (PaykitPaymentNews) -> PaykitPaymentNews = { it.ended(isDecided = false, payment.attemptId) }
         journal.note { it.begun() }
         try {
             val answer = unlessUnknown(hasBegun = { payment.attemptId != null }) {
                 val onBegan = { attemptId: String ->
                     payment.attemptId = attemptId
+                    journal.note { it.began(attemptId) }
                     screen.onBegan(attemptId)
                 }
                 plans.during(plan, onBegan) {
@@ -1550,12 +1551,13 @@ class PaykitWalletRequests internal constructor(
             val decided = answer?.let { decide(it, wallet, payment) } ?: PaykitPayResult.Pending
             result = decided
             val error = (answer?.decision as? PaymentDecision.Error)?.error
-            end = { it.ended(isDecided = decided.isDecided && error?.let(::leavesOpen) != true) }
+            val isDecided = decided.isDecided && error?.let(::leavesOpen) != true
+            end = { it.ended(isDecided, payment.attemptId) }
             val outcome = (decided as? PaykitPayResult.Outcome)?.outcome
             val attemptId = outcome?.let(PaykitOutcomeRank::attemptId) ?: payment.attemptId
             return PaykitPayment(decided, attemptId?.let { runCatching { journal.attempt(it) }.getOrNull() })
         } catch (error: WalletException) {
-            end = { it.ended(isDecided = !leavesOpen(error)) }
+            end = { it.ended(isDecided = !leavesOpen(error), payment.attemptId) }
             throw error
         } catch (error: NotBegun) {
             end = { it.notBegun() }

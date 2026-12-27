@@ -1219,6 +1219,33 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `the news names the attempt of a payment until its call ended`() = runTest {
+        val open = request(1, OneTimeRequestStatus.OPEN)
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
+        val errors = listOf(
+            null,
+            WalletException.OutcomeUnknown(failure("timeout")),
+            WalletException.NotSent(failure("no_destination")),
+        )
+        for (error in errors) {
+            val sut = createSut()
+            val underWay = mutableListOf(sut.paymentNews.value.underWay)
+            whenever(wallet.payRequest(any(), any())).thenAnswer {
+                stage.began("attempt")
+                underWay += sut.paymentNews.value.underWay
+                error?.let { throw it }
+                pending("attempt")
+            }
+
+            runCatching { sut.pay(open.id, plan) }
+
+            underWay += sut.paymentNews.value.underWay
+            assertEquals(listOf(emptySet(), setOf("attempt"), emptySet()), underWay, "$error")
+        }
+    }
+
+    @Test
     fun `nothing is paid under an allowance when a read finds more in the feed at the last moment`() = runTest {
         val part = receiveReport(more = true)
         whenever(wallet.receive()).thenReturn(part)
