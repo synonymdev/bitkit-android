@@ -67,6 +67,7 @@ import java.security.MessageDigest
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -803,11 +804,11 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         )
         sut.open(0)
 
-        val scan = async { sut.runOwedScan() }
+        val scan = async { runCatching { sut.runOwedScan() } }
         scanning.await()
         sut.open(0)
         release.complete(Unit)
-        scan.await()
+        assertIs<OnchainWalletNotOpen>(scan.await().exceptionOrNull())
 
         assertEquals(WIDEST_STOP_GAP, owedGap())
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress() }
@@ -1599,7 +1600,8 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val wallet = wallet()
         whenever(wallet.revealReceiveAddressesToAccount(OnchainAddressType.TAPROOT, 0u, 200u))
             .thenAnswer { throw OnchainWalletException.Persistence("disk") }
-            // The scan tries again before it starts, and that fails too
+            // The sync and the scan try again before they start, and that fails too
+            .thenAnswer { throw OnchainWalletException.Persistence("disk") }
             .thenAnswer { throw OnchainWalletException.Persistence("disk") }
             .thenReturn(Unit)
         stubOpen(OnchainWalletException.StoreCorrupt("unreadable"), wallet)
@@ -1613,7 +1615,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         assertNull(owedGap(SEGWIT))
         assertEquals(WIDEST_STOP_GAP, owedGap(TAPROOT))
-        verify(wallet, times(2)).revealReceiveAddressesToAccount(OnchainAddressType.TAPROOT, 0u, 200u)
+        verify(wallet, times(3)).revealReceiveAddressesToAccount(OnchainAddressType.TAPROOT, 0u, 200u)
         assertFailsWith<OnchainWalletScanOwed> { sut.newAddress(TAPROOT) }
         verify(wallet, never()).newAddressInfoForAccount(OnchainAddressType.TAPROOT, 0u)
         syncAndScan()
@@ -2981,7 +2983,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sync does not wait for the look another sync takes, which is taken once`() = test {
+    fun `a sync beside the look for unlisted activities ends with it and takes no second one`() = test {
         val wallet = wallet()
         val looking = Hold()
         whenever(pump.hideUnlisted(any())).doSuspendableAnswer {
@@ -2992,12 +2994,11 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         openImported()
         val scan = async { sut.runOwedScan() }
         looking.reached.await()
+        val sync = async { sut.sync() }
 
-        sut.sync()
-
-        assertFalse(scan.isCompleted)
         looking.release()
         scan.await()
+        sync.await()
         syncAndScan()
         verify(pump, times(1)).hideUnlisted(any())
     }

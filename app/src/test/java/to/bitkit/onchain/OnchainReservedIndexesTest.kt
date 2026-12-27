@@ -201,7 +201,8 @@ class OnchainReservedIndexesTest : BaseUnitTest() {
         // Lower than what is there: nothing changes and nothing is owed
         sut.open(0)
         assertFalse(sut.facts().scanOwed)
-        assertEquals(30u, floor())
+        assertFalse(sut.facts().syncOwed)
+        assertEquals(31u, floor())
     }
 
     @Test

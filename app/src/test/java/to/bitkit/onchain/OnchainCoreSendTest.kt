@@ -349,6 +349,7 @@ class OnchainCoreSendTest : BaseUnitTest() {
             sut.prepareCancel(open, attempt()) { throw OnchainWalletScanOwed() }
         }
         wallet.spendable = listOf(COIN)
+        wallet.sendAll = { _, kwu, _ -> cancelAt(kwu) }
         val cancel = sut.prepareCancel(open, attempt().copy(attemptId = "no ledger")) {
             throw OnchainReservedIndexesUnreadable(OnchainWalletException.Persistence("disk full"))
         }

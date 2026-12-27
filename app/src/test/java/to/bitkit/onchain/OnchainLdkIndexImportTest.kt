@@ -1120,7 +1120,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         addAccount(2)
         ldkOtherAccounts = OnchainLdkRevealIndex::unreadable
         // What the wallet handed out itself stays its floor
-        givenRecord(OnchainWalletFloors(isStoreCreated = true).raise(TAPROOT, 7u))
+        givenRecord(OnchainWalletFloors(isStoreCreated = true, importOwed = true).raise(TAPROOT, 7u))
         val wallet = openUsedSeed(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
 
         syncAndScan()
@@ -1724,6 +1724,8 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
             // Before the import nothing but ldk-node handed out addresses
             var handedOut = (0u..stored).toSet()
             var paid: UInt? = null
+            // The last payment a full scan could see: without the import only such a scan tells of ldk-node's addresses
+            var seen: UInt? = null
             ldkNodeRan = random.nextBoolean()
             ldkReadError = null
             ldkIndexes = listOf(index("native_segwit", stored))
@@ -1748,7 +1750,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
                             .getOrNull() ?: return@repeat
                         val isImported = SEGWIT.floorKey() in floors.imported
                         assertTrue(isImported || !floors.isScanOwed(SEGWIT), trace)
-                        assertTrue(paid.let { it == null || index > it }, "$index at or below the paid one, $trace")
+                        assertTrue(seen.let { it == null || index > it }, "$index at or below the paid one, $trace")
                         if (isImported) assertFalse(index in handedOut, "$index again, $trace")
                         handedOut = handedOut + index
                     }
@@ -1764,7 +1766,12 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
                         clock.instant += OnchainWalletService.IMPORT_RETRY_INTERVAL
                     }
 
-                    5 -> syncAndScan()
+                    5 -> {
+                        val scans = wallet.scans().size
+                        syncAndScan()
+                        if (wallet.scans().size > scans) seen = paid
+                    }
+
                     6 -> restart(wallet.revealed.toMap())
                     7 -> {
                         stores.clear()
