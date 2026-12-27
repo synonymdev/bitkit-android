@@ -470,8 +470,7 @@ class SendErrorNavigationTest {
         composeRule.waitForIdle()
 
         for (route in listOf(SendRoute.UsdtReview, SendRoute.Confirm, SendRoute.UsdtReview)) {
-            composeRule.runOnUiThread { navController.switchSendConfirmation(route) }
-            composeRule.waitForIdle()
+            switchReviewed(route)
 
             assertTrue(navController.currentDestination?.hasRoute(route::class) == true, "$route")
             assertNotEquals(review, navController.currentBackStackEntry?.id, "$route")
@@ -487,7 +486,7 @@ class SendErrorNavigationTest {
         composeRule.runOnUiThread { navController.navigateToSendAmount(SendRoute.Recipient, isUsdtBusy = true) }
         composeRule.waitForIdle()
 
-        composeRule.runOnUiThread { navController.switchSendConfirmation(SendRoute.Confirm) }
+        composeRule.runOnUiThread { navController.switchSendConfirmation(SendRoute.Confirm, session = 1L) }
         composeRule.waitForIdle()
 
         assertTrue(navController.currentDestination?.hasRoute<SendRoute.Confirm>() == true)
@@ -495,17 +494,33 @@ class SendErrorNavigationTest {
     }
 
     @Test
-    fun `switching the asset of a payment opens nothing on the review of the one under way`() {
+    fun `switching the asset of a payment opens nothing on the review of another one or of an approved one`() {
         setContent(SendRoute.Recipient)
         show(listOf(SendRoute.Recipient, SendRoute.UsdtReview))
         val review = navController.currentBackStackEntry?.id
 
-        for (route in listOf(SendRoute.Confirm, SendRoute.UsdtReview)) {
-            composeRule.runOnUiThread { navController.switchSendConfirmation(route, isUsdtBusy = true) }
-            composeRule.waitForIdle()
+        for (switchable in listOf(1L, null)) {
+            for (route in listOf(SendRoute.Confirm, SendRoute.UsdtReview)) {
+                composeRule.runOnUiThread {
+                    navController.currentBackStackEntry?.savedStateHandle?.set(USDT_SWITCHABLE_SESSION_KEY, switchable)
+                    navController.switchSendConfirmation(route, session = 2L)
+                }
+                composeRule.waitForIdle()
 
-            assertEquals(review, navController.currentBackStackEntry?.id, "$route")
+                assertEquals(review, navController.currentBackStackEntry?.id, "$switchable, $route")
+            }
         }
+    }
+
+    @Test
+    fun `switching a payment to a confirmation that is shown already opens no second one`() {
+        setContent(SendRoute.Recipient)
+        show(listOf(SendRoute.Recipient, SendRoute.Confirm))
+
+        switchReviewed(SendRoute.Confirm)
+
+        assertTrue(navController.currentDestination?.hasRoute<SendRoute.Confirm>() == true)
+        assertTrue(navController.previousBackStackEntry?.destination?.hasRoute<SendRoute.Recipient>() == true)
     }
 
     @Test
@@ -514,8 +529,7 @@ class SendErrorNavigationTest {
         show(listOf(SendRoute.Recipient, SendRoute.Confirm))
 
         for (route in listOf(SendRoute.UsdtReview, SendRoute.Confirm)) {
-            composeRule.runOnUiThread { navController.switchSendConfirmation(route) }
-            composeRule.waitForIdle()
+            switchReviewed(route)
 
             assertTrue(navController.currentDestination?.hasRoute(route::class) == true, "$route")
             val lower = navController.previousBackStackEntry?.destination
@@ -578,6 +592,15 @@ class SendErrorNavigationTest {
     }
 
     /** Leaves only [screens] open, the last one on top. */
+    /** Switches the asset of the payment whose confirmation is shown. */
+    private fun switchReviewed(route: SendRoute) {
+        composeRule.runOnUiThread {
+            navController.currentBackStackEntry?.savedStateHandle?.set(USDT_SWITCHABLE_SESSION_KEY, 1L)
+            navController.switchSendConfirmation(route, session = 1L)
+        }
+        composeRule.waitForIdle()
+    }
+
     private fun show(screens: List<SendRoute>) {
         composeRule.runOnUiThread {
             screens.forEachIndexed { index, route ->

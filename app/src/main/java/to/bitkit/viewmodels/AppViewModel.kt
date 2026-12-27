@@ -5013,7 +5013,7 @@ class AppViewModel @Inject constructor(
             setSendEffect(SendEffect.NavigateToAmount)
             return true
         }
-        setSendEffect(SendEffect.ShowPaykitConfirmation(route))
+        setSendEffect(SendEffect.ShowPaykitConfirmation(route, previous.session))
         if (route == SendRoute.Confirm) {
             refreshOnchainSendIfNeeded()
             estimateLightningRoutingFeesIfNeeded()
@@ -12396,7 +12396,7 @@ sealed class SendEffect {
     data object NavigateToScan : SendEffect()
     data object NavigateToConfirm : SendEffect()
     data object NavigateToUsdtReview : SendEffect()
-    data class ShowPaykitConfirmation(val route: SendRoute) : SendEffect()
+    data class ShowPaykitConfirmation(val route: SendRoute, val session: Long) : SendEffect()
 
     /** Signs the send of [session], see [SendUiState.session]. */
     data class NavigateToHardwareSign(val session: Long) : SendEffect()

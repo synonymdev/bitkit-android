@@ -36,6 +36,7 @@ import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.QuickPayData
 import to.bitkit.viewmodels.QuickPayRequest
+import to.bitkit.viewmodels.SendEffect
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
@@ -122,6 +123,34 @@ class SendSheetNavigationTest {
         composeRule.waitForIdle()
 
         verify(app).hideSheet()
+    }
+
+    @Test
+    fun `a switch of an earlier send's asset changes nothing on the screen of the next one`() {
+        val effects = MutableSharedFlow<SendEffect>(extraBufferCapacity = 1)
+        val app = mock<AppViewModel> {
+            on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
+            on { sendUiState } doReturn MutableStateFlow(SendUiState(session = 2L))
+            on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isSendSwipeRunning } doReturn MutableStateFlow(false)
+            on { pubkyContacts } doReturn MutableStateFlow(emptyList())
+            on { resolvedHardwarePayments } doReturn MutableStateFlow(persistentMapOf())
+            on { sendEffect } doReturn effects
+        }
+        val wallet = mock<WalletViewModel> {
+            on { lightningState } doReturn MutableStateFlow(LightningState())
+            on { sparkState } doReturn MutableStateFlow(SparkState())
+        }
+        val hardware = mock<HwSendViewModel> { on { results } doReturn emptyFlow() }
+        composeRule.setContent {
+            AppThemeSurface { SendSheet(app, wallet, hardware, startDestination = SendRoute.WithdrawConfirm) }
+        }
+        composeRule.waitForIdle()
+
+        effects.tryEmit(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm, session = 1L))
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("NavigationBack").assertExists()
     }
 
     @Test

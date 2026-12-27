@@ -30223,15 +30223,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertTrue(sut.sendUiState.value.paykitUsesUsdt)
         assertTrue(sut.sendUiState.value.canSwitchConfirmFundingSource)
 
+        val session = sut.sendUiState.value.session
         sut.sendEffect.test {
             sut.setSendEvent(SendEvent.PaymentMethodSwitch)
-            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm), awaitItem())
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm, session), awaitItem())
             advanceUntilIdle()
             assertFalse(sut.sendUiState.value.paykitUsesUsdt)
             assertEquals(10_000uL, sut.sendUiState.value.amount)
 
             sut.setSendEvent(SendEvent.PaymentMethodSwitch)
-            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.UsdtReview), awaitItem())
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.UsdtReview, session), awaitItem())
             advanceUntilIdle()
             assertTrue(sut.sendUiState.value.paykitUsesUsdt)
             cancelAndIgnoreRemainingEvents()
@@ -30362,15 +30363,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertFalse(sut.sendUiState.value.shouldAutomaticallyPay)
         assertTrue(sut.sendUiState.value.canSwitchConfirmFundingSource)
 
+        val session = sut.sendUiState.value.session
         sut.sendEffect.test {
             sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
-            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm), awaitItem())
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.Confirm, session), awaitItem())
             advanceUntilIdle()
             assertFalse(sut.sendUiState.value.paykitUsesUsdt)
             assertEquals(10_000uL, sut.sendUiState.value.amount)
 
             sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Usdt))
-            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.UsdtReview), awaitItem())
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.UsdtReview, session), awaitItem())
             advanceUntilIdle()
             assertTrue(sut.sendUiState.value.paykitUsesUsdt)
             cancelAndIgnoreRemainingEvents()
