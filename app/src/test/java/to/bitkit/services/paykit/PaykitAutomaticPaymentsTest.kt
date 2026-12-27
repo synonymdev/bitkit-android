@@ -4115,6 +4115,34 @@ class PaykitAutomaticPaymentsTest {
         }
 
     @Test
+    fun `what is open as allowances are turned off stays the user's, also under one whose acceptance is checked`() =
+        runTest {
+            val checked = AllowanceStatus.AWAITING_CONFLICT_CHECK
+            for ((index, hasStarted) in listOf(true, false).withIndex()) {
+                paid.clear()
+                nowMs += 60 * MINUTE
+                val accepted = allowance(acceptedAtMs = nowMs).copy(id = "0$index")
+                entries.value = listOf(if (hasStarted) accepted else accepted.copy(lifecycle = checked))
+                startPaying()
+                assertEquals(hasStarted, journal.read().startedAtMs[accepted.id] != null)
+                entries.value = listOf(accepted.copy(lifecycle = checked))
+                // As far ahead as a clock may be.
+                val open = receive(2 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
+                sut.pay()
+
+                isEnabled.value = false
+                sut.pay()
+                nowMs += MINUTE
+                enabledAtMs.value = nowMs
+                isEnabled.value = true
+                sut.pay()
+                entries.value = listOf(accepted)
+
+                assertPaysOnlyLater(open, later = 2 * index + 2)
+            }
+        }
+
+    @Test
     fun `what a contact asks for after the allowance started is paid while Paykit can't open another request`() =
         runTest {
             leftOut = 1uL

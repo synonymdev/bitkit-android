@@ -441,9 +441,10 @@ class PaykitAutomaticPayments internal constructor(
         val active = activeWhileEnabled(wallet, listed)
         val unnoted = unnotedRemovals.toMap()
         journal.update { kept ->
-            val accepted = listed.filter { it.wasAccepted }.ids
-            kept.withStopped(if (active == null) accepted + kept.startedAtMs.keys else accepted - active.ids)
-                .copy(goneAtMs = kept.goneAtMs.withLater(unnoted))
+            // While they are off none covers anything, also one whose acceptance is checked.
+            val stopped = active?.let { listed.filter { it.wasAccepted }.ids - it.ids }
+                ?: (listed.filter { it.isAllower && it.acceptedAtMs != null }.ids + kept.startedAtMs.keys)
+            kept.withStopped(stopped).copy(goneAtMs = kept.goneAtMs.withLater(unnoted))
         }
         unnoted.forEach { (contact, goneAt) -> unnotedRemovals.remove(contact, goneAt) }
         if (active == null || !requests().isSynced) return emptyList()
