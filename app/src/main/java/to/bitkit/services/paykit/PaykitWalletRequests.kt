@@ -266,6 +266,9 @@ class PaykitWalletRequests internal constructor(
         /** How long after the feed was read to its end a payment needs no read of its own. */
         private val FRESH_READ = 5.seconds
 
+        /** How often a payment under an Allowance reads the feed anew, before it waits as any other request. */
+        private const val MAX_AUTOMATIC_TRIES = 3
+
         /** How long until the lists are told again of a change that came while they couldn't be read. */
         private val READ_RETRY_DELAY = 30.seconds
 
@@ -441,6 +444,10 @@ class PaykitWalletRequests internal constructor(
 
     @Volatile
     private var lastRead: FeedRead? = null
+
+    // How many [onReturn] there had been when the last read of the feed began.
+    @Volatile
+    private var returnsAtRead = 0L
 
     private val readToPayLock = Any()
     private var readToPay: ReadToPay? = null
@@ -1338,7 +1345,8 @@ class PaykitWalletRequests internal constructor(
      * Pays the [request]'s [sats] under the Allowance [allowanceId] without asking, to its Lightning invoice only and
      * never to the payee's public endpoints. Leaves a request the user is paying alone. [isStillCovered] is asked right
      * before the payment goes out, once no other one to the payee runs, and nothing is paid without its yes. The
-     * request waits when that can't be told, as without a connection.
+     * request waits when that can't be told, as without a connection. When the last read of the feed got too old before
+     * its turn came, the feed is read once more and everything is looked at again.
      */
     suspend fun payUnderAllowance(
         request: PaykitIncomingRequest,
@@ -1347,21 +1355,41 @@ class PaykitWalletRequests internal constructor(
         isStillCovered: suspend (NativeWallet) -> Boolean,
     ): PaykitAutomaticPayResult = withContext(ioDispatcher) {
         val wallet = openWallet()
-        val id = request.id
-        val key = PaykitIncomingRequest.key(id)
+        val key = PaykitIncomingRequest.key(request.id)
         if (!take(key, isAutomatic = true)) return@withContext PaykitAutomaticPayResult.REFUSED
         try {
-            // The payee may have cancelled it, or either side ended the Allowance, since the last read. Paykit doesn't
-            // look in the feed before it pays, so nothing is paid after a read that failed.
-            if (readFeedUnlessFresh(wallet).isFailure) return@withContext PaykitAutomaticPayResult.WAITING
-            val plan = PaykitPaymentPlan(
-                rail = PaykitMethodAttempt.Rail.LIGHTNING,
-                amountSats = sats,
-                lightningFeeCapMsats = sats.safe() * AUTOMATIC_FEE_MSATS_PER_SAT.safe(),
-                request = reviewed(request, wallet, allowanceId),
-                payee = PubkyPublicKeyFormat.fromBytes(id.payee),
-            )
+            repeat(MAX_AUTOMATIC_TRIES) {
+                payOnNewRead(request, allowanceId, sats, wallet, isStillCovered)?.let { return@withContext it }
+            }
+            PaykitAutomaticPayResult.WAITING
+        } finally {
+            release(key)
+        }
+    }
+
+    /** Pays as [payUnderAllowance] says, or answers null when the read it goes by got too old before its turn came. */
+    private suspend fun payOnNewRead(
+        request: PaykitIncomingRequest,
+        allowanceId: String,
+        sats: ULong,
+        wallet: NativeWallet,
+        isStillCovered: suspend (NativeWallet) -> Boolean,
+    ): PaykitAutomaticPayResult? {
+        val id = request.id
+        // The payee may have cancelled it, or either side ended the Allowance, since the last read. Paykit doesn't look
+        // in the feed before it pays, so nothing is paid after a read that failed.
+        val readAtMs = newReadAtMs(wallet) ?: return PaykitAutomaticPayResult.WAITING
+        val plan = PaykitPaymentPlan(
+            rail = PaykitMethodAttempt.Rail.LIGHTNING,
+            amountSats = sats,
+            lightningFeeCapMsats = sats.safe() * AUTOMATIC_FEE_MSATS_PER_SAT.safe(),
+            request = reviewed(request, wallet, allowanceId),
+            payee = PubkyPublicKeyFormat.fromBytes(id.payee),
+        )
+        return try {
             val payment = payReviewed(plan, PaidObligation(id.requestHash), wallet, screen = { false }) {
+                // Another payment to the payee can have taken long.
+                if (!isNew(readAtMs) || !isReadSinceReturn()) throw NotBegun(null)
                 // Or further on in the feed: it is paid once that is read.
                 if (mayBringMore(wallet)) throw NotBegun(PaykitAutomaticPayResult.WAITING)
                 val isCovered = runSuspendCatching { isStillCovered(wallet) }.getOrElse {
@@ -1370,27 +1398,35 @@ class PaykitWalletRequests internal constructor(
                     throw NotBegun(PaykitAutomaticPayResult.WAITING)
                 }
                 if (!isCovered) throw NotBegun(PaykitAutomaticPayResult.STOPPED)
-                // Again as the last thing, as a read can begin or end while that asks the wallet.
+                // Again as the last thing, as a read can begin or end, or the user leave, while that asks the wallet.
+                if (!isReadSinceReturn()) throw NotBegun(null)
                 if (mayBringMore(wallet)) throw NotBegun(PaykitAutomaticPayResult.WAITING)
                 wallet.payUnderAllowance(id, allowanceId.fromHex(), PaykitBitcoin.LIGHTNING_BOLT11)
             }
-            keepIfSentOut(key, payment)
+            keepIfSentOut(PaykitIncomingRequest.key(id), payment)
             automaticResult(payment.result)
         } catch (error: WalletException) {
             automaticResult(refusedResult(error, wallet, hasBegun = false))
         } catch (error: NotBegun) {
             error.result
-        } finally {
-            release(key)
         }
     }
+
+    /** When the read ended that a payment under an Allowance goes by, made now unless one just was, or null. */
+    private suspend fun newReadAtMs(wallet: NativeWallet): Long? {
+        val last = newRead(wallet)?.takeIf { isReadSinceReturn() }
+        return last?.atMs ?: readFeedToPay(wallet).map { clock.nowMs() }.getOrNull()
+    }
+
+    // Whom the wallet keeps as a contact and what an Allowance allows can have changed elsewhere since.
+    private fun isReadSinceReturn() = returnsAtRead == paymentNews.value.returns
 
     // The wallet takes one call at a time: a payment goes out right after a read under way, whatever that brings. The
     // reads are asked first, as each notes what it left before it is over.
     private fun mayBringMore(wallet: NativeWallet) = reads.get().underWay > 0 || isBehind(wallet)
 
-    /** A payment under an Allowance that Paykit was never told to make, as [result] says. */
-    private class NotBegun(val result: PaykitAutomaticPayResult) : AppError("Nothing was paid: '$result'")
+    /** A payment under an Allowance that Paykit was never told to make, as [result] says. Null has it tried again. */
+    private class NotBegun(val result: PaykitAutomaticPayResult?) : AppError("Nothing was paid: '$result'")
 
     private fun automaticResult(result: PaykitPayResult): PaykitAutomaticPayResult = when (result) {
         is PaykitPayResult.Outcome if PaykitOutcomeRank.of(result.outcome) == PaykitOutcomeRank.FAILED ->
@@ -1471,16 +1507,20 @@ class PaykitWalletRequests internal constructor(
         synchronized(readToPayLock) { readToPay }?.end?.join()
     }
 
+    private suspend fun readFeedUnlessFresh(wallet: NativeWallet): Result<PaykitFeedReadEnd> =
+        if (newRead(wallet) != null) Result.success(PaykitFeedReadEnd.COMPLETE) else readFeedToPay(wallet)
+
     // A request its payee cancelled meanwhile is then not paid.
-    private suspend fun readFeedUnlessFresh(wallet: NativeWallet): Result<PaykitFeedReadEnd> {
-        val sinceRead = lastRead?.takeIf { it.wallet === wallet }?.let { clock.nowMs() - it.atMs }
-        if (sinceRead != null && sinceRead in 0..<FRESH_READ.inWholeMilliseconds) {
-            return Result.success(PaykitFeedReadEnd.COMPLETE)
-        }
-        return runSuspendCatching { catchUp(wallet) }.onFailure {
+    private suspend fun readFeedToPay(wallet: NativeWallet): Result<PaykitFeedReadEnd> =
+        runSuspendCatching { catchUp(wallet) }.onFailure {
             Logger.warn("Failed to read Paykit before a payment: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
-    }
+
+    /** The last read of [wallet]'s feed, if that brought all there is and is still new. */
+    private fun newRead(wallet: NativeWallet): FeedRead? =
+        lastRead?.takeIf { it.wallet === wallet && isNew(it.atMs) }
+
+    private fun isNew(readAtMs: Long) = clock.nowMs() - readAtMs in 0..<FRESH_READ.inWholeMilliseconds
 
     // One read ends after a few pages, and the cancellation can be on a later one. The user waits meanwhile, so no
     // further read begins after a while. Answers where the last one ended.
@@ -2851,7 +2891,9 @@ class PaykitWalletRequests internal constructor(
         reading(wallet) { begun ->
             val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
             val start = underWay.feedReadBegins()
+            val returns = paymentNews.value.returns
             readOnce(wallet).also { report ->
+                returnsAtRead = returns
                 onAnswered(report)
                 // Paykit pays nothing before its records are listed.
                 if (report.recordsUnlisted == null) onReadAnswered()

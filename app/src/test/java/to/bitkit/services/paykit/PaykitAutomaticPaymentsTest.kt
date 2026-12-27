@@ -1823,6 +1823,31 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request that waited for a payment by hand isn't paid once its payee is no contact any more`() = runTest {
+        startPaying()
+        val byHandEnds = CompletableDeferred<Unit>()
+        whenever(nativeWallet.payRequest(any(), any())).doSuspendableAnswer {
+            byHandEnds.await()
+            refused(WalletException.NotSent(failure("no_destination")))
+        }
+        receive(1)
+        val byHand = payByHand()
+        val request = receive(2)
+        val automatic = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.pay() }
+        assertTrue(automatic.isActive)
+
+        // Another device removed them, which only the next read tells.
+        nowMs += MINUTE
+        onReceive = { report().also { keptPeer = KeptPeer.NOT_KEPT } }
+        byHandEnds.complete(Unit)
+        byHand.join()
+        automatic.join()
+
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(request)
+    }
+
+    @Test
     fun `a request says that an allowance pays it until it is paid, and not when the user pays it`() = runTest {
         startPaying()
         val request = receive(1)
