@@ -2156,7 +2156,14 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun deleteWalletContacts(signIn: PubkySignIn) {
         val canOpen = awaitWallet(signIn)
-        runSuspendCatching { deleteListedContacts(signIn) }.getOrElse {
+        runSuspendCatching {
+            // Its allow list went with the account: what is left of the contacts is on this phone.
+            if (paykitWalletService.isAccountLost()) {
+                Logger.info("Skipped deleting contacts of a Paykit account its server lost", context = TAG)
+            } else {
+                deleteListedContacts(signIn)
+            }
+        }.getOrElse {
             if (it !is PaykitWalletClosedError) throw it
             // A teardown that closed the wallet ends this deletion, as for the other wallet writes.
             requireCurrentAfterFailure(signIn)
@@ -2184,8 +2191,11 @@ class PubkyRepo @Inject constructor(
         pubkyStore.update { data ->
             // Checked as the store applies the write, as for an upsert.
             if (!isCurrent(signIn)) return@update data
-            // Also those not on the list yet, or the stored backup would bring them back.
-            val unlisted = data.ringContacts[key].orEmpty().map { it.publicKey } + data.contactEdits[key].orEmpty().keys
+            // Also those not on the list yet, or the stored backup would bring them back, and those the wallet had when
+            // it last told, as it can't any more once its server lost the account.
+            val lastSeen = data.contactNames.keys.takeIf { data.ownerPublicKey == signIn.publicKey }.orEmpty()
+            val unlisted = data.ringContacts[key].orEmpty().map { it.publicKey } +
+                data.contactEdits[key].orEmpty().keys + lastSeen
             data.copy(
                 contactEdits = data.withEdits(key, emptyMap()),
                 contactNames = emptyMap(),

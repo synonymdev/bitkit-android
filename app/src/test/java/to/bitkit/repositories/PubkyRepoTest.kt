@@ -173,6 +173,7 @@ class PubkyRepoTest : BaseUnitTest() {
         on { ringSignIn } doReturn ringSignIn
         on { ringShop } doReturn ringShop
         on { isPaused } doReturn isWalletPaused
+        onBlocking { isAccountLost() } doReturn false
     }
     private val keychain = mock<Keychain>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
@@ -6876,6 +6877,28 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.deleteProfile().isSuccess)
         assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), deleted())
         assertEquals(List(2) { setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B) }, noted, "Before the wallet did it")
+    }
+
+    @Test
+    fun `a profile whose account the server lost goes too, and its contacts stay deleted`() = test {
+        val store = stubRingStore()
+        pubkyStore.update {
+            it.copy(ownerPublicKey = VALID_SELF_KEY, contactNames = mapOf(VALID_CONTACT_KEY_A to "Alice"))
+        }
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        whenever(paykitWalletService.isAccountLost()).thenReturn(true)
+        // There is no allow list any more.
+        val failure = mock<WalletFailure> { on { code() } doReturn "recovery_required" }
+        whenever(paykitWalletService.contacts()).thenAnswer { throw WalletException.Recovery(failure) }
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer { throw WalletException.Recovery(failure) }
+        authenticateForTesting(publicKey = VALID_SELF_KEY, contacts = null)
+        openWallet()
+
+        assertTrue(sut.deleteProfile().isSuccess)
+
+        verifyBlocking(paykitWalletService) { leave(VALID_SELF_KEY) }
+        assertNull(sut.publicKey.value)
+        assertEquals(setOf(VALID_CONTACT_KEY_A), store().deletedContacts[VALID_SELF_KEY])
     }
 
     @Test

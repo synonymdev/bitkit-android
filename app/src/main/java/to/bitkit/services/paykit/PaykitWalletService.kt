@@ -1805,6 +1805,14 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
+     * Whether the last read of the feed found that the Dispatch lost the account. Its allow list went with it, so there
+     * is none to take contacts out of.
+     */
+    suspend fun isAccountLost(): Boolean = withContext(ioDispatcher) {
+        whileOpen { deleting { openWallet().accountLoss() != null } }
+    }
+
+    /**
      * Deletes a contact: its payment list is withdrawn and both reasons it was admitted go, so it can't write first
      * until the user adds it back. It is not blocked, so a request it sent before can still be paid by hand. Refused
      * while a subscription runs with it.

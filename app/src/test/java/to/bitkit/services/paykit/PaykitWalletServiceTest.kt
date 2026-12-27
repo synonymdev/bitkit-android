@@ -7869,6 +7869,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         // Pubky Ring removed the app.
         sut.requireDeletableProfile()
+        assertFalse(sut.isAccountLost())
 
         ringPubky = null
         loss = AccountLoss(DISPATCH_ORIGIN, 1uL, AccountLossReason.DATA_LOST)
@@ -7876,6 +7877,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.requireDeletableProfile()
         read = { PaykitFeedReadEnd.INCOMPLETE }
         sut.requireDeletableProfile()
+        assertTrue(sut.isAccountLost())
         subscribed = setOf(ALICE)
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile() }
     }
@@ -7887,11 +7889,17 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         // It goes on with the read nobody waits for any more, and takes one call at a time.
         val wallet = runningWallet(service)
         whenever(wallet.paused()).doSuspendableAnswer { awaitCancellation() }
+        whenever(wallet.accountLoss()).doSuspendableAnswer { awaitCancellation() }
 
         val deletion = async { runCatching { service.requireDeletableProfile() } }
         advanceTimeBy(31.seconds)
         assertTrue(deletion.isCompleted)
         assertIs<PaykitRequestsError.NotUpToDate>(deletion.await().exceptionOrNull())
+
+        val lost = async { runCatching { service.isAccountLost() } }
+        advanceTimeBy(31.seconds)
+        assertTrue(lost.isCompleted)
+        assertIs<PaykitRequestsError.DeletionTimeout>(lost.await().exceptionOrNull())
     }
 
     @Test
