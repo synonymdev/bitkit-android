@@ -19919,10 +19919,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 ending.getOrThrow()
             }
             confirmCurrentPayment()
-            val told = mutableListOf<Pair<String, Boolean>>()
+            val told = mutableListOf<Toast>()
             whenever(toastManager.enqueue(any())).thenAnswer {
-                val toast = it.getArgument<Toast>(0)
-                told += toast.title to toast.interruptible
+                told += it.getArgument<Toast>(0)
             }
 
             sut.hideSheet()
@@ -19930,7 +19929,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             answered.complete(Unit)
             advanceUntilIdle()
 
-            assertEquals(listOf("Unable To Pay Contact" to false), told, "$ending, link: $isLinkOpen")
+            val toast = told.single()
+            assertEquals("Unable To Pay Contact", toast.title)
+            assertFalse(toast.interruptible)
+            assertEquals(Toast.EarlierPayment(testPublicKey, 5_000u), toast.earlierPayment, "$ending")
             assertEquals(isLinkOpen, sut.currentSheet.value is Sheet.Send, "$ending, link: $isLinkOpen")
             sut.hideSheet()
         }

@@ -339,6 +339,11 @@ internal fun AutoPayOverlay(
     }
 }
 
+// A new link resets Send before its destination and amount arrive in the open review.
+private fun SendUiState.awaitingDestination() =
+    amount == 0uL && !isAmountInputValid && address.isEmpty() && decodedInvoice == null &&
+        contactPaymentId == null && hardwareWalletId == null && !isMaxAmount
+
 @Composable
 internal fun SendConfirmContent(
     uiState: SendUiState,
@@ -402,7 +407,7 @@ internal fun SendConfirmContent(
 
             Spacer(Modifier.height(16.dp))
 
-            if (!isPreparing && isAutomaticPaymentLoading) {
+            if (!isPreparing && (isAutomaticPaymentLoading || (isNodeRunning && uiState.awaitingDestination()))) {
                 FillHeight()
                 GradientCircularProgressIndicator(modifier = Modifier.size(32.dp).align(Alignment.CenterHorizontally))
                 FillHeight()

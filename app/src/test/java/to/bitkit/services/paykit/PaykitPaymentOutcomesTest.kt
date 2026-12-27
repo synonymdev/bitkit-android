@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import android.content.Context
+import com.synonym.paykit.Amount
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOutcome
 import kotlinx.coroutines.CancellationException
@@ -23,6 +24,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.ext.toHex
+import to.bitkit.models.BitcoinDisplayUnit
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PendingPaymentRepo
@@ -30,6 +32,7 @@ import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
@@ -277,6 +280,45 @@ class PaykitPaymentOutcomesTest {
             }
         }
     }
+
+    @Test
+    fun `earlier payment details come from the original entry and can be hidden while the toast is visible`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val context = mock<Context>()
+            whenever(context.getString(any())).thenReturn("text")
+            val effects = PaykitAppOutcomeEffects(
+                context = context,
+                activityRepo = mock(),
+                checks = mock(),
+                usdtContacts = mock(),
+                rails = { mock() },
+                requests = { mock() },
+                pendingPaymentRepo = PendingPaymentRepo(),
+                automaticPayments = { mock() },
+            )
+            val told = mutableListOf<Toast>()
+            backgroundScope.launch { ToastEventBus.events.collect { told += it } }
+            val payment = mock<PaymentEntry> {
+                on { payee } doReturn ByteArray(32) { 4 }
+                on { amount } doReturn Amount("btc", "0.00001")
+            }
+            effects.apply(PaymentOutcome.Paid("one", "message"), payment, attempt = null)
+            effects.apply(PaymentOutcome.Failed("two", "failure"), payment, attempt = null)
+            assertEquals(listOf(Toast.ToastType.SUCCESS, Toast.ToastType.ERROR), told.map { it.type })
+            for (toast in told) {
+                val earlier = requireNotNull(toast.earlierPayment)
+                assertEquals(Toast.EarlierPayment(IDENTITY, 1_000u), earlier)
+                val name = { key: String -> if (key == IDENTITY) "Pia" else null }
+                assertEquals("₿ 1 000 · Pia", earlier.label(BitcoinDisplayUnit.MODERN, Locale.US, name))
+                assertEquals("₿ 0.00001000 · Pia", earlier.label(BitcoinDisplayUnit.CLASSIC, Locale.US, name))
+                assertEquals(null, earlier.label(null) { error("Hidden payments must not look up a name") })
+            }
+
+            whenever(payment.amount).thenReturn(Amount("usdt", "1"))
+            effects.apply(PaymentOutcome.Failed("three", "failure"), payment, attempt = null)
+            assertEquals(null, told.last().earlierPayment?.sats)
+            assertEquals(null, told.last().earlierPayment?.label(BitcoinDisplayUnit.MODERN) { null })
+        }
 
     private fun attempt(attemptId: String) = PaykitMethodAttempt(
         attemptId = attemptId,

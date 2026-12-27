@@ -3138,9 +3138,10 @@ class AppViewModel @Inject constructor(
         refusal: PaykitRefusal,
         request: PaykitIncomingRequest?,
         payment: String? = null,
+        earlierPayment: Toast.EarlierPayment? = null,
     ) {
         if (refusal == PaykitRefusal.EXPIRED && request != null) keyToldExpired = request.key
-        toastPaykitRefusal(refusal, isRequest = request != null, payment)
+        toastPaykitRefusal(refusal, isRequest = request != null, payment, earlierPayment)
     }
 
     /** Why the review of [request], which is over and not paid, closes. [current] is null once it isn't listed. */
@@ -3232,6 +3233,7 @@ class AppViewModel @Inject constructor(
         refusal: PaykitRefusal,
         isRequest: Boolean = true,
         payment: String? = null,
+        earlierPayment: Toast.EarlierPayment? = null,
     ) {
         val description = context.getString(refusal.description(isRequest))
         if (refusal == PaykitRefusal.ALREADY_PAID) {
@@ -3245,6 +3247,7 @@ class AppViewModel @Inject constructor(
             testTag = refusal.testTag,
             replaceKey = payment,
             interruptible = payment == null,
+            earlierPayment = earlierPayment,
         )
     }
 
@@ -3676,7 +3679,9 @@ class AppViewModel @Inject constructor(
             .onSuccess { showContactPayment(it, previewed, state, session) }
             .onFailure {
                 Logger.error("Failed to pay a contact", it, context = TAG)
-                if (it is PaykitRailNotSent) return showUnpreparedContactPayment(it, session, isRequest)
+                if (it is PaykitRailNotSent) {
+                    return showUnpreparedContactPayment(it, session, previewed, plan.amountSats)
+                }
                 if (session == sendSession) {
                     isContactPaymentUnderWay = false
                     toastPaykitRefusal(PaykitRefusal.REFUSED, isRequest)
@@ -3745,7 +3750,14 @@ class AppViewModel @Inject constructor(
         if (result !is PaykitPayResult.Refused) return@onSuccess leaveReviewOf(payment, result)
         // Nothing else tells that one of a closed sheet was refused before it began.
         val refusal = result.refusal(payment).takeIf { attempt == null }
-        if (refusal != null) toastRequestRefusal(refusal, payment.request, payment = "send $session")
+        if (refusal != null) {
+            toastRequestRefusal(
+                refusal,
+                payment.request,
+                payment = "send $session",
+                earlierPayment = Toast.EarlierPayment(payment.publicKey, plan.amountSats.takeIf { it > 0uL }),
+            )
+        }
     }
 
     /**
@@ -4001,7 +4013,12 @@ class AppViewModel @Inject constructor(
         setSendEffect(SendEffect.NavigateToError(contactPaymentFailure(attempt)))
     }
 
-    private suspend fun showUnpreparedContactPayment(error: PaykitRailNotSent, session: Long, isRequest: Boolean) {
+    private suspend fun showUnpreparedContactPayment(
+        error: PaykitRailNotSent,
+        session: Long,
+        payment: ContactPaymentContext,
+        sats: ULong,
+    ) {
         val minimum = error.minimumSats?.let { formatMoneyValue(it) }
         val details = PaykitPaymentFailure.details(error.failure, context, minimumAmount = minimum)
         if (session == sendSession) {
@@ -4012,8 +4029,9 @@ class AppViewModel @Inject constructor(
         // Paykit was never told to pay, so nothing else says how a payment of a closed sheet ended.
         toast(
             type = Toast.ToastType.ERROR,
-            title = context.getString(PaykitRefusal.REFUSED.title(isRequest)),
+            title = context.getString(PaykitRefusal.REFUSED.title(payment.request != null)),
             description = details.message,
+            earlierPayment = Toast.EarlierPayment(payment.publicKey, sats),
             testTag = "PaymentRequestFailedToast",
             replaceKey = "send $session",
             interruptible = false,
@@ -7972,9 +7990,10 @@ class AppViewModel @Inject constructor(
         return true
     }
 
-    fun contactProfile(publicKey: String): PubkyProfile =
+    fun contactProfile(publicKey: String): PubkyProfile = namedContact(publicKey) ?: PubkyProfile.placeholder(publicKey)
+
+    internal fun namedContact(publicKey: String): PubkyProfile? =
         pubkyRepo.namedContacts.value.firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
-            ?: PubkyProfile.placeholder(publicKey)
 
     /** Runs [prepare] to its end as the one preparation there is, so another payment taking Send over ends it. */
     private suspend fun prepareReview(prepare: suspend () -> Unit) {
@@ -8281,6 +8300,7 @@ class AppViewModel @Inject constructor(
         testTag: String? = null,
         replaceKey: String? = null,
         interruptible: Boolean = true,
+        earlierPayment: Toast.EarlierPayment? = null,
     ) {
         toast(
             Toast(
@@ -8292,6 +8312,7 @@ class AppViewModel @Inject constructor(
                 testTag = testTag,
                 replaceKey = replaceKey,
                 interruptible = interruptible,
+                earlierPayment = earlierPayment,
             )
         )
     }

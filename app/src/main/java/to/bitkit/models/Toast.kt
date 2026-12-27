@@ -1,5 +1,7 @@
 package to.bitkit.models
 
+import java.util.Locale
+
 data class Toast(
     val type: ToastType,
     val title: String,
@@ -14,7 +16,24 @@ data class Toast(
     val replaceKey: String? = null,
     /** Whether it waits for the unlock while the app is locked, as behind the lock it would come and go unseen. */
     val waitsForUnlock: Boolean = false,
+    val earlierPayment: EarlierPayment? = null,
 ) {
+    /** Only the original payment supplies these. The UI decides what can be shown at display time. */
+    data class EarlierPayment(val publicKey: String?, val sats: ULong?) {
+        fun label(
+            unit: BitcoinDisplayUnit?,
+            locale: Locale = Locale.getDefault(),
+            contactName: (String) -> String?,
+        ): String? {
+            if (unit == null) return null
+            val amount = sats?.takeIf { it > 0uL }?.let { "$BITCOIN_SYMBOL ${it.formatMoney(unit, locale)}" }
+            val name = publicKey?.let(contactName)?.lineSequence()?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            return listOfNotNull(amount, name).joinToString(" · ").ifEmpty { null }
+        }
+
+        override fun toString() = "EarlierPayment"
+    }
+
     enum class ToastType { SUCCESS, INFO, LIGHTNING, WARNING, ERROR }
 
     companion object {
