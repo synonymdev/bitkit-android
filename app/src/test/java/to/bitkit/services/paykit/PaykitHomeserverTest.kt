@@ -5,6 +5,8 @@ import com.synonym.bitkitcore.fetchPubkyFileBounded
 import com.synonym.bitkitcore.pubkyPublicKeyFromBytes
 import com.synonym.bitkitcore.pubkySessionDelete
 import com.synonym.bitkitcore.pubkySessionGet
+import com.synonym.bitkitcore.pubkySessionIsCurrent
+import com.synonym.bitkitcore.pubkySessionListFiles
 import com.synonym.bitkitcore.pubkySessionPut
 import com.synonym.paykit.HomeserverException
 import kotlinx.coroutines.CompletableDeferred
@@ -14,12 +16,14 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.testTimeSource
@@ -232,11 +236,95 @@ class PaykitHomeserverTest {
     }
 
     @Test
-    fun `what can't be told yet is asked for later, never guessed`() = runTest {
-        val sut = PaykitHomeserver(appScope(), sessionSecret = { "secret" })
+    fun `a folder is listed as a whole, and one that can't be is never shorter or empty`() = runTest {
+        mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
+            core.`when`<String> { pubkyPublicKeyFromBytes(OTHER) }.thenReturn("pubky$OTHER_KEY")
+            core.`when`<Any> { runBlocking { pubkySessionListFiles(eq("secret"), eq(FOLDER), eq(LOOKUP)) } }
+                .thenReturn(listOf("1", "2"))
+                .thenReturn(emptyList<String>())
+                .thenAnswer { throw PubkyException.Identity("Pubky session rejected (HTTP 403)") }
+                .thenAnswer { throw PubkyException.Identity("Pubky session rejected (HTTP 401)") }
+                .thenAnswer { throw PubkyException.AuthFailed("restore Pubky session (HTTP 403)") }
+                .thenAnswer { throw PubkyException.Transport("list Pubky files (request timeout)") }
+                .thenAnswer { throw PubkyException.FetchFailed("list Pubky files (HTTP 500)") }
+                .thenAnswer {
+                    throw PubkyException.InvalidInput("list Pubky directory: response exceeds 4096000 bytes")
+                }
+            val sut = PaykitHomeserver(
+                appScope(),
+                sessionSecret = { key -> "secret".takeIf { key == "pubky$OWN_KEY" } },
+                timeSource = testTimeSource,
+            )
 
-        assertFailsWith<HomeserverException.Unavailable> { sut.list(OWN, "/pub/paykit/") }
-        assertFailsWith<HomeserverException.Unavailable> { sut.sessionIsCurrent(OWN) }
+            assertEquals(listOf("1", "2"), sut.list(OWN, FOLDER))
+            assertEquals(emptyList(), sut.list(OWN, FOLDER))
+            assertFailsWith<HomeserverException.Refused> { sut.list(OWN, FOLDER) }
+            repeat(5) { assertFailsWith<HomeserverException.Unavailable> { sut.list(OWN, FOLDER) } }
+            assertFailsWith<HomeserverException.Unavailable> { sut.list(OTHER, FOLDER) }
+        }
+    }
+
+    @Test
+    fun `whether the session's homeserver is still the identity's is never guessed`() = runTest {
+        mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
+            core.`when`<String> { pubkyPublicKeyFromBytes(OTHER) }.thenReturn("pubky$OTHER_KEY")
+            core.`when`<Any> { runBlocking { pubkySessionIsCurrent(eq("secret"), eq(LOOKUP)) } }
+                .thenReturn(true)
+                .thenReturn(false)
+                .thenAnswer { throw PubkyException.Transport("look up the homeserver (request timeout)") }
+                .thenAnswer { throw PubkyException.Identity("Pubky session rejected (HTTP 403)") }
+            val sut = PaykitHomeserver(
+                appScope(),
+                sessionSecret = { key -> "secret".takeIf { key == "pubky$OWN_KEY" } },
+                timeSource = testTimeSource,
+            )
+
+            assertTrue(sut.sessionIsCurrent(OWN))
+            assertFalse(sut.sessionIsCurrent(OWN))
+            repeat(2) { assertFailsWith<HomeserverException.Unavailable> { sut.sessionIsCurrent(OWN) } }
+            assertFailsWith<HomeserverException.Unavailable> { sut.sessionIsCurrent(OTHER) }
+        }
+    }
+
+    @Test
+    fun `a lookup has only the time that the wait for its session left`() = runTest {
+        mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
+            val left = LOOKUP - 3_000uL
+            core.`when`<Any> { runBlocking { pubkySessionListFiles(eq("secret"), eq(FOLDER), eq(left)) } }
+                .thenReturn(listOf("1"))
+            core.`when`<Any> { runBlocking { pubkySessionIsCurrent(eq("secret"), eq(left)) } }.thenReturn(true)
+            val sut = PaykitHomeserver(appScope(), sessionSecret = { null }, timeSource = testTimeSource) {
+                delay(3_000)
+                "secret"
+            }
+
+            assertEquals(listOf("1"), sut.list(OWN, FOLDER))
+            assertTrue(sut.sessionIsCurrent(OWN))
+        }
+    }
+
+    @Test
+    fun `a lookup waits no longer than its limit for a session that is being restored`() = runTest {
+        mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { pubkyPublicKeyFromBytes(OWN) }.thenReturn("pubky$OWN_KEY")
+            val sut = PaykitHomeserver(appScope(), sessionSecret = { null }, timeSource = testTimeSource) {
+                awaitCancellation()
+            }
+
+            val lookups = listOf(
+                async { runCatching { sut.list(OWN, FOLDER) } },
+                async { runCatching { sut.sessionIsCurrent(OWN) } },
+            )
+            advanceTimeBy(LOOKUP.toLong())
+            assertTrue(lookups.none { it.isCompleted })
+            runCurrent()
+
+            assertTrue(lookups.all { it.isCompleted })
+            lookups.awaitAll().forEach { assertIs<HomeserverException.Unavailable>(it.exceptionOrNull()) }
+        }
     }
 
     @Test
@@ -280,8 +368,10 @@ class PaykitHomeserverTest {
         const val OTHER_KEY = "1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         const val PATH = "/pub/paykit/file"
         const val PRIVATE_PATH = "/private/file"
+        const val FOLDER = "/priv/paykit/"
         const val LIMIT: ULong = 2_000uL
         val MAX = PaykitHomeserver.MAX_READ_BYTES
+        val LOOKUP = PaykitHomeserver.LOOKUP_TIMEOUT_MS
         val BYTES = byteArrayOf(3)
         val OWN = ByteArray(32) { 1 }
         val OTHER = ByteArray(32) { 2 }
