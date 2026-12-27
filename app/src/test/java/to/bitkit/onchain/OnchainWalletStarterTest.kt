@@ -859,6 +859,38 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a sync and a scan that succeeded end a round, one that failed or could not begin does not`() = starterTest {
+        val told = mutableListOf<OnchainReadinessState>()
+        backgroundScope.launch { sut.rounds.collect { told += state() } }
+        syncError = IllegalStateException("offline")
+        givenStarted(OWING)
+        assertEquals(1, count("sync"))
+        assertEquals(0, told.size)
+        assertTrue(state().isLastSyncFailed)
+
+        syncError = null
+        onScan = { false }
+        advance(1.seconds)
+        assertEquals(listOf(2, 1), listOf(count("sync"), count("scan")))
+        assertEquals(1, told.size)
+        assertTrue(told.last().syncedOnce)
+
+        onScan = { throw IllegalStateException("server") }
+        advance(1.seconds)
+        assertEquals(2, count("scan"))
+        assertEquals(count("sync") - 1, told.size)
+
+        onScan = {
+            facts = DONE
+            true
+        }
+        advance(1.minutes)
+        assertEquals(3, count("scan"))
+        assertEquals(count("sync"), told.size)
+        assertTrue(told.any { !it.scanOwed })
+    }
+
+    @Test
     fun `an offered cancel holds nothing back while the wallet catches up`() = starterTest {
         sut.holdScan(OnchainScanHold.OFFERED_CANCEL)
         whenever { wallet.sync() }.doSuspendableAnswer { calls += "sync" }

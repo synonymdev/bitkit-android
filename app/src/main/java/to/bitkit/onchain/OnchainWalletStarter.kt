@@ -7,9 +7,13 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -121,6 +125,17 @@ class OnchainWalletStarter @Inject constructor(
     private val scope = appScope(lane, TAG)
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val isStarted = AtomicBoolean(false)
+
+    private val _rounds = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /**
+     * Emits when a sync or a scan succeeded, after [OnchainReadiness] knows of it. Rounds that end while a collector is
+     * busy are told once.
+     */
+    val rounds: SharedFlow<Unit> = _rounds.asSharedFlow()
 
     /** Does not stand still or jump when the user sets the clock. */
     internal var timeSource: TimeSource.WithComparableMarks = TimeSource.Monotonic
@@ -436,6 +451,7 @@ class OnchainWalletStarter @Inject constructor(
             null
         }
         if (!readiness.state.value.syncOwed) owedSyncTries = 0
+        if (error == null) _rounds.tryEmit(Unit)
         wake()
         return result
     }
@@ -507,6 +523,7 @@ class OnchainWalletStarter @Inject constructor(
             error == null && !isOver -> scanAt = timeSource.markNow() + SCAN_BUSY_DELAY
             else -> onScanEnded(error)
         }
+        if (isOver) _rounds.tryEmit(Unit)
     }
 
     private fun onScanEnded(error: Throwable?) {

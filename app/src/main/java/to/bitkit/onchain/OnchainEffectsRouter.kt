@@ -58,6 +58,7 @@ class OnchainEffectsRouter @Inject constructor(
     private val cacheStore: CacheStore,
     private val settingsStore: SettingsStore,
     private val appForeground: AppForeground,
+    private val starter: OnchainWalletStarter,
 ) {
     companion object {
         private const val TAG = "OnchainEffectsRouter"
@@ -72,6 +73,7 @@ class OnchainEffectsRouter @Inject constructor(
         data object Unlisted : Effect
         data class Changed(val tagsChanged: Boolean) : Effect
         data object IncomingApplied : Effect
+        data object RoundEnded : Effect
     }
 
     private val scope = appScope(bgDispatcher, TAG)
@@ -122,6 +124,7 @@ class OnchainEffectsRouter @Inject constructor(
     init {
         scope.launch { consume() }
         scope.launch { for (notice in received) present(notice) }
+        scope.launch { starter.rounds.collect { queue.trySend(Effect.RoundEnded) } }
     }
 
     private suspend fun consume() {
@@ -163,6 +166,12 @@ class OnchainEffectsRouter @Inject constructor(
             }
 
             Effect.IncomingApplied -> due.works += contacts
+
+            // Also without an event: what a send waits for can be known now, and a confirmation moves the balance
+            Effect.RoundEnded -> {
+                due.works += settle
+                due.works += balances
+            }
         }
     }
 

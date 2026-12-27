@@ -6,6 +6,7 @@ import com.synonym.bitkitcore.OnchainWalletEventKind
 import com.synonym.bitkitcore.TxOutput
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -72,6 +73,8 @@ class OnchainEffectsRouterTest : BaseUnitTest(StandardTestDispatcher()) {
     private val settingsStore = mock<SettingsStore> { on { isPaykitEnabled } doReturn flowOf(true) }
     private val content = mock<ReceivedNotificationContent>()
     private val foreground = AppForeground()
+    private val rounds = MutableSharedFlow<Unit>()
+    private val starter = mock<OnchainWalletStarter> { on { rounds } doReturn this@OnchainEffectsRouterTest.rounds }
     private lateinit var sut: OnchainEffectsRouter
 
     @Before
@@ -122,6 +125,7 @@ class OnchainEffectsRouterTest : BaseUnitTest(StandardTestDispatcher()) {
             cacheStore = cacheStore,
             settingsStore = settingsStore,
             appForeground = foreground,
+            starter = starter,
         )
     }
 
@@ -155,6 +159,20 @@ class OnchainEffectsRouterTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(listOf("balance", "contacts", "paykit []", "proofs", "receipts", "settle"), calls.sorted())
         verify(activityRepo, times(1_000)).onOnchainActivitiesWritten(false)
+    }
+
+    @Test
+    fun `a sync or a scan that ended costs one settle and one balance, together with the events of its drain`() = test {
+        runCurrent()
+        rounds.emit(Unit)
+        finish()
+        assertEquals(listOf("balance", "settle"), calls.sorted())
+
+        calls.clear()
+        sut.effects.listed(listOf(listed("tx1", isHistory = true)))
+        rounds.emit(Unit)
+        finish()
+        assertEquals(listOf("balance", "paykit []", "settle"), calls.sorted())
     }
 
     @Test
