@@ -481,6 +481,8 @@ class PaykitWalletRequestsTest {
             val stops = stopsOf(wallet) { left.trySend(Unit) }
 
             assertEquals(PaykitPayResult.Refused("wait_ended"), withTimeout(60.seconds) { pay() }, "$index")
+            val key = PaykitIncomingRequest.key(RequestId(PAYER_BYTES, HASH))
+            if (index == 0) assertTrue(sut.wasNeverMade(key), "It can be tried again without a read")
 
             advanceTimeBy(20.seconds)
             assertEquals(listOf(5L, 6L), stops, "$index")

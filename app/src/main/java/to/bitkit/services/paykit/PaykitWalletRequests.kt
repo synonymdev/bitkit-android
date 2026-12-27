@@ -184,6 +184,9 @@ class PaykitWalletRequests internal constructor(
         private const val IN_PROGRESS = "payment_in_progress"
         private const val NO_ANSWER = "transport_no_answer"
 
+        /** Paykit's code for a call whose wait for the user's own Dispatch the app ended, before anything was made. */
+        private const val WAIT_ENDED = "wait_ended"
+
         /** The app's own: nothing was paid, as an earlier payment to the same contact has no answer yet. */
         private const val EARLIER_UNANSWERED = "earlier_payment_unanswered"
 
@@ -573,11 +576,13 @@ class PaykitWalletRequests internal constructor(
     private val neverMade = mutableSetOf<String>()
 
     /**
-     * Whether the last payment for [key] ended before Paykit was told to make it, so it changed nothing, and none
-     * before it may have gone out.
+     * Whether the last payment for [key] ended before Paykit was told to make it or began to, so it changed nothing,
+     * and none before it may have gone out.
      */
     fun wasNeverMade(key: String): Boolean =
         synchronized(payingLock) { key in neverMade } && synchronized(sentOutLock) { key !in sentOut }
+
+    private fun noteNeverMade(key: String) = synchronized(payingLock) { neverMade += key }
 
     /** Whether the payment of [paying] under way for [key] is one under an Allowance. */
     fun isPayingAutomatically(key: String): Boolean = synchronized(payingLock) { key in payingAutomatically }
@@ -1395,7 +1400,7 @@ class PaykitWalletRequests internal constructor(
     // Paykit needs its server for the payment too, and would only wait for it anew, so it isn't told to pay.
     private fun unanswered(key: String): PaykitPayment {
         Logger.warn("Got no answer from Paykit's server before a payment", context = TAG)
-        synchronized(payingLock) { neverMade += key }
+        noteNeverMade(key)
         return PaykitPayment(PaykitPayResult.Refused(NO_ANSWER), attempt = null)
     }
 
@@ -1500,7 +1505,10 @@ class PaykitWalletRequests internal constructor(
         answeredByHand += key
         while (!take(key, isAutomatic = false)) _paying.first { key !in it }
         try {
-            pay(wallet).also { keepIfSentOut(key, it) }
+            pay(wallet).also {
+                if ((it.result as? PaykitPayResult.Refused)?.code == WAIT_ENDED) noteNeverMade(key)
+                keepIfSentOut(key, it)
+            }
         } finally {
             release(key)
         }
