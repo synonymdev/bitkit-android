@@ -29,6 +29,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -232,6 +233,25 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
             assertFalse(sut.uiState.value.isLoadingScreen)
         }
         verify(requests, times(3)).reloadLater()
+    }
+
+    /** The next store's own reads tell the lists. */
+    @Test
+    fun `payments of 3_2 whose read fails once its store is gone aren't read again for that`() = test {
+        val payments = CompletableDeferred<Map<String, LegacyPaykitPayment>?>()
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(pubkyRepo.legacyPayments()).doSuspendableAnswer { payments.await() }
+        PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+
+        storeVersion.value++
+        payments.completeExceptionally(WalletException.RetryLater(mock<WalletFailure>()))
+        advanceUntilIdle()
+
+        verify(requests, never()).reloadLater()
     }
 
     @Test

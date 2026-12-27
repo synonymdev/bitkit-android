@@ -206,8 +206,8 @@ class PaymentRequestsViewModel @Inject constructor(
                     Logger.warn("Failed to load payment requests", error, context = TAG)
                     // Any other failure ends the loading.
                     if (!error.isRecordsNotListed()) store = current
-                    // The reads of the requests see to that themselves.
-                    if (isLegacy) requests.reloadLater()
+                    // The reads of the requests see to that themselves, and so do those of the next store.
+                    if (isLegacy && requests.storeVersion.value == current) requests.reloadLater()
                 } else if (!requests.isWalletExpected()) {
                     store = null
                     wholeStore = null
