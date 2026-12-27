@@ -358,6 +358,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             deletedContacts = { emptySet() },
             contactsNow = { emptyList() },
             hasPendingRemoval = { false },
+            isBeingDeleted = { false },
             checks = { emptyList() },
         )
 

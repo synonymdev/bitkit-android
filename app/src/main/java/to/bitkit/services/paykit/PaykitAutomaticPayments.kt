@@ -94,6 +94,8 @@ class PaykitAutomaticPayments internal constructor(
     private val deletedContacts: suspend (NativeWallet) -> Set<String>,
     /** Whether a contact is being deleted, or Paykit may still keep a removal, which goes with what is sent next. */
     private val hasPendingRemoval: () -> Boolean,
+    /** Whether the user is deleting the contact with this key now, from before that is noted. */
+    private val isBeingDeleted: (String) -> Boolean,
     /** The payments that may have paid. Throws while some can be missing. */
     private val checks: suspend () -> List<PaykitPaymentCheck>,
     /** The contacts of the wallet as the server has them now. */
@@ -185,6 +187,7 @@ class PaykitAutomaticPayments internal constructor(
         isAppOnScreen = flow { emitAll(App.currentActivity?.isOnScreen ?: flowOf(false)) },
         deletedContacts = { pubkyStore.deletedContacts(it) },
         hasPendingRemoval = { contactLists.get().hasPendingRemoval() },
+        isBeingDeleted = { contactLists.get().isBeingDeleted(it) },
         checks = { walletService.get().warnedPayments() },
         contactsNow = { contactLists.get().allowList(it).contacts() },
         isOpenHere = { walletService.get().isOpenHere(it) },
@@ -623,7 +626,11 @@ class PaykitAutomaticPayments internal constructor(
      * contact any more. Also while the removal isn't written down, which is what has their Allowances start anew.
      */
     private suspend fun NativeWallet.awaitsRemoval(publicKey: String): Boolean =
-        unnotedRemovals.containsKey(publicKey) || publicKey in deletedContacts(this) && hasPendingRemoval()
+        isLeaving(publicKey) || publicKey in deletedContacts(this) && hasPendingRemoval()
+
+    // What of [awaitsRemoval] is known without waiting for anything.
+    private fun isLeaving(publicKey: String): Boolean =
+        unnotedRemovals.containsKey(publicKey) || isBeingDeleted(publicKey)
 
     // One that waits for its acceptance, or for the check of it, hasn't stopped: it starts with that.
     private val PaykitAllowance.wasAccepted: Boolean
@@ -896,8 +903,9 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     // Asked right before a payment goes out, which can be long after it was decided. The contact is asked for once the
-    // rest has waited for the wallet, as a read can bring its removal meanwhile, and then whether that was noted. The
-    // screen and the wallet come last, as the user can leave the app or sign out while the contact is asked for.
+    // rest has waited for the wallet, as a read can bring its removal meanwhile, and then the screen, as the user can
+    // leave the app while that takes. What doesn't wait comes last: whether they were removed, or the user began to
+    // delete them or signed out, by the time of the answers.
     private suspend fun stillPays(
         allowance: PaykitAllowance,
         request: PaykitIncomingRequest,
@@ -905,8 +913,8 @@ class PaykitAutomaticPayments internal constructor(
     ): Boolean {
         val paying = payingAllowances()
         return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
-            wallet.isContactNow(allowance.counterparty) == true && journal.read().covers(allowance, request) &&
-            isAppOnScreen.first() && wallet === wallet()
+            wallet.isContactNow(allowance.counterparty) == true && isAppOnScreen.first() &&
+            journal.read().covers(allowance, request) && !isLeaving(allowance.counterparty) && wallet === wallet()
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.

@@ -4656,11 +4656,11 @@ class PubkyRepo @Inject constructor(
      */
     private suspend fun notingDeletion(signIn: PubkySignIn, publicKeys: List<String>, delete: suspend () -> Unit) {
         // Before they are noted, as the wallet still has them until the removal arrives.
-        paykitWalletService.onDeletionBegins()
+        paykitWalletService.onDeletionBegins(publicKeys)
         try {
             noteAndDelete(signIn, publicKeys, delete)
         } finally {
-            paykitWalletService.onDeletionEnded()
+            paykitWalletService.onDeletionEnded(publicKeys)
         }
     }
 

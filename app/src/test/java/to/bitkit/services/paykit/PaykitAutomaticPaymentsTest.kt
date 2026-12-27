@@ -153,6 +153,9 @@ class PaykitAutomaticPaymentsTest {
     private var deleted = emptySet<String>()
     private var readContacts: () -> List<String> = { listOf(PAYEE, OTHER_PAYEE) }
     private var isRemovalPending = false
+
+    /** The contact the user is deleting now. */
+    private var leaving: String? = null
     private var checks: () -> List<PaykitPaymentCheck> = { emptyList() }
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
     private var onReceive: suspend () -> WalletReceiveReport = { report() }
@@ -1458,6 +1461,58 @@ class PaykitAutomaticPaymentsTest {
 
         whenever(nativeWallet.keptPeer(PAYEE_BYTES)).thenReturn(KeptPeer.KEPT)
         isAppOnScreen.value = true
+        sut.afterReceive()
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    // The screen is what a payment asks for last.
+    @Test
+    fun `a payment doesn't go out once its contact is gone or the user began to delete them, however late`() = runTest {
+        // Each file is first written beside itself.
+        val inTheWay = File(folder.root, "allowances.json.tmp")
+        val removals = mapOf(
+            "noted" to { sut.noteGone(listOf(PAYEE)) { true } },
+            "couldn't be noted" to {
+                inTheWay.mkdir()
+                assertFailsWith<IOException> { sut.noteGone(listOf(PAYEE)) { true } }
+                inTheWay.delete()
+            },
+            "begun" to { leaving = PAYEE },
+        )
+        var onLastLook: (() -> Unit)? = null
+        val screen = flow {
+            if (plans.current != null) onLastLook?.also { onLastLook = null }?.invoke()
+            emit(true)
+        }
+        running = Running { createSut(isAppOnScreen = screen) }
+        startPaying()
+        var seed = 0
+        for ((name, remove) in removals) {
+            nowMs += MINUTE
+            val earlier = paid.toList()
+            receive(++seed)
+            onLastLook = { remove() }
+
+            sut.afterReceive()
+
+            assertNull(onLastLook, name)
+            assertEquals(earlier, paid, name)
+            leaving = null
+            nowMs += MINUTE
+            repeat(2) { sut.afterReceive() }
+        }
+    }
+
+    @Test
+    fun `a contact whose deletion failed is paid once that ended`() = runTest {
+        startPaying()
+        leaving = PAYEE
+        val request = receive(1)
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertPaidByAllowance(request)
+
+        leaving = null
         sut.afterReceive()
         assertEquals(listOf(request), paid.map { it.first })
     }
@@ -4974,6 +5029,7 @@ class PaykitAutomaticPaymentsTest {
 
     private fun createSut(
         isEnabled: Flow<Boolean> = this.isEnabled,
+        isAppOnScreen: Flow<Boolean> = this.isAppOnScreen,
         contactsNow: suspend (NativeWallet) -> List<String> = { readContacts() },
     ) = PaykitAutomaticPayments(
         wallet = { openWallet() },
@@ -4993,6 +5049,7 @@ class PaykitAutomaticPaymentsTest {
         deletedContacts = { deleted },
         contactsNow = contactsNow,
         hasPendingRemoval = { isRemovalPending },
+        isBeingDeleted = { it == leaving },
         checks = { checks() },
         isOpenHere = { isOpenAside || it === openWallet() },
         clock = clock,

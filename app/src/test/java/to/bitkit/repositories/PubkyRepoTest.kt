@@ -6147,8 +6147,8 @@ class PubkyRepoTest : BaseUnitTest() {
         fun step(name: String) {
             steps += name to store().deletedContacts[VALID_SELF_KEY].orEmpty()
         }
-        doAnswer { step("begins") }.whenever(paykitWalletService).onDeletionBegins()
-        doAnswer { step("ended") }.whenever(paykitWalletService).onDeletionEnded()
+        doAnswer { step("begins") }.whenever(paykitWalletService).onDeletionBegins(listOf(VALID_CONTACT_KEY_A))
+        doAnswer { step("ended") }.whenever(paykitWalletService).onDeletionEnded(listOf(VALID_CONTACT_KEY_A))
         var error: Throwable? = TestAppError("Wallet busy")
         whenever(paykitWalletService.deleteContact(any())).thenAnswer {
             step("removes")
