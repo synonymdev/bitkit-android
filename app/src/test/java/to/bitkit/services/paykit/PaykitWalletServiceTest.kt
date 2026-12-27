@@ -6289,6 +6289,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `no wallet pays by itself during a sign-out, also when a start from before it goes on only then`() = feedTest {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.failure(AppError("offline")))
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        service.isInUse = true
+        val goesOn = CompletableDeferred<Unit>()
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(
+            flow {
+                goesOn.await()
+                emit(true)
+            },
+        )
+        val start = launch { service.start(DISPATCH_ORIGIN) }
+        runCurrent()
+        whenever(settingsStore.isPaykitSwitchOn).thenReturn(isPaykitSwitchOn)
+        // Another one opened it meanwhile.
+        val wallet = openWallet()
+        service.runIfCurrent(wallet, isCurrent = true)
+        assertSame(wallet, service.allowanceWallet)
+
+        service.endLists()
+        goesOn.complete(Unit)
+        start.join()
+
+        assertSame(wallet, service.payingWallet)
+        assertNull(service.allowanceWallet)
+        assertNull(service.listedWallet)
+    }
+
+    @Test
     fun `a wallet pays nothing by itself once another pubky's key is found, also before it closes`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         service.isInUse = true
