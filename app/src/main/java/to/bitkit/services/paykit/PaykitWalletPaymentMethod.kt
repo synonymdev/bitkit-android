@@ -637,7 +637,22 @@ class PaykitWalletPaymentMethod(
     // [runPaykitCall], which would cancel it: it runs to its end in [scope], saves how it ended, and [payment] tells.
     // Started at once, so its attempt is saved before Paykit can ask for it.
     override suspend fun pay(payment: MethodPayment): MethodOutcome =
-        scope.async(start = CoroutineStart.UNDISPATCHED) { payToTheEnd(payment) }.await()
+        scope.async(start = CoroutineStart.UNDISPATCHED) {
+            runSuspendCatching { payToTheEnd(payment) }.also {
+                Logger.info("Paykit's payment method ended with '${logName(it)}'", context = TAG)
+            }.getOrThrow()
+        }.await()
+
+    private fun logName(ended: Result<MethodOutcome>): String = ended.fold(
+        onSuccess = {
+            when (it) {
+                is MethodOutcome.Paid -> "paid"
+                MethodOutcome.Failed -> "failed"
+                MethodOutcome.Pending -> "pending"
+            }
+        },
+        onFailure = { if (it is MethodException.NotSubmitted) "not submitted" else "unknown" },
+    )
 
     private suspend fun payToTheEnd(payment: MethodPayment): MethodOutcome {
         // Nothing new is paid, nor journaled, while the node is off. An attempt begun before may have gone out.

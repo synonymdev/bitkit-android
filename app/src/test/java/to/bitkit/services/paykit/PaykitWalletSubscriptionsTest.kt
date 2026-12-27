@@ -982,6 +982,49 @@ class PaykitWalletSubscriptionsTest {
         }
 
     @Test
+    fun `a restored wallet shows its subscriptions before its first read, with no period due until then`() = runTest {
+        withDays {
+            nowMs = 3 * DAY + 1
+            val scheduled = mutableListOf<List<BillingPeriod>>()
+            val sut = createSut(scheduleReminders = { read -> scheduled += read().flatMap { it.duePeriods } })
+            val subscribed = subscription().copy(periods = listOf(periodView(day(0)), beingPaid(day(2))))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscribed, complete = false))
+
+            val shown = sut.recurringSoFar().single()
+            assertEquals(listOf(day(0)), shown.paidPeriods)
+            assertEquals(
+                listOf(day(2) to PaykitIncomingRequest.Status.BEING_PAID),
+                shown.duePayments().map { it.period to it.status },
+            )
+            assertEquals(PaykitSubscription.State.ACTIVE, shown.toSubscription()?.state)
+
+            assertFailsWith<PaykitRequestsError.RecordsNotListed> { sut.recurringRequests() }
+            assertFailsWith<PaykitRequestsError.RecordsNotListed> { sut.activeSubscriptions() }
+            sut.dismiss(duePeriod(day(1)))
+            assertEquals(emptyList(), scheduled)
+            assertNull(sut.lastSubscriptions())
+
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscribed))
+            sut.notifyChanged()
+            assertEquals(listOf(day(2), day(3)), sut.duePayments().map { it.period })
+        }
+    }
+
+    @Test
+    fun `a subscription listed before stays while the list isn't complete`() = runTest {
+        withDays {
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
+            val listed = sut.recurringRequests().single()
+
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(complete = false))
+            sut.notifyChanged()
+
+            assertEquals(listed.id, sut.recurringSoFar().single().id)
+            assertEquals(listOf(listed), sut.lastSubscriptions()?.first)
+        }
+    }
+
+    @Test
     fun `dismissed subscription period stays out of queue after refresh`() = runTest {
         withDays {
             nowMs = 3 * DAY + 1
@@ -2493,6 +2536,7 @@ class PaykitWalletSubscriptionsTest {
             credited = isCredited,
             receipt = null,
             allowance = null,
+            proofJson = null,
         )
 
     private fun beingPaid(period: BillingPeriod) =

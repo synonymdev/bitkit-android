@@ -32,6 +32,7 @@ import to.bitkit.services.paykit.PaykitActionsUnderWay.Subject
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
 import to.bitkit.services.paykit.PaykitSubscriptionRole
@@ -57,6 +58,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         on { changes } doReturn requestChanges
         on { storeVersion } doReturn storeVersion
         onBlocking { isWalletExpected() } doReturn false
+        onBlocking { recurringSoFar() } doReturn emptyList()
     }
     private val actions = PaykitActionsUnderWay()
     private val pubkyRepo = mock<PubkyRepo> {
@@ -191,6 +193,33 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         requestChanges.emit(Unit)
         advanceUntilIdle()
         assertTrue(sut.uiState.value.hasLoaded, "No wallet opens after a sign-out")
+    }
+
+    @Test
+    fun `subscriptions show before the wallet read all its records, which then count as loaded`() = test {
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        stubLoaded()
+        whenever(requests.recurringRequests()).thenAnswer { throw PaykitRequestsError.RecordsNotListed() }
+        val notListed = notListedError()
+        whenever(requests.endSubscription(running.id)).thenAnswer { throw notListed }
+        val sut = createSut()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.hasLoaded)
+        assertEquals(listOf(sentSubscription.id), sut.uiState.value.subscriptions.map { it.id })
+
+        whenever(requests.recurringSoFar()).thenReturn(listOf(running))
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.hasLoaded)
+        assertEquals(listOf(running.key, sentSubscription.id), sut.uiState.value.subscriptions.map { it.id })
+
+        assertEquals(notListed, sut.cancel(sut.subscription(running.key))?.exceptionOrNull(), "The wallet's own answer")
+
+        doReturn(listOf(running, proposal)).whenever(requests).recurringRequests()
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.hasLoaded)
+        assertEquals(3, sut.uiState.value.subscriptions.size)
     }
 
     @Test

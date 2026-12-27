@@ -11,6 +11,7 @@ import com.synonym.paykit.WalletHomeserver
 import kotlinx.coroutines.CoroutineScope
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyPublicKeyFormat
+import kotlin.time.TimeSource
 
 /**
  * Paykit v0.2's `WalletHomeserver` on the app's one Pubky grant session, read at each call and never restored here.
@@ -22,18 +23,23 @@ import to.bitkit.models.PubkyPublicKeyFormat
  * After `Refused` it goes on without the file for good, so only a session that doesn't cover the path answers that. One
  * that has to be opened again, or isn't there, is `Unavailable`, for Paykit to ask again later.
  *
- * Each call runs in [scope], see [runPaykitCall]. It must not return before its request is over, so it has no time
- * limit of its own: Paykit starts the next write on a path once this one has returned, and the older could land last.
+ * Each call runs in [scope], see [runPaykitCall]. A write must not return before its request is over, so it has no
+ * time limit of its own: Paykit starts the next write on a path once this one has returned, and the older could land
+ * last.
  */
 class PaykitHomeserver(
     private val scope: CoroutineScope,
     private val sessionSecret: (publicKey: String) -> String?,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
     /** As [sessionSecret], for what only a session can do: it may wait for one that is being restored. */
     private val restoredSessionSecret: suspend (publicKey: String) -> String? = { sessionSecret(it) },
 ) : WalletHomeserver {
     companion object {
         /** Largest file Paykit reads from a homeserver. */
         const val MAX_READ_BYTES: ULong = 5_242_880uL
+
+        /** How bitkit-core words a read that ended at its own limit, which it reports as any other lost connection. */
+        private const val OVER_TIME_LIMIT = " exceeded its time limit of "
 
         /** How bitkit-core words the homeserver's answer 403 (`pubky/session.rs`). */
         private const val FORBIDDEN_REASON = "Pubky session rejected (HTTP 403)"
@@ -45,6 +51,7 @@ class PaykitHomeserver(
             error is PubkyException.InvalidInput && error.isOverReadLimit() ->
                 HomeserverException.TooLarge(MAX_READ_BYTES)
 
+            error is PubkyException.Transport && OVER_TIME_LIMIT in error.reason -> HomeserverException.Timeout()
             else -> HomeserverException.Unavailable()
         }
 
@@ -87,13 +94,21 @@ class PaykitHomeserver(
             runCatching { pubkyPublicKeyFromBytes(identity) }.getOrElse { throw HomeserverException.Unavailable() }
     }
 
-    override suspend fun get(identity: ByteArray, path: String): ByteArray? = runPaykitCall(scope) {
+    // Paykit gives the call up after [limitMs], so all its reads together take no longer.
+    override suspend fun get(identity: ByteArray, path: String, limitMs: ULong): ByteArray? = runPaykitCall(scope) {
+        val started = timeSource.markNow()
+
+        // No read begins once none is left.
+        fun left() = (limitMs.toLong() - started.elapsedNow().inWholeMilliseconds).takeIf { it > 0 }?.toULong()
+            ?: throw HomeserverException.Timeout()
+
         val publicKey = publicKey(identity)
         runSuspendCatching {
             val secret = (if (isPublic(path)) sessionSecret(publicKey) else restoredSessionSecret(publicKey))
-                ?: return@runSuspendCatching getPublic(publicKey, path)
-            runSuspendCatching { pubkySessionGet(secret, path, MAX_READ_BYTES, timeoutMs = null) }
-                .getOrElse { if (isPublic(path) && isRefusedSession(it)) getPublic(publicKey, path) else throw it }
+                ?: return@runSuspendCatching getPublic(publicKey, path, left())
+            runSuspendCatching { pubkySessionGet(secret, path, MAX_READ_BYTES, left()) }.getOrElse {
+                if (isPublic(path) && isRefusedSession(it)) getPublic(publicKey, path, left()) else throw it
+            }
         }.getOrElse { throw readError(it) }
     }
 
@@ -117,11 +132,11 @@ class PaykitHomeserver(
     // Answered only once bitkit-core can look the homeserver up past its cache. Paykit wants no guess.
     override suspend fun sessionIsCurrent(identity: ByteArray): Boolean = throw HomeserverException.Unavailable()
 
-    private suspend fun getPublic(publicKey: String, path: String): ByteArray? {
+    private suspend fun getPublic(publicKey: String, path: String, limitMs: ULong): ByteArray? {
         if (!isPublic(path)) throw HomeserverException.Unavailable()
         val rawKey = PubkyPublicKeyFormat.normalized(publicKey)?.removePrefix("pubky")
             ?: throw HomeserverException.Unavailable()
-        return fetchPubkyFileBounded("pubky://$rawKey$path", MAX_READ_BYTES, timeoutMs = null)
+        return fetchPubkyFileBounded("pubky://$rawKey$path", MAX_READ_BYTES, limitMs)
     }
 
     private suspend fun ownSessionSecret(identity: ByteArray): String =

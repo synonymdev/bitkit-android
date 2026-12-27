@@ -34,6 +34,7 @@ import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.isListIncomplete
 import to.bitkit.services.paykit.isRecordsNotListed
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -131,8 +132,16 @@ class SubscriptionsViewModel @Inject constructor(
             // Any other failure ends the loading.
             if (it !is PaykitWalletClosedError && !it.isRecordsNotListed()) listedStore = store
             _uiState.update { state -> state.copy(hasLoaded = listedStore == store) }
+            if (it.isListIncomplete()) showSoFar(store, ::isCurrent)
         }.getOrNull()
     }
+
+    // What the wallet has while it hasn't read all its records.
+    private suspend fun showSoFar(store: Long, isCurrent: () -> Boolean) = runSuspendCatching {
+        val recurring = requests.recurringSoFar()
+        val subscriptions = subscriptionsOf(recurring, requests.sentRequests())
+        if (isCurrent()) show(recurring, subscriptions, hasLoaded = listedStore == store)
+    }.onFailure { Logger.warn("Failed to load the subscriptions there are so far", it, context = TAG) }
 
     private fun clear(hasLoaded: Boolean) {
         received = emptyMap()

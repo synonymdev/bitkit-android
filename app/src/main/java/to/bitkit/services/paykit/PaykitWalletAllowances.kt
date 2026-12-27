@@ -229,6 +229,9 @@ class PaykitWalletAllowances internal constructor(
     // The wallet [entries] were read from. A closed wallet or a failed read leaves a list that no wallet gave.
     private var readFrom: NativeWallet? = null
 
+    // Whether the list read last wasn't complete, so that [entries] only show what there is.
+    private var isIncomplete = false
+
     // Whether [entries] are those of a wallet that closed and opens again, which stay until it gives them anew.
     private var isKept = false
 
@@ -267,21 +270,24 @@ class PaykitWalletAllowances internal constructor(
 
     /** The Allowances as last read from the open wallet, read now when none were yet. */
     suspend fun current(): List<PaykitAllowance> = synchronized(lock) {
-        _entries.value.takeIf { readFrom != null && readFrom === wallet() }
+        _entries.value.takeIf { readFrom != null && readFrom === wallet() && !isIncomplete }
     } ?: allowances()
 
     /**
-     * The Allowances [wallet] has right now, and whether Paykit left none out. It is for a look that shows nothing: the
-     * last read can lack a new one.
+     * The Allowances [wallet] has right now. It is for a look that shows nothing: the last read can lack a new one.
      */
-    suspend fun listed(wallet: NativeWallet): Pair<List<PaykitAllowance>, Boolean> {
-        val list = wallet.allowances()
+    suspend fun listed(wallet: NativeWallet): PaykitListedAllowances {
+        val list = wallet.allowances().whole(wallet)
         val appId = ownAppId(list.entries, wallet)
         val kept = journal.load()
         val listed = list.entries.mapNotNull {
             PaykitAllowance.from(it, isPaidByOtherApp = it.isPaidByOtherApp(appId))?.let(kept::asLeft)
         }
-        return listed to (list.leftOut == 0uL)
+        return PaykitListedAllowances(
+            entries = listed,
+            hasAll = list.leftOut == list.neverOpen,
+            isWhole = list.leftOut == 0uL,
+        )
     }
 
     /** The ID of this wallet's app, null while no app pays under one of [views]. */
@@ -317,7 +323,8 @@ class PaykitWalletAllowances internal constructor(
     ): List<PaykitAllowance> = readMutex.withLock {
         val list = wallet.allowances().also { onViews(it.entries) }
         val appId = ownAppId(list.entries, wallet)
-        publish(wallet, list, paused(list.entries, wallet), appId, pickedLimits(list.entries, wallet), gone)
+        val paused = if (list.complete) paused(list.entries, wallet) else emptyList()
+        publish(wallet, list, paused, appId, pickedLimits(list.entries, wallet), gone).also { list.whole(wallet) }
     }
 
     /** The dollar limits the user picked, by Allowance. Without them the screens show the sats at today's rate. */
@@ -353,14 +360,21 @@ class PaykitWalletAllowances internal constructor(
         }
         // A wallet closed or replaced during the read shows nothing of the identity before.
         if (wallet() !== from) return listed
-        if (list.leftOut == 0uL) forgetGone(from, gone, except = list.entries)
-        // One left out hasn't ended: it stays as last read, and pays nothing until Paykit can open it again.
+        if (list.complete && list.leftOut == 0uL) forgetGone(from, gone, except = list.entries)
+        // One left out, or missing from a list that isn't complete, hasn't ended: it stays as last read, and pays
+        // nothing until Paykit lists it again.
         val ids = list.entries.map { it.record.toHex() }.toSet()
-        val unread = _entries.value.orEmpty().takeIf { list.leftOut > 0uL && readFrom === from }.orEmpty()
+        val canLackSome = list.leftOut > 0uL && readFrom === from || !list.complete && (readFrom === from || isKept)
+        val unread = _entries.value.orEmpty().takeIf { canLackSome }.orEmpty()
             .filter { it.id !in ids }.map { it.copy(isReadyToPay = false) }
         val allowances = (listed + unread).map(kept::asLeft)
+        // They are still to come.
+        if (!list.complete && allowances.isEmpty()) return allowances
         _entries.update { allowances }
         readFrom = from
+        isIncomplete = !list.complete
+        // Neither what waits for the user nor what they are told is decided by it.
+        if (isIncomplete) return allowances
         val unannounced = kept.unannouncedOffers - announcedOffers
         _offersToAnnounce.update {
             allowances.filter { it.id in unannounced && it.lifecycle == AllowanceStatus.ACCEPTED }
@@ -445,7 +459,7 @@ class PaykitWalletAllowances internal constructor(
         val key = tryKey(wallet, peer)
         val open = shownMutex.withLock { journal.read().openTries[key] }
         val current = PaykitAllowanceTry.of(open?.seen ?: seen, terms, limits)
-        findEarlierProposal(publicKey, wallet, open ?: current)?.let {
+        findEarlierProposal(publicKey, wallet, open ?: current, isRepeated = open != null)?.let {
             val attempt = when {
                 // One that didn't come of a try before was set elsewhere, so what is picked now isn't for it.
                 open == null -> current.copy(limits = null, allowanceId = it.id)
@@ -478,8 +492,8 @@ class PaykitWalletAllowances internal constructor(
             val description = PaykitWalletService.describe(it)
             Logger.warn("Failed to tell whether an allowance went out: '$description'", context = TAG)
             // Any other one leaves open whether this one went out.
-            val listed = runSuspendCatching { findEarlierProposal(publicKey, wallet, current) }.getOrNull()
-                ?.takeIf(current::isOf) ?: throw it
+            val listed = runSuspendCatching { findEarlierProposal(publicKey, wallet, current, isRepeated = true) }
+                .getOrNull()?.takeIf(current::isOf) ?: throw it
             noteTry(key, wallet) { current.copy(allowanceId = listed.id) }
             keepLimits(current, listed, wallet)
             return@act listed.id
@@ -577,24 +591,27 @@ class PaykitWalletAllowances internal constructor(
      * An Allowance for the contact with [publicKey] that this wallet proposed before and that isn't among those the
      * user had seen at the [attempt], the one of that try first: Paykit can have kept it when the app ended or its call
      * failed, and lists it once a read of the feed sent it. A second one would let the contact take up to twice the
-     * limits. Fails without one while the feed wasn't read whole since then, or the list lacks some, as there can still
-     * be one.
+     * limits. Fails without one while the feed wasn't read whole since then, or the list lacks some that Paykit may
+     * still read, as there can still be one. Where the try [isRepeated], the one it set can also be among those that
+     * Paykit can't use before their record is written again, so the list may lack none then.
      */
     private suspend fun findEarlierProposal(
         publicKey: String,
         wallet: NativeWallet,
         attempt: PaykitAllowanceTry,
+        isRepeated: Boolean,
     ): PaykitAllowance? {
         val failure = if (wasReadWhole(wallet)) null else runSuspendCatching { receive(wallet) }.exceptionOrNull()
         val isWhole = wasReadWhole(wallet)
         // Also after a read that failed, which can have brought it.
-        val (listed, isComplete) = listed(wallet)
-        val unseen = listed.filter {
+        val listed = listed(wallet)
+        val unseen = listed.entries.filter {
             it.isAllower && it.canEnd && it.id !in attempt.seen &&
                 PubkyPublicKeyFormat.matches(it.counterparty, publicKey)
         }
         val earlier = unseen.firstOrNull(attempt::isOf) ?: unseen.firstOrNull()
-        if (earlier == null && !(isWhole && isComplete)) throw failure ?: PaykitAllowanceError.Unavailable
+        val hasAll = if (isRepeated) listed.isWhole else listed.hasAll
+        if (earlier == null && !(isWhole && hasAll)) throw failure ?: PaykitAllowanceError.Unavailable
         return earlier
     }
 

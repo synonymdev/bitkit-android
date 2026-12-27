@@ -232,6 +232,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         divergent = false,
         receipt = null,
         allowance = null,
+        proofJson = null,
     )
 
     private fun subscription() = RecurringRequest(

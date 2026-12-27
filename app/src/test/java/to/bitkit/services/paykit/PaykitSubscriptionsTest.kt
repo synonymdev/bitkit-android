@@ -638,6 +638,7 @@ class PaykitSubscriptionsTest {
         credited = false,
         receipt = null,
         allowance = null,
+        proofJson = null,
     )
 
     /** Paykit's `billingPeriodAt` as whole days from [START]; [stuckAt] answers itself again for its end. */

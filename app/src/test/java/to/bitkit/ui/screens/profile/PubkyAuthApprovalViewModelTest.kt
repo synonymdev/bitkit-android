@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -50,6 +51,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.repositories.PaykitApprovalAskedAgain
 import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.repositories.PubkyAlreadySignedInError
 import to.bitkit.repositories.PubkyRepo
@@ -1822,6 +1824,29 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
                 expectNoEvents()
             }
             assertEquals(listOf(true, false), wasOpen)
+            assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
+            assertFalse(sut.uiState.value.isFinishing)
+        }
+    }
+
+    @Test
+    fun `an approval to ask for again shows the link once more, and says so if it was to go on`() = test {
+        whenever(context.getString(R.string.authorized_apps__try_again)).thenReturn("Try again")
+        for (isSlow in listOf(false, true)) {
+            whenever(connectShop(any(), any(), any())).doSuspendableAnswer {
+                if (isSlow) delay(6.seconds)
+                Result.failure(PaykitApprovalAskedAgain())
+            }
+            val sut = createSut()
+
+            ToastEventBus.events.test {
+                startShop(sut)
+                advanceUntilIdle()
+
+                if (isSlow) assertEquals("Try again", awaitItem().description)
+                expectNoEvents()
+            }
+            assertEquals(SHOP_LINK, sut.uiState.value.authUrl)
             assertEquals(ApprovalState.Authorize, sut.uiState.value.state)
             assertFalse(sut.uiState.value.isFinishing)
         }
