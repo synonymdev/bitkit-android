@@ -12,6 +12,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.data.sharedpubky.RingUnavailableError
 import to.bitkit.models.PubkyAuthRequestError
+import to.bitkit.repositories.PaykitApprovalAskedAgain
 import to.bitkit.repositories.RingSignInError
 import to.bitkit.repositories.WatchOnlyAccountError
 import to.bitkit.services.PubkyRingAuthTimeoutError
@@ -60,6 +61,7 @@ class PubkyAuthErrorMessageTest : BaseUnitTest() {
             PaykitRingLinkError() to R.string.profile__auth_approval_service_sign_in_again,
             RingUnavailableError() to R.string.authorized_apps__try_again,
             RingSignInError() to R.string.authorized_apps__try_again,
+            PaykitApprovalAskedAgain() to R.string.authorized_apps__try_again,
             WalletException.RuntimeUnavailable() to R.string.pubky_auth__identity_unavailable_desc,
             WalletException.Recovery(stopped) to R.string.pubky_auth__identity_unavailable_desc,
         )

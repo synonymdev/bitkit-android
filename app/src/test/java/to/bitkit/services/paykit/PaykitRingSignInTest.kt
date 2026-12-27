@@ -1161,7 +1161,7 @@ class PaykitRingSignInTest : BaseUnitTest() {
 
         override suspend fun startAccountAgain(
             identitySecret: ByteArray,
-            signerId: ByteArray,
+            signerId: ByteArray?,
             dispatchOrigin: String,
             loss: AccountLoss?,
         ): LocalSigner = error("Bitkit started the account of a Ring identity again")

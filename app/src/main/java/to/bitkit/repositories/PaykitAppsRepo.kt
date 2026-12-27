@@ -52,6 +52,7 @@ import to.bitkit.services.paykit.PaykitSignerRestoreUsed
 import to.bitkit.services.paykit.PaykitSigningWallet
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -60,6 +61,9 @@ import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+
+/** A start of the account had to be finished first, which can outlast the user's yes: they have to be asked again. */
+class PaykitApprovalAskedAgain : AppError("The app has to be approved again")
 
 /** The apps the user lets join their identity, as a shop does to request payments. */
 @Singleton
@@ -328,6 +332,10 @@ class PaykitAppsRepo @Inject constructor(
         } catch (e: WalletException.Storage) {
             Logger.warn("Failed to save an approval: '${PaykitWalletService.describe(e)}'", context = TAG)
             resumeAfterFailedSave(wallet, shop.appId, link) ?: throw e
+        } catch (e: WalletException.Recovery) {
+            // It approved nothing and used up the review.
+            finishStart(e)
+            throw PaykitApprovalAskedAgain()
         }
     }
 
@@ -719,8 +727,23 @@ class PaykitAppsRepo @Inject constructor(
         }
     }
 
-    private suspend fun <T> callSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T =
-        callSigner(wallet, block, again = block)
+    // The signer does nothing before a start of the account that was cut off is finished, so the call is made once more
+    // after that.
+    private suspend fun <T> callSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T {
+        try {
+            return callSigner(wallet, block, again = block)
+        } catch (e: WalletException.Recovery) {
+            finishStart(e)
+        }
+        return whileInUse { walletService.withSigner(wallet, block) }
+    }
+
+    // Throws [refused] unless it only waits for that start, or why the start couldn't be finished.
+    private suspend fun finishStart(refused: WalletException.Recovery) {
+        if (!PaykitWalletService.isStartUnfinished(refused)) throw refused
+        Logger.warn("Finishing a start of the Paykit account that was cut off", context = TAG)
+        walletService.finishAccountStart()
+    }
 
     // Paykit did nothing of a call that found the signer's records damaged. So the call is made once more after their
     // repair, as [again] where the first one used something up.

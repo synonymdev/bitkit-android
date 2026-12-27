@@ -9420,19 +9420,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a start of the account that the app was closed in is offered again and finished by one tap`() = feedTest {
         val host = mock<WalletHost>()
-        val refused = WalletException.ApprovalRefused()
+        val (refused, unfinished) = WalletException.ApprovalRefused() to refusal("account_start_unfinished")
         whenever(host.reviewApp(any(), any())).doSuspendableAnswer { throw refused }
         val (service, wallet) = losingWallet(host) { report() }
         whenever(wallet.accountLoss()).thenReturn(null)
         whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
         runCurrent()
 
-        // Neither the refusal of one app nor that of a step of the periodic work says that the signer waits for it.
+        // No refusal that names no start says that the signer waits for it, as while it holds an alarm.
         assertFailsWith<WalletException.ApprovalRefused> { service.withSigner { it.reviewApp("link") } }
         assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
         whenever(host.resumeAppApprovals(any(), any()))
             .thenReturn(ResumedAppApprovals(ByteArray(16), emptyList(), refused))
         service.withSigner { it.resumeAppApprovals() }
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
+        doSuspendableAnswer { throw refused }.whenever(host).resumeAppApprovals(any(), any())
+        assertFailsWith<WalletException.ApprovalRefused> { service.withSigner { it.resumeAppApprovals() } }
         assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
 
         var isFinished = false
@@ -9440,11 +9443,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             isFinished = true
             NEW_SIGNER
         }
-        whenever(host.resumeAppApprovals(any(), any())).doSuspendableAnswer {
-            if (!isFinished) throw refused
+        doSuspendableAnswer {
+            if (!isFinished) throw unfinished
             ResumedAppApprovals(ByteArray(16), emptyList(), null)
-        }
-        assertFailsWith<WalletException.ApprovalRefused> { service.withSigner { it.resumeAppApprovals() } }
+        }.whenever(host).resumeAppApprovals(any(), any())
+        assertFailsWith<WalletException.Recovery> { service.withSigner { it.resumeAppApprovals() } }
         assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(null), accountLoss.offered.value)
         assertEquals(PaykitAccountLoss.State.None, accountLoss.state.value)
 
@@ -9453,6 +9456,54 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
         verifyBlocking(host) { startAccountAgain(any(), eq(byteArrayOf(5)), any(), eq(null)) }
         verifyBlocking(host, never()) { surveyAccountStart(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a start that a call found unfinished is finished without a loss, and only once`() = feedTest {
+        val host = mock<WalletHost>()
+        val unfinished = refusal("account_start_unfinished")
+        whenever(host.reviewApp(any(), any())).doSuspendableAnswer { throw unfinished }
+        var isStarted = false
+        whenever(host.startAccountAgain(any(), any(), any(), eq(null))).doSuspendableAnswer {
+            isStarted = true
+            NEW_SIGNER
+        }
+        // The wallet tells of the loss that the start is for.
+        val (service, _) = losingWallet(host) { report(stopped = !isStarted) }
+        runCurrent()
+        enrolling { service.finishAccountStart() }
+        verifyBlocking(host, times(1)) { startAccountAgain(any(), eq(byteArrayOf(5)), any(), eq(null)) }
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
+
+        assertFailsWith<WalletException.Recovery> { service.withSigner { it.reviewApp("link") } }
+        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(null), accountLoss.offered.value)
+        enrolling { repeat(2) { service.finishAccountStart() } }
+        assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
+        verifyBlocking(host) { startAccountAgain(any(), eq(NEW_SIGNER.signerId), any(), eq(null)) }
+        verifyBlocking(host, times(2)) { startAccountAgain(any(), any(), any(), anyOrNull()) }
+    }
+
+    @Test
+    fun `an unfinished start that can't go on begins no other one without the user, who can start again`() = feedTest {
+        val host = mock<WalletHost>()
+        val (stopped, unfinished) = refusal("stopped") to refusal("account_start_unfinished")
+        whenever(host.reviewApp(any(), any())).doSuspendableAnswer { throw unfinished }
+        whenever(host.startAccountAgain(any(), any(), any(), eq(null))).doSuspendableAnswer { throw stopped }
+        whenever(host.surveyAccountStart(any(), any(), any()))
+            .thenReturn(AccountStart(ACCOUNT_LOSS, cutOff = emptyList()))
+        whenever(host.startAccountAgain(any(), any(), any(), eq(ACCOUNT_LOSS))).thenReturn(NEW_SIGNER)
+        val (service, wallet) = losingWallet(host) { report() }
+        whenever(wallet.accountLoss()).thenReturn(null)
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        runCurrent()
+        assertFailsWith<WalletException.Recovery> { service.withSigner { it.reviewApp("link") } }
+
+        enrolling { assertSame(stopped, assertFailsWith<WalletException.Recovery> { service.finishAccountStart() }) }
+
+        verifyBlocking(host, never()) { surveyAccountStart(any(), any(), any()) }
+        assertEquals<PaykitAccountLoss.State>(PaykitAccountLoss.State.Lost(null), accountLoss.offered.value)
+        enrolling { assertTrue(service.startAccountAgain()) }
+        verifyBlocking(host) { startAccountAgain(any(), eq(byteArrayOf(5)), any(), eq(ACCOUNT_LOSS)) }
     }
 
     @Test

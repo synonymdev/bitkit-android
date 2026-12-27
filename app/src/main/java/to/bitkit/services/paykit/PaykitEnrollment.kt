@@ -265,7 +265,7 @@ interface PaykitEnrollmentSteps<W> {
     /** Starts the account again at the server that lost it, going on as [signerId], and returns the signer as well. */
     suspend fun startAccountAgain(
         identitySecret: ByteArray,
-        signerId: ByteArray,
+        signerId: ByteArray?,
         dispatchOrigin: String,
         loss: AccountLoss?,
     ): LocalSigner
@@ -351,7 +351,7 @@ class PaykitSdkEnrollmentSteps(
 
     override suspend fun startAccountAgain(
         identitySecret: ByteArray,
-        signerId: ByteArray,
+        signerId: ByteArray?,
         dispatchOrigin: String,
         loss: AccountLoss?,
     ) = host.startAccountAgain(identitySecret, signerId, dispatchOrigin, loss)
@@ -410,7 +410,7 @@ class PaykitEnrollmentFlow<W>(
             // The app joined, but its start ended before the marker said so. Completing it again opens the same app.
             return steps.install(state, info.appId, stateStore)
         }
-        val approve = suspend {
+        val approveOnce = suspend {
             steps.approveOwn(
                 identitySecret = identitySecret,
                 dispatchOrigin = dispatchOrigin,
@@ -421,10 +421,20 @@ class PaykitEnrollmentFlow<W>(
                 authSecret = authSecret,
             )
         }
+        val approve = suspend {
+            runSuspendCatching { approveOnce() }.getOrElse {
+                if (!PaykitWalletService.isStartUnfinished(it)) throw it
+                // Paykit goes on with the start that this device began, so it takes signing over from nobody, also
+                // without a saved ID.
+                val signerId = walletBackup.load().signerId(publicKey)
+                keep(finishAccountStart(identitySecret, signerId, dispatchOrigin), publicKey)
+                approveOnce()
+            }
+        }
         val approval = runSuspendCatching { approve() }.getOrElse {
             if (it !is WalletException.SignerRestoreRequired) throw it
             val signerId = walletBackup.load().signerId(publicKey) ?: throw it
-            restoreSigner(publicKey, identitySecret, signerId, giveBackSignerRestore, mayRestoreSigner)
+            restoreSigner(publicKey, identitySecret, signerId, dispatchOrigin, giveBackSignerRestore, mayRestoreSigner)
             runSuspendCatching { approve() }.getOrElse { error ->
                 throw if (error is WalletException.SignerRestoreRequired) PaykitSignerRestoreUsed() else error
             }
@@ -441,6 +451,7 @@ class PaykitEnrollmentFlow<W>(
     suspend fun restoreMissingSigner(
         identity: String,
         identitySecret: ByteArray,
+        dispatchOrigin: String,
         giveBackSignerRestore: () -> Unit = {},
         mayRestoreSigner: () -> Boolean,
     ) {
@@ -448,7 +459,7 @@ class PaykitEnrollmentFlow<W>(
         val signerId = state.missingSignerId?.fromHex() ?: return
         val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         runSuspendCatching {
-            restoreSigner(publicKey, identitySecret, signerId, giveBackSignerRestore, mayRestoreSigner)
+            restoreSigner(publicKey, identitySecret, signerId, dispatchOrigin, giveBackSignerRestore, mayRestoreSigner)
         }.onSuccess {
             Logger.info("Restored the signer of a restored Paykit app", context = TAG)
         }.onFailure {
@@ -471,28 +482,56 @@ class PaykitEnrollmentFlow<W>(
     suspend fun repairSigner(
         identity: String,
         identitySecret: ByteArray,
+        dispatchOrigin: String,
         giveBackSignerRestore: () -> Unit = {},
         mayRestoreSigner: () -> Boolean,
     ) {
         if (stateStore.load()?.takeIf { it.isFor(identity) }?.missingSignerId != null) {
-            return restoreMissingSigner(identity, identitySecret, giveBackSignerRestore, mayRestoreSigner)
+            return restoreMissingSigner(
+                identity,
+                identitySecret,
+                dispatchOrigin,
+                giveBackSignerRestore,
+                mayRestoreSigner,
+            )
         }
         val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         val signerId = walletBackup.load().signerId(publicKey) ?: throw WalletException.SignerRestoreRequired()
-        restoreSigner(publicKey, identitySecret, signerId, giveBackSignerRestore, mayRestoreSigner)
+        restoreSigner(publicKey, identitySecret, signerId, dispatchOrigin, giveBackSignerRestore, mayRestoreSigner)
     }
 
+    /**
+     * Finishes the start of the account that this device's signer was cut off in, see
+     * [PaykitWalletService.isStartUnfinished]. The user confirmed that one already, so nobody is asked, and no other
+     * start replaces one that can't go on.
+     */
+    private suspend fun finishAccountStart(
+        identitySecret: ByteArray,
+        signerId: ByteArray?,
+        dispatchOrigin: String,
+    ): LocalSigner = steps.startAccountAgain(identitySecret, signerId, dispatchOrigin, loss = null).also {
+        Logger.info("Finished a start of the Paykit account that was cut off", context = TAG)
+    }
+
+    @Suppress("LongParameterList")
     private suspend fun restoreSigner(
         publicKey: ByteArray,
         identitySecret: ByteArray,
         signerId: ByteArray,
+        dispatchOrigin: String,
         giveBackSignerRestore: () -> Unit,
         mayRestoreSigner: () -> Boolean,
     ) {
         if (!mayRestoreSigner()) throw PaykitSignerRestoreUsed()
         // None of these errors proves that Paykit sent nothing. Repeating the restore is safe all the same: Paykit
         // finishes one that took effect, and answers NotSigner, changing nothing, while another installation signs.
-        val signer = runSuspendCatching { steps.restoreOwnSigner(identitySecret, signerId) }.onFailure {
+        val signer = runSuspendCatching {
+            runSuspendCatching { steps.restoreOwnSigner(identitySecret, signerId) }.getOrElse {
+                if (!PaykitWalletService.isStartUnfinished(it)) throw it
+                // Its signer signs here once that start ended, as after the restore.
+                finishAccountStart(identitySecret, signerId, dispatchOrigin)
+            }
+        }.onFailure {
             when (it) {
                 is WalletException.NotSent, is WalletException.RetryLater, is WalletException.NotSigner ->
                     giveBackSignerRestore()
@@ -517,6 +556,7 @@ class PaykitEnrollmentFlow<W>(
         identitySecret: ByteArray,
         dispatchOrigin: String,
         loss: AccountLoss?,
+        isFinishing: Boolean = false,
         mayStart: () -> Boolean,
     ) {
         val restored = stateStore.load()?.takeIf { it.isFor(identity) && it.missingSignerId != null }
@@ -529,7 +569,7 @@ class PaykitEnrollmentFlow<W>(
             steps.startAccountAgain(identitySecret, signerId, dispatchOrigin, it)
         }
         val signer = runSuspendCatching { start(loss) }.getOrElse {
-            if (!PaykitWalletService.isSignerStopped(it)) throw it
+            if (isFinishing || !PaykitWalletService.isSignerStopped(it)) throw it
             start(steps.surveyAccountStart(identitySecret, signerId, dispatchOrigin).loss)
         }
         keep(signer, publicKey)
