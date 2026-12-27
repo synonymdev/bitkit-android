@@ -31,9 +31,12 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.backup.PaykitStoreTooLarge
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.ext.toBase64
 import to.bitkit.models.PaykitStoreCopy
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.memoryKeychain
 import to.bitkit.utils.AppError
 import java.io.File
 import kotlin.test.assertContentEquals
@@ -55,11 +58,15 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
     @get:Rule
     val folder = TemporaryFolder()
 
+    private val keychainValues = mutableMapOf<String, String>()
+    private val keychain = memoryKeychain(keychainValues)
+
     private val sut by lazy { createSut() }
 
     private fun createSut() = PaykitStoreBackups(
         remote,
         PaykitJsonFile(File(folder.root, "backed-up.json"), ListSerializer(String.serializer())) { emptyList() },
+        keychain,
         testDispatcher,
     )
 
@@ -468,6 +475,85 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
         var isSent = false
         upload(byteArrayOf(5)) { true.also { isSent = true } }
         assertTrue(isSent, "A backup never waits for its note")
+    }
+
+    @Test
+    fun `what this phone stored of a deleted profile is told apart from another phone's, until a wipe`() = test {
+        upload(BYTES) { true }
+        assertFalse(sut.isOfDeletedProfile(copy(BYTES)))
+
+        sut.onProfileDeleted()
+        // Its store goes with it.
+        File(folder.root, "backed-up.json").delete()
+        upload(byteArrayOf(5)) { true }
+
+        for (sut in listOf(sut, createSut())) {
+            assertTrue(sut.isOfDeletedProfile(copy(BYTES)))
+            assertTrue(sut.isOfDeletedProfile(copy(BYTES.toBase64().encodeToByteArray())), "As version 1 held it")
+            assertFalse(sut.isOfDeletedProfile(copy(byteArrayOf(4))), "Another phone's")
+            assertFalse(sut.isOfDeletedProfile(copy(byteArrayOf(5))), "The next profile's")
+        }
+
+        sut.onProfileDeleted()
+        assertTrue(sut.isOfDeletedProfile(copy(BYTES)) && sut.isOfDeletedProfile(copy(byteArrayOf(5))))
+
+        // As a wipe, a reset or a reinstall leaves it.
+        keychainValues.clear()
+        assertFalse(sut.isOfDeletedProfile(copy(BYTES)))
+    }
+
+    @Test
+    fun `an upload under way or without an answer counts as stored once the profile is deleted`() = test {
+        upload(BYTES) { true }
+        upload(byteArrayOf(5)) { throw AppError("offline") }
+        val answer = CompletableDeferred<Boolean>()
+        val wallet = wallet()
+        whenever(wallet.backup()).thenReturn(byteArrayOf(6))
+        whenever(remote.save(any(), any())).doSuspendableAnswer { answer.await() }
+        sut.onRead(wallet, report(5uL))
+        val underWay = launch { sut.upload() }
+        runCurrent()
+
+        sut.onProfileDeleted()
+        answer.complete(true)
+        underWay.join()
+
+        for (bytes in listOf(BYTES, byteArrayOf(5), byteArrayOf(6))) {
+            assertTrue(sut.isOfDeletedProfile(copy(bytes)), "${bytes.toList()}")
+        }
+    }
+
+    @Test
+    fun `nothing of a deleted profile's store is uploaded any more, also when its backup was being made`() = test {
+        val wallet = wallet()
+        val made = CompletableDeferred<ByteArray>()
+        whenever(wallet.backup()).doSuspendableAnswer { made.await() }
+        sut.onRead(wallet, report(4uL))
+        val underWay = launch { sut.upload() }
+        runCurrent()
+
+        sut.onProfileDeleted()
+        made.complete(BYTES)
+        underWay.join()
+        sut.upload()
+
+        verifyBlocking(wallet) { backup() }
+        verifyBlocking(remote, never()) { save(any(), any()) }
+    }
+
+    @Test
+    fun `a deletion whose note can't be read or written goes on`() = test {
+        upload(BYTES) { true }
+        whenever(keychain.upsertString(any(), any()))
+            .thenAnswer { throw KeychainError.FailedToSave(it.getArgument(0)) }
+        sut.onProfileDeleted()
+
+        whenever(keychain.loadString(any())).thenAnswer { throw KeychainError.FailedToLoad(it.getArgument(0)) }
+        sut.onProfileDeleted()
+
+        verifyBlocking(keychain) { upsertString(eq(Keychain.Key.PAYKIT_DELETED_PROFILE_BACKUPS.name), any()) }
+        // Else a wallet could go on with the app of a deleted profile.
+        assertFailsWith<KeychainError> { sut.isOfDeletedProfile(copy(BYTES)) }
     }
 
     @Test

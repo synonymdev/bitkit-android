@@ -21,6 +21,7 @@ import kotlinx.serialization.builtins.serializer
 import to.bitkit.async.appScope
 import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.backup.PaykitStoreTooLarge
+import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.fromBase64
@@ -43,6 +44,7 @@ class PaykitStoreBackups internal constructor(
      * of them may be stored. Empty once another phone goes on with the wallet.
      */
     private val sent: PaykitJsonFile<List<String>>,
+    private val keychain: Keychain,
     ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -51,16 +53,20 @@ class PaykitStoreBackups internal constructor(
 
         /** How many copies are noted while no upload gets an answer, as without a connection. */
         private const val MAX_SENT = 50
+
+        private const val SEPARATOR = ","
     }
 
     @Inject
     constructor(
         remote: PaykitStoreBackupStore,
         store: PaykitWalletStore,
+        keychain: Keychain,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         remote,
         PaykitJsonFile(store.file(SENT_FILE), ListSerializer(String.serializer()), store = store) { emptyList() },
+        keychain,
         ioDispatcher,
     )
 
@@ -135,6 +141,30 @@ class PaykitStoreBackups internal constructor(
     fun isOwn(copy: PaykitStoreCopy): Boolean = runCatching { isOwn(copy.data, sent.load()) }
         .onFailure { Logger.warn("Failed to read which Paykit backup is this phone's", it, context = TAG) }
         .getOrDefault(false)
+
+    /**
+     * The user deleted the profile, whose app is over on this phone: nothing of its store is uploaded any more, and
+     * what was, also without an answer, is never restored here, see [isOfDeletedProfile].
+     */
+    suspend fun onProfileDeleted() {
+        val copies = synchronized(readLock) {
+            forgetReads()
+            runCatching { sent.load() }.getOrDefault(emptyList())
+        }
+        if (copies.isEmpty()) return
+        // A deletion goes on without the note: the app then comes back from its backup.
+        runSuspendCatching {
+            val noted = (deletedCopies() + copies).distinct().joinToString(SEPARATOR)
+            keychain.upsertString(Keychain.Key.PAYKIT_DELETED_PROFILE_BACKUPS.name, noted)
+        }.onFailure { Logger.warn("Failed to note the backups of a deleted profile's app", it, context = TAG) }
+    }
+
+    /** Whether this phone stored [copy] before the user deleted its profile here. */
+    fun isOfDeletedProfile(copy: PaykitStoreCopy): Boolean = isOwn(copy.data, deletedCopies())
+
+    // Beside the keys, so the note outlasts the store and goes with a wipe: the wallet restored then has the app back.
+    private fun deletedCopies(): List<String> =
+        keychain.loadString(Keychain.Key.PAYKIT_DELETED_PROFILE_BACKUPS.name)?.split(SEPARATOR).orEmpty()
 
     /** Another phone goes on with the wallet, so no stored backup is this phone's any more. */
     fun forgetSent() = synchronized(readLock) { changeSent { emptyList() } }

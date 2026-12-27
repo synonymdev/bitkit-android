@@ -91,6 +91,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import org.junit.Rule
 import org.junit.Test
@@ -1842,9 +1843,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 }
                 // While this phone still knows how far it has read.
                 if (hasLeft) verifyBlocking(storeBackups) { remove(ALICE_BYTES, byteArrayOf(1, 2)) }
+                // While this phone still knows what it stored.
+                if (!isTakenOver) verifyBlocking(storeBackups) { onProfileDeleted() }
                 verify(store).delete()
             }
-            if (isTakenOver) verify(requests, never()).onAppRemoved(any(), anyOrNull(), any(), any())
+            if (isTakenOver) {
+                verify(requests, never()).onAppRemoved(any(), anyOrNull(), any(), any())
+                verifyBlocking(storeBackups, never()) { onProfileDeleted() }
+            }
             // Another phone may need it while the app didn't leave.
             if (!hasLeft) verifyBlocking(storeBackups, never()) { remove(any(), any()) }
             assertFalse(sut.isPaused.value)
@@ -1902,6 +1908,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             service.leave(ALICE)
 
             verifyBlocking(backedUpRecords) { keep() }
+            verifyBlocking(storeBackups, times(if (outcome == LeaveOutcome.PENDING) 1 else 0)) { onProfileDeleted() }
             if (outcome == LeaveOutcome.PENDING) {
                 verify(requests).onAppRemoved("0102", wallet = null, endsUnknown = true, endsSent = false)
                 verifyBlocking(backedUpRecords) { keep(ALICE_BYTES) }
@@ -1910,6 +1917,92 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 verifyBlocking(backedUpRecords, never()) { keep(ALICE_BYTES) }
             }
         }
+    }
+
+    @Test
+    fun `a pubky made again here gets a new app, but goes on with another phone's, and after a wipe`() = feedTest {
+        val another = PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 3uL, byteArrayOf(6))
+        val cases = listOf(Triple("its own", OWN_COPY, false), Triple("another phone's", another, false)) +
+            Triple("its own after a wipe", OWN_COPY, true)
+        whenever(store.delete()).thenAnswer { whenever(store.exists).thenReturn(false) }
+        whenever(keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)).doSuspendableAnswer { keepEnrollment(null) }
+        for ((name, stored, isWiped) in cases) {
+            val noted = mutableMapOf<String, String>()
+            val sent = PaykitJsonFile(folder.newFile(), ListSerializer(String.serializer())) { emptyList() }
+            val backups = PaykitStoreBackups(
+                storeBackupStore,
+                sent,
+                memoryKeychain(noted),
+                StandardTestDispatcher(testScheduler),
+            )
+            val service = createSut(StandardTestDispatcher(testScheduler), storeBackups = backups)
+            installUnreadable()
+            whenever(storeBackupStore.save(any(), any())).thenReturn(true)
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet, ArrayDeque(listOf(report(sequence = 2uL))))
+            whenever(wallet.identity()).thenReturn(ALICE_BYTES)
+            whenever(wallet.backup()).thenReturn(OWN_COPY.data)
+            whenever(wallet.leaveDispatch(any())).thenReturn(LeaveOutcome.PENDING)
+            service.runWallet(wallet)
+            runCurrent()
+            backups.upload()
+
+            service.leave(ALICE)
+            if (isWiped) noted.clear()
+            whenever(storeBackupStore.load(any())).thenReturn(stored)
+            val restored = mock<NativeWallet>().also { stubReads(it, ArrayDeque(listOf(report()))) }
+            val enrolled = openWallet()
+            withHost(onLoad = { error("Its store is gone") }, { restored }, enrolled) { _, _ ->
+                assertNull(service.tryStart(DISPATCH_ORIGIN), name)
+            }
+
+            val isNew = stored == OWN_COPY && !isWiped
+            assertSame(if (isNew) enrolled else restored, service.nativeWallet, name)
+            assertEquals(if (isNew) "0304" else "0102", savedEnrollment()?.appId, name)
+            service.shutdown()
+        }
+    }
+
+    @Test
+    fun `an app whose account was lost comes back after a profile deletion, as only it starts that again`() = test {
+        val lost = PaykitAccountLoss.State.Lost(null)
+        val losses = listOf<Pair<String, suspend (NativeWallet) -> Unit>>(
+            "told" to { accountLoss.found(lost, accountLoss.version) },
+            "of its signer" to { accountLoss.signerFound(lost, accountLoss.version) },
+            "told by its store" to { whenever(it.accountLoss()).thenReturn(ACCOUNT_LOSS) },
+        )
+        for ((name, lose) in losses) {
+            val service = createSut(testDispatcher)
+            val wallet = installedWallet(service)
+            whenever(wallet.leaveDispatch(any())).thenReturn(LeaveOutcome.PENDING)
+            lose(wallet)
+
+            service.tearingDown { service.leave(ALICE) }
+
+            verifyBlocking(wallet, times(1).description(name)) { leaveDispatch(any()) }
+            verifyBlocking(storeBackups, never().description(name)) { onProfileDeleted() }
+            assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value, name)
+
+            // What was found of that account says nothing of the next one.
+            whenever(installedWallet(service).leaveDispatch(any())).thenReturn(LeaveOutcome.PENDING)
+            service.leave(ALICE)
+            verifyBlocking(storeBackups, times(1).description(name)) { onProfileDeleted() }
+            clearInvocations(storeBackups)
+        }
+    }
+
+    @Test
+    fun `a loss that ended with a sign-in or with paykit turned off tells nothing of a later deletion`() = test {
+        for (end in listOf<suspend (PaykitWalletService) -> Unit>({ it.signOut() }, { it.close() })) {
+            val service = createSut(testDispatcher)
+            accountLoss.found(PaykitAccountLoss.State.Lost(null), accountLoss.version)
+            end(service)
+            whenever(installedWallet(service).leaveDispatch(any())).thenReturn(LeaveOutcome.PENDING)
+
+            service.leave(ALICE)
+        }
+
+        verifyBlocking(storeBackups, times(2)) { onProfileDeleted() }
     }
 
     @Test
@@ -2670,6 +2763,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertFalse(mayHold(), "Another one signs")
         backup = { PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5)) }
         assertTrue(mayHold(), "Another phone with this wallet has an app")
+        whenever(storeBackups.isOfDeletedProfile(any())).thenReturn(true)
+        assertFalse(mayHold(), "It was of a profile deleted here")
         backup = { throw AppError("offline") }
         assertFailsWith<AppError> { mayHold() }
 
@@ -11056,6 +11151,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         ioDispatcher: CoroutineDispatcher,
         contactLists: PaykitContactLists = this.contactLists,
         usdtContacts: PaykitUsdtContacts = this.usdtContacts,
+        storeBackups: PaykitStoreBackups = this.storeBackups,
         timeSource: TimeSource = TimeSource.Monotonic,
     ) = PaykitWalletService(
         store = store,
