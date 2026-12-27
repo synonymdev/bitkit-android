@@ -15,6 +15,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.DatePattern
 import to.bitkit.ext.fromBase64
 import to.bitkit.ext.getEnumValueOf
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toBase64
 import to.bitkit.ext.utcDateFormatterOf
 import to.bitkit.models.ChatwootMessage
@@ -145,7 +146,10 @@ class LogsRepo @Inject constructor(
                 allLogs.take(limit)
             }
 
-            val balances = lightningRepo.getSupportBalances()
+            // A node that stops meanwhile cannot say them, and the logs are wanted all the more then
+            val balances = runSuspendCatching { lightningRepo.getSupportBalances() }
+                .onFailure { Logger.warn("Could not read the balances for the support log", it, context = TAG) }
+                .getOrNull()
             return@runCatching createZipBase64(logsToZip, maxEncodedBytes) { createSupportSnapshot(balances) }
         }.onFailure {
             Logger.error("Failed to zip logs", it, context = TAG)

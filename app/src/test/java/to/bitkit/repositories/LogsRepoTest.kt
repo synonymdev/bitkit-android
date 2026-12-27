@@ -1,7 +1,17 @@
 package to.bitkit.repositories
 
+import android.content.Context
+import android.os.PowerManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.whenever
+import to.bitkit.env.Env
 import to.bitkit.ext.fromBase64
 import to.bitkit.utils.LogSource
 import java.io.ByteArrayInputStream
@@ -99,6 +109,22 @@ class LogsRepoTest {
             maxEncodedBytes = 1,
             supportSnapshot = { SUPPORT_SNAPSHOT },
         )
+
+        assertEquals(listOf("support_snapshot.json"), encoded.zipEntryNames())
+    }
+
+    @Test
+    fun `the logs are zipped when the balances cannot be read`() = runTest {
+        Env.initAppStoragePath(tempFolder.root.path)
+        val powerManager = mock<PowerManager>()
+        val context = mock<Context> { on { getSystemService(Context.POWER_SERVICE) } doReturn powerManager }
+        val lightningRepo = mock<LightningRepo>()
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
+        whenever { lightningRepo.getSupportBalances() }.doSuspendableAnswer { error("released") }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sut = LogsRepo(context, dispatcher, dispatcher, mock(), lightningRepo)
+
+        val encoded = sut.zipLogs().getOrThrow()
 
         assertEquals(listOf("support_snapshot.json"), encoded.zipEntryNames())
     }
