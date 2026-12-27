@@ -2679,6 +2679,8 @@ class PaykitWalletRequests internal constructor(
             val start = underWay.feedReadBegins()
             wallet.receive().also { report ->
                 onAnswered(report)
+                // The next read can begin before [onRead], and looks at what is stored by now.
+                expireReads()
                 // Paykit pays nothing before its records are listed.
                 if (report.recordsUnlisted == null) onReadAnswered()
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }

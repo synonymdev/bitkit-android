@@ -2980,11 +2980,15 @@ class PaykitAutomaticPaymentsTest {
         for ((index, wasSynced) in listOf(false, true).withIndex()) {
             paid.clear()
             received.clear()
-            restart()
+            running = Running()
             nowMs += 60 * MINUTE
             entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
             onReceive = { report() }
-            if (wasSynced) requests.receive(nativeWallet)
+            if (wasSynced) {
+                requests.receive(nativeWallet)
+                requests.onSynced()
+            }
+            assertEquals(wasSynced, requests.isSynced)
             var earlier: String? = null
             onReceive = {
                 if (earlier == null) {
@@ -2997,9 +3001,37 @@ class PaykitAutomaticPaymentsTest {
                 }
             }
             assertTrue(requests.readToEnd(nativeWallet))
+            requests.onSynced()
 
             assertPaysOnlyLater(checkNotNull(earlier), later = 2 * index + 2)
         }
+    }
+
+    @Test
+    fun `what a read left off with stays the user's when the next one begins at once`() = runTest {
+        val news = WalletEventData.Inbox(InboxEvent.ProtocolDeferred(1uL, null, "paykit", "allowance"))
+        restart()
+        nowMs = 60 * MINUTE
+        entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+        requests.receive(nativeWallet)
+        var earlier: String? = null
+        onReceive = {
+            // As far ahead as a clock may be.
+            earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+            // A list read before the answer lacks it.
+            val brought = received.removeAt(0)
+            assertEquals(emptyList(), requests.receivedRequests())
+            received += brought
+            report(news, more = true)
+        }
+        requests.receive(nativeWallet)
+        onReceive = {
+            entries.value = listOf(allowance(acceptedAtMs = nowMs))
+            report()
+        }
+        requests.receive(nativeWallet)
+
+        assertPaysOnlyLater(checkNotNull(earlier), later = 2)
     }
 
     @Test
