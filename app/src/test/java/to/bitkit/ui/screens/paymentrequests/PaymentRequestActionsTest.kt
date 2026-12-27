@@ -22,6 +22,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
+import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.ui.theme.AppThemeSurface
 import kotlin.test.assertEquals
@@ -36,6 +37,7 @@ class PaymentRequestActionsTest {
         const val PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         const val WARNING = "This payment may already have been paid."
         val CONTACT = PubkyProfile.placeholder(PUBLIC_KEY)
+        val OLD_PAYMENT = LegacyPaykitPayment(PUBLIC_KEY, "0.00017", "btc", 0L, LegacyPaykitPayment.Kind.PAID, "Coffee")
         val REQUEST = PaymentRequestItem.from(
             PaykitIncomingRequest(
                 id = RequestId(ByteArray(32), ByteArray(32)),
@@ -109,6 +111,39 @@ class PaymentRequestActionsTest {
 
         assertEquals(1, lineCount(note))
     }
+
+    @Test
+    fun `a payment an allowance made says so however long its note is`() {
+        val note = "Dinner and drinks ".repeat(14).trim()
+        val payment = PaymentRequestItem.from("old", OLD_PAYMENT.copy(note = note, isAutoPaid = true))
+        setContent(fontScale = 1f) { History(payment) }
+
+        assertEquals(1, lineCount(note))
+        assertTrue(isCutOff(note))
+        assertFalse(layout(" · Auto-paid").hasVisualOverflow)
+        assertTrue(bounds(" · Auto-paid").left >= bounds(note).right)
+    }
+
+    @Test
+    fun `a payment an allowance made says so also at double the text size`() {
+        val payment = PaymentRequestItem.from("old", OLD_PAYMENT.copy(isAutoPaid = true))
+        setContent(fontScale = 2f) { History(payment) }
+
+        assertFalse(layout(" · Auto-paid").hasVisualOverflow)
+        assertTrue(bounds(" · Auto-paid").run { right > left })
+    }
+
+    @Test
+    fun `only a payment an allowance made says so`() {
+        setContent(fontScale = 1f) { History(PaymentRequestItem.from("old", OLD_PAYMENT)) }
+
+        composeRule.onNodeWithText(OLD_PAYMENT.note).assertExists()
+        composeRule.onNodeWithText("Auto-paid", substring = true).assertDoesNotExist()
+    }
+
+    @Composable
+    private fun History(request: PaymentRequestItem) =
+        PaymentRequestCard(request = request, contact = CONTACT, subtitle = paymentRequestHistorySubtitle(request))
 
     @Composable
     private fun CheckedCard() {
