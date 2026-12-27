@@ -1000,6 +1000,79 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a removal that couldn't be noted counts at once, also between two payments`() = runTest {
+        entries.value = listOf(allowance(), allowance().copy(id = "0404", counterparty = OTHER_PAYEE))
+        startPaying()
+        nowMs += MINUTE
+        receive(1)
+        receive(2, payee = OTHER_PAYEE_BYTES)
+        pay = { id ->
+            pay = { paidResult(it) }
+            val removed = if (id.payee.contentEquals(PAYEE_BYTES)) OTHER_PAYEE else PAYEE
+            // Each file is first written beside itself.
+            val inTheWay = File(folder.root, "allowances.json.tmp").also { it.mkdir() }
+            assertFailsWith<IOException> { sut.noteGone(listOf(removed)) { true } }
+            // Another app of the identity saved them again.
+            inTheWay.delete()
+            paidResult(id)
+        }
+
+        sut.afterReceive()
+
+        val left = received.map { PaykitIncomingRequest.key(it.id) }.single { it != paid.single().first }
+        nowMs += MINUTE
+        repeat(2) { sut.afterReceive() }
+        assertEquals(1, paid.size)
+        assertLeftToUser(left)
+
+        nowMs += MINUTE
+        val payee = if (left == PaykitIncomingRequest.key(received.first().id)) PAYEE_BYTES else OTHER_PAYEE_BYTES
+        val later = receive(3, payee = payee)
+        sut.afterReceive()
+        assertEquals(later, paid.last().first)
+    }
+
+    @Test
+    fun `nothing is paid to a contact who is removed while the last look asks for them`() = runTest {
+        // One the user deleted before, who is a contact again.
+        deleted = setOf(PAYEE)
+        val contactsNow: suspend (NativeWallet) -> List<String> = {
+            sut.noteGone(listOf(PAYEE)) { true }
+            listOf(PAYEE)
+        }
+        running = Running { createSut(contactsNow = contactsNow) }
+        startPaying()
+        nowMs += MINUTE
+        val request = receive(1)
+
+        sut.afterReceive()
+
+        assertEquals(emptyList(), paid)
+        repeat(2) { sut.afterReceive() }
+        assertLeftToUser(request)
+    }
+
+    @Test
+    fun `a removal that couldn't be noted isn't noted in the file of the next store`() = runTest {
+        startPaying()
+        // Each file is first written beside itself.
+        val inTheWay = File(folder.root, "allowances.json.tmp").also { it.mkdir() }
+        assertFailsWith<IOException> { sut.noteGone(listOf(PAYEE)) { true } }
+        inTheWay.delete()
+
+        sut.reset()
+        sut.forgetRemovals()
+        file("allowances").delete()
+        nowMs += MINUTE
+        val request = receive(1)
+        sut.afterReceive()
+
+        assertEquals(emptyMap(), journal.read().goneAtMs)
+        repeat(2) { sut.afterReceive() }
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
     fun `a contact isn't noted as gone once their wallet closed, as the file is the next identity's`() = runTest {
         startPaying()
         val kept = journal.read()

@@ -270,6 +270,7 @@ class PaykitAutomaticPayments internal constructor(
     private val missedLook = AtomicReference<Any?>()
 
     // The contacts whose removal couldn't be written down, and when it was, until a [review] writes it, see [noteGone].
+    // They are the store's, see [forgetRemovals].
     private val unnotedRemovals = ConcurrentHashMap<String, Long>()
 
     /**
@@ -595,10 +596,10 @@ class PaykitAutomaticPayments internal constructor(
     /**
      * Whether [publicKey] was deleted and the removal is under way, or Paykit may still keep it. The allow list has
      * them until then, and a payment to them would go out with the removal, or right after it, to somebody who is no
-     * contact any more.
+     * contact any more. Also while the removal isn't written down, which is what has their Allowances start anew.
      */
     private suspend fun NativeWallet.awaitsRemoval(publicKey: String): Boolean =
-        publicKey in deletedContacts(this) && hasPendingRemoval()
+        unnotedRemovals.containsKey(publicKey) || publicKey in deletedContacts(this) && hasPendingRemoval()
 
     // One that waits for its acceptance, or for the check of it, hasn't stopped: it starts with that.
     private val PaykitAllowance.wasAccepted: Boolean
@@ -836,17 +837,16 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     // Asked right before a payment goes out, which can be long after it was decided. The contact is asked for once the
-    // rest has waited for the wallet, as a read can bring its removal meanwhile. The screen and the wallet come last,
-    // as the user can leave the app or sign out while the contact is asked for.
+    // rest has waited for the wallet, as a read can bring its removal meanwhile, and then whether that was noted. The
+    // screen and the wallet come last, as the user can leave the app or sign out while the contact is asked for.
     private suspend fun stillPays(
         allowance: PaykitAllowance,
         request: PaykitIncomingRequest,
         wallet: NativeWallet,
     ): Boolean {
         val paying = payingAllowances()
-        val kept = journal.read()
-        return paying.any { it.id == allowance.id && it.isReadyToPay && kept.covers(it, request) } &&
-            isStillUnanswered(request, paying) && wallet.mayPayNow(allowance.counterparty) &&
+        return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
+            wallet.mayPayNow(allowance.counterparty) && journal.read().covers(allowance, request) &&
             isAppOnScreen.first() && wallet === wallet()
     }
 
@@ -899,11 +899,14 @@ class PaykitAutomaticPayments internal constructor(
     /**
      * Forgets what the user wasn't told yet, as at a sign-out: the next identity never hears of it. No Allowance waits
      * for a read any more either. What is settled or was refused stays so, as the same identity can sign in again. So
-     * does a removal that couldn't be written down: for another identity it only starts Allowances anew.
+     * does a removal that couldn't be written down, see [forgetRemovals].
      */
     fun reset() {
         heldBack = emptySet()
         loggedForUser.clear()
         while (_events.tryReceive().isSuccess) Unit
     }
+
+    /** Forgets the removals that couldn't be written down: the file they are for went, or is the next identity's. */
+    fun forgetRemovals() = unnotedRemovals.clear()
 }

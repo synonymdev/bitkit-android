@@ -4361,6 +4361,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             }
 
             assertSame(enrolled, service.nativeWallet)
+            // The next store has the files of this one, for the same identity.
+            verify(automaticPayments, never()).forgetRemovals()
             val next = assertNotNull(savedEnrollment())
             assertEquals("0304" to null, next.appId to next.removedAppId)
             assertTrue(next.isReplacement)
@@ -6315,6 +6317,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `removals that couldn't be noted go with their store and stay with its identity`() = test {
+        val service = createSut(testDispatcher)
+        runningWallet(service)
+        service.signOut()
+        verify(automaticPayments, never()).forgetRemovals()
+
+        service.wipe()
+        verify(automaticPayments).forgetRemovals()
+
+        clearInvocations(automaticPayments)
+        whenever(store.exists).thenReturn(true)
+        whenever(store.hasFiles).thenReturn(true)
+        service.resumableEnrollment(MemoryStateStore(ownEnrollment(BOB)), ALICE)
+        verify(automaticPayments, atLeastOnce()).forgetRemovals()
+    }
+
+    @Test
     fun `a wallet reads the feed as any other when it is open for a push message or a withdrawal alone`() = test {
         stubWakeEnrollment()
         val service = createSut(testDispatcher)
@@ -7783,6 +7802,42 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verify(automaticPayments, count).noteGone(eq(listOf(ALICE)), any())
             verify(automaticPayments, count).noteGone(eq(listOf(BOB)), any())
         }
+    }
+
+    @Test
+    fun `a contact is noted as gone as soon as their reply grant went, also when the rest is refused`() = test {
+        val both = AllowedPeer(ALICE_BYTES, kept = true, reply = mock<ReplyGrant>())
+        val lists = listOf(both, both.copy(reply = null)).map { allowList(peers = listOf(it)) }
+        val refused = WalletException.Permanent(failure("refused"))
+        val wallet = runningWallet {
+            whenever(it.allowList()).thenReturn(lists[0], lists[1])
+            whenever(it.removeKeptPeer(ALICE_BYTES)).thenAnswer { throw refused }
+        }
+
+        assertEquals(refused, assertFails { sut.deleteContact(ALICE) })
+
+        inOrder(wallet, automaticPayments) {
+            verify(wallet).removeReply(ALICE_BYTES)
+            verify(automaticPayments).noteGone(eq(listOf(ALICE)), any())
+            verify(wallet).removeKeptPeer(ALICE_BYTES)
+        }
+
+        // Without a reply grant nothing went.
+        assertFails { sut.deleteContact(ALICE) }
+        verify(wallet).removeReply(any())
+        verify(automaticPayments).noteGone(eq(listOf(ALICE)), any())
+    }
+
+    @Test
+    fun `a contact without a reply grant is noted as gone once`() = test {
+        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        sut.deleteContact(ALICE)
+
+        verify(wallet, never()).removeReply(any())
+        verify(wallet).removeKeptPeer(ALICE_BYTES)
+        verify(automaticPayments).noteGone(eq(listOf(ALICE)), any())
     }
 
     @Test
