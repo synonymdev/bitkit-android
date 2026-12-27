@@ -141,7 +141,7 @@ class PaykitAutomaticPaymentsTest {
 
     /** The contacts of whom a message waits to be judged. */
     private val unjudged = mutableSetOf<String?>()
-    private var onUnjudgedAsked: () -> Unit = {}
+    private var onUnjudgedAsked: (contact: String?) -> Unit = {}
     private var deleted = emptySet<String>()
     private var readContacts: () -> List<String> = { listOf(PAYEE, OTHER_PAYEE) }
     private var isRemovalPending = false
@@ -2945,6 +2945,33 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `what came before the acceptance stays the user's, also after a review that couldn't tell`() = runTest {
+        val proposed = allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED)
+        for ((index, contact) in listOf(OTHER_PAYEE, PAYEE).withIndex()) {
+            paid.clear()
+            received.clear()
+            restart()
+            nowMs += 60 * MINUTE
+            entries.value = listOf(proposed)
+            onReceive = { report() }
+            requests.receive(nativeWallet)
+            // As far ahead as a clock may be.
+            val earlier = receive(seed = 3 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
+            receive(seed = 3 * index + 2, payee = OTHER_PAYEE_BYTES)
+            onUnjudgedAsked = { if (it == contact) throw WalletException.Storage(StorageException.Unavailable()) }
+            sut.onReceived(isAtEnd = true, mayStart = true)
+            onUnjudgedAsked = {}
+            onReceive = {
+                entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "0$index"))
+                report()
+            }
+            requests.receive(nativeWallet)
+
+            assertPaysOnlyLater(earlier, later = 3 * index + 3)
+        }
+    }
+
+    @Test
     fun `what came on a page before the contact's acceptance stays the user's`() = runTest {
         val news = WalletEventData.Inbox(InboxEvent.ProtocolDeferred(1uL, null, "paykit", "allowance"))
         for ((index, wasSynced) in listOf(false, true).withIndex()) {
@@ -3879,8 +3906,9 @@ class PaykitAutomaticPaymentsTest {
         enabledAtMs = enabledAtMs,
         isReconciled = { isReconciled },
         hasUnjudgedMessage = { _, payee ->
-            onUnjudgedAsked()
-            PubkyPublicKeyFormat.fromBytes(payee) in unjudged
+            val contact = PubkyPublicKeyFormat.fromBytes(payee)
+            onUnjudgedAsked(contact)
+            contact in unjudged
         },
         isAppOnScreen = isAppOnScreen,
         deletedContacts = { deleted },
