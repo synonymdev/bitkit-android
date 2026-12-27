@@ -147,6 +147,7 @@ class PaykitWalletSubscriptionsTest {
     )
     private var nowMs = 0L
     private var storeChanges = 0
+    private var onStoreChange: () -> Unit = {}
 
     /** Whether the feed is read at once, for each failed call that can have left a message. */
     private val messagesLeft = mutableListOf<Boolean>()
@@ -214,7 +215,10 @@ class PaykitWalletSubscriptionsTest {
         ioDispatcher = ioDispatcher,
         clock = clock,
         scheduleReminders = scheduleReminders,
-        onStoreChanged = { storeChanges++ },
+        onStoreChanged = {
+            storeChanges++
+            onStoreChange()
+        },
         onMessageLeft = {
             messagesLeft += it
             onMessageLeft()
@@ -2065,6 +2069,24 @@ class PaykitWalletSubscriptionsTest {
             assertFalse(isUnconfirmed { sut.endSubscription(running.id) })
             end = { throw kept }
             assertTrue(isUnconfirmed { sut.endSubscription(running.id) }, "Paykit still has it to send")
+        }
+    }
+
+    @Test
+    fun `a cancel at the payer counts as answered before it is noted, and not while Paykit keeps it`() = runTest {
+        val kept = keptError()
+        val subject: Subject = Subject.Subscription("id")
+        val cancels = listOf<Pair<() -> String, Boolean>>({ "message" } to false, { throw kept } to true)
+        for ((cancel, isUnconfirmed) in cancels) {
+            orders.save(listOf(created().copy(record = RECORD.toHex())))
+            whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { cancel() }
+            val seen = mutableListOf<Boolean>()
+            onStoreChange = { seen += underWay.tellsUnconfirmed(subject) }
+
+            underWay.run(Action.END, subject) { sut.cancelSubscription("id") }
+
+            assertEquals(isUnconfirmed, seen.first())
+            underWay.reset()
         }
     }
 

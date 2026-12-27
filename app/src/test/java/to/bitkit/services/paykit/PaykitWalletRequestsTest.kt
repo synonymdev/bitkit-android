@@ -1862,6 +1862,25 @@ class PaykitWalletRequestsTest {
         assertNull(unanswered.failure)
         verify(wallet, never()).payRequest(any(), any())
         assertTrue(sut.paying.value.isEmpty())
+        val key = PaykitIncomingRequest.key(RequestId(PAYER_BYTES, HASH))
+        assertTrue(sut.wasNeverMade(key), "It can be tried again without a read")
+
+        whenever(rails.invoice(any(), any(), anyOrNull())).thenAnswer { throw tooLow }
+        val period = PaykitIncomingRequest(
+            id = RequestId(PAYER_BYTES, HASH),
+            payee = PAYER,
+            amount = PaykitBitcoin.amount(5uL),
+            note = "",
+            createdAtMs = 0L,
+            expiresAtMs = null,
+            status = PaykitIncomingRequest.Status.PAYABLE,
+            manualOnly = false,
+            recurrence = SubscriptionFrequency.DAILY.recurrence(0L),
+            period = BillingPeriod(startsAt = 5uL, endsAt = 9uL),
+            isSubscribed = true,
+        )
+        assertFailsWith<PaykitRailNotSent> { sut.payPeriod(period, plan, lnurl) { true } }
+        assertTrue(sut.wasNeverMade(period.key), "It can be tried again without a read")
     }
 
     @Test

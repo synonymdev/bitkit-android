@@ -921,7 +921,7 @@ class AppViewModel @Inject constructor(
         }
         viewModelScope.launch {
             // It would tell the next identity.
-            pubkyRepo.publicKey.collect { toastManager.dismissTagged(UNCONFIRMED_TOAST) }
+            paykitAppsRepo.signInEnds.collect { toastManager.dismissTagged(UNCONFIRMED_TOAST) }
         }
         viewModelScope.launch {
             // Only the latest one is kept until the unlock.

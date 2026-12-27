@@ -695,7 +695,9 @@ class PaykitWalletAllowances internal constructor(
             it.copy(endingAllowances = it.endingAllowances + id)
         }
         onEnding(id)
-        runSuspendCatching { sendingForUser(wallet) { wallet.endAllowance(id.fromHex()) } }.onFailure { error ->
+        val msgId = runSuspendCatching {
+            sendingForUser(wallet) { wallet.endAllowance(id.fromHex()) }
+        }.onFailure { error ->
             if (!mayGoOut(error)) {
                 keepEnding(wallet) {
                     val ending = if (isEnding) it.endingAllowances else it.endingAllowances - id
@@ -706,10 +708,17 @@ class PaykitWalletAllowances internal constructor(
                 return@act
             }
         }.getOrThrow()
-        onAnswered(id)
+        if (!mayBeKept(msgId, wallet)) onAnswered(id)
         // Paykit can have kept it, and sends it with the next read of the feed.
         onMessageLeft(true)
     }
+
+    // Whether Paykit still has the message to send, also while that can't be read.
+    private suspend fun mayBeKept(msgId: String, wallet: NativeWallet): Boolean =
+        runSuspendCatching { wallet.messageDelivery(msgId) is MessageDelivery.Kept }.getOrElse {
+            Logger.warn("Failed to look up an end: '${PaykitWalletService.describe(it)}'", context = TAG)
+            true
+        }
 
     /** Whether it is kept. */
     private fun keepEnding(wallet: NativeWallet, change: (PaykitAllowanceState) -> PaykitAllowanceState): Boolean =

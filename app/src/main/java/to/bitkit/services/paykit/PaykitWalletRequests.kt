@@ -1751,6 +1751,10 @@ class PaykitWalletRequests internal constructor(
                 if ((it.result as? PaykitPayResult.Refused)?.code == WAIT_ENDED) noteNeverMade(key)
                 keepIfSentOut(key, it)
             }
+        } catch (error: PaykitRailNotSent) {
+            // Only what is asked for before Paykit is told to pay throws it.
+            noteNeverMade(key)
+            throw error
         } finally {
             release(key)
         }
@@ -3031,6 +3035,7 @@ class PaykitWalletRequests internal constructor(
             // A record that isn't found doesn't say so: the payer can still have the subscription.
             ended = setOf(CANCELLED),
         ) { msgId = wallet.cancelSentRequest(record.fromHex(), null) }
+        if (!isKept) underWay.onAnswered(PaykitActionsUnderWay.Subject.Subscription(id))
         onStoreChanged()
         if (!isKept) markCancelled()
         notifyChanged()

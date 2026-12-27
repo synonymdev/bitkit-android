@@ -347,7 +347,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val quickPayUnhandledFailures = MutableSharedFlow<Throwable>(extraBufferCapacity = 8)
     private val transferRepo = mock<TransferRepo>()
     private val sparkExitRepo = mock<SparkExitRepo>()
-    private val paykitAppsRepo = mock<PaykitAppsRepo> { on { untoldOutcomes } doReturn emptyFlow() }
+    private val signInEnds = MutableSharedFlow<Unit>()
+    private val paykitAppsRepo = mock<PaykitAppsRepo> {
+        on { untoldOutcomes } doReturn emptyFlow()
+        on { signInEnds } doReturn signInEnds
+    }
     private val migrationService = mock<MigrationService>()
     private val coreService = mock<CoreService>()
     private val nodeServiceFgState = NodeServiceFgState()
@@ -15390,11 +15394,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `a message that something isn't confirmed yet goes with its identity`() = test {
+        // The session of the same identity comes back after the start.
+        pubkyPublicKey.value = null
+        runCurrent()
         pubkyPublicKey.value = testPublicKey
         runCurrent()
-        clearInvocations(toastManager)
+        verify(toastManager, never()).dismissTagged(any())
 
-        pubkyPublicKey.value = null
+        signInEnds.emit(Unit)
         runCurrent()
 
         verify(toastManager).dismissTagged("PaymentRequestUnconfirmedToast")
@@ -16476,13 +16483,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a request whose review gets no answer closes at once, without waiting for what the wallet lists`() = test {
         whenever { paykitRequests.incomingRequests() }.doSuspendableAnswer { awaitCancellation() }
         stubDestinations { throw PaykitRequestsError.NoAnswer() }
+        whenever(paykitRequests.refusalCode(any())).thenReturn("transport_no_answer")
         sut.setIsAuthenticated(true)
 
         sut.openPaymentRequest(incomingRequest())
         advanceUntilIdle()
 
         assertNull(sut.currentSheet.value)
-        verify(toastManager).enqueue(check { assertEquals("PaymentRequestRefusedToast", it.testTag) })
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestContactToast", it.testTag) })
     }
 
     @Test

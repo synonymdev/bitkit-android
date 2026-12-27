@@ -281,7 +281,9 @@ internal enum class PaykitRefusal(
             -> WAITING
 
             "deadline_passed", "payment_time_outside" -> EXPIRED
-            "identity_unconfirmed", "identity_unavailable", "dispatch_unavailable", "wait_ended" -> CONTACT_UNCHECKED
+            "identity_unconfirmed", "identity_unavailable", "dispatch_unavailable", "transport_no_answer", "wait_ended",
+            -> CONTACT_UNCHECKED
+
             "may_be_paid", "may_be_paid_reconcile", "payment_in_progress", "being_handled_by_other_wallet" -> UNDER_WAY
             "earlier_payment_unanswered" -> EARLIER_WAITS
             // A contact is asked again where it is paid now, which says why it can't be when it is nowhere.

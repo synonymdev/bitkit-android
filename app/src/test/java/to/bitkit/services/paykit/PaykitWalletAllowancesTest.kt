@@ -363,6 +363,21 @@ class PaykitWalletAllowancesTest {
             assertEquals(listOf(id), known)
         }
 
+        // An end that Paykit keeps to send it later has its message ID already. Another app can pay until it is sent.
+        val paidByOther = allowance(AllowanceStatus.ACCEPTED).copy(executorAppId = ByteArray(16) { 8 })
+        whenever(wallet.appId()).thenReturn(ByteArray(16) { 7 })
+        whenever(wallet.allowances()).thenReturn(allowanceList(paidByOther))
+        val deliveries = listOf<() -> MessageDelivery>(
+            { MessageDelivery.Kept(ByteArray(1)) },
+            { error("The store can't be read") },
+        )
+        for (delivery in deliveries) {
+            whenever(wallet.messageDelivery("message")).thenAnswer { delivery() }
+            answered.clear()
+            assertTrue(sut.end(id).isSuccess)
+            assertEquals(emptyList(), answered)
+        }
+
         val noAnswer = noAnswer()
         whenever(wallet.allowances()).thenReturn(allowanceList(offer()))
         whenever(wallet.rejectAllowance(any())).thenAnswer { throw noAnswer }

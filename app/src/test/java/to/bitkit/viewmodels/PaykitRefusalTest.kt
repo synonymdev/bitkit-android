@@ -32,12 +32,14 @@ class PaykitRefusalTest {
 
     @Test
     fun `a payment the app stopped waiting for says that nothing was sent and can be swiped again`() {
-        for (isRequest in listOf(true, false)) {
-            val refusal = PaykitRefusal.of("wait_ended", isRequest)
+        for (code in listOf("wait_ended", "transport_no_answer")) {
+            for (isRequest in listOf(true, false)) {
+                val refusal = PaykitRefusal.of(code, isRequest)
 
-            assertEquals(R.string.wallet__payment_request_identity_unconfirmed, refusal.description(isRequest))
-            assertTrue(refusal.keepsReview)
-            assertFalse(refusal.endsUsdtReview(isRequest))
+                assertEquals(R.string.wallet__payment_request_identity_unconfirmed, refusal.description(isRequest))
+                assertTrue(refusal.keepsReview)
+                assertFalse(refusal.endsUsdtReview(isRequest))
+            }
         }
     }
 
