@@ -2341,6 +2341,40 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(keychain, never()) { upsertString(eq(Keychain.Key.PAYKIT_RING_SIGN_IN.name), any()) }
     }
 
+    @Test
+    fun `ring isn't asked for a pubky made in bitkit whose sign-out ends while its key is looked at`() = feedTest {
+        // The retry can come before the sign-out, or once that closed the wallet and before it deletes the key.
+        val begun = listOf(false, true).associate { isSigningOut ->
+            val service = unenrolledPhone()
+            whenever(pubkyRepo.isSigningOut).thenReturn(isSigningOut)
+            val isKeyRead = CompletableDeferred<Unit>()
+            whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).doSuspendableAnswer {
+                isKeyRead.await()
+                ALICE
+            }
+            var begun = 0
+
+            withHost(onLoad = { error("Nothing to load") }) { _, enrollment ->
+                whenever(enrollment.beginEnrollment(any(), any())).doSuspendableAnswer { NEW_APP.also { begun++ } }
+                val dispatcher = StandardTestDispatcher(testScheduler)
+                val request = async(dispatcher) {
+                    runCatching { service.beginRingSignIn(RING_PUBKY, DISPATCH_ORIGIN, isOwn = true) }
+                }
+                runCurrent()
+                val signOut = async(dispatcher) { if (!isSigningOut) service.signOut() }
+                runCurrent()
+                service.ringSignIn.cancel()
+                whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
+                whenever(pubkyRepo.isSigningOut).thenReturn(false)
+                isKeyRead.complete(Unit)
+                request.await()
+                signOut.await()
+            }
+            isSigningOut to begun
+        }
+        assertEquals(mapOf(false to 0, true to 0), begun)
+    }
+
     /** A phone where Alice, whose key it has, signs in without an app of hers. */
     private suspend fun TestScope.unenrolledPhone(mayDelete: () -> Boolean = { true }): PaykitWalletService {
         installUnreadable()

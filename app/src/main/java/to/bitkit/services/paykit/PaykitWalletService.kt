@@ -2738,9 +2738,12 @@ class PaykitWalletService @Inject constructor(
     }
 
     // Under the lock, as Bitkit also opens the wallet of its own pubky by itself: a start under way would delete the
-    // keys Ring is asked for, or enroll meanwhile. The next one finds the request.
+    // keys Ring is asked for, or enroll meanwhile. The next one finds the request. Asked again once the key was looked
+    // at, as a sign-out can end by then, and nothing would cancel a request it hasn't seen.
     private suspend fun beginOwnRingSignIn(pubky: String, dispatchOrigin: String): String? {
-        if (!isOwn(pubky)) return null
+        val startedAt = signInId.value
+        val isCurrent = { !isTearingDown && !pubkyRepo.get().isSigningOut && signInId.value == startedAt }
+        if (!isCurrent() || !isOwn(pubky) || !isCurrent()) return null
         finishRemovedAside()
         return enrolling(setAside = { setRemovedAside(pubky) }) {
             ringSignIn.begin(pubky, dispatchOrigin, isOwn = true)
