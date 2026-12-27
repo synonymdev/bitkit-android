@@ -4595,13 +4595,6 @@ sealed interface ProbeOutcome {
     ) : ProbeOutcome
 }
 
-/**
- * The sync requested for a check proves a fresh view once it succeeds. Otherwise only a sync that finished later than
- * the one read before the request counts; one finished in the same second may predate it.
- */
-internal fun isOnchainSyncAfter(latest: ULong?, previous: ULong, requestedSyncSucceeded: Boolean = false): Boolean =
-    requestedSyncSucceeded || (latest ?: 0uL) > previous
-
 /** The Lightning rail a send went out on. */
 enum class LightningRail { Ldk, Spark }
 

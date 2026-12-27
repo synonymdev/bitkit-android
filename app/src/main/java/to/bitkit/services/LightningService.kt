@@ -23,8 +23,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
-import org.lightningdevkit.ldknode.Address
-import org.lightningdevkit.ldknode.AddressTypeBalance
 import org.lightningdevkit.ldknode.AnchorChannelsConfig
 import org.lightningdevkit.ldknode.BackgroundSyncConfig
 import org.lightningdevkit.ldknode.BalanceDetails
@@ -34,33 +32,23 @@ import org.lightningdevkit.ldknode.BuildException
 import org.lightningdevkit.ldknode.Builder
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ChannelDetails
-import org.lightningdevkit.ldknode.CoinSelectionAlgorithm
 import org.lightningdevkit.ldknode.Config
-import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.ElectrumSyncConfig
 import org.lightningdevkit.ldknode.EsploraSyncConfig
 import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.FeeRate
-import org.lightningdevkit.ldknode.KeychainKind
 import org.lightningdevkit.ldknode.LightningBalance
 import org.lightningdevkit.ldknode.LogRecord
 import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
-import org.lightningdevkit.ldknode.OnchainSendResult
-import org.lightningdevkit.ldknode.OnchainWalletAccount
 import org.lightningdevkit.ldknode.OnchainWalletAccountConfig
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentId
-import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PeerDetails
 import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.lightningdevkit.ldknode.PublicKey
 import org.lightningdevkit.ldknode.RouteParametersConfig
 import org.lightningdevkit.ldknode.ScoringFeeParameters
-import org.lightningdevkit.ldknode.SpendableUtxo
-import org.lightningdevkit.ldknode.TransactionDetails
-import org.lightningdevkit.ldknode.Txid
 import org.lightningdevkit.ldknode.defaultConfig
 import to.bitkit.App
 import to.bitkit.async.BaseCoroutineScope
@@ -86,19 +74,7 @@ import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.msatFloorOf
 import to.bitkit.models.toAddressType
-import to.bitkit.onchain.OnchainBroadcastStatus
-import to.bitkit.onchain.OnchainOutpoint
-import to.bitkit.onchain.OnchainPreparedReceipt
-import to.bitkit.onchain.OnchainSendOutcome
-import to.bitkit.onchain.OnchainSpender
-import to.bitkit.onchain.PreparedOnchainSend
-import to.bitkit.onchain.PreparedOnchainSendRefused
-import to.bitkit.onchain.toLdkUtxo
-import to.bitkit.onchain.toOnchainUtxo
 import to.bitkit.repositories.NodeStopWork
-import to.bitkit.repositories.OnchainSendAttempt
-import to.bitkit.repositories.releaseInputSets
-import to.bitkit.repositories.releaseOutbids
 import to.bitkit.utils.AppError
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.LdkLogWriter
@@ -200,20 +176,8 @@ internal fun enabledOnchainWalletAccountConfigs(
 internal fun Throwable.isRejectedPaykitServerAccount(): Boolean =
     generateSequence(this) { it.cause }.any { it is NodeException.InvalidSeedBytes }
 
-internal fun LdkAddressType.toBitkitAddressType(): AddressType = when (this) {
-    LdkAddressType.LEGACY -> AddressType.P2PKH
-    LdkAddressType.NESTED_SEGWIT -> AddressType.P2SH
-    LdkAddressType.NATIVE_SEGWIT -> AddressType.P2WPKH
-    LdkAddressType.TAPROOT -> AddressType.P2TR
-}
-
 private fun accountKey(addressType: LdkAddressType, accountIndex: UInt): String =
     "${addressType.name}:$accountIndex"
-
-data class AddressDerivationInfo(
-    val address: String,
-    val index: Int,
-)
 
 @Singleton
 class LightningService internal constructor(
@@ -226,7 +190,6 @@ class LightningService internal constructor(
     private val loggerLdk: LoggerLdk,
     private val watchOnlyAccountLifecycleCoordinator: WatchOnlyAccountLifecycleCoordinator,
     private val ldkQueue: CoroutineContext,
-    private val onchainFeeRateFactory: (ULong) -> FeeRate = { FeeRate.fromSatPerVbUnchecked(it) },
     private val clock: Clock = Clock.System,
     private val isAppInBackground: () -> Boolean = ::isProcessInBackground,
     private val exitProcess: () -> Unit = { Process.killProcess(Process.myPid()) },
@@ -235,10 +198,6 @@ class LightningService internal constructor(
 
     companion object {
         private const val TAG = "LightningService"
-        private const val RELEASE_FEE_ATTEMPTS = 4
-
-        /** A small fixed payment to a new wallet address; the rest returns as change, which pays the fee. */
-        private const val RELEASE_AMOUNT_SATS = 1_000uL
         private const val NODE_ID_PREVIEW_LEN = 20
 
         /** Paykit Server accounts and other extra wallets sync on their own, less often than the wallet. */
@@ -323,8 +282,8 @@ class LightningService internal constructor(
 
     private var listenerJob: Job? = null
 
-    // Wallet syncs and address balance lookups run off the LDK queue, so fee and coin-selection calls need not
-    // wait behind their Electrum round trips. ldk-node's stop does not wait for them, so a stop takes this lock too.
+    // Wallet syncs run off the LDK queue, so other node calls need not wait behind their Electrum round trips.
+    // ldk-node's stop does not wait for them, so a stop takes this lock too.
     private val offLdkQueueLock = Mutex()
 
     // The node a stop waits on offLdkQueueLock to stop: calls queued on the lock skip it instead of delaying the stop.
@@ -904,84 +863,6 @@ class LightningService internal constructor(
         }
     }
 
-    suspend fun newAddress(): String {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            keychain.requireWalletRestoreComplete()
-            node.onchainPayment().newAddress()
-        }
-    }
-
-    suspend fun newAddressInfo(): AddressDerivationInfo {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            keychain.requireWalletRestoreComplete()
-            val addressInfo = node.onchainPayment().newAddressInfo()
-            AddressDerivationInfo(address = addressInfo.address, index = addressInfo.index.toInt())
-        }
-    }
-
-    suspend fun newAddressInfoForType(addressType: AddressType): AddressDerivationInfo {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            keychain.requireWalletRestoreComplete()
-            val addressInfo = node.onchainPayment().newAddressInfoForType(addressType.toLdkAddressType())
-            AddressDerivationInfo(address = addressInfo.address, index = addressInfo.index.toInt())
-        }
-    }
-
-    suspend fun addressInfoForType(addressType: AddressType, receiveIndex: Int): AddressDerivationInfo {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            val addressInfo = node.onchainPayment().addressInfoForTypeAtIndex(
-                addressType.toLdkAddressType(),
-                KeychainKind.EXTERNAL,
-                receiveIndex.toUInt(),
-            )
-            AddressDerivationInfo(address = addressInfo.address, index = addressInfo.index.toInt())
-        }
-    }
-
-    suspend fun addressInfosForType(
-        addressType: AddressType,
-        isChange: Boolean,
-        startIndex: Int,
-        count: Int,
-        accountIndex: UInt = 0u,
-    ): List<AddressDerivationInfo> {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-        val keychain = if (isChange) KeychainKind.INTERNAL else KeychainKind.EXTERNAL
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            node.onchainPayment()
-                .addressInfosForAccount(
-                    addressType.toLdkAddressType(),
-                    accountIndex,
-                    keychain,
-                    startIndex.toUInt(),
-                    count.toUInt(),
-                )
-                .map { AddressDerivationInfo(address = it.address, index = it.index.toInt()) }
-        }
-    }
-
-    suspend fun listOnchainWalletAccounts(): List<OnchainWalletAccount> = ServiceQueue.LDK.background(ldkQueue) {
-        val n = node ?: throw ServiceError.NodeNotSetup()
-        n.listOnchainWalletAccounts()
-    }
-
-    suspend fun revealReceiveAddresses(toReceiveIndex: Int, forType: AddressType) {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        ServiceQueue.LDK.background(ldkQueue) {
-            node.onchainPayment().revealReceiveAddressesTo(forType.toLdkAddressType(), toReceiveIndex.toUInt())
-        }
-    }
-
     // region peers
     /**
      * Disconnects stored peers we have nothing pending with, which also drops them from the peer store.
@@ -1127,228 +1008,6 @@ class LightningService internal constructor(
             return@background bolt11Invoice.toString()
         }
     }
-
-    /** Prepare without dispatch; the caller must durably retain the receipt before calling broadcast. */
-    suspend fun prepareOnchainSend(
-        address: Address,
-        sats: ULong,
-        satsPerVByte: ULong,
-        utxosToSpend: List<OnchainOutpoint>? = null,
-        isMaxAmount: Boolean = false,
-        walletIndex: Int = currentWalletIndex,
-        paymentDeadlineAt: Instant? = null,
-    ): PreparedOnchainSend = callOnchainSendAfterWalletSync {
-        keychain.requireWalletRestoreComplete()
-        ensurePaymentDeadline(paymentDeadlineAt)
-        require(satsPerVByte > 0uL && satsPerVByte <= UInt.MAX_VALUE.toULong())
-        if (currentWalletIndex != walletIndex) throw ServiceError.NodeNotSetup()
-        val originalNode = node ?: throw ServiceError.NodeNotSetup()
-        val prepared = if (isMaxAmount) {
-            originalNode.onchainPayment().prepareSendAllToAddress(
-                address,
-                true,
-                onchainFeeRateFactory(satsPerVByte),
-            )
-        } else {
-            originalNode.onchainPayment().prepareSendToAddress(
-                address,
-                sats,
-                onchainFeeRateFactory(satsPerVByte),
-                utxosToSpend?.map { it.toLdkUtxo() },
-            )
-        }
-        val receipt = OnchainPreparedReceipt(
-            prepared.txid(),
-            prepared.inputs().map { OnchainOutpoint(it.txid, it.vout) },
-            address,
-            prepared.recipientAmountSats(),
-            miningFeeSats = prepared.miningFeeSats(),
-        )
-        PreparedOnchainSend(
-            receipt,
-            isCurrent = { currentWalletIndex == walletIndex && node === originalNode },
-            discard = prepared::destroy,
-        ) { beforeDispatch ->
-            callOnchainSend {
-                // Dispatch only through the handle that signed the original receipt.
-                if (currentWalletIndex != walletIndex || node !== originalNode) throw ServiceError.NodeNotSetup()
-                keychain.requireWalletRestoreComplete()
-                ensurePaymentDeadline(paymentDeadlineAt)
-                runSuspendCatching {
-                    beforeDispatch()
-                    keychain.requireWalletRestoreComplete()
-                    if (currentWalletIndex != walletIndex || node !== originalNode) throw ServiceError.NodeNotSetup()
-                }.getOrElse { throw PreparedOnchainSendRefused(it) }
-                when (val result = prepared.broadcast()) {
-                    is OnchainSendResult.Accepted -> OnchainSendOutcome.Accepted(result.txid)
-                    is OnchainSendResult.Rejected -> OnchainSendOutcome.Rejected(result.txid, result.reason)
-                    is OnchainSendResult.Unknown -> OnchainSendOutcome.Unknown(result.txid)
-                }
-            }
-        }
-    }
-
-    /**
-     * Whether the wallet knows none of the attempt's candidates while it still knows the transactions its coins
-     * came from. A candidate that reached the mempool or the chain spends wallet coins, so a sync adds it.
-     */
-    suspend fun walletKnowsNoCandidate(attempt: OnchainSendAttempt): Boolean {
-        val originalNode = node ?: throw ServiceError.NodeNotSetup()
-        val inputs = attempt.originalInputs.orEmpty()
-        if (inputs.isEmpty() || attempt.walletIndex != currentWalletIndex) return false
-        return callOnchainSend {
-            if (currentWalletIndex != attempt.walletIndex || node !== originalNode) throw ServiceError.NodeNotSetup()
-            attempt.candidateTxids.none { originalNode.getTransactionDetails(it) != null } &&
-                inputs.all { originalNode.getTransactionDetails(it.txid) != null }
-        }
-    }
-
-    /**
-     * What the node knows of an attempt's transactions, [txids]: accepted when it knows the only one, or a confirmed
-     * one among several, with the fee when its inputs' transactions are known. Otherwise unlisted.
-     */
-    suspend fun onchainBroadcastStatus(txids: List<String>): OnchainBroadcastStatus {
-        val originalNode = node ?: return OnchainBroadcastStatus.Unlisted
-        if (txids.isEmpty()) return OnchainBroadcastStatus.Unlisted
-        val confirmed = confirmedOnchainHeights().keys
-        // The node is asked in lower case, as it names its transactions.
-        val asked = txids.map { it.lowercase() }
-        return callOnchainSend {
-            if (node !== originalNode) return@callOnchainSend OnchainBroadcastStatus.Unlisted
-            val winner = asked.firstOrNull { it in confirmed }
-                ?: asked.singleOrNull()?.takeIf { originalNode.getTransactionDetails(it) != null }
-            val details = winner?.let { originalNode.getTransactionDetails(it) }
-                ?: return@callOnchainSend OnchainBroadcastStatus.Unlisted
-            val fee = runCatching {
-                exactOriginalSendFee(details, details.inputs.map { OnchainOutpoint(it.txid, it.vout) }) {
-                    originalNode.getTransactionDetails(it)
-                }
-            }.getOrNull()
-            OnchainBroadcastStatus.Accepted(winner.lowercase(), fee)
-        }
-    }
-
-    /**
-     * Looks through the confirmed on-chain payments for one outside [notIn] that spends one of [coins]. Only when a
-     * coin is no longer spendable. Not read: a payment in a block below the lowest block of the coins' own
-     * transactions (no bound when no such block is known), and one an earlier call read and found to spend none of
-     * the coins.
-     */
-    suspend fun confirmedOnchainSpender(coins: List<OnchainOutpoint>, notIn: List<String>): OnchainSpender? {
-        val originalNode = node ?: return null
-        val wanted = coins.toSet()
-        if (wanted.isEmpty()) return null
-        val spendable = listSpendableOutputs().getOrThrow().map { OnchainOutpoint(it.outpoint.txid, it.outpoint.vout) }
-        if (spendable.containsAll(wanted)) return null
-        val heights = confirmedOnchainHeights()
-        // A spender cannot be in a block below the one that holds the coin it spends; no bound when that is unknown.
-        val lowest = wanted.mapNotNull { heights[it.txid.lowercase()] }.minOrNull() ?: 0u
-        val excluded = notIn.map { it.lowercase() }.toSet()
-        val known = unrelatedToCoins.takeIf { it.first == wanted }?.second.orEmpty()
-        val toRead = heights.filter { (txid, height) -> height >= lowest && txid !in excluded && txid !in known }
-            .entries.sortedByDescending { it.value }.map { it.key }
-        return callOnchainSend {
-            if (node !== originalNode) return@callOnchainSend null
-            val read = mutableSetOf<String>()
-            val spender = toRead.firstNotNullOfOrNull { txid ->
-                val details = originalNode.getTransactionDetails(txid) ?: return@firstNotNullOfOrNull null
-                if (details.inputs.none { OnchainOutpoint(it.txid, it.vout) in wanted }) {
-                    read += txid
-                    return@firstNotNullOfOrNull null
-                }
-                details.takeIf { it.outputs.all { output -> output.value >= 0 } }?.let { txid to it }
-            }
-            unrelatedToCoins = wanted to (known + read)
-            spender?.let { (txid, details) ->
-                val fee = runCatching {
-                    exactOriginalSendFee(details, details.inputs.map { OnchainOutpoint(it.txid, it.vout) }) {
-                        originalNode.getTransactionDetails(it)
-                    }
-                }.getOrNull()
-                val outputs = details.outputs.map { OnchainSpender.Output(it.scriptpubkeyAddress, it.value.toULong()) }
-                OnchainSpender(txid, fee, outputs)
-            }
-        }
-    }
-
-    /** The confirmed on-chain payments with the height of their block, by txid in lower case. */
-    private suspend fun confirmedOnchainHeights(): Map<String, UInt> = listPayments().orEmpty().mapNotNull { payment ->
-        val kind = payment.kind as? PaymentKind.Onchain ?: return@mapNotNull null
-        (kind.status as? ConfirmationStatus.Confirmed)?.let { kind.txid.lowercase() to it.height }
-    }.toMap()
-
-    suspend fun getTransactionDetails(txid: String, walletIndex: Int): TransactionDetails? {
-        val originalNode = node ?: return null
-        if (currentWalletIndex != walletIndex) return null
-        val details = callOnchainSend {
-            if (currentWalletIndex != walletIndex || node !== originalNode) return@callOnchainSend null
-            originalNode.getTransactionDetails(txid)
-        }
-        if (currentWalletIndex != walletIndex || node !== originalNode) return null
-        return details
-    }
-
-    /**
-     * Spends the original's coins back to the wallet at a fee above every candidate's, so the release replaces any
-     * copy of the original a node still holds, and no candidate can confirm once it does.
-     */
-    suspend fun prepareRelease(attempt: OnchainSendAttempt): PreparedOnchainSend {
-        val original = attempt.originalInputs.orEmpty().toSet()
-        // Only confirmed coins join the original's: nodes holding a candidate refuse a replacement that adds an
-        // unconfirmed input (BIP125 rule 2), and an unconfirmed parent can still be replaced or evicted.
-        val confirmedTxids = listPayments().orEmpty().mapNotNull { payment ->
-            (payment.kind as? PaymentKind.Onchain)?.takeIf { it.status is ConfirmationStatus.Confirmed }?.txid
-        }.toSet()
-        val spendable = listSpendableOutputs().getOrThrow().map { it.toOnchainUtxo() }.filter {
-            it.outpoint in original || it.outpoint.txid in confirmedTxids
-        }
-        val inputSets = releaseInputSets(spendable, original)
-        if (inputSets.isEmpty() || attempt.walletIndex != currentWalletIndex) throw ServiceError.NodeNotSetup()
-        val originalCoins = inputSets.first().map { it.outpoint }.toSet()
-        val address = newAddress()
-        var lastError: Throwable = ServiceError.NodeNotSetup()
-        for (utxos in inputSets) {
-            var feeRate = maxOf(attempt.feeRateSatsPerVByte, attempt.candidateFeeRates.values.maxOrNull() ?: 0uL) + 2uL
-            var feeAttemptsLeft = RELEASE_FEE_ATTEMPTS
-            while (feeAttemptsLeft-- > 0) {
-                val prepared = runSuspendCatching {
-                    prepareOnchainSend(
-                        address = address,
-                        sats = RELEASE_AMOUNT_SATS,
-                        satsPerVByte = feeRate,
-                        utxosToSpend = utxos.map { it.outpoint },
-                        walletIndex = attempt.walletIndex,
-                    )
-                }.getOrElse {
-                    // These coins cannot fund the release at this fee; try the next, larger set.
-                    lastError = it
-                    null
-                } ?: break
-                // Every spendable original coin must go, so no candidate can still confirm.
-                val spendsOriginals = prepared.receipt.inputs.containsAll(originalCoins)
-                if (spendsOriginals && releaseOutbids(prepared.receipt, attempt)) return prepared
-                // Not sent: its coins are freed before the next one is built.
-                prepared.release()
-                check(spendsOriginals)
-                feeRate *= 2uL
-            }
-        }
-        throw lastError
-    }
-
-    // The confirmed payments already read and found to spend none of these coins.
-    @Volatile
-    private var unrelatedToCoins: Pair<Set<OnchainOutpoint>, Set<String>> = emptySet<OnchainOutpoint>() to emptySet()
-
-    internal suspend fun <T> callOnchainSend(block: suspend () -> T): T =
-        ServiceQueue.LDK.background(ldkQueue) { runSuspendCatching { block() } }.getOrThrow()
-
-    /** A send is built from the wallet state, so it waits for a sync in progress, which holds the lock. */
-    private suspend fun <T> callOnchainSendAfterWalletSync(block: suspend () -> T): T =
-        offLdkQueueLock.withLock {
-            if (stoppingNode != null && stoppingNode === node) throw ServiceError.NodeNotSetup()
-            callOnchainSend(block)
-        }
 
     suspend fun send(
         bolt11: String,
@@ -1514,156 +1173,6 @@ class LightningService internal constructor(
         consideredImpossiblePenaltyMsat = SCORING_CONSIDERED_IMPOSSIBLE_PENALTY_MSAT,
     )
 
-    // region utxo selection
-    suspend fun listSpendableOutputs(): Result<List<SpendableUtxo>> {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            return@background runCatching {
-                val result = node.onchainPayment().listSpendableOutputs()
-                Result.success(result)
-            }.getOrElse {
-                Result.failure(if (it is NodeException) LdkError(it) else it)
-            }
-        }
-    }
-
-    suspend fun selectUtxosWithAlgorithm(
-        targetAmountSats: ULong,
-        satsPerVByte: ULong,
-        algorithm: CoinSelectionAlgorithm,
-        utxos: List<SpendableUtxo>?,
-    ): Result<List<SpendableUtxo>> {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            runCatching {
-                val result = node.onchainPayment().selectUtxosWithAlgorithm(
-                    targetAmountSats = targetAmountSats,
-                    feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
-                    algorithm = algorithm,
-                    utxos = utxos,
-                )
-                Result.success(result)
-            }.getOrElse {
-                Result.failure(if (it is NodeException) LdkError(it) else it)
-            }
-        }
-    }
-    // endregion
-
-    // region boost
-    suspend fun bumpFeeByRbf(txid: Txid, satsPerVByte: ULong): Txid {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        Logger.info("RBF for txid='$txid' using satsPerVByte='$satsPerVByte'", context = TAG)
-
-        return onLdkQueueAfterWalletSync(node) {
-            keychain.requireWalletRestoreComplete()
-            return@onLdkQueueAfterWalletSync try {
-                node.onchainPayment().bumpFeeByRbf(
-                    txid = txid,
-                    feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
-                )
-            } catch (e: NodeException) {
-                throw LdkError(e)
-            }
-        }
-    }
-
-    suspend fun accelerateByCpfp(
-        txid: Txid,
-        satsPerVByte: ULong?,
-        toAddress: Address?,
-    ): Txid {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        Logger.info("CPFP for txid='$txid' using satsPerVByte='$satsPerVByte', to address='$toAddress'", context = TAG)
-
-        return onLdkQueueAfterWalletSync(node) {
-            keychain.requireWalletRestoreComplete()
-            return@onLdkQueueAfterWalletSync try {
-                node.onchainPayment().accelerateByCpfp(
-                    txid = txid,
-                    feeRate = satsPerVByte?.let { FeeRate.fromSatPerVbUnchecked(it) },
-                    destinationAddress = toAddress,
-                )
-            } catch (e: NodeException) {
-                throw LdkError(e)
-            }
-        }
-    }
-    // endregion
-
-    // region fee
-    suspend fun calculateCpfpFeeRate(parentTxid: Txid, urgent: Boolean): FeeRate {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        Logger.debug("Calculating CPFP fee for parentTxid $parentTxid", context = TAG)
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            return@background try {
-                node.onchainPayment().calculateCpfpFeeRate(
-                    parentTxid = parentTxid,
-                    urgent = urgent,
-                )
-            } catch (e: NodeException) {
-                throw LdkError(e)
-            }
-        }
-    }
-
-    suspend fun calculateTotalFee(
-        address: Address,
-        amountSats: ULong,
-        satsPerVByte: ULong,
-        utxosToSpend: List<SpendableUtxo>? = null,
-    ): ULong {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            return@background runCatching {
-                node.onchainPayment().calculateTotalFee(
-                    address = address,
-                    amountSats = amountSats,
-                    feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
-                    utxosToSpend = utxosToSpend,
-                ).also {
-                    Logger.debug(
-                        "Calculated fee='$it' for $amountSats sats to $address, satsPerVByte=$satsPerVByte",
-                        context = TAG,
-                    )
-                }
-            }.getOrElse {
-                Logger.warn(
-                    "Error calculating fee for $amountSats sats to $address, " +
-                        "${utxosToSpend?.size} UTXOs, satsPerVByte=$satsPerVByte",
-                    context = TAG,
-                    e = it,
-                )
-
-                throw if (it is NodeException) LdkError(it) else it
-            }
-        }
-    }
-
-    /** Estimates the fee for a send-all (drain) transaction */
-    suspend fun estimateSendAllFee(
-        address: Address,
-        satsPerVByte: ULong,
-    ): ULong {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            node.onchainPayment().calculateSendAllFee(
-                address = address,
-                retainReserves = true,
-                feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
-            )
-        }
-    }
-    // endregion
-
     // region events
     // Volatile: written by stop()/startEventListener() and read by the listener loop on another thread.
     @Volatile
@@ -1720,24 +1229,6 @@ class LightningService internal constructor(
     }
     // endregion
 
-    /** Runs off the LDK queue: each lookup is an Electrum round trip, and Paykit checks many addresses in a row. */
-    suspend fun getAddressBalance(address: String): ULong {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-        return offLdkQueue(node) {
-            runCatching {
-                node.getAddressBalance(addressStr = address)
-            }.onFailure {
-                Logger.error("Error getting address balance for address: '$address'", it, context = TAG)
-            }.getOrThrow()
-        } ?: throw ServiceError.NodeNotSetup()
-    }
-
-    // A sync in flight would apply its result to the wallet these change, or move the balance they read
-    suspend fun getBalanceForAddressType(addressType: AddressType): AddressTypeBalance {
-        val n = node ?: throw ServiceError.NodeNotSetup()
-        return onLdkQueueAfterWalletSync(n) { n.getBalanceForAddressType(addressType.toLdkAddressType()) }
-    }
-
     suspend fun setPrimaryAddressType(addressType: AddressType) = onLdkQueueAfterWalletSync(
         node ?: throw ServiceError.NodeNotSetup(),
     ) {
@@ -1761,11 +1252,6 @@ class LightningService internal constructor(
     ) {
         val n = node ?: throw ServiceError.NodeNotSetup()
         n.removeAddressTypeFromMonitor(addressType.toLdkAddressType())
-    }
-
-    suspend fun listMonitoredAddressTypes(): List<AddressType> = ServiceQueue.LDK.background(ldkQueue) {
-        val n = node ?: throw ServiceError.NodeNotSetup()
-        n.listMonitoredAddressTypes().map { it.toBitkitAddressType() }
     }
 
     private fun AddressType.toLdkAddressType(): LdkAddressType = when (this) {
@@ -1827,28 +1313,6 @@ data class NetworkGraphInfo(
 class NetworkGraphCacheDeleteError : AppError("Failed to delete network graph cache")
 
 class WalletStorageDeleteError : AppError("Failed to delete wallet node storage")
-
-/** Exact signed transaction inputs/prevouts, never an estimate or a backend-absence inference. */
-internal fun exactOriginalSendFee(
-    details: TransactionDetails,
-    originalInputs: List<OnchainOutpoint>,
-    previous: (String) -> TransactionDetails?,
-): ULong? {
-    val inputs = details.inputs.map { OnchainOutpoint(it.txid, it.vout) }
-    check(inputs.isNotEmpty() && inputs.distinct().size == inputs.size && inputs.toSet() == originalInputs.toSet())
-    fun checkedSum(values: List<Long>): ULong = values.fold(0uL) { sum, value ->
-        check(value >= 0 && ULong.MAX_VALUE - sum >= value.toULong())
-        sum + value.toULong()
-    }
-    val inputValues = inputs.map { input ->
-        val parent = previous(input.txid) ?: return null
-        parent.outputs.single { it.n == input.vout }.value
-    }
-    val inputTotal = checkedSum(inputValues)
-    val outputTotal = checkedSum(details.outputs.map { it.value })
-    check(inputTotal >= outputTotal)
-    return inputTotal - outputTotal
-}
 
 private fun isProcessInBackground(): Boolean = App.currentActivity?.hasStartedActivity != true
 

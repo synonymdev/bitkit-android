@@ -3,9 +3,7 @@ package to.bitkit.services
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
@@ -14,25 +12,19 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import org.lightningdevkit.ldknode.AddressInfo
 import org.lightningdevkit.ldknode.AddressType
 import org.lightningdevkit.ldknode.AnchorChannelsConfig
 import org.lightningdevkit.ldknode.BalanceSource
 import org.lightningdevkit.ldknode.Builder
 import org.lightningdevkit.ldknode.Config
-import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.Event
-import org.lightningdevkit.ldknode.FeeRate
-import org.lightningdevkit.ldknode.KeychainKind
 import org.lightningdevkit.ldknode.LightningBalance
 import org.lightningdevkit.ldknode.LogRecord
 import org.lightningdevkit.ldknode.NetworkGraph
@@ -40,20 +32,10 @@ import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.OnchainPayment
-import org.lightningdevkit.ldknode.OnchainSendResult
 import org.lightningdevkit.ldknode.OnchainWalletAccount
 import org.lightningdevkit.ldknode.OnchainWalletAccountConfig
-import org.lightningdevkit.ldknode.OutPoint
-import org.lightningdevkit.ldknode.PaymentDetails
-import org.lightningdevkit.ldknode.PaymentDirection
-import org.lightningdevkit.ldknode.PaymentKind
-import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.PeerDetails
 import org.lightningdevkit.ldknode.PendingSweepBalance
-import org.lightningdevkit.ldknode.SpendableUtxo
-import org.lightningdevkit.ldknode.TransactionDetails
-import org.lightningdevkit.ldknode.TxInput
-import org.lightningdevkit.ldknode.TxOutput
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doAnswer
@@ -61,9 +43,7 @@ import org.mockito.kotlin.doNothing
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
-import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
-import org.mockito.kotlin.mockingDetails
 import org.mockito.kotlin.never
 import org.mockito.kotlin.timeout
 import org.mockito.kotlin.times
@@ -75,35 +55,18 @@ import to.bitkit.data.WatchOnlyAccountReconciliationState
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.backup.VssStoreIdProvider
 import to.bitkit.data.keychain.Keychain
-import to.bitkit.data.keychain.WalletBackupRestorePendingError
 import to.bitkit.env.Env
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
-import to.bitkit.models.WalletScope
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
-import to.bitkit.onchain.FakeOnchainSendWallet
-import to.bitkit.onchain.OnchainBroadcastStatus
-import to.bitkit.onchain.OnchainOutpoint
-import to.bitkit.onchain.OnchainSendOutcome
-import to.bitkit.onchain.PreparedOnchainSend
-import to.bitkit.onchain.PreparedOnchainSendRefused
 import to.bitkit.repositories.NodeStopWork
-import to.bitkit.repositories.OnchainPreparedSender
-import to.bitkit.repositories.OnchainSendAttempt
-import to.bitkit.repositories.OnchainSendAttemptStore
-import to.bitkit.repositories.OnchainSendCoordinator
-import to.bitkit.repositories.OnchainSendNotDispatchedError
-import to.bitkit.repositories.OnchainTransferContext
-import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import to.bitkit.utils.LoggerLdk
 import to.bitkit.utils.ServiceError
 import java.io.File
-import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -113,13 +76,9 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Instant
-import com.synonym.bitkitcore.AddressType as BitkitAddressType
 import org.lightningdevkit.ldknode.LogLevel as LdkLogLevel
 import org.lightningdevkit.ldknode.Network as LdkNetwork
-import org.lightningdevkit.ldknode.PreparedOnchainSend as NativePreparedOnchainSend
 
 private const val VERIFY_TIMEOUT_MS = 2_000L
 private const val RELEASE_GATE_PROBE_MS = 200L
@@ -139,8 +98,6 @@ class LightningServiceTest : BaseUnitTest() {
     private val watchOnlyAccountStore = mock<WatchOnlyAccountStore>()
     private val loggerLdk = mock<LoggerLdk>()
     private val node = mock<Node>()
-    private val onchainPayment = mock<OnchainPayment>()
-    private val sendFeeRate = mock<FeeRate>()
     private val watchOnlyAccountLifecycleCoordinator = WatchOnlyAccountLifecycleCoordinator()
 
     @get:Rule
@@ -195,303 +152,10 @@ class LightningServiceTest : BaseUnitTest() {
             loggerLdk = loggerLdk,
             watchOnlyAccountLifecycleCoordinator = watchOnlyAccountLifecycleCoordinator,
             ldkQueue = ldkDispatcher,
-            onchainFeeRateFactory = { sendFeeRate },
             isAppInBackground = isAppInBackground,
             exitProcess = { exitCount++ },
             cancelNodeStopWork = { stopWorkCancelCount++ },
         ).also { it.node = node }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun `queued address allocation rechecks recovery before native mutation`() = test {
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        whenever(onchainPayment.newAddress()).thenReturn("bcrt1qnew")
-        val queued = createService(StandardTestDispatcher(testScheduler))
-        val result = async { runCatching { queued.newAddress() } }
-        assertFalse(result.isCompleted)
-        whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
-        runCurrent()
-        assertTrue(result.await().exceptionOrNull()?.cause is WalletBackupRestorePendingError)
-        verify(onchainPayment, never()).newAddress()
-    }
-
-    @Test
-    fun `prepared native broadcast rechecks recovery after caller suspension`() = test {
-        val txid = "ab".repeat(32)
-        val native = preparedNative(txid)
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        whenever(onchainPayment.prepareSendToAddress("address", 1_000uL, sendFeeRate, null)).thenReturn(native)
-        whenever(native.broadcast()).thenReturn(OnchainSendResult.Accepted(txid))
-        val prepared = sut.prepareOnchainSend("address", 1_000uL, 1uL)
-        val result = runCatching {
-            prepared.broadcast {
-                whenever(keychain.exists(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
-            }
-        }
-        assertTrue(result.exceptionOrNull() is PreparedOnchainSendRefused)
-        verify(native, never()).broadcast()
-    }
-
-    @Test
-    fun `restore refusal after durable dispatch marker releases only local unsubmitted send`() = test {
-        for (marker in listOf(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE, Keychain.Key.USDT_PENDING_BACKUP_RESTORE)) {
-            val fixture = preparedJournal()
-            fixture.onSave = { saved ->
-                if (saved.initialDispatchAttempted) whenever(keychain.exists(marker.name)).thenReturn(true)
-            }
-            assertFailsWith<OnchainSendNotDispatchedError> { fixture.broadcast() }
-            verify(fixture.native, never()).broadcast()
-            fixture.store.releaseBeforeDispatch(fixture.attempt.attemptId, 0)
-            assertNull(fixture.store.current())
-            whenever(keychain.exists(marker.name)).thenReturn(false)
-            fixture.onSave = {}
-            val next = preparedJournal(existing = fixture)
-            assertEquals(OnchainSendOutcome.Accepted(next.prepared.receipt.txid), next.broadcast())
-        }
-    }
-
-    @Test
-    fun `unreadable recovery after dispatch marker refuses without uncertain send`() = test {
-        val fixture = preparedJournal()
-        fixture.onSave = { saved ->
-            if (saved.initialDispatchAttempted) {
-                whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name))
-                    .thenThrow(IllegalStateException("unreadable"))
-            }
-        }
-        assertFailsWith<OnchainSendNotDispatchedError> { fixture.broadcast() }
-        verify(fixture.native, never()).broadcast()
-        fixture.store.releaseBeforeDispatch(fixture.attempt.attemptId, 0)
-        assertNull(fixture.store.current())
-    }
-
-    @Test
-    fun `refused Shop send retains guard until original proof cleanup succeeds`() = test {
-        val fixture = preparedJournal(shop = true)
-        fixture.onSave = { saved ->
-            if (saved.initialDispatchAttempted) {
-                whenever(keychain.exists(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
-            }
-        }
-        assertFailsWith<OnchainSendNotDispatchedError> { fixture.broadcast() }
-        fixture.store.releaseBeforeDispatch(fixture.attempt.attemptId, 0)
-        val pending = requireNotNull(fixture.store.current())
-        assertTrue(pending.preparationPending)
-        assertFalse(pending.initialDispatchAttempted)
-        assertTrue(pending.candidateTxids.isEmpty())
-        assertFalse(fixture.store.releaseInterruptedShopPreparation { false })
-        assertEquals(pending, fixture.store.current())
-        assertTrue(
-            fixture.store.releaseInterruptedShopPreparation {
-                assertEquals(pending, fixture.read())
-                true
-            }
-        )
-        assertNull(fixture.store.current())
-        verify(fixture.native, never()).broadcast()
-    }
-
-    @Test
-    fun `failed refusal rollback keeps durable uncertain candidate`() = test {
-        val fixture = preparedJournal()
-        fixture.onSave = { saved ->
-            if (saved.initialDispatchAttempted) {
-                whenever(keychain.exists(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
-            } else if (saved.candidateTxids.isEmpty()) {
-                error("rollback unavailable")
-            }
-        }
-        assertTrue(runSuspendCatching { fixture.broadcast() }.isFailure)
-        val retained = requireNotNull(fixture.read())
-        assertTrue(retained.initialDispatchAttempted)
-        assertEquals(listOf(fixture.prepared.receipt.txid), retained.candidateTxids)
-        assertEquals(retained, fixture.store.current())
-        verify(fixture.native, never()).broadcast()
-    }
-
-    @Test
-    fun `wallet or journal replacement during dispatch marker never releases another guard`() = test {
-        for (replaceWallet in listOf(false, true)) {
-            setWalletIndex(0)
-            whenever(keychain.exists(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name)).thenReturn(false)
-            val fixture = preparedJournal()
-            var replacement: OnchainSendAttempt? = null
-            fixture.onSave = { saved ->
-                if (saved.initialDispatchAttempted) {
-                    if (replaceWallet) {
-                        setWalletIndex(1)
-                    } else {
-                        replacement = saved.copy(attemptId = "another-attempt")
-                        fixture.file.writeText(Json.encodeToString(replacement))
-                        whenever(keychain.exists(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
-                    }
-                }
-            }
-            assertTrue(runSuspendCatching { fixture.broadcast() }.isFailure)
-            verify(fixture.native, never()).broadcast()
-            val retained = requireNotNull(fixture.read())
-            assertTrue(retained.initialDispatchAttempted)
-            if (replaceWallet) {
-                assertEquals(fixture.attempt.attemptId, retained.attemptId)
-            } else {
-                assertEquals(replacement, retained)
-            }
-        }
-    }
-
-    @Test
-    fun `prior or imported candidate survives a locally refused native invocation`() = test {
-        for (imported in listOf(false, true)) {
-            whenever(keychain.exists(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name)).thenReturn(false)
-            val fixture = preparedJournal()
-            val retained = requireNotNull(fixture.read()).copy(
-                initialDispatchAttempted = !imported,
-                restoredFromBackup = imported,
-            )
-            fixture.file.writeText(Json.encodeToString(retained))
-            fixture.onSave = { saved ->
-                if (saved.initialDispatchAttempted) {
-                    whenever(keychain.exists(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
-                }
-            }
-            assertTrue(runSuspendCatching { fixture.broadcast() }.isFailure)
-            verify(fixture.native, never()).broadcast()
-            assertEquals(retained.copy(initialDispatchAttempted = true), fixture.read())
-            val reopened = OnchainSendAttemptStore(testDispatcher, keychain, sut, Clock.System)
-            assertEquals(fixture.read(), reopened.current())
-        }
-    }
-
-    @Test
-    fun `positive journal winner is retained without invoking native broadcast`() = test {
-        val fixture = preparedJournal()
-        val outcome = OnchainSendOutcome.Accepted(fixture.prepared.receipt.txid)
-        val winner = fixture.store.recordOutcome(fixture.attempt.attemptId, outcome, 0)
-        assertEquals(outcome, fixture.broadcast())
-        assertEquals(winner, fixture.read())
-        verify(fixture.native, never()).broadcast()
-    }
-
-    @Test
-    fun `native error or unknown outcome retains dispatched journal`() = test {
-        for (throws in listOf(false, true)) {
-            val fixture = preparedJournal()
-            whenever(fixture.native.broadcast()).thenAnswer {
-                if (throws) throw WalletBackupRestorePendingError()
-                OnchainSendResult.Unknown(fixture.prepared.receipt.txid)
-            }
-            val result = runSuspendCatching { fixture.broadcast() }
-            if (throws) {
-                assertTrue(result.exceptionOrNull() is WalletBackupRestorePendingError)
-            } else {
-                assertEquals(OnchainSendOutcome.Unknown(fixture.prepared.receipt.txid), result.getOrThrow())
-            }
-            verify(fixture.native).broadcast()
-            val retained = requireNotNull(fixture.read())
-            assertTrue(retained.initialDispatchAttempted)
-            assertEquals(listOf(fixture.prepared.receipt.txid), retained.candidateTxids)
-            assertEquals(retained, fixture.store.current())
-        }
-    }
-
-    private fun setWalletIndex(index: Int) {
-        LightningService::class.java.getDeclaredField("currentWalletIndex").apply {
-            isAccessible = true
-            set(sut, index)
-        }
-    }
-
-    private class PreparedJournal(
-        val store: OnchainSendAttemptStore,
-        val attempt: OnchainSendAttempt,
-        val prepared: PreparedOnchainSend,
-        val native: NativePreparedOnchainSend,
-        val file: File,
-    ) {
-        var onSave: (OnchainSendAttempt) -> Unit = {}
-        fun read(): OnchainSendAttempt? = file.readText().takeIf(String::isNotEmpty)?.let {
-            Json.decodeFromString<OnchainSendAttempt>(it)
-        }
-        suspend fun broadcast() = store.broadcastPreparedCandidate(attempt.attemptId, 0, prepared.receipt.txid) {
-            prepared.broadcast(it)
-        }
-    }
-
-    private suspend fun preparedJournal(shop: Boolean = false, existing: PreparedJournal? = null): PreparedJournal {
-        val file = existing?.file ?: tempFolder.newFile()
-        val key = Keychain.Key.ONCHAIN_SEND_ATTEMPT.name
-        var fixture: PreparedJournal? = null
-        whenever(keychain.loadString(key, 0)).thenAnswer { file.readText().takeIf(String::isNotEmpty) }
-        whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer {
-            val value = it.getArgument<String>(1)
-            val saved = Json.decodeFromString<OnchainSendAttempt>(value)
-            if (!saved.initialDispatchAttempted) fixture?.onSave?.invoke(saved)
-            FileOutputStream(file).use { output ->
-                output.write(value.toByteArray())
-                output.fd.sync()
-            }
-            if (saved.initialDispatchAttempted) fixture?.onSave?.invoke(saved)
-        }
-        whenever(keychain.delete(key, 0)).doSuspendableAnswer { file.writeText("") }
-        val store = existing?.store ?: OnchainSendAttemptStore(testDispatcher, keychain, sut, Clock.System)
-        val attempt = store.admit(
-            walletId = WalletScope.default,
-            requestId = if (shop) PaykitPaymentRequestId("request", "payer") else null,
-            orderId = null, address = "address", amountSats = 1_000uL, isMaxAmount = false,
-            feeRateSatsPerVByte = 1uL, isTransfer = false, channelId = null, tags = emptyList(),
-            beforeSendAttempt = {}, payerIdentity = if (shop) "payer" else null,
-        )
-        val txid = "ab".repeat(32)
-        val native = preparedNative(txid)
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        whenever(onchainPayment.prepareSendToAddress("address", 1_000uL, sendFeeRate, null)).thenReturn(native)
-        whenever(native.broadcast()).thenReturn(OnchainSendResult.Accepted(txid))
-        val prepared = sut.prepareOnchainSend("address", 1_000uL, 1uL)
-        store.retainPreparedReceipt(attempt.attemptId, 0, prepared.receipt, false)
-        return PreparedJournal(store, attempt, prepared, native, file).also { fixture = it }
-    }
-
-    @Test
-    fun `local transaction details cannot cross a wallet or node replacement`() = test {
-        val txid = "ab".repeat(32)
-        val details = TransactionDetails(5000L, emptyList(), emptyList())
-        whenever(node.getTransactionDetails(txid)).thenReturn(details)
-        assertNull(sut.getTransactionDetails(txid, 7))
-        verify(node, never()).getTransactionDetails(txid)
-        assertEquals(details, sut.getTransactionDetails(txid, 0))
-        whenever(node.getTransactionDetails(txid)).thenAnswer {
-            sut.node = mock()
-            details
-        }
-        assertNull(sut.getTransactionDetails(txid, 0))
-    }
-
-    @Test
-    fun `queued transaction lookup does not query a replaced node`() = test {
-        val queued = LightningService(
-            bgDispatcher = testDispatcher,
-            ioDispatcher = testDispatcher,
-            keychain = keychain,
-            vssStoreIdProvider = vssStoreIdProvider,
-            settingsStore = settingsStore,
-            watchOnlyAccountStore = watchOnlyAccountStore,
-            loggerLdk = loggerLdk,
-            watchOnlyAccountLifecycleCoordinator = watchOnlyAccountLifecycleCoordinator,
-            ldkQueue = StandardTestDispatcher(testScheduler),
-        )
-        val txid = "ab".repeat(32)
-        val replacement = mock<Node>()
-        queued.node = node
-        val lookup = async(start = CoroutineStart.UNDISPATCHED) {
-            queued.getTransactionDetails(txid, 0)
-        }
-        assertFalse(lookup.isCompleted)
-        verify(node, never()).getTransactionDetails(txid)
-        queued.node = replacement
-        assertNull(lookup.await())
-        verify(node, never()).getTransactionDetails(txid)
-        verify(replacement, never()).getTransactionDetails(txid)
-    }
 
     @Test
     fun `canReceive returns false when channel is ready but not usable`() {
@@ -502,33 +166,6 @@ class LightningServiceTest : BaseUnitTest() {
         whenever(node.listChannels()).thenReturn(listOf(readyButNotUsable))
 
         assertFalse(sut.canReceive())
-    }
-
-    @Test
-    fun `address derivation forwards companion account and keychain without changing account zero`() = test {
-        val onchain = mock<OnchainPayment>()
-        whenever(node.onchainPayment()).thenReturn(onchain)
-        val address = AddressInfo(201u, "derived-address", KeychainKind.INTERNAL)
-        whenever(onchain.addressInfosForAccount(AddressType.NATIVE_SEGWIT, 5u, KeychainKind.INTERNAL, 200u, 200u))
-            .thenReturn(listOf(address))
-        whenever(onchain.addressInfosForAccount(AddressType.NATIVE_SEGWIT, 0u, KeychainKind.EXTERNAL, 0u, 200u))
-            .thenReturn(listOf(address))
-
-        val companion = sut.addressInfosForType(BitkitAddressType.P2WPKH, true, 200, 200, accountIndex = 5u)
-        val primary = sut.addressInfosForType(BitkitAddressType.P2WPKH, false, 0, 200)
-
-        assertEquals(listOf(AddressDerivationInfo("derived-address", 201)), companion)
-        assertEquals(companion, primary)
-        verify(onchain).addressInfosForAccount(AddressType.NATIVE_SEGWIT, 5u, KeychainKind.INTERNAL, 200u, 200u)
-        verify(onchain).addressInfosForAccount(AddressType.NATIVE_SEGWIT, 0u, KeychainKind.EXTERNAL, 0u, 200u)
-    }
-
-    @Test
-    fun `listOnchainWalletAccounts returns registered accounts from LDK`() = test {
-        val accounts = listOf(OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 5u))
-        whenever(node.listOnchainWalletAccounts()).thenReturn(accounts)
-
-        assertEquals(accounts, sut.listOnchainWalletAccounts())
     }
 
     @Test
@@ -605,134 +242,6 @@ class LightningServiceTest : BaseUnitTest() {
         whenever(node.listChannels()).thenReturn(listOf(usableChannel))
 
         assertTrue(sut.canReceive())
-    }
-
-    private fun preparedNative(txid: String) = mock<org.lightningdevkit.ldknode.PreparedOnchainSend>().also {
-        whenever(it.txid()).thenReturn(txid)
-        whenever(it.inputs()).thenReturn(listOf(org.lightningdevkit.ldknode.OutPoint("11".repeat(32), 0u)))
-        whenever(it.recipientAmountSats()).thenReturn(1_000uL)
-    }
-
-    @Test
-    fun `fixed preparation captures actual receipt without dispatch and caches broadcast`() = test {
-        val txid = "ab".repeat(32)
-        val native = preparedNative(txid)
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        whenever(onchainPayment.prepareSendToAddress("address", 1_000uL, sendFeeRate, null)).thenReturn(native)
-        whenever(native.broadcast()).thenReturn(OnchainSendResult.Accepted(txid))
-
-        val prepared = sut.prepareOnchainSend("address", 1_000uL, 1uL)
-        assertEquals(txid, prepared.receipt.txid)
-        assertEquals(1_000uL, prepared.receipt.amountSats)
-        assertEquals(1, prepared.receipt.inputs.size)
-        verify(native, never()).broadcast()
-        repeat(2) { assertEquals(OnchainSendOutcome.Accepted(txid), prepared.broadcast()) }
-        verify(native).broadcast()
-        verify(onchainPayment, never()).sendToAddressWithBroadcastResult(any(), any(), anyOrNull(), anyOrNull())
-    }
-
-    @Test
-    fun `initial Max uses native automatic reserve semantics then captures actual amount`() = test {
-        val txid = "ab".repeat(32)
-        val native = preparedNative(txid)
-        whenever(native.recipientAmountSats()).thenReturn(900uL)
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        whenever(onchainPayment.prepareSendAllToAddress("address", true, sendFeeRate)).thenReturn(native)
-        whenever(native.broadcast()).thenReturn(OnchainSendResult.Unknown(txid))
-
-        val prepared = sut.prepareOnchainSend("address", 1_000uL, 1uL, isMaxAmount = true)
-        assertEquals(900uL, prepared.receipt.amountSats)
-        verify(native, never()).broadcast()
-        assertEquals(OnchainSendOutcome.Unknown(txid), prepared.broadcast())
-        verify(onchainPayment).prepareSendAllToAddress("address", true, sendFeeRate)
-        verify(onchainPayment, never()).sendAllToAddressWithBroadcastResult(any(), any(), anyOrNull())
-    }
-
-    @Test
-    fun `initial fixed preset above 999 dispatches through durable receipt retention`() = test {
-        initialPresetThroughRetention(isMax = false, isTransfer = false)
-        initialPresetThroughRetention(isMax = false, isTransfer = false, feeRate = UInt.MAX_VALUE.toULong())
-    }
-
-    @Test
-    fun `initial send-all preset above 999 dispatches through durable receipt retention`() = test {
-        initialPresetThroughRetention(isMax = true, isTransfer = false)
-    }
-
-    @Test
-    fun `initial Fast transfer preset above 999 dispatches through durable receipt retention`() = test {
-        initialPresetThroughRetention(isMax = true, isTransfer = true)
-    }
-
-    private suspend fun initialPresetThroughRetention(isMax: Boolean, isTransfer: Boolean, feeRate: ULong = 1_000uL) {
-        var saved: String? = null
-        val key = Keychain.Key.ONCHAIN_SEND_ATTEMPT.name
-        whenever(keychain.loadString(key, 0)).thenAnswer { saved }
-        whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, sut, kotlin.time.Clock.System)
-        val txid = "ab".repeat(32)
-        val native = preparedNative(txid)
-        val amount = if (isMax) 900uL else 1_000uL
-        whenever(native.recipientAmountSats()).thenReturn(amount)
-        whenever(native.miningFeeSats()).thenReturn(50uL)
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        whenever(onchainPayment.prepareSendToAddress("address", 1_000uL, sendFeeRate, null)).thenReturn(native)
-        whenever(onchainPayment.prepareSendAllToAddress("address", true, sendFeeRate)).thenReturn(native)
-        whenever(native.broadcast()).thenAnswer {
-            val retained = Json.decodeFromString<OnchainSendAttempt>(requireNotNull(saved))
-            assertTrue(retained.initialDispatchAttempted)
-            assertEquals(feeRate, retained.candidateFeeRates[txid])
-            assertEquals(amount, retained.amountSats)
-            OnchainSendResult.Accepted(txid)
-        }
-        val attempt = store.admit(
-            walletId = WalletScope.default, requestId = null, orderId = if (isTransfer) "order-1" else null,
-            address = "address", amountSats = 1_000uL, isMaxAmount = isMax, feeRateSatsPerVByte = feeRate,
-            isTransfer = isTransfer, channelId = null, tags = listOf("original-tag"),
-            transferContext = if (isTransfer) OnchainTransferContext(2_000uL, 2_000uL, 900uL, 900uL) else null,
-            beforeSendAttempt = {},
-        )
-        val sender = object : OnchainPreparedSender {
-            override suspend fun prepareInitial(attempt: OnchainSendAttempt) = sut.prepareOnchainSend(
-                attempt.address,
-                attempt.amountSats,
-                attempt.feeRateSatsPerVByte,
-                isMaxAmount = attempt.isMaxAmount,
-            )
-            override suspend fun prepareRecovery(
-                attempt: OnchainSendAttempt,
-                feeRateSatsPerVByte: ULong,
-                paymentDeadlineAt: Instant?,
-            ): PreparedOnchainSend = error("unused")
-        }
-        val coordinator = OnchainSendCoordinator(store, sender, FakeOnchainSendWallet(), testDispatcher)
-        assertEquals(OnchainSendOutcome.Accepted(txid), coordinator.sendInitial(attempt).getOrThrow())
-        verify(native).broadcast()
-        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, sut, kotlin.time.Clock.System)
-        val recorded = requireNotNull(reopened.current())
-        val wire = ActiveOnchainAttemptBackup.from(recorded, "regtest", "12".repeat(32))
-        val restoredWire = Json.decodeFromString<ActiveOnchainAttemptBackup>(Json.encodeToString(wire))
-        val restored = restoredWire.restored("regtest", wire.wallet.binding, WalletScope.default, 0)
-        assertEquals(feeRate, restored.feeRateSatsPerVByte)
-        assertEquals(mapOf(txid to feeRate), restored.candidateFeeRates)
-        assertEquals(recorded.originalInputs, restored.originalInputs)
-        assertEquals(amount, restored.amountSats)
-        assertEquals(recorded.transferContext, restored.transferContext)
-    }
-
-    @Test
-    fun `onchain send refuses a different wallet before invoking native payment`() = test {
-        assertFailsWith<ServiceError.NodeNotSetup> {
-            sut.prepareOnchainSend("bcrt1qrecipient", 1_000uL, 1uL, walletIndex = 9)
-        }
-        verify(node, never()).onchainPayment()
-    }
-
-    @Test
-    fun `generated node error stays direct across the service queue`() = test {
-        assertFailsWith<NodeException.InvalidAddress> {
-            sut.callOnchainSend { throw NodeException.InvalidAddress("invalid address") }
-        }
     }
 
     @Test
@@ -837,12 +346,12 @@ class LightningServiceTest : BaseUnitTest() {
             syncStarted.countDown()
             releaseSync.await()
         }
-        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
+        whenever(node.signMessage(any())).thenReturn("signature")
         try {
             val sync = launch(Dispatchers.Default) { sut.sync() }
             assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
-            withTimeout(VERIFY_TIMEOUT_MS) { sut.listOnchainWalletAccounts() }
+            withTimeout(VERIFY_TIMEOUT_MS) { sut.sign("message") }
 
             val stop = launch(Dispatchers.Default) { sut.stop() }
             delay(RELEASE_GATE_PROBE_MS)
@@ -896,66 +405,28 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an address balance lookup leaves the LDK queue free and a stop waits for it`() = runBlocking {
-        val ldk = newSingleThreadDispatcher("test-balance-ldk")
-        val io = newSingleThreadDispatcher("test-balance-io")
-        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
-        val lookupStarted = CountDownLatch(1)
-        val releaseLookup = CountDownLatch(1)
-        // The ULong return is a long on the JVM, which only an untyped stub can give.
-        doAnswer {
-            lookupStarted.countDown()
-            releaseLookup.await()
-            0L
-        }.whenever(node).getAddressBalance(any())
-        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
-        try {
-            val lookup = launch(Dispatchers.Default) { sut.getAddressBalance("bcrt1qaddress") }
-            assertTrue(lookupStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-
-            withTimeout(VERIFY_TIMEOUT_MS) { sut.listOnchainWalletAccounts() }
-
-            val stop = launch(Dispatchers.Default) { sut.stop() }
-            delay(RELEASE_GATE_PROBE_MS)
-            verify(node, never()).stop()
-
-            releaseLookup.countDown()
-            withTimeout(STOP_BOUND_MS) {
-                lookup.join()
-                stop.join()
-            }
-            verify(node).stop()
-        } finally {
-            releaseLookup.countDown()
-            ldk.close()
-            io.close()
-        }
-    }
-
-    @Test
     fun `a sync still waiting when a stop begins skips the node`() = runBlocking {
         val ldk = newSingleThreadDispatcher("test-skip-ldk")
         val io = newSingleThreadDispatcher("test-skip-io")
         val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
-        val lookupStarted = CountDownLatch(1)
-        val releaseLookup = CountDownLatch(1)
-        // The ULong return is a long on the JVM, which only an untyped stub can give.
-        doAnswer {
-            lookupStarted.countDown()
-            releaseLookup.await()
-            0L
-        }.whenever(node).getAddressBalance(any())
+        val listingStarted = CountDownLatch(1)
+        val releaseListing = CountDownLatch(1)
+        whenever(node.listPayments()).doAnswer {
+            listingStarted.countDown()
+            releaseListing.await()
+            emptyList()
+        }
         try {
-            val lookup = launch(Dispatchers.Default) { sut.getAddressBalance("bcrt1qaddress") }
-            assertTrue(lookupStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+            val listing = launch(Dispatchers.Default) { sut.listPayments() }
+            assertTrue(listingStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
             val sync = async(Dispatchers.Default) { runSuspendCatching { sut.sync() } }
             delay(RELEASE_GATE_PROBE_MS)
             val stop = launch(Dispatchers.Default) { sut.stop() }
             withTimeout(STOP_BOUND_MS) { while (!sut.isStopping) delay(10) }
 
-            releaseLookup.countDown()
+            releaseListing.countDown()
             val result = withTimeout(STOP_BOUND_MS) {
-                lookup.join()
+                listing.join()
                 stop.join()
                 sync.await()
             }
@@ -963,46 +434,7 @@ class LightningServiceTest : BaseUnitTest() {
             verify(node).stop()
             verify(node, never()).syncWallets()
         } finally {
-            releaseLookup.countDown()
-            ldk.close()
-            io.close()
-        }
-    }
-
-    @Test
-    fun `a CPFP boost waits for the wallet sync in progress`() = runBlocking<Unit> {
-        val ldk = newSingleThreadDispatcher("test-cpfp-ldk")
-        val io = newSingleThreadDispatcher("test-cpfp-io")
-        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
-        val syncStarted = CountDownLatch(1)
-        val releaseSync = CountDownLatch(1)
-        whenever(node.syncWallets()).doAnswer {
-            syncStarted.countDown()
-            releaseSync.await()
-        }
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        try {
-            val sync = launch(Dispatchers.Default) { sut.sync() }
-            assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-
-            val boostStarted = CountDownLatch(1)
-            val boost = async(Dispatchers.Default) {
-                boostStarted.countDown()
-                runSuspendCatching { sut.accelerateByCpfp("parentTxid", 5uL, "bcrt1qdest") }
-            }
-            assertTrue(boostStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-            delay(RELEASE_GATE_PROBE_MS)
-            // The CPFP child is built from the wallet state, so it must not start before the sync ends
-            verify(node, never()).onchainPayment()
-
-            releaseSync.countDown()
-            withTimeout(STOP_BOUND_MS) {
-                sync.join()
-                boost.await()
-            }
-            verify(node).onchainPayment()
-        } finally {
-            releaseSync.countDown()
+            releaseListing.countDown()
             ldk.close()
             io.close()
         }
@@ -1619,46 +1051,6 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `release never adds an unconfirmed wallet coin`() = test {
-        val original = releaseCoin("11", 1_200uL)
-        val unconfirmed = releaseCoin("33", 90_000uL)
-        // The original's coin alone cannot fund the release; any set with the extra coin can.
-        stubRelease(
-            coins = listOf(original, unconfirmed),
-            confirmedTxids = emptySet(),
-            funds = { utxos -> unconfirmed in utxos },
-        )
-
-        val prepared = runCatching { sut.prepareRelease(releaseAttempt(original)) }.getOrNull()
-
-        val spent = prepared?.receipt?.inputs.orEmpty().map { it.txid }
-        assertFalse(
-            unconfirmed.outpoint.txid in spent,
-            "Release spends an unconfirmed coin; nodes holding a candidate reject it (BIP125 rule 2)",
-        )
-    }
-
-    @Test
-    fun `release adds confirmed wallet coins largest first until they fund it`() = test {
-        val original = releaseCoin("11", 1_200uL)
-        val large = releaseCoin("22", 50_000uL)
-        val medium = releaseCoin("33", 40_000uL)
-        val dust = releaseCoin("44", 600uL)
-        val coins = listOf(dust, original, medium, large)
-        stubRelease(
-            coins = coins,
-            confirmedTxids = coins.map { it.outpoint.txid }.toSet(),
-            funds = { utxos -> utxos.sumOf { it.valueSats } >= 80_000uL },
-        )
-
-        val prepared = sut.prepareRelease(releaseAttempt(original))
-
-        // The original's coin alone and with the largest coin both fall short; the next set pays without the dust.
-        assertEquals(listOf(original, large, medium).map { it.outpoint.txid }, prepared.receipt.inputs.map { it.txid })
-        assertTrue(requireNotNull(prepared.receipt.miningFeeSats) > RELEASE_CANDIDATE_FEE)
-    }
-
-    @Test
     fun `reconciliation loads the other accounts when the node rejects one`() = test {
         val rejected = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
         val accepted = watchOnlyAccount(accountIndex = 2, walletIndex = 0, enabled = true)
@@ -1756,222 +1148,4 @@ class LightningServiceTest : BaseUnitTest() {
         isTrackingEnabled = enabled,
         setupState = WatchOnlyAccountSetupState.Active,
     )
-
-    @Test
-    fun `release falls back to every confirmed wallet coin`() = test {
-        val original = releaseCoin("11", 1_200uL)
-        val large = releaseCoin("22", 50_000uL)
-        val small = releaseCoin("33", 5_000uL)
-        val coins = listOf(original, small, large)
-        stubRelease(
-            coins = coins,
-            confirmedTxids = coins.map { it.outpoint.txid }.toSet(),
-            funds = { utxos -> utxos.size == coins.size },
-        )
-
-        val prepared = sut.prepareRelease(releaseAttempt(original))
-
-        assertEquals(listOf(original, large, small).map { it.outpoint.txid }, prepared.receipt.inputs.map { it.txid })
-    }
-
-    private fun nodeTx(spends: OutPoint, vararg outputs: Pair<String?, Long>) = TransactionDetails(
-        -1_000L,
-        listOf(TxInput(spends.txid, spends.vout, "", emptyList(), 0u)),
-        outputs.mapIndexed { n, (address, value) -> TxOutput("", null, address, value, n.toUInt()) },
-    )
-
-    private fun confirmedAt(txid: String, height: UInt?) = PaymentDetails(
-        id = txid,
-        kind = PaymentKind.Onchain(
-            txid,
-            height?.let { ConfirmationStatus.Confirmed(blockHash = "00".repeat(32), height = it, timestamp = 100uL) }
-                ?: ConfirmationStatus.Unconfirmed,
-        ),
-        amountMsat = 1_000uL,
-        feePaidMsat = 0uL,
-        direction = PaymentDirection.OUTBOUND,
-        status = if (height != null) PaymentStatus.SUCCEEDED else PaymentStatus.PENDING,
-        latestUpdateTimestamp = 100uL,
-    )
-
-    @Test
-    fun `the node's status accepts the only transaction it knows or a confirmed one, with a fee it can tell`() = test {
-        val coin = OutPoint("11".repeat(32), 0u)
-        val first = "ab".repeat(32)
-        val second = "cd".repeat(32)
-        whenever(node.listPayments()).thenReturn(emptyList())
-        assertEquals(OnchainBroadcastStatus.Unlisted, sut.onchainBroadcastStatus(listOf(first)))
-        assertEquals(OnchainBroadcastStatus.Unlisted, sut.onchainBroadcastStatus(emptyList()))
-
-        // The only transaction, known to the node. Its coin's transaction is not, so no fee is told.
-        whenever(node.getTransactionDetails(first)).thenReturn(nodeTx(coin, "bcrt1qpayee" to 600L, null to 259L))
-        val known = sut.onchainBroadcastStatus(listOf(first.uppercase()))
-        assertEquals(OnchainBroadcastStatus.Accepted(first, null), known)
-        whenever(node.getTransactionDetails(coin.txid))
-            .thenReturn(nodeTx(OutPoint("00".repeat(32), 0u), "bcrt1qmine" to 1_000L))
-        assertEquals(OnchainBroadcastStatus.Accepted(first, 141uL), sut.onchainBroadcastStatus(listOf(first)))
-
-        // Several unconfirmed transactions name no payment; a confirmed one does.
-        whenever(node.getTransactionDetails(second)).thenReturn(nodeTx(coin, "bcrt1qpayee" to 600L))
-        assertEquals(OnchainBroadcastStatus.Unlisted, sut.onchainBroadcastStatus(listOf(first, second)))
-        whenever(node.listPayments()).thenReturn(listOf(confirmedAt(first, null), confirmedAt(second, 101u)))
-        assertEquals(OnchainBroadcastStatus.Accepted(second, 400uL), sut.onchainBroadcastStatus(listOf(first, second)))
-    }
-
-    @Test
-    fun `the node names a confirmed spender of a coin from its block upwards and remembers what it read`() = test {
-        val coin = OutPoint("11".repeat(32), 0u)
-        val wanted = listOf(OnchainOutpoint(coin.txid, coin.vout))
-        val own = "ab".repeat(32)
-        val below = "aa".repeat(32)
-        val unrelated = "bb".repeat(32)
-        val foreign = "99".repeat(32)
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        whenever(onchainPayment.listSpendableOutputs()).thenReturn(listOf(SpendableUtxo(coin, 1_000uL)))
-        whenever(node.listPayments()).thenReturn(
-            listOf(
-                confirmedAt(coin.txid, 90u),
-                confirmedAt(below, 89u),
-                confirmedAt(unrelated, 91u),
-                confirmedAt(own, 95u),
-                confirmedAt(foreign, null),
-            ),
-        )
-        whenever(node.getTransactionDetails(coin.txid))
-            .thenReturn(nodeTx(OutPoint("00".repeat(32), 0u), "bcrt1qmine" to 1_000L))
-        whenever(node.getTransactionDetails(below)).thenReturn(nodeTx(coin, "bcrt1qpayee" to 900L))
-        whenever(node.getTransactionDetails(unrelated)).thenReturn(nodeTx(OutPoint("22".repeat(32), 0u), null to 1L))
-        whenever(node.getTransactionDetails(own)).thenReturn(nodeTx(coin, "bcrt1qpayee" to 600L))
-        whenever(node.getTransactionDetails(foreign)).thenReturn(nodeTx(coin, "bcrt1qpayee" to 700L))
-
-        // A coin that is still spendable has no spender, and nothing is read.
-        assertNull(sut.confirmedOnchainSpender(wanted, listOf(own)))
-        verify(node, never()).getTransactionDetails(any())
-
-        // Spent, but only by the attempt's own transaction and an unconfirmed one: nothing is named.
-        whenever(onchainPayment.listSpendableOutputs()).thenReturn(emptyList())
-        assertNull(sut.confirmedOnchainSpender(wanted, listOf(own.uppercase())))
-        verify(node, never()).getTransactionDetails(below)
-        verify(node, never()).getTransactionDetails(own)
-        verify(node, never()).getTransactionDetails(foreign)
-        verify(node).getTransactionDetails(unrelated)
-
-        // Once it confirms, the spender is named with what it pays; what was read before is not read again.
-        whenever(node.listPayments()).thenReturn(
-            listOf(confirmedAt(coin.txid, 90u), confirmedAt(unrelated, 91u), confirmedAt(foreign, 96u)),
-        )
-        val spender = requireNotNull(sut.confirmedOnchainSpender(wanted, listOf(own)))
-        assertEquals(foreign, spender.txid)
-        assertEquals(300uL, spender.feeSats)
-        assertEquals(700uL, spender.paidSats("BCRT1QPAYEE"))
-        verify(node, times(1)).getTransactionDetails(unrelated)
-        assertNull(sut.confirmedOnchainSpender(emptyList(), emptyList()))
-
-        // A coin whose own transaction is no confirmed payment of the node is searched without a bound.
-        val other = listOf(OnchainOutpoint("33".repeat(32), 0u))
-        whenever(node.listPayments()).thenReturn(listOf(confirmedAt(below, 89u)))
-        whenever(node.getTransactionDetails(below))
-            .thenReturn(nodeTx(OutPoint("33".repeat(32), 0u), "bcrt1qpayee" to 900L))
-        assertEquals(below, sut.confirmedOnchainSpender(other, emptyList())?.txid)
-    }
-
-    @Test
-    fun `a release that does not pay more is freed before the next one is built`() = test {
-        val original = releaseCoin("11", 90_000uL)
-        val natives = mutableListOf<NativePreparedOnchainSend>()
-        var freedBeforeNext = true
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        whenever(onchainPayment.listSpendableOutputs()).thenReturn(listOf(original))
-        whenever(onchainPayment.newAddress()).thenReturn("bcrt1qrelease")
-        whenever(node.listPayments()).thenReturn(listOf(onchainPaymentDetails(original, confirmed = true)))
-        whenever(onchainPayment.prepareSendToAddress(any(), any(), any(), anyOrNull())).thenAnswer {
-            natives.lastOrNull()?.let { last ->
-                freedBeforeNext = mockingDetails(last).invocations.any { it.method.name == "destroy" }
-            }
-            mock<NativePreparedOnchainSend>().also {
-                whenever(it.txid()).thenReturn("66".repeat(32))
-                whenever(it.inputs()).thenReturn(listOf(original.outpoint))
-                whenever(it.recipientAmountSats()).thenReturn(1_000uL)
-                // The first build pays no more than the payment did.
-                whenever(it.miningFeeSats()).thenReturn(RELEASE_CANDIDATE_FEE + natives.size.toULong())
-                natives += it
-            }
-        }
-
-        val prepared = sut.prepareRelease(releaseAttempt(original))
-
-        assertEquals(2, natives.size)
-        assertTrue(freedBeforeNext)
-        assertEquals(RELEASE_CANDIDATE_FEE + 1uL, prepared.receipt.miningFeeSats)
-        verify(natives.last(), never()).destroy()
-    }
-
-    private fun releaseCoin(byte: String, valueSats: ULong) = SpendableUtxo(OutPoint(byte.repeat(32), 0u), valueSats)
-
-    /** Prepares a release from the coins it is handed, failing like a short wallet unless [funds] says they pay. */
-    private fun stubRelease(
-        coins: List<SpendableUtxo>,
-        confirmedTxids: Set<String>,
-        funds: (List<SpendableUtxo>) -> Boolean,
-    ) {
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
-        whenever(onchainPayment.listSpendableOutputs()).thenReturn(coins)
-        whenever(onchainPayment.newAddress()).thenReturn("bcrt1qrelease")
-        whenever(node.listPayments()).thenReturn(
-            coins.map { onchainPaymentDetails(it, confirmed = it.outpoint.txid in confirmedTxids) },
-        )
-        whenever(onchainPayment.prepareSendToAddress(any(), any(), any(), anyOrNull())).thenAnswer { call ->
-            // The node reads only the outpoints it is handed and takes the values from its wallet.
-            val utxos = call.getArgument<List<SpendableUtxo>?>(3).orEmpty()
-                .map { picked -> coins.first { it.outpoint == picked.outpoint } }
-            if (!funds(utxos)) throw ServiceError.NodeNotSetup()
-            mock<org.lightningdevkit.ldknode.PreparedOnchainSend>().also {
-                whenever(it.txid()).thenReturn("66".repeat(32))
-                whenever(it.inputs()).thenReturn(utxos.map { utxo -> utxo.outpoint })
-                whenever(it.recipientAmountSats()).thenReturn(1_000uL)
-                whenever(it.miningFeeSats()).thenReturn(RELEASE_CANDIDATE_FEE + 1_000uL)
-            }
-        }
-    }
-
-    private fun onchainPaymentDetails(coin: SpendableUtxo, confirmed: Boolean) = PaymentDetails(
-        id = coin.outpoint.txid,
-        kind = PaymentKind.Onchain(
-            coin.outpoint.txid,
-            if (confirmed) {
-                ConfirmationStatus.Confirmed(blockHash = "00".repeat(32), height = 100u, timestamp = 100uL)
-            } else {
-                ConfirmationStatus.Unconfirmed
-            },
-        ),
-        amountMsat = coin.valueSats * 1_000uL,
-        feePaidMsat = 0uL,
-        direction = PaymentDirection.INBOUND,
-        status = if (confirmed) PaymentStatus.SUCCEEDED else PaymentStatus.PENDING,
-        latestUpdateTimestamp = 100uL,
-    )
-
-    private fun releaseAttempt(original: SpendableUtxo) = OnchainSendAttempt(
-        walletId = WalletScope.default,
-        attemptId = "attempt",
-        requestId = null,
-        orderId = null,
-        address = "bcrt1qpayee",
-        amountSats = 600uL,
-        isMaxAmount = false,
-        feeRateSatsPerVByte = 10uL,
-        isTransfer = false,
-        channelId = null,
-        tags = emptyList(),
-        txid = RELEASE_CANDIDATE,
-        originalInputs = listOf(OnchainOutpoint(original.outpoint.txid, original.outpoint.vout)),
-        candidateTxids = listOf(RELEASE_CANDIDATE),
-        candidateFeeRates = mapOf(RELEASE_CANDIDATE to 10uL),
-        candidateMiningFees = mapOf(RELEASE_CANDIDATE to RELEASE_CANDIDATE_FEE),
-    )
-
-    private companion object {
-        val RELEASE_CANDIDATE = "55".repeat(32)
-        const val RELEASE_CANDIDATE_FEE = 1_410uL
-    }
 }
