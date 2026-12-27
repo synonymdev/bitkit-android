@@ -3053,10 +3053,11 @@ class PaykitWalletRequests internal constructor(
         decided: Set<String> = emptySet(),
     ): Boolean {
         val deliveries = deliveriesUnderWay(wallet)
-        // Until then a record can still be of an order whose send ended unclear.
+        // Until then a record can still be of an order whose send ended unclear, and change. A paid one doesn't change.
         val isReadWhole = lastRead?.wallet === wallet
+        val listable = records.filter { it.recurring || isReadWhole || it.status == PayeeStatus.RECEIPTED }
         return mutateOrders(wallet) { saved ->
-            val orders = saved + unlisted(records.filter { it.recurring || isReadWhole }, saved)
+            val orders = saved + unlisted(listable, saved)
             orders.indices.fold(orders) { updated, index ->
                 val current = updated[index]
                 val hash = current.requestHash ?: return@fold updated

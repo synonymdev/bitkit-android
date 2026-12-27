@@ -6170,6 +6170,37 @@ class PaykitWalletRequestsTest {
         assertEquals(1, sut.sentRequests().size)
     }
 
+    // What the feed still has to tell undoes no payment, but it can say which send that ended unclear was this one's.
+    @Test
+    fun `a paid request is listed from its record before the feed is read, unless it may be of an unclear send`() =
+        runTest {
+            stubSending()
+            sendCoffee()
+            val unclear = orders.load().single().asUnclear()
+            val paid = recordOfLastSent(PayeeStatus.RECEIPTED)
+            orders.save(emptyList())
+            for (status in PayeeStatus.entries - PayeeStatus.RECEIPTED) {
+                whenever(wallet.payeeActivity()).thenReturn(activityList(paid.copy(status = status)))
+                sut.showLoaded(wallet, missing = 1)
+                assertEquals(emptyList(), orders.load(), "$status")
+            }
+
+            whenever(wallet.payeeActivity()).thenReturn(activityList(paid))
+            sut.showLoaded(wallet, missing = 1)
+            val listed = orders.load().single()
+            assertEquals(HASH.toHex() to PaykitSentRequest.Status.PAID, listed.requestHash to listed.status)
+            repeat(2) { followFeedRead() }
+            assertEquals(listed.id, orders.load().single().id)
+
+            sut = createSut()
+            orders.save(listOf(unclear))
+            sut.showLoaded(wallet, missing = 1)
+            assertEquals(listOf(unclear), orders.load())
+            followFeedRead()
+            val decided = orders.load().single()
+            assertEquals(unclear.id to PaykitSentRequest.Status.PAID, decided.id to decided.status)
+        }
+
     @Test
     fun `a request from an older backup isn't told expired before its record is loaded`() = runTest {
         stubSending()
