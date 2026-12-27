@@ -268,7 +268,7 @@ class PaykitReviewedRequest(
     val note: String = "",
     /** The ID of the Allowance it is paid under, null when the user pays it. */
     val allowance: String? = null,
-    /** Its payment reference as Paykit has it, null where that isn't known. */
+    /** Its payment reference as Paykit has it, which the payment made for it has to name. */
     val paymentReference: String? = null,
 ) {
     @Volatile
@@ -387,8 +387,9 @@ data class PaykitPaymentPlan(
     }
 
     /**
-     * Whether [payment] is the one the user reviewed, or one that Paykit makes under the plan's Allowance. Two requests
-     * with the same reference look the same, see [PaykitRunningPays.refuse].
+     * Whether [payment] is the one the user reviewed, or one that Paykit makes under the plan's Allowance. Paykit hands
+     * over the reference of the request a payment is for, and none for a payment without a request. Two requests with
+     * the same reference look the same, see [PaykitRunningPays.refuse].
      */
     fun isFor(payment: MethodPayment): Boolean {
         val allowance = request?.allowance
@@ -396,14 +397,8 @@ data class PaykitPaymentPlan(
             payment.allowanceRecordKey?.toHex() == allowance
         val isSentThere = destination?.let { it.endpoint == payment.endpoint && it.payload == payment.payload }
             ?: (allowance != null)
-        return isStartedAlike && isSentThere && isOfRequest(payment.paymentReference) && isFor(payment.amount) &&
-            payee == PubkyPublicKeyFormat.fromBytes(payment.payee)
-    }
-
-    // Paykit hands over the reference of the request a payment is for, and none for a payment without a request.
-    private fun isOfRequest(paymentReference: String?): Boolean {
-        val reviewed = request ?: return paymentReference == null
-        return reviewed.paymentReference == null || reviewed.paymentReference == paymentReference
+        return isStartedAlike && isSentThere && request?.paymentReference == payment.paymentReference &&
+            isFor(payment.amount) && payee == PubkyPublicKeyFormat.fromBytes(payment.payee)
     }
 
     /** Whether the user picked something only a payment from savings or from a hardware wallet can honor. */

@@ -382,6 +382,7 @@ class PaykitWalletPaymentMethodTest {
             underAllowance to automatic.copy(payee = PAYER),
             underAllowance to automatic.copy(allowanceRecordKey = byteArrayOf(0x02)),
             reviewed to byHand.copy(paymentReference = "Lunch"),
+            reviewed.copy(request = PaykitReviewedRequest("key", null)) to byHand.copy(paymentReference = "Lunch"),
             lunch to byHand.copy(paymentReference = "Dinner"),
             lunch to byHand,
         )
@@ -1438,15 +1439,15 @@ class PaykitWalletPaymentMethodTest {
     @Test
     fun `an on-chain send carries the note of its request, not the payment reference`() = runTest {
         val requests = listOf(
-            PaykitReviewedRequest("request", expiresAtMs = null, note = "Lunch") to "Lunch",
-            PaykitReviewedRequest("request", expiresAtMs = null) to "",
+            PaykitReviewedRequest("request", null, note = "Lunch", paymentReference = "0a1b2c3d") to "Lunch",
+            PaykitReviewedRequest("request", null, paymentReference = "0a1b2c3d") to "",
             null to "",
         )
         for ((index, case) in requests.withIndex()) {
             val (request, note) = case
             rails.plan = savingsPlan().copy(request = request)
 
-            sut.pay(payment(onchain, ADDRESS, attemptId = "$index", reference = request?.let { "0a1b2c3d" }))
+            sut.pay(payment(onchain, ADDRESS, attemptId = "$index", reference = request?.paymentReference))
 
             assertEquals(note, rails.onchainNote)
         }

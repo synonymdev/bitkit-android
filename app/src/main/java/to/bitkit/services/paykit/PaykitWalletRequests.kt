@@ -450,7 +450,7 @@ class PaykitWalletRequests internal constructor(
     private var behind: NativeWallet? = null
 
     /** Whether the last read of [wallet] left more of the feed or of its records, or stopped at an event. */
-    fun isBehind(wallet: NativeWallet): Boolean = behind === wallet
+    private fun isBehind(wallet: NativeWallet): Boolean = behind === wallet
 
     private data class WholeRead(val wallet: NativeWallet, val number: Long)
 
@@ -1237,16 +1237,17 @@ class PaykitWalletRequests internal constructor(
      * payment ends.
      */
     suspend fun pay(
-        id: RequestId,
+        request: PaykitIncomingRequest,
         plan: PaykitPaymentPlan,
         destination: PaykitDestination,
         screen: PaykitPaymentScreen,
     ): PaykitPayment = untilPaid(screen) { watched ->
+        val id = request.id
         paying(PaykitIncomingRequest.key(id), plan) { wallet ->
             val payee = PubkyPublicKeyFormat.fromBytes(id.payee)
             val invoiced = invoiced(plan, destination)
             if (!isAnsweredBeforePayment(wallet)) return@paying unanswered(PaykitIncomingRequest.key(id))
-            val staged = invoiced.copy(request = reviewed(id, wallet), payee = payee, destination = destination)
+            val staged = invoiced.copy(request = reviewed(request, wallet), payee = payee, destination = destination)
             payReviewed(staged, PaidObligation(id.requestHash), wallet, watched) {
                 wallet.payRequest(id, destination.paymentOptions)
             }
@@ -1287,18 +1288,19 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * Pays the request's [sats] under the Allowance [allowanceId] without asking, to its Lightning invoice only and
+     * Pays the [request]'s [sats] under the Allowance [allowanceId] without asking, to its Lightning invoice only and
      * never to the payee's public endpoints. Leaves a request the user is paying alone. [isStillCovered] is asked right
      * before the payment goes out, once no other one to the payee runs, and nothing is paid without its yes. The
      * request waits when that can't be told, as without a connection.
      */
     suspend fun payUnderAllowance(
-        id: RequestId,
+        request: PaykitIncomingRequest,
         allowanceId: String,
         sats: ULong,
         isStillCovered: suspend () -> Boolean,
     ): PaykitAutomaticPayResult = withContext(ioDispatcher) {
         val wallet = openWallet()
+        val id = request.id
         val key = PaykitIncomingRequest.key(id)
         if (!take(key, isAutomatic = true)) return@withContext PaykitAutomaticPayResult.REFUSED
         try {
@@ -1309,7 +1311,7 @@ class PaykitWalletRequests internal constructor(
                 rail = PaykitMethodAttempt.Rail.LIGHTNING,
                 amountSats = sats,
                 lightningFeeCapMsats = sats.safe() * AUTOMATIC_FEE_MSATS_PER_SAT.safe(),
-                request = reviewed(id, wallet, allowanceId),
+                request = reviewed(request, wallet, allowanceId),
                 payee = PubkyPublicKeyFormat.fromBytes(id.payee),
             )
             val payment = payReviewed(plan, PaidObligation(id.requestHash), wallet, screen = { false }) {
@@ -1548,12 +1550,13 @@ class PaykitWalletRequests internal constructor(
         val payment = UnansweredPayment(screen)
         var result: PaykitPayResult? = null
         // A call that gives no answer, or whose caller left, decided nothing.
-        var end: (PaykitPaymentNews) -> PaykitPaymentNews = { it.ended(isDecided = false) }
+        var end: (PaykitPaymentNews) -> PaykitPaymentNews = { it.ended(isDecided = false, payment.attemptId) }
         journal.note { it.begun() }
         try {
             val answer = unlessUnknown(hasBegun = { payment.attemptId != null }) {
                 val onBegan = { attemptId: String ->
                     payment.attemptId = attemptId
+                    journal.note { it.began(attemptId) }
                     screen.onBegan(attemptId)
                 }
                 plans.during(plan, onBegan) {
@@ -1569,12 +1572,13 @@ class PaykitWalletRequests internal constructor(
             val decided = answer?.let { decide(it, wallet, payment) } ?: PaykitPayResult.Pending
             result = decided
             val error = (answer?.decision as? PaymentDecision.Error)?.error
-            end = { it.ended(isDecided = decided.isDecided && error?.let(::leavesOpen) != true) }
+            val isDecided = decided.isDecided && error?.let(::leavesOpen) != true
+            end = { it.ended(isDecided, payment.attemptId) }
             val outcome = (decided as? PaykitPayResult.Outcome)?.outcome
             val attemptId = outcome?.let(PaykitOutcomeRank::attemptId) ?: payment.attemptId
             return PaykitPayment(decided, attemptId?.let { runCatching { journal.attempt(it) }.getOrNull() })
         } catch (error: WalletException) {
-            end = { it.ended(isDecided = !leavesOpen(error)) }
+            end = { it.ended(isDecided = !leavesOpen(error), payment.attemptId) }
             throw error
         } catch (error: NotBegun) {
             end = { it.notBegun() }
@@ -1607,20 +1611,21 @@ class PaykitWalletRequests internal constructor(
     private fun leavesOpen(error: WalletException) =
         error is WalletException.OutcomeUnknown || error is WalletException.Storage || refusalCode(error) == IN_PROGRESS
 
+    // The wallet may not list it right now, so what it lacks then is that of the [request] that is paid.
     private suspend fun reviewed(
-        id: RequestId,
+        request: PaykitIncomingRequest,
         wallet: NativeWallet,
         allowance: String? = null,
     ): PaykitReviewedRequest {
-        val key = PaykitIncomingRequest.key(id)
-        val request = oneTimeRead.of(wallet).entries.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+        val key = PaykitIncomingRequest.key(request.id)
+        val listed = oneTimeRead.of(wallet).entries.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
         return PaykitReviewedRequest(
             key = key,
-            expiresAtMs = request?.payableUntilMs,
+            expiresAtMs = if (listed != null) listed.payableUntilMs else request.expiresAtMs,
             clock = clock,
-            note = request?.note.orEmpty(),
+            note = listed?.note ?: request.note,
             allowance = allowance,
-            paymentReference = request?.paymentReference,
+            paymentReference = request.paymentReference,
         )
     }
 
@@ -2739,10 +2744,8 @@ class PaykitWalletRequests internal constructor(
             onReading(wallet) { begun.underWay == 1 && reads.get() == begun }
             val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
             val start = underWay.feedReadBegins()
-            wallet.receive().also { report ->
+            readOnce(wallet).also { report ->
                 onAnswered(report)
-                // The next read can begin before [onRead], and looks at what is stored by now.
-                expireReads()
                 // Paykit pays nothing before its records are listed.
                 if (report.recordsUnlisted == null) onReadAnswered()
                 behind = wallet.takeIf { report.more || report.stopped || report.recordsUnlisted != null }
@@ -2758,6 +2761,14 @@ class PaykitWalletRequests internal constructor(
         } finally {
             reads.updateAndGet { it.copy(underWay = it.underWay - 1) }
         }
+    }
+
+    // The next read can begin before [onRead], and looks at what is stored by now. One that failed can have stored
+    // something too.
+    private suspend fun readOnce(wallet: NativeWallet): WalletReceiveReport = try {
+        wallet.receive()
+    } finally {
+        expireReads()
     }
 
     // What Paykit kept was sent or refused for good, so the records say how the requests stand. An answer of the payer
@@ -3535,7 +3546,7 @@ suspend fun PaykitWalletRequests.payRequest(
 ): PaykitPayment = if (request.isDuePeriod) {
     payPeriod(request, plan, destination, screen)
 } else {
-    pay(request.id, plan, destination, screen)
+    pay(request, plan, destination, screen)
 }
 
 /** [request] as it is now, null when the wallet lists it no more. */

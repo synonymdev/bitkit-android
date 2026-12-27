@@ -89,7 +89,7 @@ class PaykitPaymentResumesTest {
         follow()
         advanceTimeBy(10.seconds)
         resumed()
-        news.update { it.begun() }
+        news.update { it.begun().began("third") }
         runCurrent()
         assertEquals(emptyList(), resumed(), "Nothing says that one ended")
 
@@ -105,10 +105,61 @@ class PaykitPaymentResumesTest {
         news.update { it.copy(results = it.results + ("third" to PaykitMethodAttempt.State.PAID)) }
         advanceTimeBy(30.seconds)
         assertEquals(emptyList(), resumed(), "Its own call tells of it")
-        news.update { it.ended(isDecided = true) }
+        news.update { it.ended(isDecided = true, "third") }
         runCurrent()
         assertEquals(1, resumed().size)
     }
+
+    @Test
+    fun `the late end of an earlier payment is asked for at once also while paykit makes another one`() = runTest {
+        payments = listOf(payment("first"), payment("second"))
+        follow()
+        advanceTimeBy(10.seconds)
+        resumed()
+        news.update { it.begun().began("third") }
+        runCurrent()
+        assertEquals(emptyList(), resumed(), "Nothing says that one ended")
+
+        // Paid after all, which Paykit shows as failed.
+        news.update { it.copy(results = mapOf("first" to PaykitMethodAttempt.State.PAID)) }
+        runCurrent()
+        assertEquals(listOf(10L), resumed())
+
+        payments = listOf(
+            payment("first", isPaid = true),
+            payment("second", isPaid = true),
+            payment("third", PaymentStage.PAYING),
+        )
+        val results = listOf("second", "third").associateWith { PaykitMethodAttempt.State.PAID }
+        news.update { it.copy(results = it.results + results) }
+        runCurrent()
+        assertEquals(emptyList(), resumed(), "Paykit knows of the second one, and a call still tells of the third")
+
+        payments = listOf(payment("first", isPaid = true), payment("second", isPaid = true), payment("third"))
+        news.update { it.ended(isDecided = true, "third") }
+        runCurrent()
+        assertEquals(listOf(10L), resumed(), "Its call ended without Paykit knowing that it was paid")
+    }
+
+    @Test
+    fun `the late end of an earlier payment is asked for also when the payments don't load as another is made`() =
+        runTest {
+            payments = listOf(payment("first"))
+            follow()
+            advanceTimeBy(10.seconds)
+            resumed()
+            news.update { it.begun().began("second") }
+
+            // Paid after all, which Paykit shows as failed.
+            payments = null
+            news.update { it.copy(results = mapOf("first" to PaykitMethodAttempt.State.PAID)) }
+            runCurrent()
+            assertEquals(listOf(10L), resumed())
+            payments = listOf(payment("first", isPaid = true), payment("second"))
+            news.update { it.ended(isDecided = true, "second") }
+            advanceTimeBy(1.hours)
+            assertEquals(listOf(70L), resumed(), "Once more, as nothing told what was open")
+        }
 
     @Test
     fun `every stage but the last two counts as open`() = runTest {
