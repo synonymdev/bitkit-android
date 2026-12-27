@@ -1243,7 +1243,8 @@ class PaykitWalletRequests internal constructor(
             is RefusalKind.WaitingForList -> !deviceClockBehind
             is RefusalKind.NotNow -> when (reason) {
                 is NotNowKind.RecordReadOwed, is NotNowKind.ReadAgain, is NotNowKind.ValueAwaitsKey,
-                is NotNowKind.RecordsUnlisted, is NotNowKind.RecordsNotListed, is NotNowKind.FloorUnreadable -> true
+                is NotNowKind.RecordsUnlisted, is NotNowKind.RecordsNotListed, is NotNowKind.FloorUnreadable,
+                is NotNowKind.WaitEnded -> true
 
                 else -> false
             }
@@ -1508,7 +1509,8 @@ class PaykitWalletRequests internal constructor(
     /**
      * Has [pay] make a payment for [screen], and answers as soon as the payment method knows that it went through,
      * which it does long before Paykit while that waits for its server. Paykit's own answer is still handled as it
-     * comes, and says nothing new to the user then.
+     * comes, and says nothing new to the user then. While the user waits for that server it is given up on, see
+     * [stopDispatchWaits].
      */
     private suspend fun untilPaid(
         screen: PaykitPaymentScreen,
@@ -1521,7 +1523,20 @@ class PaykitWalletRequests internal constructor(
                 began.complete(attemptId)
             }
         }
+        val wallet = listedWallet()
         val call = scope.async { runSuspendCatching { pay(watched) } }
+        // From before the call: the payment can wait for its turn behind another one that is still recorded.
+        val stops = scope.launch {
+            var seen = 0L
+
+            // Whether the payment method paid it at any time since the last look.
+            suspend fun isPaying(): Boolean {
+                val since = seen
+                seen = journal.running.events()
+                return began.isCompleted && journal.running.isMoving(began.await(), since, ownCalls = 0)
+            }
+            stopDispatchWaits(screen::isShown, ::isPaying) { wallet?.stopWaitingForDispatch() }
+        }
         val paid = scope.launch {
             if (endOf(began.await())?.state != PaykitMethodAttempt.State.PAID) awaitCancellation()
         }
@@ -1535,6 +1550,7 @@ class PaykitWalletRequests internal constructor(
             throw error
         } finally {
             paid.cancel()
+            stops.cancel()
         }
         // Also once Paykit answered: an error of its own can't say then that nothing was sent.
         val attempt = if (began.isCompleted) attempt(began.await()) else null

@@ -58,6 +58,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,6 +67,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -455,6 +458,146 @@ class PaykitWalletRequestsTest {
         assertTrue(sut.paying.value.isEmpty())
         assertEquals(PaykitPaymentNews(), sut.paymentNews.value)
         verify(wallet, never()).payRequest(any(), any())
+    }
+
+    @Test
+    fun `a payment by hand is stopped after five seconds, then each second until it answers`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), canPayWithoutRequest = true)
+        val waitEnded = WalletException.RetryLater(failure("wait_ended"))
+        val ended = PaymentResult(PaymentDecision.Error(waitEnded), emptyList())
+        val payments = listOf<suspend () -> PaykitPayResult>(
+            { sut.pay(RequestId(PAYER_BYTES, HASH), byHand) },
+            { sut.payContact(PAYER, byHand) },
+        )
+        for ((index, pay) in payments.withIndex()) {
+            // The second stop is the one that ends it, as the first can end another call.
+            val left = Channel<Unit>(Channel.UNLIMITED)
+            suspend fun answer(): PaymentResult {
+                repeat(2) { left.receive() }
+                return ended
+            }
+            whenever(wallet.payRequest(any(), any())).doSuspendableAnswer { answer() }
+            whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer { answer() }
+            val stops = stopsOf(wallet) { left.trySend(Unit) }
+
+            assertEquals(PaykitPayResult.Refused("wait_ended"), withTimeout(60.seconds) { pay() }, "$index")
+
+            advanceTimeBy(20.seconds)
+            assertEquals(listOf(5L, 6L), stops, "$index")
+            assertTrue(sut.paying.value.isEmpty())
+            whenever(wallet.payRequest(any(), any())).doSuspendableAnswer { paid }
+            whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer { paid }
+            assertEquals(PaykitPayResult.Outcome(paidOutcome), pay(), "Nothing was paid, so it can be at once: $index")
+        }
+    }
+
+    @Test
+    fun `no payment is stopped while the payment method pays, nor before five more seconds are over`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val pending = PaymentOutcome.Pending("attempt")
+        val answer = CompletableDeferred<PaymentResult>()
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            delay(3.seconds)
+            stage.began("attempt")
+            // Paykit can ask for the same payment again, which then ends between two looks.
+            for (seconds in listOf(12.0, 0.2)) {
+                sut.journal.running.start("attempt")
+                delay(seconds.seconds)
+                sut.journal.running.end("attempt")
+                delay(4.3.seconds)
+            }
+            answer.await()
+        }
+        val stops = stopsOf(wallet) {
+            answer.complete(PaymentResult(PaymentDecision.Outcome(pending), emptyList()))
+        }
+
+        val result = withTimeout(60.seconds) { sut.pay(RequestId(PAYER_BYTES, HASH), byHand) }
+
+        assertEquals(PaykitPayResult.Outcome(pending), result)
+        assertEquals(listOf(25L), stops, "It paid until 15 and from 19.3 to 19.5")
+    }
+
+    @Test
+    fun `no payment is stopped that has its answer, that no screen shows, or that an allowance makes`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val stops = stopsOf(wallet)
+        val id = RequestId(PAYER_BYTES, HASH)
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            delay(4.seconds)
+            paid
+        }
+        assertEquals(PaykitPayResult.Outcome(paidOutcome), sut.pay(id, byHand))
+        advanceTimeBy(20.seconds)
+        assertEquals(emptyList(), stops, "answered")
+
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            delay(20.seconds)
+            paid
+        }
+        var isShown = true
+        val left = async { sut.pay(id, byHand, reviewed) { isShown } }
+        advanceTimeBy(4.seconds)
+        isShown = false
+        left.await()
+        assertEquals(emptyList(), stops, "left")
+
+        // Its screen says that it went through long before Paykit does.
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            sut.journal.begin(lightningAttempt().copy(state = PaykitMethodAttempt.State.PAID))
+            stage.began("attempt")
+            delay(20.seconds)
+            paid
+        }
+        sut.pay(id, byHand)
+        advanceTimeBy(20.seconds)
+        assertEquals(emptyList(), stops, "shown as sent")
+
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
+            delay(20.seconds)
+            paid
+        }
+        sut.payUnderAllowance(id, "0303", 5uL) { true }
+        verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
+        assertEquals(emptyList(), stops, "automatic")
+    }
+
+    @Test
+    fun `a payment goes out once the record of the one before it is no longer waited for`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), clock = clock)
+        val turn = Mutex()
+        val stopped = CompletableDeferred<Unit>()
+        val report = receiveReport()
+        whenever(wallet.receive()).doSuspendableAnswer { turn.withLock { report } }
+        val paidFor = mutableListOf<RequestId>()
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer { call ->
+            turn.withLock {
+                val id = call.getArgument<RequestId>(0).also { paidFor += it }
+                val attemptId = "attempt${paidFor.size}"
+                sut.journal.begin(lightningAttempt().copy(attemptId = attemptId, paymentHash = attemptId))
+                stage.began(attemptId)
+                sut.journal.update(attemptId) { it.copy(state = PaykitMethodAttempt.State.PAID) }
+                if (id.requestHash.contentEquals(HASH)) stopped.await()
+                PaymentResult(PaymentDecision.Outcome(PaymentOutcome.PaidOutcomeUnwritten(attemptId)), emptyList())
+            }
+        }
+        val stops = stopsOf(wallet) { stopped.complete(Unit) }
+        val first = RequestId(PAYER_BYTES, HASH)
+        val second = RequestId(ByteArray(32) { 5 }, OTHER_HASH)
+
+        val firstResult = sut.pay(first, byHand)
+        assertEquals(PaykitPayResult.Outcome(PaymentOutcome.PaidUnreported("attempt1")), firstResult)
+        // Long enough for the next payment to read the feed first, which waits for its turn too.
+        advanceTimeBy(20.seconds)
+        assertEquals(emptyList(), stops)
+        val secondResult = withTimeout(60.seconds) { sut.pay(second, byHand) }
+
+        assertEquals(PaykitPayResult.Outcome(PaymentOutcome.PaidUnreported("attempt2")), secondResult)
+        assertEquals(listOf(25L), stops)
+        assertEquals(listOf(first, second), paidFor)
     }
 
     @Test

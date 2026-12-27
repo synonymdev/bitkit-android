@@ -2298,6 +2298,7 @@ class PaykitAutomaticPaymentsTest {
                 RefusalKind.IdentityUnavailable to true,
                 RefusalKind.WaitingForList(deviceClockBehind = false) to true,
                 RefusalKind.NotNow(NotNowKind.RecordReadOwed) to true,
+                RefusalKind.NotNow(NotNowKind.WaitEnded) to true,
                 RefusalKind.WaitingForList(deviceClockBehind = true) to false,
                 RefusalKind.NotNow(NotNowKind.EarlierWriteUnresolved) to false,
                 RefusalKind.IdentityUnconfirmed to false,
