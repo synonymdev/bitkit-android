@@ -5,10 +5,13 @@ import com.synonym.bitkitcore.fetchPubkyFileBounded
 import com.synonym.bitkitcore.pubkyPublicKeyFromBytes
 import com.synonym.bitkitcore.pubkySessionDelete
 import com.synonym.bitkitcore.pubkySessionGet
+import com.synonym.bitkitcore.pubkySessionIsCurrent
+import com.synonym.bitkitcore.pubkySessionListFiles
 import com.synonym.bitkitcore.pubkySessionPut
 import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.WalletHomeserver
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyPublicKeyFormat
 import kotlin.time.TimeSource
@@ -37,6 +40,9 @@ class PaykitHomeserver(
     companion object {
         /** Largest file Paykit reads from a homeserver. */
         const val MAX_READ_BYTES: ULong = 5_242_880uL
+
+        /** Limit of a lookup, after which it is asked for later: Paykit waits 10 seconds for a call. */
+        const val LOOKUP_TIMEOUT_MS: ULong = 8_000uL
 
         /** How bitkit-core words a read that ended at its own limit, which it reports as any other lost connection. */
         private const val OVER_TIME_LIMIT = " exceeded its time limit of "
@@ -124,13 +130,31 @@ class PaykitHomeserver(
         }
     }
 
-    // Answered only once bitkit-core can list every page of a folder: a shorter list, or an empty one, would say that
-    // no payment was ever moved there.
-    override suspend fun list(identity: ByteArray, folder: String): List<String> =
-        throw HomeserverException.Unavailable()
+    // Every name in the folder or an error, as a shorter list would say that nothing more was moved there.
+    override suspend fun list(identity: ByteArray, folder: String): List<String> = runPaykitCall(scope) {
+        runSuspendCatching {
+            lookUp(identity) { secret, limitMs -> pubkySessionListFiles(secret, folder, limitMs) }
+        }.getOrElse {
+            // A page over the read limit says nothing of the size of a file, so it isn't too large but unavailable.
+            throw if (isForbidden(it)) HomeserverException.Refused() else HomeserverException.Unavailable()
+        }
+    }
 
-    // Answered only once bitkit-core can look the homeserver up past its cache. Paykit wants no guess.
-    override suspend fun sessionIsCurrent(identity: ByteArray): Boolean = throw HomeserverException.Unavailable()
+    // Looked up past every cache. Without an answer it is asked for later, as Paykit wants no guess.
+    override suspend fun sessionIsCurrent(identity: ByteArray): Boolean = runPaykitCall(scope) {
+        runSuspendCatching {
+            lookUp(identity) { secret, limitMs -> pubkySessionIsCurrent(secret, limitMs) }
+        }.getOrElse { throw HomeserverException.Unavailable() }
+    }
+
+    // The wait for the session and the lookup together take no longer than [LOOKUP_TIMEOUT_MS].
+    private suspend fun <T> lookUp(identity: ByteArray, ask: suspend (secret: String, limitMs: ULong) -> T): T {
+        val started = timeSource.markNow()
+        val secret = withTimeoutOrNull(LOOKUP_TIMEOUT_MS.toLong()) { ownSessionSecret(identity) }
+        val leftMs = LOOKUP_TIMEOUT_MS.toLong() - started.elapsedNow().inWholeMilliseconds
+        if (secret == null || leftMs <= 0) throw HomeserverException.Unavailable()
+        return ask(secret, leftMs.toULong())
+    }
 
     private suspend fun getPublic(publicKey: String, path: String, limitMs: ULong): ByteArray? {
         if (!isPublic(path)) throw HomeserverException.Unavailable()
