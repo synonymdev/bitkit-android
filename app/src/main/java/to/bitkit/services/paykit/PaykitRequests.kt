@@ -661,7 +661,7 @@ enum class PaykitFeedReadEnd {
     }
 }
 
-/** The sent [requests] as read from [atMs] on, which says the ones that count as expired. */
+/** The sent [requests] as read from [atMs] on: only what expired before then can count as expired. */
 class PaykitSentRead(val requests: List<PaykitSentRequest>, val atMs: Long)
 
 /** All recurring [requests] as read at [atMs], which says the proposals that count as expired. */
@@ -725,7 +725,10 @@ data class PaykitSentRequest(
     val submittedPeriods: List<PaykitBillingPeriod> = emptyList(),
     /** Those of [submittedPeriods] this wallet confirmed. */
     val paidPeriods: List<PaykitBillingPeriod> = emptyList(),
-    /** Whether its record may still have to be loaded from the user's homeserver, so [status] may be out of date. */
+    /**
+     * Whether its record may say more than [status] since it expired: it may still have to be loaded from the user's
+     * homeserver, or that of a proposal wasn't read since.
+     */
     @Transient
     val isRecordUnloaded: Boolean = false,
 ) {

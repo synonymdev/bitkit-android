@@ -544,6 +544,7 @@ class PaykitWalletRequests internal constructor(
 
     private val lastRecurring = LastRead<PaykitRecurringRead>()
     private val lastBlocked = LastRead<Set<String>>()
+    private val lastAnswers = LastRead<SentAnswers>()
 
     /** What a read gave last, however old, null once the store is another one. */
     private inner class LastRead<T : Any> {
@@ -812,7 +813,9 @@ class PaykitWalletRequests internal constructor(
         withContext(ioDispatcher) {
             val recurring = lastRecurring.value ?: return@withContext null
             val blocked = lastBlocked.value ?: return@withContext null
-            recurring to PaykitSentRead(sentRequests(blocked), recurring.atMs)
+            val nowMs = clock.nowMs()
+            val answers = lastAnswers.value
+            recurring to PaykitSentRead(sentRequests(blocked).map { it.checkedBy(answers, nowMs) }, nowMs)
         }
 
     // One past its deadline is paid by nobody any more, so it stays as it is. One whose payment gets ready here is in
@@ -2467,35 +2470,52 @@ class PaykitWalletRequests internal constructor(
         val wallet = wallet()
         val nowMs = clock.nowMs()
         val blocked = wallet?.let { blockedRead.of(it) }.orEmpty()
-        val listed = wallet?.takeIf { sentRequests(blocked).any { it.isOverdue(nowMs) } }?.let { listedIfLoading(it) }
+        val expiredAtMs = sentRequests(blocked).filter { it.isOverdue(nowMs) }.mapNotNull { it.expiresAtMs }.maxOrNull()
+        val answers = if (wallet == null || expiredAtMs == null) {
+            null
+        } else {
+            lastAnswers.keep { SentAnswers(activityRead.timed(wallet, sinceMs = expiredAtMs)) }
+        }
         // Last, so that what a read of the feed brings meanwhile counts, such as an acceptance.
         val sent = sentRequests(blocked)
         sentExpiry.schedule(sent.filter { it.isUnanswered }.mapNotNull { it.expiresAtMs }, nowMs)
         val endMs = clock.nowMs()
         val requests = sent.map {
-            // One from an older backup is as it was then, and its record, still to load, may say that it was paid
-            // since. Of one that expired meanwhile the next read, which is due now, looks for the record.
-            val isUnchecked = if (it.isOverdue(nowMs)) {
-                listed != null && it.requestHash !in listed
-            } else {
-                it.isOverdue(endMs)
-            }
-            if (isUnchecked) it.copy(isRecordUnloaded = true) else it
+            // Of one that expired meanwhile the next read, which is due now, looks for the record.
+            val expiredMeanwhile = !it.isOverdue(nowMs) && it.isOverdue(endMs)
+            if (expiredMeanwhile) it.copy(isRecordUnloaded = true) else it.checkedBy(answers, nowMs)
         }
         PaykitSentRead(requests, nowMs)
     }
 
-    // The record of a subscription never moves.
     private fun PaykitSentRequest.isOverdue(nowMs: Long) =
-        frequency == null && requestHash != null && isUnanswered && isPastExpiry(nowMs)
+        requestHash != null && isUnanswered && isPastExpiry(nowMs)
 
-    // The hashes of the requests that have a record here, null when none is still to load. None counts while the list
-    // isn't complete, as a record still to come may say that one was paid.
-    private suspend fun listedIfLoading(wallet: NativeWallet): Set<String>? {
-        val activity = activityRead.of(wallet)
-        if (!activity.complete) return emptySet()
-        return activity.takeIf { it.notLoaded > 0uL }?.entries
-            ?.mapNotNullTo(mutableSetOf()) { it.requestHash?.toHex() }
+    // Without the records a proposal doesn't count as expired, as its payer may have accepted it in time.
+    private fun PaykitSentRequest.checkedBy(answers: SentAnswers?, nowMs: Long): PaykitSentRequest {
+        if (!isOverdue(nowMs)) return this
+        val isUnchecked = answers?.mayHoldOneFor(this) ?: (frequency != null)
+        return if (isUnchecked) copy(isRecordUnloaded = true) else this
+    }
+
+    /** What the records say of the sent requests, whose orders follow them only later. */
+    private class SentAnswers(private val read: PaykitSharedRead.Timed<PayeeActivityList>) {
+        private val records = read.value.entries.associateBy { it.requestHash?.toHex() }
+
+        /** Whether [request], which expired unanswered, may have been answered in time all the same. */
+        fun mayHoldOneFor(request: PaykitSentRequest): Boolean {
+            // A record still to come may say so.
+            if (!read.value.complete || request.expiresAtMs?.let { read.atMs < it } == true) return true
+            val record = records[request.requestHash]
+            return when {
+                // One from an older backup is as it was then, and its record, still to load, may say that it was paid
+                // since. The record of a subscription never moves.
+                request.frequency == null -> read.value.notLoaded > 0uL && record == null
+                record != null -> !request.copy(status = status(record, request)).isUnanswered
+                // Each record Paykit can't open may be any request's.
+                else -> read.value.leftOut > 0uL
+            }
+        }
     }
 
     /**

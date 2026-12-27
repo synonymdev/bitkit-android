@@ -313,26 +313,26 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         }
     }
 
-    /** Only the list of the wallet says whether it was accepted, not the user's own copy of what they sent. */
+    /** The list of what contacts ask of the user says nothing of it. */
     @Test
-    fun `a sent proposal that expires after the wallet's list was read doesn't look expired before the next`() = test {
+    fun `a sent proposal looks expired only by its own read, once that looked for its record`() = test {
         val sent = sentSubscription.copy(expiresAtMs = 1L)
-        var atMs = 0L
-        doAnswer { PaykitRecurringRead(emptyList(), atMs) }.whenever(requests).recurringForLists()
-        doReturn(PaykitSentRead(listOf(sent), atMs = 1L)).whenever(requests).sentForLists()
+        doReturn(PaykitRecurringRead(emptyList(), atMs = 1L)).whenever(requests).recurringForLists()
+        doReturn(PaykitSentRead(listOf(sent), atMs = 0L)).whenever(requests).sentForLists()
         val sut = createSut()
         fun shown() = sut.uiState.value.subscriptions.single()
         advanceUntilIdle()
         val now = Clock.System.now()
-        assertFalse(shown().isExpired(now))
+        assertFalse(shown().isExpired(now), "Read before that")
         assertFalse(shown().canCancel(now))
-        verify(requests).notifyChanged()
 
-        atMs = 1L
-        requestChanges.emit(Unit)
-        advanceUntilIdle()
-        assertTrue(shown().isExpired(now))
-        verify(requests).notifyChanged()
+        val reads = listOf(sent.copy(isRecordUnloaded = true) to false, sent to true)
+        for ((read, isExpired) in reads) {
+            doReturn(PaykitSentRead(listOf(read), atMs = 1L)).whenever(requests).sentForLists()
+            requestChanges.emit(Unit)
+            advanceUntilIdle()
+            assertEquals(isExpired, shown().isExpired(now))
+        }
     }
 
     @Test

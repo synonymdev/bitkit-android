@@ -190,14 +190,9 @@ data class PaykitSubscription(
         PaykitBillingPeriods.upcoming(recurrence, emptyList(), now.toEpochMilliseconds()).firstOrNull()
             ?.toPaykitBillingPeriod()
 
-    /** As a whole list read at [atMs] has it, which can lack its record. */
+    /** As a list read at [atMs] has it: its proposal doesn't expire by one from before that. */
     fun asReadAt(atMs: Long): PaykitSubscription =
         copy(mayBeBehind = mayBeBehind || !isPast(proposalExpiresAt, Instant.fromEpochMilliseconds(atMs)))
-
-    /** Whether its proposal expired only after a list read at [atMs], which can't say so. */
-    fun hasExpiredSince(atMs: Long, now: Instant): Boolean =
-        state == State.PROPOSED && isPast(proposalExpiresAt, now) &&
-            !isPast(proposalExpiresAt, Instant.fromEpochMilliseconds(atMs))
 
     private fun isPast(date: Instant?, now: Instant): Boolean = date != null && date <= now
 }
@@ -287,6 +282,7 @@ fun PaykitSentRequest.toSubscription(): PaykitSubscription? {
         isDelivered = status != PaykitSentRequest.Status.SENDING && status != PaykitSentRequest.Status.FAILED,
         wasNeverSent = wasNeverSent,
         isWithPaykit = isWithPaykit,
+        mayBeBehind = isRecordUnloaded,
         acceptedEndpointIdentifiers = acceptedEndpointIdentifiers,
         paidPeriods = paidPeriods,
         submittedPeriods = submittedPeriods,

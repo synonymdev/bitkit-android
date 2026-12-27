@@ -1090,6 +1090,44 @@ class PaykitWalletSubscriptionsTest {
         }
     }
 
+    /** The order follows its record only after a read, and the list of received requests says nothing of it. */
+    @Test
+    fun `a sent proposal expires only once its record was read unanswered since`() = runTest {
+        orders.save(listOf(created().copy(status = PaykitSentRequest.Status.REQUESTED, expiresAtMs = DAY)))
+        val unanswered = payee(PayeeStatus.REQUESTED)
+        val now = Instant.fromEpochMilliseconds(DAY)
+        fun shownIn(read: PaykitSentRead) =
+            assertNotNull(read.requests.single().toSubscription()).asReadAt(read.atMs)
+        suspend fun assertShown(isExpired: Boolean, message: String) {
+            assertEquals(isExpired, shownIn(sut.sentForLists()).isExpired(now), message)
+            sut.recurringRequests()
+            val last = assertNotNull(sut.lastSubscriptions()).second
+            assertEquals(isExpired, shownIn(last).isExpired(now), "$message, as read last")
+        }
+        nowMs = DAY - 1
+        whenever(wallet.payeeActivity()).thenReturn(activityList(unanswered))
+        sut.isHistoryLoading()
+        assertShown(isExpired = false, "Read before that")
+
+        nowMs = DAY
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        assertShown(isExpired = false, "Accepted, though the last read since the news doesn't say so")
+        val accepted = shownIn(sut.sentForLists())
+        assertTrue(accepted.isCreatedVisible(now))
+        assertFalse(accepted.canCancel(now))
+        val lists = listOf(
+            activityList(unanswered, complete = false) to false,
+            activityList(leftOut = 1uL) to false,
+            activityList(unanswered, leftOut = 1uL, notLoaded = 1uL) to true,
+            activityList(notLoaded = 1uL) to true,
+        )
+        for ((list, isExpired) in lists) {
+            whenever(wallet.payeeActivity()).thenReturn(list)
+            sut.notifyChanged()
+            assertShown(isExpired, "$list")
+        }
+    }
+
     @Test
     fun `a subscription listed before stays while the list isn't complete`() = runTest {
         withDays {
