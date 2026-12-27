@@ -2472,6 +2472,43 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertFailsWith<OnchainSendAbandonSyncError> { sut.candidatesNeverReachedNetwork(sendAttempt()) }
     }
 
+    @Test(timeout = 30_000)
+    fun `during a scan a cancel is refused as such, and sends, boosts and retries sync nothing`() = test {
+        val both = listOf(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
+        val wallet = wallet()
+        stubOpen(wallet)
+        openImported()
+        syncAndScan()
+        sut.addMonitoredAddressType(AddressType.P2TR)
+        whenever(wallet.listMonitoredAddressTypes()).thenReturn(both)
+        val scanning = Hold()
+        whenever(wallet.fullScan(WIDEST_STOP_GAP)).doSuspendableAnswer {
+            scanning.pass()
+            fullScanResult()
+        }
+        val scan = async { sut.runOwedScan() }
+        scanning.reached.await()
+        clearInvocations(wallet)
+        val prepared = corePrepared("cd".repeat(32), listOf(OnchainOutpoint("11".repeat(32), 0u)))
+        whenever(wallet.prepareSendToAddress(any(), any(), any(), anyOrNull())).thenReturn(prepared)
+        whenever(wallet.prepareBumpFeeByRbf(any(), any())).thenReturn(prepared)
+        whenever(wallet.prepareAccelerateByCpfp("parent", OnchainFeeRate(500uL), null)).thenReturn(prepared)
+        whenever(wallet.listPendingBroadcasts()).thenReturn(emptyList())
+        whenever(wallet.listTransactions()).thenReturn(emptyList())
+
+        assertFailsWith<OnchainScanRunning> { sut.candidatesNeverReachedNetwork(sendAttempt()) }
+        sut.prepareSend("addr", 1_000uL, 2uL, null, 0, null)
+        sut.prepareRetry(sendAttempt(), 2uL, null)
+        sut.bumpFeeByRbf("txid", 2uL)
+        // Without a destination bitkit-core pays the child to a change address
+        sut.accelerateByCpfp("parent", 2uL, null)
+
+        verify(wallet).prepareAccelerateByCpfp("parent", OnchainFeeRate(500uL), null)
+        verify(wallet, never()).sync()
+        scanning.release()
+        scan.await()
+    }
+
     @Test
     fun `an open result never prints the mnemonic or an xpub`() = test {
         twoWatchOnlyAccounts()

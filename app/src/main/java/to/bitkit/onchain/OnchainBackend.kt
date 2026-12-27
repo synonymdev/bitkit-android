@@ -234,6 +234,9 @@ interface OnchainBackend : OnchainSendWallet {
     /** Replaces [txid] at a higher fee. Throws when nothing was sent. */
     suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): OnchainSendOutcome
 
-    /** Spends an output of [txid] to [destination] at a fee that pays for both. Throws when nothing was sent. */
-    suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String): OnchainSendOutcome
+    /**
+     * Spends an output of [txid] at a fee that pays for both, to [destination], or to a change address of the wallet
+     * when null. Throws when nothing was sent.
+     */
+    suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String?): OnchainSendOutcome
 }

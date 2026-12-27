@@ -187,7 +187,7 @@ class LdkOnchainBackend @Inject constructor(
     override suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): OnchainSendOutcome =
         OnchainSendOutcome.Accepted(lightningService.bumpFeeByRbf(txid, satsPerVByte))
 
-    override suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String): OnchainSendOutcome =
+    override suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String?): OnchainSendOutcome =
         OnchainSendOutcome.Accepted(lightningService.accelerateByCpfp(txid, satsPerVByte, destination))
 
     /** Accepted when the node knows the only transaction or a confirmed one, with its fee when it can be told. */

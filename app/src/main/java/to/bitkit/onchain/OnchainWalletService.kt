@@ -676,7 +676,7 @@ class OnchainWalletService @Inject constructor(
         satsPerVByte: ULong,
         deadline: Instant?,
     ): PreparedOnchainSend =
-        send.prepareRetry(readyToSend(attempt.walletIndex), attempt, satsPerVByte, deadline) { sync() }
+        send.prepareRetry(readyToSend(attempt.walletIndex), attempt, satsPerVByte, deadline)
 
     override suspend fun prepareCancel(attempt: OnchainSendAttempt): PreparedOnchainSend =
         send.prepareCancel(readyToSend(attempt.walletIndex), attempt) { newAddress(null).address }
@@ -687,19 +687,25 @@ class OnchainWalletService @Inject constructor(
         return send.broadcastNow(send.wrap(open, bump, address = "", deadline = null))
     }
 
-    override suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String): OnchainSendOutcome {
+    override suspend fun accelerateByCpfp(txid: String, satsPerVByte: ULong, destination: String?): OnchainSendOutcome {
         val open = readyToSend(walletIndex = null)
         val child = open.wallet.prepareAccelerateByCpfp(txid, satsPerVByte.toFeeRate(), destination)
-        return send.broadcastNow(send.wrap(open, child, destination, deadline = null))
+        return send.broadcastNow(send.wrap(open, child, destination.orEmpty(), deadline = null))
     }
 
     override suspend fun broadcastStatus(txids: List<String>): OnchainBroadcastStatus =
         send.broadcastStatus(wallet(), txids)
 
-    /** Syncs first, so the answer is read from a fresh view. A sync that fails is a failed check, not an answer. */
+    /**
+     * Syncs first, so the answer is read from a fresh view: a cancel built on an old one could replace a payment the
+     * payee already sees. A sync that fails is a failed check, not an answer, and so is one that a scan refuses
+     * ([OnchainScanRunning]), which the user cannot help by a better connection.
+     */
     override suspend fun candidatesNeverReachedNetwork(attempt: OnchainSendAttempt): Boolean {
         val open = readyToSend(attempt.walletIndex)
-        runSuspendCatching { sync() }.onFailure { throw OnchainSendAbandonSyncError() }
+        runSuspendCatching { sync() }.onFailure {
+            throw it as? OnchainScanRunning ?: OnchainSendAbandonSyncError()
+        }
         if (!open.isOpen()) throw OnchainWalletNotOpen()
         return send.candidatesNeverReachedNetwork(open.wallet, attempt)
     }

@@ -97,7 +97,7 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         ) = send.prepareSendAll(open, address, satsPerVByte, utxos, deadline)
 
         override suspend fun prepareRetry(attempt: OnchainSendAttempt, satsPerVByte: ULong, deadline: Instant?) =
-            send.prepareRetry(open, attempt, satsPerVByte, deadline) {}
+            send.prepareRetry(open, attempt, satsPerVByte, deadline)
 
         override suspend fun prepareCancel(attempt: OnchainSendAttempt) =
             send.prepareCancel(open, attempt) { "bcrt1qown" }
@@ -532,6 +532,22 @@ class OnchainSendWaysOutTest : BaseUnitTest() {
         assertTrue(unknown.exceptionOrNull() is OnchainSendPendingError)
         assertEquals(listOf(FIRST, SECOND), f.reread()?.candidateTxids)
         assertTrue(f.reread()?.isUnresolved == true)
+    }
+
+    @Test
+    fun `coins that were spent already leave a retried attempt open`() = test {
+        val f = Fixture(Kind.ORDINARY, State.N)
+        f.core.send = { _, _, _ ->
+            corePrepared(SECOND, listOf(COIN)) { throw OnchainWalletException.InputsAlreadySpent() }
+        }
+
+        val result = f.coordinator.retryOriginal(f.attempt.attemptId, f.attempt.walletId, RETRY_RATE) {}
+
+        // Another transaction may have paid: only the retry's own one is known not to be sent
+        assertTrue(result.exceptionOrNull() is OnchainSendNotDispatchedError)
+        assertEquals(f.attempt, f.reread())
+        assertTrue(f.reread()?.isUnresolved == true)
+        assertEquals(OnchainSendEvidence.Unknown, f.coordinator.settle()?.evidence)
     }
 
     @Test

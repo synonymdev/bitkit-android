@@ -1,11 +1,14 @@
 package to.bitkit.onchain
 
+import com.synonym.bitkitcore.OnchainAddressType
 import com.synonym.bitkitcore.OnchainBroadcastKind
 import com.synonym.bitkitcore.OnchainBroadcastState
 import com.synonym.bitkitcore.OnchainFeeRate
+import com.synonym.bitkitcore.OnchainKeychainKind
 import com.synonym.bitkitcore.OnchainOutPoint
 import com.synonym.bitkitcore.OnchainPendingBroadcast
 import com.synonym.bitkitcore.OnchainSendResult
+import com.synonym.bitkitcore.OnchainWalletAccount
 import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.OnchainWalletInterface
 import com.synonym.bitkitcore.OnchainWalletTransaction
@@ -23,6 +26,9 @@ internal class FakeCoreWallet(
     var rows = listOf<OnchainPendingBroadcast>()
     var listed = listOf<OnchainWalletTransaction>()
     var spendable = listOf<OnchainOutpoint>()
+
+    /** The coins of [spendable] on the change keychain. */
+    var change = setOf<OnchainOutpoint>()
     var rowsError: Throwable? = null
     var listError: Throwable? = null
     var listReads = 0
@@ -60,10 +66,17 @@ internal class FakeCoreWallet(
     }
 
     override suspend fun listSpendableOutputs(): List<OnchainWalletUtxo> = spendable.map { coin ->
-        mock<OnchainWalletUtxo>().also {
-            whenever(it.txid).thenReturn(coin.txid)
-            whenever(it.vout).thenReturn(coin.vout)
-        }
+        OnchainWalletUtxo(
+            txid = coin.txid,
+            vout = coin.vout,
+            valueSats = 1_000uL,
+            address = "address of ${coin.txid.take(2)}:${coin.vout}",
+            account = OnchainWalletAccount(OnchainAddressType.NATIVE_SEGWIT, 0u),
+            keychain = if (coin in change) OnchainKeychainKind.INTERNAL else OnchainKeychainKind.EXTERNAL,
+            derivationIndex = 0u,
+            isConfirmed = true,
+            confirmationHeight = 1u,
+        )
     }
 
     override suspend fun prepareSendToAddress(

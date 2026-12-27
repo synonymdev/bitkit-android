@@ -3686,12 +3686,12 @@ class LightningRepo @Inject constructor(
     suspend fun accelerateByCpfp(
         originalTxId: Txid,
         satsPerVByte: ULong,
-        destinationAddress: Address,
+        destinationAddress: Address?,
     ): Result<OnchainSendOutcome> = executeWhenNodeRunning("accelerateByCpfp") {
         requireWalletRestoreComplete()
         runCatching {
             require(!originalTxId.isBlank()) { "originalTxId is null or empty: $originalTxId" }
-            require(!destinationAddress.isBlank()) { "destinationAddress is null or empty: $destinationAddress" }
+            require(destinationAddress?.isBlank() != true) { "destinationAddress is empty" }
             require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
             requireNoOpenSendCandidate(originalTxId)
 

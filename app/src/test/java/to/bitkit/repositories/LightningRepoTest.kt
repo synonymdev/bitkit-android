@@ -4262,6 +4262,18 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a child without a destination is left to the wallet, and an empty one is refused`() = test {
+        startNodeForTesting()
+        whenever(lightningService.accelerateByCpfp(any(), anyOrNull(), anyOrNull())).thenReturn("child")
+
+        assertEquals(OnchainSendOutcome.Accepted("child"), sut.accelerateByCpfp("parent", 5uL, null).getOrThrow())
+        assertIs<IllegalArgumentException>(sut.accelerateByCpfp("parent", 5uL, " ").exceptionOrNull())
+
+        verify(lightningService, times(1)).accelerateByCpfp(any(), anyOrNull(), anyOrNull())
+        verify(lightningService).accelerateByCpfp("parent", 5uL, null)
+    }
+
+    @Test
     fun `a request's payment found paid short is finished as an ordinary send with the paid amount`() = test {
         startNodeForTesting()
         val winner = "99".repeat(32)
