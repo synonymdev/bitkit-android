@@ -495,7 +495,7 @@ class OnchainWalletService @Inject constructor(
             // at after it, where the server can be set back
             withContext(NonCancellable) { wallet.setElectrumServer(url) }
             currentCoroutineContext().ensureActive()
-            val synced = runSuspendCatching { wallet.sync() }
+            val synced = syncCore(open)
             drain(open)
             synced.getOrThrow()
             isSynced = true

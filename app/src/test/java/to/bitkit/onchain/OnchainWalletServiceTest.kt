@@ -2397,6 +2397,24 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the sync of a server change tells what the wallet knows, and one that fails does not`() = test {
+        val wallet = wallet()
+        whenever(wallet.sync()).thenAnswer { throw OnchainWalletException.Connection("refused") }
+            .thenReturn(fullScanResult())
+        stubOpen(wallet)
+        openImported()
+
+        assertFailsWith<OnchainWalletException.Connection> { sut.setElectrumServer(OTHER_URL) }
+        assertFalse(sut.facts().syncedOnce)
+        assertFalse(sut.facts().completeOnce)
+
+        sut.setElectrumServer(OTHER_URL)
+
+        assertTrue(sut.facts().syncedOnce)
+        assertTrue(sut.facts().completeOnce)
+    }
+
+    @Test
     fun `a server change whose sync fails goes back to the server before it`() = test {
         val wallet = wallet()
         val error = OnchainWalletException.Connection("refused")
