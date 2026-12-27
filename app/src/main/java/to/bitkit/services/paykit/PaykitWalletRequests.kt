@@ -1029,14 +1029,14 @@ class PaykitWalletRequests internal constructor(
             (request.acceptanceCreatedAtMs != null || request.periods.isNotEmpty())
 
     /**
-     * Ends [subscription] as the user would by hand; one that ended meanwhile is no error. Returns the message that
-     * tells the payer of one this identity created, null for any other and for a cancel that Paykit kept.
+     * Ends [subscription] of [wallet] as the user would by hand; one that ended meanwhile is no error. Returns the
+     * message that tells the payer of one this identity created, null for any other and for a cancel that Paykit kept.
      */
-    suspend fun end(subscription: PaykitRunningSubscription): String? = try {
+    suspend fun end(subscription: PaykitRunningSubscription, wallet: NativeWallet): String? = try {
         if (subscription.received == null) {
-            cancelSubscription(subscription.id)
+            cancelSubscription(subscription.id, wallet)
         } else {
-            endSubscription(subscription.received)
+            endSubscription(subscription.received, wallet)
             null
         }
     } catch (_: PaykitRequestsError.Unavailable) {
@@ -2142,10 +2142,14 @@ class PaykitWalletRequests internal constructor(
      * [PaykitRequestsError.Unavailable] when it had ended before, as on another device. [before] runs first, to the
      * end as well and with the same wallet.
      */
-    suspend fun decline(id: RequestId, before: suspend (NativeWallet) -> Unit = {}) = end(id, before) { reject(id, it) }
+    suspend fun decline(id: RequestId, before: suspend (NativeWallet) -> Unit = {}) =
+        end(id, openWallet(), before) { reject(id, it) }
 
     /** Ends a subscription the user pays, to the end as [decline] does, so no later period is due. */
-    suspend fun endSubscription(id: RequestId) = end(id) { it.cancelRequest(id, null) }
+    suspend fun endSubscription(id: RequestId) = endSubscription(id, openWallet())
+
+    private suspend fun endSubscription(id: RequestId, wallet: NativeWallet) =
+        end(id, wallet) { it.cancelRequest(id, null) }
 
     /**
      * Takes note of a call that failed, as it can have left a message for a contact all the same: the next read of the
@@ -2181,10 +2185,10 @@ class PaykitWalletRequests internal constructor(
 
     private suspend fun end(
         id: RequestId,
+        wallet: NativeWallet,
         before: suspend (NativeWallet) -> Unit = {},
         answer: suspend (NativeWallet) -> Unit,
     ) = withContext(ioDispatcher + NonCancellable) {
-        val wallet = openWallet()
         before(wallet)
         // At once: Paykit takes the answer only after a payment under way, which then sends nothing any more. That
         // can be one of a subscription's Billing Period.
@@ -2806,8 +2810,12 @@ class PaykitWalletRequests internal constructor(
      * [PaykitRequestsError.Unavailable] when it was canceled before, as by the payer. Returns the message that tells
      * the payer, null when Paykit kept it to send it later.
      */
-    suspend fun cancelSubscription(id: String): String? = withContext(ioDispatcher + NonCancellable) {
-        val wallet = openWallet()
+    suspend fun cancelSubscription(id: String): String? = cancelSubscription(id, openWallet())
+
+    private suspend fun cancelSubscription(
+        id: String,
+        wallet: NativeWallet,
+    ): String? = withContext(ioDispatcher + NonCancellable) {
         // One whose record isn't known yet can't be cancelled at the payer, so it isn't shown cancelled either.
         if (order(id)?.record == null && follow(ownActivity(wallet), wallet)) notifyChanged()
         val record = order(id)?.record ?: throw PaykitRequestsError.UnknownRequest()

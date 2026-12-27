@@ -1778,7 +1778,7 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun hasSubscriptionsToEnd(): Boolean = withContext(ioDispatcher) {
         withTimeoutOrNull(LISTS_FIRST) {
-            runSuspendCatching { subscriptionsToEnd(canEnd = ringPubky() == null).isNotEmpty() }
+            runSuspendCatching { subscriptionsToEnd(openWallet(), canEnd = ringPubky() == null).isNotEmpty() }
                 .onFailure { Logger.info("Found no subscriptions to end: '${describe(it)}'", context = TAG) }
                 .getOrDefault(false)
         } ?: false
@@ -1833,7 +1833,7 @@ class PaykitWalletService @Inject constructor(
         // Nor does either record an end, or send a cancel that Paykit kept.
         val canEnd = isUpToDate && ringPubky() == null
         return BeforeDeletion(
-            toEnd = subscriptionsToEnd(canEnd),
+            toEnd = subscriptionsToEnd(wallet, canEnd),
             canEnd = canEnd,
             hasCancelOnItsWay = isUpToDate && requests.get().isCancelOnItsWay(wallet),
         )
@@ -1849,8 +1849,10 @@ class PaykitWalletService @Inject constructor(
     // One with a blocked contact counts too, as it goes on though no screen shows it. Where none can end here it keeps
     // no profile, as before. Nothing ends before each is sure to: one refuses with a fixed end date or a payment that
     // may have gone out, and so does a record that can't be opened, as it can be of one more.
-    private suspend fun subscriptionsToEnd(canEnd: Boolean): List<PaykitRunningSubscription> {
+    private suspend fun subscriptionsToEnd(wallet: NativeWallet, canEnd: Boolean): List<PaykitRunningSubscription> {
         val found = requests.get().runningSubscriptions()
+        // Else they can be of the next identity.
+        requireStillOpen(wallet)
         val running = found.subscriptions.filter { it.isShown || canEnd }
         val canEndAll = canEnd && found.isWhole && running.all { it.endsAt == null && !it.mayBePaid }
         if (running.isEmpty() || canEndAll) return running
@@ -1863,7 +1865,7 @@ class PaykitWalletService @Inject constructor(
     private suspend fun endBeforeDeletion(wallet: NativeWallet, found: BeforeDeletion) {
         val ends = found.toEnd.map {
             scope.async {
-                runSuspendCatching { requests.get().end(it) }
+                runSuspendCatching { requests.get().end(it, wallet) }
                     .onFailure { Logger.warn("Failed to end a subscription: '${describe(it)}'", context = TAG) }
                     .getOrNull()
             }
@@ -1883,7 +1885,7 @@ class PaykitWalletService @Inject constructor(
     private suspend fun requireAllEnded(wallet: NativeWallet, canEnd: Boolean) {
         requireStillOpen(wallet)
         requireNotPaused(wallet)
-        if (subscriptionsToEnd(canEnd).isNotEmpty()) throw PubkyContactError.ActiveSubscription()
+        if (subscriptionsToEnd(wallet, canEnd).isNotEmpty()) throw PubkyContactError.ActiveSubscription()
     }
 
     private suspend fun awaitCancels(wallet: NativeWallet, sent: Set<String>) {

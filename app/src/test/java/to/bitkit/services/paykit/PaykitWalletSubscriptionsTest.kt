@@ -879,8 +879,8 @@ class PaykitWalletSubscriptionsTest {
         val received = PaykitRunningSubscription(REQUEST_KEY, received = request)
         val created = PaykitRunningSubscription("id")
 
-        assertNull(sut.end(received))
-        assertEquals("message", sut.end(created))
+        assertNull(sut.end(received, wallet))
+        assertEquals("message", sut.end(created, wallet))
 
         verify(wallet).cancelRequest(request, null)
         verify(wallet).cancelSentRequest(RECORD, null)
@@ -888,14 +888,32 @@ class PaykitWalletSubscriptionsTest {
         val ended = WalletException.Permanent(failure("cancelled"))
         whenever(wallet.cancelRequest(any(), anyOrNull())).thenAnswer { throw ended }
         whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw ended }
-        assertNull(sut.end(received))
-        assertNull(sut.end(created))
+        assertNull(sut.end(received, wallet))
+        assertNull(sut.end(created, wallet))
 
         val refused = WalletException.NotSent(failure("transport"))
         whenever(wallet.cancelRequest(any(), anyOrNull())).thenAnswer { throw refused }
         whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw refused }
-        assertFailsWith<WalletException.NotSent> { sut.end(received) }
-        assertFailsWith<WalletException.NotSent> { sut.end(created) }
+        assertFailsWith<WalletException.NotSent> { sut.end(received, wallet) }
+        assertFailsWith<WalletException.NotSent> { sut.end(created, wallet) }
+    }
+
+    @Test
+    fun `a running subscription ends in the wallet it was found in, though another opened meanwhile`() = runTest {
+        orders.save(listOf(created().copy(record = RECORD.toHex())))
+        whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenReturn("message")
+        val other = mock<NativeWallet>()
+        val sut = createSut(openWallet = { other })
+        val request = RequestId(PAYER_BYTES, HASH)
+
+        sut.end(PaykitRunningSubscription(REQUEST_KEY, received = request), wallet)
+        // What is saved is the next identity's by now, so nothing is noted there.
+        assertFailsWith<PaykitWalletClosedError> { sut.end(PaykitRunningSubscription("id"), wallet) }
+
+        verify(wallet).cancelRequest(request, null)
+        verify(wallet).cancelSentRequest(RECORD, null)
+        verify(other, never()).cancelRequest(any(), anyOrNull())
+        verify(other, never()).cancelSentRequest(any(), anyOrNull())
     }
 
     @Test
@@ -950,7 +968,7 @@ class PaykitWalletSubscriptionsTest {
         val kept = keptError()
         whenever(wallet.cancelSentRequest(any(), anyOrNull())).thenAnswer { throw kept }
 
-        assertNull(sut.end(PaykitRunningSubscription("id")))
+        assertNull(sut.end(PaykitRunningSubscription("id"), wallet))
 
         assertTrue(sut.isCancelOnItsWay(wallet))
         assertEquals(emptyList(), sut.runningSubscriptions().subscriptions)
