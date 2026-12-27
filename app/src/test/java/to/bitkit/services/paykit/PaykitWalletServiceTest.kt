@@ -187,9 +187,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         private val NEW_APP = EnrollmentInfo(byteArrayOf(3, 4), "/pub/app/record:rw")
         private const val SECRET_KEY = "aa"
         private const val RING_KEY = "bb"
+        private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
 
         /** The position of `beforeSubmit` among `PaykitPaymentRails.payLightning`'s arguments. */
         private const val BEFORE_SUBMIT = 4
+
+        /** The same among `PaykitPaymentRails.sendOnchain`'s. */
+        private const val BEFORE_ONCHAIN_SUBMIT = 12
         private val ALICE_BYTES = ByteArray(32) { 1 }
         private val BOB_BYTES = ByteArray(32) { 2 }
         private val CAROL_BYTES = ByteArray(32) { 3 }
@@ -1157,6 +1161,54 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an open wallet sends nothing while it isn't in use, also what it prepared before`() = test {
+        val journal = stubInvoice()
+        var prepare: () -> Unit = {}
+        var sends = 0
+        fun send(check: () -> Unit): Nothing {
+            prepare()
+            check()
+            sends++
+            throw PaykitRailNotSent("refused")
+        }
+        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any())).doSuspendableAnswer {
+            val beforeSubmit = it.getArgument<(PaykitLightningSubmission) -> Unit>(BEFORE_SUBMIT)
+            send { beforeSubmit(PaykitLightningSubmission(LightningRail.Ldk)) }
+        }
+        whenever(
+            rails.sendOnchain(
+                any(), any(), any(), any(), anyOrNull(), any(), any(), any(), anyOrNull(), anyOrNull(), any(), any(),
+                any(), any(),
+            )
+        ).doSuspendableAnswer { send(it.getArgument(BEFORE_ONCHAIN_SUBMIT)) }
+        val savings = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 1u)
+        val spending = checkNotNull(rails.stagedPlan())
+        val method = sut.paymentMethod()
+        val wallet = runningWallet()
+
+        val payments = mapOf("lightning" to (spending to ::payment), "savings" to (savings to ::onchainPayment))
+        for ((id, planned) in payments) {
+            val (plan, pay) = planned
+            whenever(rails.stagedPlan()).thenReturn(plan)
+            sends = 0
+
+            prepare = { sut.isInUse = false }
+            assertEquals(MethodOutcome.Failed, method.pay(pay("$id 1")), id)
+            assertEquals(PaykitMethodAttempt.State.FAILED, journal.attempt("$id 1")?.state, id)
+
+            prepare = {}
+            assertFailsWith<MethodException.NotSubmitted>(id) { method.pay(pay("$id 2")) }
+            assertNull(journal.attempt("$id 2"), id)
+            assertEquals(0, sends, id)
+
+            sut.isInUse = true
+            method.pay(pay("$id 3"))
+            assertEquals(1, sends, id)
+        }
+        assertSame(wallet, sut.nativeWallet)
+    }
+
+    @Test
     fun `the contact of a received usdt payment is kept for the profile paid, also while the wallet closes`() = test {
         val kept = contactsOnceChecked { it.shutdown() }
 
@@ -1224,6 +1276,17 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         ALICE_BYTES,
         PaykitBitcoin.LIGHTNING_BOLT11,
         "bolt11",
+        PaykitBitcoin.amount(1_000uL),
+        attemptId,
+        "",
+        userStarted = true,
+    )
+
+    private fun onchainPayment(attemptId: String) = MethodPayment(
+        BOB_BYTES,
+        ALICE_BYTES,
+        checkNotNull(PaykitBitcoin.onchainIdentifier(ADDRESS)),
+        ADDRESS,
         PaykitBitcoin.amount(1_000uL),
         attemptId,
         "",

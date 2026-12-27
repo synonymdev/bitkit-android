@@ -416,8 +416,8 @@ class PaykitWalletPaymentMethod(
     private val onVerified: (attemptId: String, payments: List<String>, usdt: PaykitUsdtReceived?) -> Unit =
         { _, _, _ -> },
     /**
-     * Whether the wallet that pays by this method is still open. Once closed, it hands no payment to a rail and waits
-     * for no USDT server.
+     * Whether the wallet that pays by this method is still open and in use. Otherwise it hands no payment to a rail and
+     * waits for no USDT server.
      */
     private val isWalletOpen: () -> Boolean = { true },
 ) : PaymentMethod {
@@ -713,7 +713,7 @@ class PaykitWalletPaymentMethod(
 
     // The last word before money leaves.
     private fun ensurePayable(request: PaykitReviewedRequest?) {
-        // Preparing a payment goes on after its wallet closed.
+        // Preparing a payment goes on after its wallet closed or is no longer in use.
         if (!isWalletOpen()) throw PaykitRailNotSent("wallet closed")
         request?.refusal?.let { throw PaykitRailNotSent("request ended", it) }
     }
