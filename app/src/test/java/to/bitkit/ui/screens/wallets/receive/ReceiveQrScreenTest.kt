@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -79,6 +80,8 @@ class ReceiveQrScreenTest {
         val offline = ApplicationProvider.getApplicationContext<Context>().getString(R.string.other__connection_issue)
         composeRule.onAllNodesWithText(offline).assertCountEquals(0)
         wait = OnchainAddressWait.OFFLINE
+        // Nothing moves on the screen any more, so no frame tells it of the change
+        Snapshot.sendApplyNotifications()
         composeRule.mainClock.advanceTimeBy(500)
         composeRule.onAllNodesWithText(offline).onFirst().assertExists()
         composeRule.onAllNodesWithTag("ReceiveInvoiceRetry").onFirst().assertExists()

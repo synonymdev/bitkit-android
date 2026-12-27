@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -113,6 +114,7 @@ import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
+import kotlin.time.TimeSource
 
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
 class WipeWalletUseCaseTest : BaseUnitTest() {
@@ -289,7 +291,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
                 }
             }
         }
-        entered.await()
+        // Blocks, so that the test does not go on in the thread of the receipt, which it waits for below
+        runBlocking { entered.await() }
         val wipe = async {
             sut.invoke(
                 resetWalletState = { onWipeCalled = true },
@@ -302,9 +305,14 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         verify(lightningRepo, never()).stop()
         assertFalse(wipe.isCompleted)
         release.complete(Unit)
+        // The receipt ends on a real thread. The clock of the test must not run on to the limit of the wipe meanwhile.
+        val deadline = TimeSource.Monotonic.markNow() + 30.seconds
+        while (!receipt.isCompleted && deadline.hasNotPassedNow()) {
+            Thread.sleep(1)
+            runCurrent()
+        }
         assertTrue(rejected.await())
-        receipt.join()
-        assertTrue(wipe.await().isSuccess)
+        wipe.await().getOrThrow()
         assertFalse(receiptWritten)
         verify(keychain).wipe(retainedKeys)
         assertTrue(onWipeCalled)
