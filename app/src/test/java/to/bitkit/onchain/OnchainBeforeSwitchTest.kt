@@ -35,6 +35,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.repositories.BackupRepo
@@ -96,6 +97,7 @@ class OnchainBeforeSwitchTest : BaseUnitTest() {
     private val profileRemovalStore = ProfileRemovalStore.inMemoryForTesting()
 
     private val core = mock<OnchainWalletCore>()
+    private lateinit var onchainWallet: OnchainWalletService
     private lateinit var saveWalletSeed: SaveWalletSeedUseCase
     private lateinit var wipeWallet: WipeWalletUseCase
     private lateinit var walletRepo: WalletRepo
@@ -118,11 +120,14 @@ class OnchainBeforeSwitchTest : BaseUnitTest() {
         whenever { words.generateMnemonic(any()) }.thenReturn("new words")
         whenever(coreService.onchain).thenReturn(words)
 
-        val onchainWallet = OnchainWalletService(
+        // An open must get as far as the store here, or the checks below could not fail
+        val watchOnlyAccounts = mock<WatchOnlyAccountStore>()
+        whenever { watchOnlyAccounts.load() }.thenReturn(emptyList())
+        onchainWallet = OnchainWalletService(
             ioDispatcher = testDispatcher,
             keychain = keychain,
             settingsStore = settingsStore,
-            watchOnlyAccountStore = mock(),
+            watchOnlyAccountStore = watchOnlyAccounts,
             floorStore = OnchainRevealFloorStore(InMemoryDataStore(OnchainRevealFloorData())),
             createdMark = createdMarkIn(folder),
             core = core,
@@ -153,6 +158,17 @@ class OnchainBeforeSwitchTest : BaseUnitTest() {
 
         // All of them went through the service, whose files these are
         verify(core, atLeastOnce()).deleteStore(any())
+    }
+
+    @Test
+    fun `an open after a create would be seen here`() = test {
+        assertTrue(walletRepo.createWallet("passphrase").isSuccess)
+        assertUntouched()
+
+        runCatching { onchainWallet.open(0) }
+
+        verify(core, atLeastOnce()).storeExists(any())
+        verify(core, atLeastOnce()).open(any(), anyOrNull(), any(), any(), any())
     }
 
     @Test
@@ -243,6 +259,8 @@ class OnchainBeforeSwitchTest : BaseUnitTest() {
 
     private suspend fun assertUntouched() {
         assertFalse(createdMarkFile(folder, 0).exists())
+        // The first look of an open at the store, also of one that fails later
+        verify(core, never()).storeExists(any())
         verify(core, never()).open(any(), anyOrNull(), any(), any(), any())
     }
 
