@@ -581,7 +581,7 @@ internal fun SubscriptionProposalSent(
                     text = stringResource(
                         when {
                             subscription.hasFailed -> R.string.settings__support__title_unsuccess
-                            isSending -> R.string.wallet__payment_request_sending
+                            isSending -> R.string.subscriptions__proposal_sending_headline
                             subscription.isDelivered -> R.string.subscriptions__proposal_sent_headline
                             else -> R.string.subscriptions__proposal_queued_headline
                         }

@@ -1156,6 +1156,7 @@
     <string name="subscriptions__proposal_queued_status">Voorstel in de wachtrij</string>
     <string name="subscriptions__proposal_queued_title">In de wacht</string>
     <string name="subscriptions__proposal_sent_description">U hebt een abonnementsvoorstel verzonden naar</string>
+    <string name="subscriptions__proposal_sending_headline">Voorstel\n&lt;accent&gt;verzenden&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_headline">Voorstel\n&lt;accent&gt;verzonden&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Voorstel verzonden</string>
     <string name="subscriptions__proposals">Voorstellen</string>
@@ -1459,6 +1460,7 @@
     <string name="wallet__payment_request_send">Betaalverzoek verzenden</string>
     <string name="wallet__payment_request_send_request">Verzoek verzenden</string>
     <string name="wallet__payment_request_sending">Verzoek verzenden</string>
+    <string name="wallet__payment_request_sending_headline">Verzoek\n&lt;accent&gt;verzenden&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_description">U hebt een betaalverzoek verzonden</string>
     <string name="wallet__payment_request_sent_headline">Betaling &lt;accent&gt;aangevraagd&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Verzonden</string>

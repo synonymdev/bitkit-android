@@ -1144,6 +1144,7 @@
     <string name="subscriptions__proposal_queued_status">Πρόταση σε αναμονή</string>
     <string name="subscriptions__proposal_queued_title">Σε αναμονή</string>
     <string name="subscriptions__proposal_sent_description">Έστειλες πρόταση συνδρομής σε</string>
+    <string name="subscriptions__proposal_sending_headline">Αποστολή\n&lt;accent&gt;πρότασης&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_headline">Η πρόταση\n&lt;accent&gt;στάλθηκε&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Η πρόταση στάλθηκε</string>
     <string name="subscriptions__proposals">Προτάσεις</string>
@@ -1446,6 +1447,7 @@
     <string name="wallet__payment_request_send">Αποστολή αιτήματος πληρωμής</string>
     <string name="wallet__payment_request_send_request">Αποστολή αιτήματος</string>
     <string name="wallet__payment_request_sending">Αποστολή αιτήματος</string>
+    <string name="wallet__payment_request_sending_headline">Αποστολή\n&lt;accent&gt;αιτήματος&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_description">Έστειλες αίτημα πληρωμής</string>
     <string name="wallet__payment_request_sent_headline">Η πληρωμή &lt;accent&gt;ζητήθηκε&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Στάλθηκε</string>

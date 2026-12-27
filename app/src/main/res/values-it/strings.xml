@@ -1155,6 +1155,7 @@
     <string name="subscriptions__proposal_queued_status">Proposta in coda</string>
     <string name="subscriptions__proposal_queued_title">In coda</string>
     <string name="subscriptions__proposal_sent_description">Hai inviato una proposta di abbonamento a</string>
+    <string name="subscriptions__proposal_sending_headline">Invio della\n&lt;accent&gt;proposta&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_headline">Proposta\n&lt;accent&gt;inviata&lt;/accent&gt;</string>
     <string name="subscriptions__proposal_sent_status">Proposta inviata</string>
     <string name="subscriptions__proposals">Proposte</string>
@@ -1458,6 +1459,7 @@
     <string name="wallet__payment_request_send">Invia Richiesta di Pagamento</string>
     <string name="wallet__payment_request_send_request">Invia Richiesta</string>
     <string name="wallet__payment_request_sending">Invio della richiesta</string>
+    <string name="wallet__payment_request_sending_headline">Invio della\n&lt;accent&gt;richiesta&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_description">Hai inviato una richiesta di pagamento</string>
     <string name="wallet__payment_request_sent_headline">Pagamento &lt;accent&gt;Richiesto&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Inviato</string>

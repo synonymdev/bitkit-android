@@ -1492,6 +1492,7 @@
     <string name="subscriptions__proposal_queued_status">Proposal queued</string>
     <string name="subscriptions__proposal_queued_title">Queued</string>
     <string name="subscriptions__proposal_sent_description">You have sent a subscription proposal to</string>
+    <string name="subscriptions__proposal_sending_headline"><![CDATA[Sending\n<accent>Proposal</accent>]]></string>
     <string name="subscriptions__proposal_sent_headline"><![CDATA[Sent\n<accent>Proposal</accent>]]></string>
     <string name="subscriptions__proposal_sent_status">Proposal sent</string>
     <string name="subscriptions__proposals">Proposals</string>
@@ -1828,6 +1829,7 @@
     <string name="wallet__payment_request_send">Send Payment Request</string>
     <string name="wallet__payment_request_send_request">Send Request</string>
     <string name="wallet__payment_request_sending">Sending request</string>
+    <string name="wallet__payment_request_sending_headline"><![CDATA[Sending\n<accent>Request</accent>]]></string>
     <string name="wallet__payment_request_sent_description">You have sent a payment request</string>
     <string name="wallet__payment_request_sent_headline"><![CDATA[Payment <accent>Requested</accent>]]></string>
     <string name="wallet__payment_request_sent_title">Sent</string>
