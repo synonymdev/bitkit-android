@@ -2260,20 +2260,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
         for (isApprovalKept in listOf(false, true)) {
-            clearInvocations(pubkyService)
             keepEnrollment(ringEnrollment())
             // Kept until the relay deleted its copy.
             if (isApprovalKept) stubRingSignIn(sessionSecret = "ring_session", appId = "0102")
 
-            val (service, wallet) = refusingWallet(removal())
-            runCurrent()
+            mockConstruction(PaykitSdkRingRelay::class.java).use { relays ->
+                val (service, wallet) = refusingWallet(removal())
+                runCurrent()
 
-            verifyBlocking(wallet) { shutdown() }
-            assertEquals(true, savedEnrollment()?.isRemoved)
-            assertNull(savedEnrollment()?.ringSession)
-            // Revoking the session sets the client up first.
-            verifyBlocking(pubkyService, atLeastOnce()) { initialize() }
-            assertNull(service.ringSignIn.grant(RING_PUBKY), "It isn't taken for a new one")
+                verifyBlocking(wallet) { shutdown() }
+                assertEquals(true, savedEnrollment()?.isRemoved)
+                assertNull(savedEnrollment()?.ringSession)
+                verifyBlocking(relays.constructed().single(), atLeastOnce()) {
+                    revoke("ring_session", PubkyService.clientId)
+                }
+                assertNull(service.ringSignIn.grant(RING_PUBKY), "It isn't taken for a new one")
+            }
         }
         verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
     }
