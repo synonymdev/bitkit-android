@@ -729,7 +729,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         service.runIfCurrent(wallet, isCurrent = true)
         runCurrent()
-        verifyBlocking(requests) { readLists(wallet) }
+        verifyBlocking(requests, atLeastOnce()) { readLists(wallet) }
         verifyBlocking(wallet, never()) { receive() }
 
         advanceTimeBy(3.seconds)
@@ -6996,13 +6996,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             }
             val wallet = mock<NativeWallet>()
             val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
-            var asked = 0
+            // The look after the wallet opened finds nothing.
+            var asked = -1
             stubReads(wallet) { reports.receive() }
             whenever(wallet.updateHistory()).doSuspendableAnswer {
                 asked++
                 if (asked == 2) isPayScreenOpen.value = true
                 if (asked == 4) throw refusal("alarm")
-                asked < 3
+                asked in 1..2
             }
             val service = createSut(StandardTestDispatcher(testScheduler))
             service.runWallet(wallet)
@@ -7030,6 +7031,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `the records of old payments are looked at once after the wallet opened, also without a read`() = feedTest {
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { awaitCancellation() }
+        whenever(requests.missingPayments(wallet)).thenReturn(1)
+        whenever(wallet.updateHistory()).thenReturn(false)
+
+        createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(24.hours)
+
+        verifyBlocking(wallet) { updateHistory() }
+        verify(requests).onHistoryUpdated(wallet, isStalled = true)
+    }
+
+    @Test
     fun `a look at old payments that gets no answer is over until the next read`() = feedTest {
         val wallet = mock<NativeWallet>()
         val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
@@ -7038,8 +7053,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         var calls = 0
         whenever(wallet.updateHistory()).thenAnswer { ++calls % 2 == 1 }
         createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
+        advanceTimeBy(24.hours)
+        assertEquals(2, calls, "The look after the wallet opened")
 
-        for (looks in 1..2) {
+        for (looks in 2..3) {
             reports.send(report())
             advanceTimeBy(24.hours)
             assertEquals(2 * looks, calls)
@@ -7067,6 +7084,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             advanceTimeBy(1.minutes)
         }
 
+        advanceTimeBy(1.minutes)
+        assertEquals(listOf(true), stalled, "The look after the wallet opened loaded none")
+        stalled.clear()
         update(2, 1)
         assertEquals(listOf(2, 1), shown)
         assertEquals(listOf(false), stalled, "It loaded two, so the next may load the last")
@@ -7096,7 +7116,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         createSut(StandardTestDispatcher(testScheduler)).runWallet(wallet)
         advanceTimeBy(1.minutes)
 
-        verify(requests).onHistoryUpdated(wallet, isStalled = true)
+        verify(requests, times(2)).onHistoryUpdated(wallet, isStalled = true)
     }
 
     /** Keeps [state] as the keychain does, and what is saved in its place. */

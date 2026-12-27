@@ -2722,8 +2722,10 @@ class PaykitWalletService @Inject constructor(
             pubkyRepo.get().awaitRingAdoption()
             launch { reconcileEnrolled(wallet, reads.filterNotNull().filter { it.isAtEnd }) }
             launch {
+                // Once before any read too, as the homeserver can answer while Paykit's server doesn't.
+                besideFeed(wallet, "update the records of old payments") { updateHistory(wallet, after = null) }
                 reads.filterNotNull().filter { it.isAtEnd }.collect {
-                    besideFeed(wallet, "update the records of old payments") { updateHistory(wallet, it) }
+                    besideFeed(wallet, "update the records of old payments") { updateHistory(wallet, after = it) }
                 }
             }
             launch {
@@ -2810,21 +2812,21 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // Until nobody waits for the wallet any more, neither the lists after [read] nor a payment.
-    private suspend fun awaitIdle(wallet: NativeWallet, read: FeedRead) {
-        followedRead.first { it >= read.number }
+    // Until nobody waits for the wallet any more, neither the lists after [read], if there was one, nor a payment.
+    private suspend fun awaitIdle(wallet: NativeWallet, read: FeedRead?) {
+        read?.let { followedRead.first { followed -> followed >= it.number } }
         letListsBeRead(wallet)
         storeBackups.awaitPayScreenClosed()
         requests.get().paymentNews.first { !it.isPaying }
     }
 
     /**
-     * Keeps what the wallet knows of the records of old payments at the user's homeserver current, after a [read] that
-     * left nothing to read. Paykit does it in small parts, and goes on from there the next time when this is cut short.
-     * After a restore it loads those payments, which the lists show as they come.
+     * Keeps what the wallet knows of the records of old payments at the user's homeserver current: once the wallet
+     * opened, and [after] a read that left nothing to read. Paykit does it in small parts, and goes on from there the
+     * next time when this is cut short. After a restore it loads those payments, which the lists show as they come.
      */
-    private suspend fun updateHistory(wallet: NativeWallet, read: FeedRead) {
-        awaitIdle(wallet, read)
+    private suspend fun updateHistory(wallet: NativeWallet, after: FeedRead?) {
+        awaitIdle(wallet, after)
         var left = requests.get().missingPayments(wallet)
         var hasLoaded = false
         var hasMoved = false
@@ -2837,7 +2839,7 @@ class PaykitWalletService @Inject constructor(
                     left = requests.get().showLoaded(wallet, before)
                     hasLoaded = hasLoaded || left < before
                 }
-                awaitIdle(wallet, read)
+                awaitIdle(wallet, after)
             }
         } finally {
             if (hasMoved) storeBackups.onHistoryMoved()
