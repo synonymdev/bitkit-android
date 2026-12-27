@@ -1082,6 +1082,11 @@
     <string name="wallet__min_possible_fee_rate">الرسوم أقل من الحد الأدنى</string>
     <string name="wallet__min_possible_fee_rate_msg">زِد الرسوم المخصصة وحاول مرة أخرى.</string>
     <string name="wallet__note">ملاحظة</string>
+    <string name="wallet__onchain_cancel_wait">عملات البيتكوين الخاصة بك آمنة. يتحقق Bitkit من مدفوعاتك السابقة. أبقِ التطبيق مفتوحًا وألغِ هذه الدفعة عند انتهاء ذلك.</string>
+    <string name="wallet__onchain_catching_up">عملات البيتكوين الخاصة بك آمنة. لا تزال مدخراتك قيد المزامنة. يمكنك الإرسال من المدخرات عند انتهاء ذلك.</string>
+    <string name="wallet__onchain_keep_open">يتحقق Bitkit من مدفوعاتك السابقة. أبقِ التطبيق مفتوحًا حتى ينتهي ذلك.</string>
+    <string name="wallet__onchain_unavailable">لا يمكن فتح مدخراتك الآن. عملات البيتكوين الخاصة بك آمنة. أعد تشغيل Bitkit للمحاولة مرة أخرى.</string>
+    <string name="wallet__onchain_unavailable_storage">لا يمكن فتح مدخراتك الآن. عملات البيتكوين الخاصة بك آمنة. وفّر مساحة تخزين ثم أعد تشغيل Bitkit.</string>
     <string name="wallet__payment_received">تم استلام Bitcoin</string>
     <string name="wallet__payment_restored_invoice">لا يستطيع Bitkit التأكد من أن هذه الفاتورة لم تُدفع قبل استعادة محفظتك. يرجى طلب فاتورة جديدة.</string>
     <string name="wallet__receipt_failed">فشل إرسال الإيصال</string>
@@ -1141,6 +1146,7 @@
     <string name="wallet__send_invoice_expiration">انتهاء صلاحية الفاتورة</string>
     <string name="wallet__send_max_spending__description">الحد الأقصى القابل للإنفاق أقل قليلاً بسبب الرصيد الاحتياطي المطلوب.</string>
     <string name="wallet__send_max_spending__title">الرصيد الاحتياطي</string>
+    <string name="wallet__send_max_still_scanning">لا يزال Bitkit يتحقق من مدفوعاتك السابقة. إذا عثر على مدخرات أخرى، يمكنك إرسالها لاحقًا.</string>
     <string name="wallet__send_paykit_no_route__description">ليس لدى جهة الاتصال هذه أي طريقة دفع يمكن لـ Bitkit استخدامها الآن.</string>
     <string name="wallet__send_paykit_no_route__title">لا يمكن الدفع لجهة الاتصال هذه</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">لا يزال سحب سابق من رصيد الإنفاق قيد التسوية. حاول مرة أخرى بعد اكتماله.</string>
@@ -1158,6 +1164,7 @@
     <string name="wallet__send_pending__abandon_transfer_note">لم تعد التحويلات إلى رصيد الإنفاق متاحة. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملات هذا التحويل إلى محفظتك حتى لا يتأكد التحويل الأصلي أبدًا. يكلّف ذلك رسوم شبكة.</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">جارٍ دفع\n&lt;accent&gt;الفاتورة...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_not_sent">لم يتم إرسال هذه المحاولة. قد تكتمل دفعتك الأولى رغم ذلك. تحقق مرة أخرى قبل أن تدفع بطريقة أخرى.</string>
     <string name="wallet__send_review">تأكيد</string>
     <string name="wallet__send_sent">تم إرسال Bitcoin</string>
     <string name="wallet__send_swap_route">المسار</string>

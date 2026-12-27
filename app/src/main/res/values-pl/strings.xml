@@ -1002,6 +1002,11 @@
     <string name="wallet__drawer__settings">Ustawienia</string>
     <string name="wallet__drawer__status">Status aplikacji</string>
     <string name="wallet__drawer__support">Wsparcie</string>
+    <string name="wallet__onchain_cancel_wait">Twoje bitcoiny są bezpieczne. Bitkit sprawdza Twoje wcześniejsze płatności. Nie zamykaj aplikacji i anuluj tę płatność, gdy sprawdzanie się zakończy.</string>
+    <string name="wallet__onchain_catching_up">Twoje bitcoiny są bezpieczne. Twoje oszczędności wciąż się synchronizują. Po zakończeniu będzie można wysyłać z oszczędności.</string>
+    <string name="wallet__onchain_keep_open">Bitkit sprawdza Twoje wcześniejsze płatności. Nie zamykaj aplikacji, dopóki się to nie zakończy.</string>
+    <string name="wallet__onchain_unavailable">Nie można teraz otworzyć Twoich oszczędności. Twoje bitcoiny są bezpieczne. Uruchom ponownie Bitkit, aby spróbować jeszcze raz.</string>
+    <string name="wallet__onchain_unavailable_storage">Nie można teraz otworzyć Twoich oszczędności. Twoje bitcoiny są bezpieczne. Zwolnij miejsce w pamięci i uruchom ponownie Bitkit.</string>
     <string name="wallet__payment_restored_invoice">Bitkit nie może potwierdzić, że ta faktura nie została opłacona przed przywróceniem portfela. Poproś o nową fakturę.</string>
     <string name="wallet__receipt_failed">Nie udało się wysłać potwierdzenia</string>
     <string name="wallet__receipt_sending">Wysyłanie potwierdzenia</string>
@@ -1010,6 +1015,7 @@
     <string name="wallet__send">Wyślij</string>
     <string name="wallet__receive">Otrzymaj</string>
     <string name="wallet__send_bitcoin">Wyślij Bitcoin</string>
+    <string name="wallet__send_max_still_scanning">Bitkit wciąż sprawdza Twoje wcześniejsze płatności. Jeśli znajdzie więcej oszczędności, będzie można wysłać je później.</string>
     <string name="wallet__send_paykit_no_route__description">Ten kontakt nie ma teraz metody płatności, której Bitkit może użyć.</string>
     <string name="wallet__send_paykit_no_route__title">Nie można zapłacić temu kontaktowi</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Wcześniejsza wypłata z Twojego salda wydatków wciąż się rozlicza. Spróbuj ponownie po jej zakończeniu.</string>
@@ -1025,6 +1031,7 @@
     <string name="wallet__send_pending__abandon_spent_note">Inna potwierdzona transakcja wydała monety tej płatności, więc ta płatność nigdy nie zostanie potwierdzona. Jej usunięcie niczego nie wysyła i nie kosztuje opłaty.</string>
     <string name="wallet__send_pending__abandon_sync">Bitkit nie mógł zsynchronizować się z siecią. Sprawdź połączenie i spróbuj ponownie.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Przelewy na saldo wydatków nie są już dostępne. Bitkit najpierw sprawdza sieć, a potem odsyła monety z tego przelewu do Twojego portfela, aby pierwotny przelew nigdy nie został potwierdzony. Wiąże się to z opłatą sieciową.</string>
+    <string name="wallet__send_retry_not_sent">Ta próba nie została wysłana. Pierwsza płatność może jeszcze dojść do skutku. Sprawdź ponownie, zanim zapłacisz w inny sposób.</string>
     <string name="wallet__send_to">Do</string>
     <string name="wallet__recipient_contact">Kontakt</string>
     <string name="wallet__recipient_invoice">Wklej fakturę</string>

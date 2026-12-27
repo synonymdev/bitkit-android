@@ -1125,6 +1125,11 @@
     <string name="wallet__min_possible_fee_rate">Комиссия ниже минимального лимита</string>
     <string name="wallet__min_possible_fee_rate_msg">Увеличьте заданную комиссию и попробуйте снова.</string>
     <string name="wallet__note">Заметка</string>
+    <string name="wallet__onchain_cancel_wait">Ваши биткоины в безопасности. Bitkit проверяет ваши прошлые платежи. Не закрывайте приложение и отмените этот платёж, когда проверка закончится.</string>
+    <string name="wallet__onchain_catching_up">Ваши биткоины в безопасности. Сбережения ещё синхронизируются. Когда это закончится, вы сможете отправлять из сбережений.</string>
+    <string name="wallet__onchain_keep_open">Bitkit проверяет ваши прошлые платежи. Не закрывайте приложение, пока проверка не закончится.</string>
+    <string name="wallet__onchain_unavailable">Сейчас не удаётся открыть ваши сбережения. Ваши биткоины в безопасности. Перезапустите Bitkit, чтобы попробовать снова.</string>
+    <string name="wallet__onchain_unavailable_storage">Сейчас не удаётся открыть ваши сбережения. Ваши биткоины в безопасности. Освободите место в хранилище и перезапустите Bitkit.</string>
     <string name="wallet__payment_received">Получен Биткоин</string>
     <string name="wallet__payment_restored_invoice">Bitkit не может подтвердить, что этот счёт не был оплачен до восстановления вашего кошелька. Запросите новый счёт.</string>
     <string name="wallet__receipt_failed">Не удалось отправить квитанцию</string>
@@ -1185,6 +1190,7 @@
     <string name="wallet__send_invoice_expiration">Срок действия инвойса</string>
     <string name="wallet__send_max_spending__description">Максимальная сумма для траты немного меньше из-за необходимого резервного баланса.</string>
     <string name="wallet__send_max_spending__title">Резервный баланс</string>
+    <string name="wallet__send_max_still_scanning">Bitkit ещё проверяет ваши прошлые платежи. Если найдутся ещё сбережения, вы сможете отправить их позже.</string>
     <string name="wallet__send_paykit_no_route__description">У этого контакта сейчас нет способа оплаты, который может использовать Bitkit.</string>
     <string name="wallet__send_paykit_no_route__title">Невозможно оплатить этому контакту</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Предыдущий вывод с вашего баланса расходов ещё проводится. Попробуйте ещё раз после его завершения.</string>
@@ -1205,6 +1211,7 @@
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Оплата
 &lt;accent&gt;счёта...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_not_sent">Эта попытка не была отправлена. Ваш первый платёж ещё может пройти. Проверьте ещё раз, прежде чем платить другим способом.</string>
     <string name="wallet__send_review">Подтвердить</string>
     <string name="wallet__send_sent">Биткоины отправлены</string>
     <string name="wallet__send_swap_route">Маршрут</string>

@@ -1108,6 +1108,11 @@
     <string name="wallet__min_possible_fee_rate">Commissione inferiore al limite minimo</string>
     <string name="wallet__min_possible_fee_rate_msg">Aumenta la commissione personalizzata e riprova.</string>
     <string name="wallet__note">Note</string>
+    <string name="wallet__onchain_cancel_wait">I tuoi bitcoin sono al sicuro. Bitkit sta controllando i tuoi pagamenti precedenti. Tieni aperta l’app e annulla questo pagamento al termine del controllo.</string>
+    <string name="wallet__onchain_catching_up">I tuoi bitcoin sono al sicuro. I tuoi risparmi sono ancora in sincronizzazione. Potrai inviare dai risparmi al termine.</string>
+    <string name="wallet__onchain_keep_open">Bitkit sta controllando i tuoi pagamenti precedenti. Tieni aperta l’app fino al termine.</string>
+    <string name="wallet__onchain_unavailable">Al momento non è possibile aprire i tuoi risparmi. I tuoi bitcoin sono al sicuro. Riavvia Bitkit per riprovare.</string>
+    <string name="wallet__onchain_unavailable_storage">Al momento non è possibile aprire i tuoi risparmi. I tuoi bitcoin sono al sicuro. Libera spazio di archiviazione e riavvia Bitkit.</string>
     <string name="wallet__payment_received">Bitcoin ricevuti</string>
     <string name="wallet__payment_restored_invoice">Bitkit non può confermare che questa fattura non sia stata pagata prima del ripristino del tuo wallet. Richiedi una nuova fattura.</string>
     <string name="wallet__receipt_failed">Invio della ricevuta non riuscito</string>
@@ -1168,6 +1173,7 @@
     <string name="wallet__send_invoice_expiration">Scadenza invoice</string>
     <string name="wallet__send_max_spending__description">L\'importo massimo spendibile e\' leggermente inferiore a causa di un saldo di riserva richiesto.</string>
     <string name="wallet__send_max_spending__title">Saldo di Riserva</string>
+    <string name="wallet__send_max_still_scanning">Bitkit sta ancora controllando i tuoi pagamenti precedenti. Se trova altri risparmi, potrai inviarli più tardi.</string>
     <string name="wallet__send_paykit_no_route__description">Questo contatto non ha alcun metodo di pagamento che Bitkit possa usare ora.</string>
     <string name="wallet__send_paykit_no_route__title">Impossibile pagare questo contatto</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Un precedente prelievo dal tuo saldo di spesa è ancora in fase di regolamento. Riprova al termine.</string>
@@ -1187,6 +1193,7 @@
     <string name="wallet__send_pending__nav_title">Pagamento in sospeso</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Pagamento\n&lt;accent&gt;fattura...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_not_sent">Questo tentativo non è stato inviato. Il tuo primo pagamento potrebbe ancora andare a buon fine. Controlla di nuovo prima di pagare in altro modo.</string>
     <string name="wallet__send_review">Conferma</string>
     <string name="wallet__send_sent">Bitcoin Inviati</string>
     <string name="wallet__send_swap_route">Percorso</string>

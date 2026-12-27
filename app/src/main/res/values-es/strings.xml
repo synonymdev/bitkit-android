@@ -996,6 +996,11 @@
     <string name="wallet__drawer__status">Estado de la App</string>
     <string name="wallet__drawer__support">Soporte</string>
     <string name="wallet__drawer__wallet">Monedero</string>
+    <string name="wallet__onchain_cancel_wait">Tus bitcoins están seguros. Bitkit está comprobando tus pagos anteriores. Mantén la aplicación abierta y cancela este pago cuando termine.</string>
+    <string name="wallet__onchain_catching_up">Tus bitcoins están seguros. Tus ahorros aún se están sincronizando. Podrás enviar desde tus ahorros cuando termine.</string>
+    <string name="wallet__onchain_keep_open">Bitkit está comprobando tus pagos anteriores. Mantén la aplicación abierta hasta que termine.</string>
+    <string name="wallet__onchain_unavailable">Ahora mismo no se pueden abrir tus ahorros. Tus bitcoins están seguros. Reinicia Bitkit para volver a intentarlo.</string>
+    <string name="wallet__onchain_unavailable_storage">Ahora mismo no se pueden abrir tus ahorros. Tus bitcoins están seguros. Libera espacio de almacenamiento y reinicia Bitkit.</string>
     <string name="wallet__payment_restored_invoice">Bitkit no puede confirmar que esta factura no se pagó antes de restaurar tu monedero. Solicita una nueva factura.</string>
     <string name="wallet__receipt_failed">Error al enviar el recibo</string>
     <string name="wallet__receipt_sending">Enviando recibo</string>
@@ -1005,6 +1010,7 @@
     <string name="wallet__receive">Recibir</string>
     <string name="wallet__details_transfer_subtitle">Transferencia Entrante: </string>
     <string name="wallet__send_bitcoin">Enviar Bitcoin</string>
+    <string name="wallet__send_max_still_scanning">Bitkit todavía está comprobando tus pagos anteriores. Si encuentra más ahorros, podrás enviarlos más tarde.</string>
     <string name="wallet__send_paykit_no_route__description">Este contacto no tiene ningún método de pago que Bitkit pueda usar ahora.</string>
     <string name="wallet__send_paykit_no_route__title">No se puede pagar a este contacto</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Un retiro anterior de tu saldo de gasto aún se está liquidando. Inténtalo de nuevo cuando termine.</string>
@@ -1020,6 +1026,7 @@
     <string name="wallet__send_pending__abandon_spent_note">Otra transacción confirmada ha gastado las monedas de este pago, por lo que este pago nunca podrá confirmarse. Eliminarlo no envía nada y no tiene comisión.</string>
     <string name="wallet__send_pending__abandon_sync">Bitkit no ha podido sincronizarse con la red. Comprueba tu conexión e inténtalo de nuevo.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Las transferencias al saldo de gasto ya no están disponibles. Bitkit primero comprueba la red y después devuelve las monedas de esta transferencia a tu billetera para que la transferencia original nunca se confirme. Esto tiene una comisión de red.</string>
+    <string name="wallet__send_retry_not_sent">Este intento no se envió. Tu primer pago todavía puede completarse. Compruébalo de nuevo antes de pagar de otra forma.</string>
     <string name="wallet__send_to">Para</string>
     <string name="wallet__recipient_contact">Contactar</string>
     <string name="wallet__recipient_invoice">Pegar factura</string>

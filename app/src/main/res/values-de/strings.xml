@@ -999,6 +999,11 @@
     <string name="wallet__drawer__settings">Einstellungen</string>
     <string name="wallet__drawer__status">App Status</string>
     <string name="wallet__drawer__support">Support</string>
+    <string name="wallet__onchain_cancel_wait">Deine Bitcoin sind sicher. Bitkit prüft deine früheren Zahlungen. Lass die App geöffnet und brich diese Zahlung ab, wenn das abgeschlossen ist.</string>
+    <string name="wallet__onchain_catching_up">Deine Bitcoin sind sicher. Dein Sparkonto wird noch synchronisiert. Danach kannst du vom Sparkonto senden.</string>
+    <string name="wallet__onchain_keep_open">Bitkit prüft deine früheren Zahlungen. Lass die App geöffnet, bis das abgeschlossen ist.</string>
+    <string name="wallet__onchain_unavailable">Dein Sparkonto kann gerade nicht geöffnet werden. Deine Bitcoin sind sicher. Starte Bitkit neu, um es noch einmal zu versuchen.</string>
+    <string name="wallet__onchain_unavailable_storage">Dein Sparkonto kann gerade nicht geöffnet werden. Deine Bitcoin sind sicher. Gib Speicherplatz frei und starte Bitkit neu.</string>
     <string name="wallet__payment_restored_invoice">Bitkit kann nicht bestätigen, dass diese Rechnung nicht bezahlt wurde, bevor du deine Wallet wiederhergestellt hast. Bitte fordere eine neue Rechnung an.</string>
     <string name="wallet__receipt_failed">Beleg konnte nicht gesendet werden</string>
     <string name="wallet__receipt_sending">Beleg wird gesendet</string>
@@ -1007,6 +1012,7 @@
     <string name="wallet__send">Senden</string>
     <string name="wallet__receive">Empfangen</string>
     <string name="wallet__send_bitcoin">Bitcoin senden</string>
+    <string name="wallet__send_max_still_scanning">Bitkit prüft noch deine früheren Zahlungen. Falls dabei weiteres Guthaben auf dem Sparkonto gefunden wird, kannst du es später senden.</string>
     <string name="wallet__send_paykit_no_route__description">Dieser Kontakt hat derzeit keine Zahlungsmethode, die Bitkit nutzen kann.</string>
     <string name="wallet__send_paykit_no_route__title">Zahlung an diesen Kontakt nicht möglich</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Eine frühere Auszahlung von deinem Ausgabenguthaben wird noch abgewickelt. Versuche es erneut, sobald sie abgeschlossen ist.</string>
@@ -1022,6 +1028,7 @@
     <string name="wallet__send_pending__abandon_spent_note">Eine andere bestätigte Transaktion hat die Coins dieser Zahlung ausgegeben, daher kann diese Zahlung nie bestätigt werden. Das Entfernen sendet nichts und kostet keine Gebühr.</string>
     <string name="wallet__send_pending__abandon_sync">Bitkit konnte sich nicht mit dem Netzwerk synchronisieren. Überprüfe deine Verbindung und versuche es erneut.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Überweisungen auf dein Ausgabenguthaben sind nicht mehr verfügbar. Bitkit prüft zuerst das Netzwerk und schickt die Coins dieser Überweisung dann zurück in deine Wallet, damit die ursprüngliche Überweisung nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.</string>
+    <string name="wallet__send_retry_not_sent">Dieser Versuch wurde nicht gesendet. Deine erste Zahlung kann noch ankommen. Prüfe das noch einmal, bevor du auf andere Weise zahlst.</string>
     <string name="wallet__send_to">An</string>
     <string name="wallet__recipient_contact">Kontakt</string>
     <string name="wallet__recipient_invoice">Rechnung einfügen</string>

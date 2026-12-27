@@ -1607,6 +1607,11 @@
     <string name="wallet__min_possible_fee_rate">Fee Below Minimum Limit</string>
     <string name="wallet__min_possible_fee_rate_msg">Increase the custom fee and try again.</string>
     <string name="wallet__note">Note</string>
+    <string name="wallet__onchain_cancel_wait">Your bitcoin is safe. Bitkit is checking your earlier payments. Keep the app open and cancel this payment when that is done.</string>
+    <string name="wallet__onchain_catching_up">Your bitcoin is safe. Your savings are still syncing. You can send from savings when this is done.</string>
+    <string name="wallet__onchain_keep_open">Bitkit is checking your earlier payments. Keep the app open until this is done.</string>
+    <string name="wallet__onchain_unavailable">Your savings cannot be opened right now. Your bitcoin is safe. Restart Bitkit to try again.</string>
+    <string name="wallet__onchain_unavailable_storage">Your savings cannot be opened right now. Your bitcoin is safe. Free up some storage and restart Bitkit.</string>
     <string name="wallet__payment_received">Received Bitcoin</string>
     <string name="wallet__payment_abandoned">The Lightning payment was stopped before it completed.</string>
     <string name="wallet__payment_expired">This Lightning payment expired. Please request a new invoice.</string>
@@ -1753,6 +1758,7 @@
     <string name="wallet__send_invoice_expiration">Invoice expiration</string>
     <string name="wallet__send_max_spending__description">The maximum spendable amount is a bit lower due to a required reserve balance.</string>
     <string name="wallet__send_max_spending__title">Reserve Balance</string>
+    <string name="wallet__send_max_still_scanning">Bitkit is still checking your earlier payments. If it finds more savings, you can send them later.</string>
     <string name="wallet__send_paykit_no_route__description">This contact has no payment method Bitkit can use right now.</string>
     <string name="wallet__send_paykit_no_route__title">Can\'t pay this contact</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">An earlier withdrawal from your spending balance is still settling. Try again once it completes.</string>
@@ -1783,6 +1789,7 @@
     <string name="wallet__send_quickpay__currency_conversion">Currency conversion failed</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Paying\n&lt;accent&gt;invoice...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_not_sent">This try was not sent. Your first payment may still go through. Check again before you pay in another way.</string>
     <string name="wallet__send_review">Confirm</string>
     <string name="wallet__send_sent">Bitcoin Sent</string>
     <string name="wallet__send_swap_route">Route</string>

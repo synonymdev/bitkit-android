@@ -1103,6 +1103,11 @@
     <string name="wallet__min_possible_fee_rate">Vergoeding onder minimumlimiet</string>
     <string name="wallet__min_possible_fee_rate_msg">Verhoog de aangepaste vergoeding en probeer het opnieuw.</string>
     <string name="wallet__note">Notitie</string>
+    <string name="wallet__onchain_cancel_wait">Je bitcoin is veilig. Bitkit controleert je eerdere betalingen. Houd de app open en annuleer deze betaling als dat klaar is.</string>
+    <string name="wallet__onchain_catching_up">Je bitcoin is veilig. Je spaargeld wordt nog gesynchroniseerd. Daarna kun je vanuit je spaargeld verzenden.</string>
+    <string name="wallet__onchain_keep_open">Bitkit controleert je eerdere betalingen. Houd de app open tot dit klaar is.</string>
+    <string name="wallet__onchain_unavailable">Je spaargeld kan nu niet worden geopend. Je bitcoin is veilig. Start Bitkit opnieuw om het nog eens te proberen.</string>
+    <string name="wallet__onchain_unavailable_storage">Je spaargeld kan nu niet worden geopend. Je bitcoin is veilig. Maak opslagruimte vrij en start Bitkit opnieuw.</string>
     <string name="wallet__payment_received">Bitcoin ontvangen</string>
     <string name="wallet__payment_restored_invoice">Bitkit kan niet bevestigen dat deze factuur niet is betaald voordat je je wallet herstelde. Vraag een nieuwe factuur aan.</string>
     <string name="wallet__receipt_failed">Ontvangstbewijs verzenden mislukt</string>
@@ -1163,6 +1168,7 @@
     <string name="wallet__send_invoice_expiration">Factuutvervaldatum</string>
     <string name="wallet__send_max_spending__description">Het maximaal te besteden bedrag is iets lager vanwege een vereist reservesaldo.</string>
     <string name="wallet__send_max_spending__title">Reservesaldo</string>
+    <string name="wallet__send_max_still_scanning">Bitkit controleert nog je eerdere betalingen. Als er meer spaargeld wordt gevonden, kun je dat later verzenden.</string>
     <string name="wallet__send_paykit_no_route__description">Dit contact heeft nu geen betaalmethode die Bitkit kan gebruiken.</string>
     <string name="wallet__send_paykit_no_route__title">Kan dit contact niet betalen</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Een eerdere opname van je bestedingssaldo wordt nog verwerkt. Probeer het opnieuw zodra die is voltooid.</string>
@@ -1182,6 +1188,7 @@
     <string name="wallet__send_pending__nav_title">Betaling Onderweg</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Factuur\n&lt;accent&gt;betalen...&lt;/accent&gt;</string>
+    <string name="wallet__send_retry_not_sent">Deze poging is niet verzonden. Je eerste betaling kan nog steeds doorgaan. Controleer het opnieuw voordat je op een andere manier betaalt.</string>
     <string name="wallet__send_review">Bevestigen</string>
     <string name="wallet__send_sent">Bitcoin verzonden</string>
     <string name="wallet__send_swap_route">Route</string>
