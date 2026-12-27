@@ -171,7 +171,16 @@ class PaymentRequestsViewModel @Inject constructor(
                     store = null
                     return@onFailure show(current) { it.cleared(hasLoaded = true) }
                 }
-                show(current) { it.copy(hasLoaded = hasLists(current)) }
+                // The payments of 3.2 come only with a sign-in, also when its end closed the wallet. Without one that
+                // wallet stays closed, so nothing waits for its lists either.
+                val lacksSignIn = pubkyRepo.lacksSignIn
+                val staysClosed = lacksSignIn && error is PaykitWalletClosedError
+                show(current) {
+                    it.copy(
+                        hasLoaded = hasLists(current) || staysClosed,
+                        awaitsLegacyPayments = it.awaitsLegacyPayments && !lacksSignIn,
+                    )
+                }
             }
         }
     }

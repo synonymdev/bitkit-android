@@ -33,7 +33,9 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
     }
     private val awaitsSession = MutableStateFlow(false)
     private val isRestoringSession = MutableStateFlow(false)
+    private val areLegacyPaymentsUnreached = MutableStateFlow(false)
     private val pubkyRepo = mock<PubkyRepo> {
+        on { areLegacyPaymentsUnreached } doReturn areLegacyPaymentsUnreached
         on { awaitsSession } doReturn awaitsSession
         on { isRestoringSession } doReturn isRestoringSession
     }
@@ -119,6 +121,26 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
         assertFalse(sut.isWorking.value)
         assertFalse(sut.isUnreached.value)
         verify(walletService, never()).launchStart()
+    }
+
+    @Test
+    fun `an open wallet is unreached while its payments of Bitkit 3_2 are, which try again imports`() = test {
+        openToken.value = 1L
+        val imported = CompletableDeferred<Boolean>()
+        whenever(pubkyRepo.importLegacyContacts()).doSuspendableAnswer { imported.await() }
+        val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
+        assertFalse(sut.isUnreached.value)
+
+        areLegacyPaymentsUnreached.value = true
+        assertTrue(sut.isUnreached.value)
+
+        repeat(2) { sut.onClickTryAgain() }
+        verifyBlocking(pubkyRepo) { importLegacyContacts() }
+        assertTrue(sut.isWorking.value)
+
+        imported.complete(false)
+        assertFalse(sut.isWorking.value)
+        assertTrue(sut.isUnreached.value)
     }
 
     @Test

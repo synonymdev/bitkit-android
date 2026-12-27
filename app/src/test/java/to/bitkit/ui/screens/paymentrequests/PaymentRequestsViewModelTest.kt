@@ -423,6 +423,56 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.viewModelScope.cancel()
     }
 
+    /** The wallet stays expected, as the key is still here, and closes with the sign-in. */
+    @Test
+    fun `an empty list waits for payments of 3_2 while its wallet is closed, unless no sign-in is to come`() = test {
+        val changes = MutableSharedFlow<Unit>()
+        whenever(requests.changes).thenReturn(changes)
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        whenever(pubkyRepo.legacyPayments()).thenReturn(null)
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+
+        whenever(requests.incomingRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        whenever(requests.sentRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoadingScreen)
+
+        whenever(pubkyRepo.lacksSignIn).thenReturn(true)
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoadingScreen)
+    }
+
+    /** The key is still here, so the wallet stays expected, but without a sign-in nothing opens it again. */
+    @Test
+    fun `lists that no wallet was open long enough to give stop loading once no sign-in is to come`() = test {
+        val changes = MutableSharedFlow<Unit>()
+        val received = CompletableDeferred<List<PaykitIncomingRequest>>()
+        whenever(requests.changes).thenReturn(changes)
+        whenever(requests.isWalletExpected()).thenReturn(true)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).doSuspendableAnswer { received.await() }
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+
+        received.completeExceptionally(PaykitWalletClosedError())
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoadingScreen, "The wallet opens again")
+
+        whenever(requests.sentRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        whenever(pubkyRepo.lacksSignIn).thenReturn(true)
+        storeVersion.value++
+        changes.emit(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isLoadingScreen)
+    }
+
     @Test
     fun `a wallet closed by a sign-out or switch clears the requests and checks shown`() = test {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)

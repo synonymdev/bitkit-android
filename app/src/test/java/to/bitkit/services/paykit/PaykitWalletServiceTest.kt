@@ -216,6 +216,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         on { publicKey } doReturn publicKey
         on { awaitsSession } doReturn awaitsSession
         on { isRestoringSession } doReturn isRestoringSession
+        on { areLegacyPaymentsUnreached } doReturn MutableStateFlow(false)
     }
     private val publicEndpoints = mock<PublicPaykitRepo>()
     private val keepContactPaymentsOn = mock<KeepContactPaymentsOnUseCase>()
