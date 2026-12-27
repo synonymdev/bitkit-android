@@ -1678,7 +1678,7 @@ class AppViewModel @Inject constructor(
                 return
             }
             if (outcome.sessionNotified) return
-            if (closeActiveSendForFailedPayment(paymentHash, event.reason)) return
+            if (closeActiveSendForFailedPayment(paymentHash, event.reason) || isQuickPayShown(outcome.requestId)) return
             // Paykit's answer tells the ones it made, but for an Allowance's one, which is left to its request. Send
             // can have paid the invoice of one that failed before.
             val isTold = !isOfSend && (
@@ -1813,6 +1813,10 @@ class AppViewModel @Inject constructor(
         if (_quickPayData.value == null || _currentSheet.value !is Sheet.Send) return false
         return _sendUiState.value.decodedInvoice?.paymentHash?.toHex() == paymentHash
     }
+
+    // Its screen shows how the payment ended, also when it is built anew meanwhile.
+    private fun isQuickPayShown(requestId: String?): Boolean =
+        requestId != null && requestId == _quickPayData.value?.id && _currentSheet.value is Sheet.Send
 
     private suspend fun refreshPaymentActivity(paymentHash: String) {
         // Spark records its own sends; the node's record of the hash is an earlier attempt that would overwrite it.
@@ -6476,7 +6480,7 @@ class AppViewModel @Inject constructor(
         // An invoice is paid at its own amount, so one that asks for another than the review showed is refused.
         if (_sendUiState.value.run { fixedLightningAmount?.let { it != amount } == true || isRefusedByLnurl() }) {
             toastPaykitRefusal(PaykitRefusal.CHANGED)
-            return
+            return returnToReview()
         }
         // Paying again an invoice already paid sends nothing: its earlier send of the same invoice is the receipt, with
         // the amount it paid. A repeat nothing backs, as with another invoice sharing the payment hash, is refused.
@@ -6544,9 +6548,13 @@ class AppViewModel @Inject constructor(
     private fun asksToReviewAgain(send: SendUiState): Boolean {
         if (!send.differsFromSwiped()) return false
         Logger.info("Asking to review a send whose amount or balance changed", context = TAG)
+        returnToReview()
+        return true
+    }
+
+    private fun returnToReview() {
         confirmedSendSession = null
         setSendEffect(SendEffect.ReviewAgain)
-        return true
     }
 
     /** Whether the LNURL to be paid doesn't accept the amount. A fixed one accepts only its own, in whole sats. */

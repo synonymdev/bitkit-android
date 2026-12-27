@@ -12499,8 +12499,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                     lnurl = LnurlParams.LnurlPay(data),
                 ),
             )
-            sut.setSendEvent(SendEvent.PayConfirmed)
-            advanceUntilIdle()
+            sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.PayConfirmed)
+                advanceUntilIdle()
+                if (amount == 10uL) assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+                cancelAndIgnoreRemainingEvents()
+            }
             verify(lightningRepo, times(if (amount == 1_000uL) 1 else 0)).fetchLnurlInvoice(any(), any(), anyOrNull())
         }
     }
@@ -13950,6 +13954,29 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(listOf<String?>("PaymentFailedToast"), told.drop(toldBefore))
+    }
+
+    @Test
+    fun `a QuickPay that fails while its screen is built anew is told by that screen only`() = test {
+        val told = stubPaymentMessages()
+        openLightningSend(TestSend(isLink = false, isQuickPay = true), hash = "01", sats = 1_000u)
+        val requestId = assertNotNull(sut.quickPayData.value).id
+        // The invoice of an LNURL, which Send doesn't know.
+        val failed = QuickPayCompletionOutcome(
+            kind = QuickPayCompletionKind.SETTLED_FAILURE,
+            invoicePaymentHash = "03",
+            requestId = requestId,
+        )
+        whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+            .thenReturn(failed)
+        for (isOpen in listOf(true, false)) {
+            if (!isOpen) sut.hideSheet()
+
+            emitNodeEvent(Event.PaymentFailed("03", "03", PaymentFailureReason.ROUTE_NOT_FOUND))
+            advanceUntilIdle()
+
+            assertEquals(if (isOpen) emptyList() else listOf("PaymentFailedToast"), told, "Open: $isOpen")
+        }
     }
 
     /** A Lightning send, of an invoice or of a link with a fixed amount. */
