@@ -13,6 +13,7 @@ import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitStopReason
 import to.bitkit.services.paykit.PaykitUsdtReceived
+import to.bitkit.ui.theme.Colors
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Locale
@@ -271,5 +272,16 @@ class PaymentRequestPresentationTest {
             PaymentRequestPeriod.ThisYear,
             PaymentRequestPeriod.of(ms("2027-01-15T08:00:00Z"), ms("2027-03-15T08:00:00Z"), ZoneOffset.UTC, Locale.UK),
         )
+    }
+
+    @Test
+    fun `a paid payment has the color of its rail, and purple where the rail is unknown`() {
+        val unknown: PaykitMethodAttempt.Rail? = null
+
+        assertEquals(Colors.Usdt, PaykitMethodAttempt.Rail.USDT.colors().icon)
+        assertEquals(Colors.Brand, PaykitMethodAttempt.Rail.ONCHAIN.colors().icon)
+        assertEquals(Colors.Purple, PaykitMethodAttempt.Rail.LIGHTNING.colors().icon)
+        assertEquals(RailColors(Colors.Purple, Colors.Purple16), unknown.colors())
+        assertEquals(RailColors(Colors.Brand, Colors.Brand16), unknown.colors(isPaid = false))
     }
 }
