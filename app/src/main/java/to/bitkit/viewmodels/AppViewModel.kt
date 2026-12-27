@@ -9047,7 +9047,9 @@ class AppViewModel @Inject constructor(
         }
         // Left on screen it would tell the next identity.
         viewModelScope.launch {
-            pubkyRepo.publicKey.first { !PubkyPublicKeyFormat.matches(publicKey, it) }
+            combine(pubkyRepo.publicKey, toastManager.currentToast) { signedIn, shown ->
+                shown != toast || !PubkyPublicKeyFormat.matches(publicKey, signedIn)
+            }.first { it }
             toastManager.dismiss(toast)
         }
     }
