@@ -301,7 +301,7 @@ class QuickPayRepo @Inject constructor(
         request: QuickPayPayRequest,
         canDispatch: () -> Boolean = { true },
     ) {
-        if (mutex.withLock { rejoinRequestLocked(session) }) return
+        if (mutex.withLock { sessionFlows[session.id] == null || rejoinRequestLocked(session) }) return
         if (request is QuickPayPayRequest.LnurlPay && !admitsLnurlFetch(session, request, canDispatch)) return
         val invoice = resolveInvoice(session, request) ?: return
         val invoiceHash = invoiceHashOrEmit(session, invoice) ?: return
