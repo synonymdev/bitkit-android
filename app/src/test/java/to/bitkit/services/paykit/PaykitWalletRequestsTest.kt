@@ -3296,6 +3296,38 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a clock set back while a whole list is read counts for its requests, and for when it is read again`() =
+        runTest {
+            val startedMs = testScheduler.currentTime
+            var isAhead = true
+            val clock = object : Clock {
+                override fun now(): Instant {
+                    val aheadMs = if (isAhead) 2_000 else 0
+                    return Instant.fromEpochMilliseconds(testScheduler.currentTime - startedMs + aheadMs)
+                }
+            }
+            val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), clock = clock)
+            val list = requestList(request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 1_000uL))
+            whenever(wallet.requests()).thenAnswer {
+                isAhead = false
+                list
+            }
+            for (isShared in listOf(true, false)) {
+                isAhead = true
+                sut.notifyChanged()
+                val request = sut.receivedRequests(isShared).single()
+                assertEquals(PaykitIncomingRequest.Status.PAYABLE, request.status, "Shared: $isShared")
+            }
+
+            val told = async { sut.changes.first() }
+            advanceTimeBy(900)
+            assertFalse(told.isCompleted)
+            advanceTimeBy(200)
+            assertTrue(told.isCompleted, "Its deadline came")
+            assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.receivedRequests().single().status)
+        }
+
+    @Test
     fun `a request that had expired stays so while a later list isn't complete`() = runTest {
         val open = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 1_000uL)
         val paid = request(1, OneTimeRequestStatus.PAID, expiresAtMs = 1_000uL)
@@ -3312,13 +3344,18 @@ class PaykitWalletRequestsTest {
             assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.receivedSoFar().single().status)
         }
 
-        // One that was paid in time never expired, whatever a list behind its record says.
-        whenever(wallet.requests()).thenReturn(requestList(paid))
-        sut.notifyChanged()
-        assertEquals(PaykitIncomingRequest.Status.PAID, sut.incomingRequests().single().status)
-        whenever(wallet.requests()).thenReturn(behind.first())
-        sut.notifyChanged()
-        assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.receivedSoFar().single().status)
+        // One that was paid in time never expired, whatever a list behind its record says. A receipt says so as well.
+        val receipt = mock<Receipt>()
+        val receipted = request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 1_000uL)
+        whenever(receipted.receipt).thenReturn(receipt)
+        for (answered in listOf(paid, receipted)) {
+            whenever(wallet.requests()).thenReturn(requestList(answered))
+            sut.notifyChanged()
+            assertEquals(PaykitIncomingRequest.Status.PAID, sut.incomingRequests().single().status)
+            whenever(wallet.requests()).thenReturn(behind.first())
+            sut.notifyChanged()
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.receivedSoFar().single().status)
+        }
     }
 
     @Test

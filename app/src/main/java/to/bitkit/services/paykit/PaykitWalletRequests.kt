@@ -534,7 +534,9 @@ class PaykitWalletRequests internal constructor(
     }
 
     private val listedRequests =
-        PaykitLastListed<OneTimeRequest>({ it.status in UNANSWERED }) { PaykitIncomingRequest.key(it.id) }
+        PaykitLastListed<OneTimeRequest>({ it.status in UNANSWERED && it.receipt == null }) {
+            PaykitIncomingRequest.key(it.id)
+        }
     private val listedRecurring = PaykitLastListed<RecurringRequest>(
         isUnanswered = { it.status in UNANSWERED_RECURRING && !PaykitIncomingRequest.isSubscribed(it) },
     ) { PaykitIncomingRequest.key(it.id) }
@@ -679,12 +681,16 @@ class PaykitWalletRequests internal constructor(
         val nowMs = clock.nowMs()
         val wallet = openWallet()
         val requests = readReceived(wallet, nowMs) {
-            val read = if (isShared) oneTimeRead.timed(wallet) else PaykitSharedRead.Timed(wallet.requests(), nowMs)
+            val read = if (isShared) {
+                oneTimeRead.timed(wallet)
+            } else {
+                PaykitSharedRead.Timed(wallet.requests(), minOf(nowMs, clock.nowMs()))
+            }
             read.also { it.value.whole(wallet) }
         }
         // One being paid is open again when its payment is never made, and the wallet may not list it anew by then.
         val open = requests.filter { it.isOpen || it.statusBeforePayment != null }
-        incomingExpiry.schedule(open.mapNotNull { it.expiresAtMs }, nowMs)
+        incomingExpiry.schedule(open.mapNotNull { it.expiresAtMs }, minOf(nowMs, clock.nowMs()))
         requests
     }
 
@@ -699,7 +705,7 @@ class PaykitWalletRequests internal constructor(
 
     private suspend fun readReceived(
         wallet: NativeWallet,
-        nowMs: Long,
+        startedAtMs: Long,
         read: suspend () -> PaykitSharedRead.Timed<OneTimeRequestList>,
     ): List<PaykitIncomingRequest> {
         // Before the requests, as each call may wait for the wallet, and one that Paykit says is paid is shown at once.
@@ -707,6 +713,8 @@ class PaykitWalletRequests internal constructor(
         val rails = readPaymentRails(wallet)
         val askedAt = news.get()
         val listRead = read()
+        // The clock can be set back during the read. One that expires during it is read again.
+        val nowMs = minOf(startedAtMs, clock.nowMs())
         val list = listRead.value
         val listed = listedRequests.complete(list.entries, list.complete, list.leftOut, wallet, listRead.atMs)
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
