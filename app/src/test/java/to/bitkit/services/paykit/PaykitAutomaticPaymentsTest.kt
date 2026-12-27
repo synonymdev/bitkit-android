@@ -142,7 +142,7 @@ class PaykitAutomaticPaymentsTest {
 
     /** The contacts of whom a message waits to be judged. */
     private val unjudged = mutableSetOf<String?>()
-    private var onUnjudgedAsked: (contact: String?) -> Unit = {}
+    private var onUnjudgedAsked: () -> Unit = {}
     private var deleted = emptySet<String>()
     private var readContacts: () -> List<String> = { listOf(PAYEE, OTHER_PAYEE) }
     private var isRemovalPending = false
@@ -2917,7 +2917,7 @@ class PaykitAutomaticPaymentsTest {
         val failure = WalletException.Storage(StorageException.Unavailable())
         val looks = listOf(
             { onListed = { throw failure.also { onListed = {} } } },
-            { onUnjudgedAsked = { throw failure.also { onUnjudgedAsked = {} } } },
+            { onRequests = { throw failure.also { onRequests = {} } } },
         )
         // The acceptance comes with the read that follows the look, after which the app can close again, or with the
         // one after it.
@@ -2950,31 +2950,23 @@ class PaykitAutomaticPaymentsTest {
 
     @Test
     fun `what came before the acceptance stays the user's, also after a review that couldn't tell`() = runTest {
-        val proposed = allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED)
-        for ((index, contact) in listOf(OTHER_PAYEE, PAYEE).withIndex()) {
-            paid.clear()
-            received.clear()
-            restart()
-            nowMs += 60 * MINUTE
-            entries.value = listOf(proposed)
-            onReceive = { report() }
-            requests.receive(nativeWallet)
-            // As far ahead as a clock may be.
-            val earlier = receive(seed = 3 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
-            val ofOther = receive(seed = 3 * index + 2, payee = OTHER_PAYEE_BYTES)
-            onUnjudgedAsked = { if (it == contact) throw WalletException.Storage(StorageException.Unavailable()) }
-            sut.onReceived(isAtEnd = true, mayStart = true)
-            val known = if (contact == PAYEE) ofOther else earlier
-            assertTrue(known in journal.load().manualRequests, "Before the next read already")
-            onUnjudgedAsked = {}
-            onReceive = {
-                entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "0$index"))
-                report()
-            }
-            requests.receive(nativeWallet)
-
-            assertPaysOnlyLater(earlier, later = 3 * index + 3)
+        requests.onSynced()
+        nowMs = 60 * MINUTE
+        entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+        requests.receive(nativeWallet)
+        // As far ahead as a clock may be.
+        val earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+        isListWhole = false
+        sut.onReceived(isAtEnd = true, mayStart = true)
+        assertEquals(emptySet(), journal.load().manualRequests)
+        isListWhole = true
+        onReceive = {
+            entries.value = listOf(allowance(acceptedAtMs = nowMs))
+            report()
         }
+        requests.receive(nativeWallet)
+
+        assertPaysOnlyLater(earlier, later = 2)
     }
 
     @Test
@@ -2997,6 +2989,32 @@ class PaykitAutomaticPaymentsTest {
 
         assertPaysOnlyLater(checkNotNull(earlier), later = 2)
     }
+
+    @Test
+    fun `what came while a message of its contact waited stays the user's, also when that was the acceptance`() =
+        runTest {
+            val looks = listOf<suspend () -> Unit>(
+                { sut.onReceived(isAtEnd = true, mayStart = false) },
+                { requests.receive(nativeWallet) },
+            )
+            unjudged += PAYEE
+            for ((index, look) in looks.withIndex()) {
+                paid.clear()
+                received.clear()
+                restart()
+                nowMs += 60 * MINUTE
+                entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+                // As far ahead as a clock may be.
+                val earlier = receive(seed = 2 * index + 1, createdAtMs = nowMs + 5 * MINUTE)
+                look()
+
+                unjudged.clear()
+                entries.value = listOf(allowance(acceptedAtMs = nowMs).copy(id = "0$index"))
+                restart()
+                assertPaysOnlyLater(earlier, later = 2 * index + 2)
+                unjudged += PAYEE
+            }
+        }
 
     @Test
     fun `what came on a page before the contact's acceptance stays the user's`() = runTest {
@@ -3132,7 +3150,6 @@ class PaykitAutomaticPaymentsTest {
     fun `what a contact asks for while their acceptance may still wait is paid once it is there`() = runTest {
         val accepted = allowance(acceptedAtMs = nowMs)
         val waits = mapOf(
-            "message" to { unjudged += PAYEE },
             "record" to { isListWhole = false },
             "look" to { onListed = { entries.value = listOf(accepted) } },
         )
@@ -3145,7 +3162,6 @@ class PaykitAutomaticPaymentsTest {
             val request = receive(index)
             sut.onReceived(isAtEnd = true, mayStart = false)
 
-            unjudged.clear()
             isListWhole = true
             onListed = {}
             entries.value = listOf(accepted)
@@ -4033,9 +4049,8 @@ class PaykitAutomaticPaymentsTest {
         enabledAtMs = enabledAtMs,
         isReconciled = { isReconciled },
         hasUnjudgedMessage = { _, payee ->
-            val contact = PubkyPublicKeyFormat.fromBytes(payee)
-            onUnjudgedAsked(contact)
-            contact in unjudged
+            onUnjudgedAsked()
+            PubkyPublicKeyFormat.fromBytes(payee) in unjudged
         },
         isAppOnScreen = isAppOnScreen,
         deletedContacts = { deleted },

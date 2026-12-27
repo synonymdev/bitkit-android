@@ -316,15 +316,16 @@ class PaykitAutomaticPayments internal constructor(
 
     // Any read can bring an Allowance, so what is stored before it is looked at first, see [withoutAllowance]: the
     // review of what the last ones brought can still be to come, as while a payment runs or after the app closed.
-    // False when this can't tell.
+    // False when this can't tell. One whose record Paykit can't open doesn't count: it may never open, and no Allowance
+    // waits for that.
     private suspend fun noteStored(wallet: NativeWallet): Boolean {
         if (!isEnabled.first()) return true
         val open = requests().receivedRequests().filterNot { it.hasEnded }
-        val early = open.withoutAllowance(wallet, emptyList())
-        if (early.keys.isNotEmpty()) {
-            journal.update({ this.wallet() === wallet }) { it.copy(manualRequests = it.manualRequests + early.keys) }
+        val early = open.withoutAllowance(wallet, emptyList()) ?: return false
+        if (early.isNotEmpty()) {
+            journal.update({ this.wallet() === wallet }) { it.copy(manualRequests = it.manualRequests + early) }
         }
-        return early.isToldOfAll
+        return true
     }
 
     /**
@@ -429,7 +430,7 @@ class PaykitAutomaticPayments internal constructor(
         // Asked after the requests are read: a read that judged one of them has had its look by then.
         val hasMissed = missedLook.get() != null || journal.read().hasMissedLook
         val (ended, open) = received.partition { it.hasEnded }
-        val early = open.withoutAllowance(wallet, listed).keys
+        val early = open.withoutAllowance(wallet, listed).orEmpty()
         val answered = requests().triedRequests() + settled + early
         val nowMs = clock.nowMs()
         val kept = journal.update { kept ->
@@ -445,31 +446,22 @@ class PaykitAutomaticPayments internal constructor(
         return active.filter { kept.isPaying(it) }
     }
 
-    /** The requests without an Allowance, by key. [isToldOfAll] is false when some of them could be missing. */
-    private class WithoutAllowance(val keys: Set<String>, val isToldOfAll: Boolean)
-
     /**
-     * The requests whose contact has no Allowance that pays or still may. They are shown for a decision, and their date
-     * doesn't tell that they were there before one: the contact's clock can be ahead. Those of a contact stay undecided
-     * while a message of theirs waits, which can be their acceptance, or while that can't be told, and all of them
-     * while Paykit can't read every Allowance. [listed] are the ones read last.
+     * The requests whose contact has no Allowance that pays or still may, by key. They are shown for a decision, also
+     * while a message of the contact waits, which can be their acceptance. Their date doesn't tell that they were there
+     * before one: the contact's clock can be ahead. Null while Paykit can't read every Allowance. [listed] are the ones
+     * read last.
      */
     private suspend fun List<PaykitIncomingRequest>.withoutAllowance(
         wallet: NativeWallet,
         listed: List<PaykitAllowance>,
-    ): WithoutAllowance {
+    ): Set<String>? {
         val kept = journal.read()
         val new = filter { it.key !in kept.manualRequests && !listed.anyMayPay(it) }
-        if (new.isEmpty()) return WithoutAllowance(emptySet(), isToldOfAll = true)
+        if (new.isEmpty()) return emptySet()
         // Read after the requests, as one can have come together with its Allowance since [listed] was read.
-        val now = runSuspendCatching { allowances.listed(wallet) }.getOrNull()
-        if (now?.hasAll != true) return WithoutAllowance(emptySet(), isToldOfAll = false)
-        val byContact = new.filterNot { now.entries.anyMayPay(it) }.groupBy { it.payee }
-        val awaitsMessage = byContact.mapValues { (contact) -> hasUnjudged(wallet, contact) }
-        return WithoutAllowance(
-            keys = byContact.filterKeys { awaitsMessage[it] == false }.values.flatten().keys,
-            isToldOfAll = null !in awaitsMessage.values,
-        )
+        val now = runSuspendCatching { allowances.listed(wallet) }.getOrNull()?.takeIf { it.hasAll } ?: return null
+        return new.filterNot { now.entries.anyMayPay(it) }.keys
     }
 
     // One whose end Paykit only kept can be open again, also after a restart.
@@ -507,15 +499,12 @@ class PaykitAutomaticPayments internal constructor(
      * Whether a message of its contact waits to be judged, also while that can't be told. A read that got to the end of
      * the feed leaves one behind while its sender is looked up.
      */
-    private suspend fun PaykitAllowance.awaitsMessage(wallet: NativeWallet) = hasUnjudged(wallet, counterparty) ?: true
-
-    // Null when that can't be told.
-    private suspend fun hasUnjudged(wallet: NativeWallet, contact: String): Boolean? = runSuspendCatching {
-        PubkyPublicKeyFormat.toBytes(contact)?.let { hasUnjudgedMessage(wallet, it) } ?: true
+    private suspend fun PaykitAllowance.awaitsMessage(wallet: NativeWallet): Boolean = runSuspendCatching {
+        PubkyPublicKeyFormat.toBytes(counterparty)?.let { hasUnjudgedMessage(wallet, it) } ?: true
     }.getOrElse {
         val description = PaykitWalletService.describe(it)
         Logger.warn("Failed to tell whether a contact's message waits: '$description'", context = TAG)
-        null
+        true
     }
 
     private suspend fun payingAllowances(): List<PaykitAllowance> {
