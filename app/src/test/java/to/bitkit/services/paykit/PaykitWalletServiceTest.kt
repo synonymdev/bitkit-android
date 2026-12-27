@@ -626,7 +626,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `the homeserver's session is waited for only while it is restored and the wallet is in use`() = test {
         val session = MutableStateFlow<String?>(null)
-        whenever(pubkyService.sessionSecret(ALICE)).thenAnswer { session.value }
+        whenever(pubkyService.dispatchSessionSecret(ALICE)).thenAnswer { session.value }
         isRestoringSession.value = true
 
         val restored = async { sut.restoredSession(ALICE, null) }
@@ -651,13 +651,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `the own session counts as none until it covers paykit's folders, and one from ring as it is`() = test {
         whenever(pubkyService.sessionSecret(ALICE)).thenReturn("own")
-        whenever(pubkyService.lacksDispatchAccess()).thenReturn(true)
 
         assertNull(sut.restoredSession(ALICE, null))
         val approvedByRing = PaykitEnrollmentState.fresh(ALICE).withRingSession("ring")
         assertEquals("ring", sut.restoredSession(ALICE, approvedByRing))
 
-        whenever(pubkyService.lacksDispatchAccess()).thenReturn(false)
+        whenever(pubkyService.dispatchSessionSecret(ALICE)).thenReturn("own")
         assertEquals("own", sut.restoredSession(ALICE, null))
     }
 

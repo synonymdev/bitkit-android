@@ -2414,8 +2414,7 @@ class PaykitWalletService @Inject constructor(
     // that [checkSession] still has to extend: Paykit never asks again for what the homeserver refuses. What the user
     // didn't approve in Ring stays refused.
     private fun approvedSession(publicKey: String, enrollment: PaykitEnrollmentState?): String? =
-        enrollment?.ringSessionOf(publicKey)
-            ?: pubkyService.sessionSecret(publicKey)?.takeUnless { pubkyService.lacksDispatchAccess() }
+        enrollment?.ringSessionOf(publicKey) ?: pubkyService.dispatchSessionSecret(publicKey)
 
     // As [approvedSession], once the restore at launch ended, which the wallet can open before. Waits only while the
     // wallet may be open, as a close waits for its calls.
