@@ -1017,13 +1017,16 @@ class PaykitWalletRequests internal constructor(
         suspend fun <T> reading(read: suspend () -> T): T = withContext(ioDispatcher) {
             runSuspendCatching { read() }
                 // The lists are read again once a wallet opens.
-                .onFailure { if (it !is PaykitWalletClosedError) onReadFailed() }
+                .onFailure { if (it !is PaykitWalletClosedError) onReadFailed(it) }
                 .getOrThrow()
         }
 
-        private fun onReadFailed() = synchronized(this) {
+        private fun onReadFailed(error: Throwable) = synchronized(this) {
             if (nextMs?.let { it <= clock.nowMs() } == true) readRetry.onChangeDue()
-            hasFailed = readRetry.start() || hasFailed
+            // The lists are told once one that isn't complete yet is, and once a wallet opens after one that closed.
+            // Of any other failure nothing tells the end.
+            val isTold = error.isListIncomplete() || error is WalletException.Closed
+            hasFailed = readRetry.start(isOwed = !isTold) || hasFailed
         }
 
         fun reset() = synchronized(this) {
@@ -1033,22 +1036,24 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    // Once a moment came, a list that can't be read may lack its change, so the screens are told again after a while.
+    // A list that can't be read is read again after a while, as the screens don't show that it failed. One that only
+    // isn't complete is too once a moment came, as it may lack that change.
     private inner class ReadRetry {
         private var job: Job? = null
         private var hasChangeCome = false
 
         fun onChangeDue() = synchronized(this) { hasChangeCome = true }
 
-        /** Has the lists told again after a while, and returns whether they will be. */
-        fun start(): Boolean = synchronized(this) {
-            if (hasChangeCome && job?.isActive != true) {
+        /** Has the lists told again after a while if that [isOwed] or a moment came; returns whether they will be. */
+        fun start(isOwed: Boolean): Boolean = synchronized(this) {
+            val isRetried = isOwed || hasChangeCome
+            if (isRetried && job?.isActive != true) {
                 job = scope.launch {
                     delay(READ_RETRY_DELAY)
                     notifyChanged()
                 }
             }
-            hasChangeCome
+            isRetried
         }
 
         fun cancel() = synchronized(this) { job?.cancel() }

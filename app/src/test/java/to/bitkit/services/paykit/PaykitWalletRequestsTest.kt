@@ -3348,6 +3348,37 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a list that can't be read is read again after a while, unless something else tells of it`() = runTest {
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val changes = changesSeen()
+        whenever(wallet.requests()).thenReturn(requestList(complete = false))
+        assertFailsWith<PaykitRequestsError.RecordsNotListed> { sut.incomingRequests() }
+        whenever(wallet.requests()).thenAnswer { throw WalletException.Closed() }
+        sut.expireReads()
+        assertFailsWith<WalletException.Closed> { sut.incomingRequests() }
+        advanceTimeBy(1.minutes)
+        assertEquals(0, changes.size)
+
+        doAnswer { throw WalletException.RetryLater(failure("transport")) }.whenever(wallet).requests()
+        repeat(2) {
+            sut.expireReads()
+            assertFailsWith<WalletException.RetryLater> { sut.incomingRequests() }
+            advanceTimeBy(29.seconds)
+            assertEquals(it, changes.size)
+            advanceTimeBy(2.seconds)
+            assertEquals(it + 1, changes.size)
+        }
+
+        doReturn(requestList(request(1, OneTimeRequestStatus.OPEN))).whenever(wallet).requests()
+        sut.expireReads()
+        assertEquals(1, sut.incomingRequests().size)
+        val told = changes.size
+        sut.incomingRequests()
+        advanceTimeBy(1.minutes)
+        assertEquals(told, changes.size)
+    }
+
+    @Test
     fun `the lists are told at the moment they are to reload, unless the wallet closed`() = runTest {
         val clock = object : Clock {
             override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
