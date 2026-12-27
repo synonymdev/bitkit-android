@@ -201,13 +201,14 @@ class PaymentRequestsViewModel @Inject constructor(
                 // The wallet opens after the node, and has its lists once it read its feed; the next change
                 // notification loads them. Until then what it gave last stays, unless none opens any more, as after a
                 // sign-out.
+                val isLasting = PaykitWalletService.isLasting(error)
                 if (error !is PaykitWalletClosedError) {
                     Logger.warn("Failed to load payment requests", error, context = TAG)
-                    // A failed read says nothing of what there is. Only that of a wallet another phone goes on with
-                    // never works later, and the payments of 3.2 keep an empty list loading by themselves.
-                    if (isLegacy || PaykitWalletService.isFromPause(error)) store = current
+                    // A failed read says nothing of what there is, unless none works later either. The payments of 3.2
+                    // keep an empty list loading by themselves.
+                    if (isLegacy || isLasting) store = current
                     // The reads of the requests see to that themselves, and so do those of the next store.
-                    if (isLegacy && requests.storeVersion.value == current) requests.reloadLater()
+                    if (isLegacy && !isLasting && requests.storeVersion.value == current) requests.reloadLater()
                 } else if (!requests.isWalletExpected()) {
                     store = null
                     wholeStore = null
@@ -217,7 +218,7 @@ class PaymentRequestsViewModel @Inject constructor(
                 // wallet stays closed, so nothing waits for its lists or older payments either.
                 val lacksSignIn = pubkyRepo.lacksSignIn
                 val staysClosed = lacksSignIn && error is PaykitWalletClosedError
-                val isLegacyUnread = isLegacy && wholeStore != current
+                val isLegacyUnread = isLegacy && !isLasting && wholeStore != current
                 show(current) {
                     it.copy(
                         hasLoaded = hasLists(current) || staysClosed,

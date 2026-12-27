@@ -61,6 +61,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
@@ -246,6 +247,9 @@ class PaykitWalletService @Inject constructor(
         /** Whether [error] comes from a refusal of Paykit or this app because another phone goes on with the wallet. */
         fun isFromPause(error: Throwable): Boolean =
             generateSequence(error) { it.cause }.any { it is PaykitRequestsError.WalletPaused || isPaused(it) }
+
+        /** Whether a read that failed with [error] never works later, as of a paused wallet or a damaged file. */
+        fun isLasting(error: Throwable): Boolean = isFromPause(error) || error is SerializationException
 
         /** Whether [error] says that the server doesn't know the account, which it then lost with all it had of it. */
         fun isAccountUnknown(error: Throwable): Boolean =

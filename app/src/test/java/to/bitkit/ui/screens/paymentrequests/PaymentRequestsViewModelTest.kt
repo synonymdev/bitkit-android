@@ -21,11 +21,13 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -900,6 +902,33 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         advanceUntilIdle()
         assertEquals(listOf(OPEN) to listOf(SENT), sut.uiState.value.let { it.incoming to it.sent })
         assertTrue(sut.uiState.value.hasLoaded, "It was read before")
+    }
+
+    /** It reads the same each time, so nothing would end the loading. */
+    @Test
+    fun `a part whose file is damaged ends the loading, and what the others have shows`() = test {
+        val changes = MutableSharedFlow<Unit>()
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        for (damaged in listOf("other", "legacy")) {
+            val error = SerializationException("damaged")
+            doAnswer { if (damaged == "other") throw error else emptyList<PaykitIncomingRequest>() }
+                .whenever(requests).recurringRequests()
+            doAnswer { if (damaged == "legacy") throw error else emptyMap<String, LegacyPaykitPayment>() }
+                .whenever(pubkyRepo).legacyPayments()
+            val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+            advanceUntilIdle()
+            assertFalse(sut.uiState.value.isLoadingScreen, damaged)
+
+            whenever(requests.incomingRequests()).thenReturn(listOf(OPEN))
+            changes.emit(Unit)
+            advanceUntilIdle()
+            assertEquals(listOf(OPEN), sut.uiState.value.incoming, damaged)
+            whenever(requests.incomingRequests()).thenReturn(emptyList())
+        }
+        verify(requests, never()).reloadLater()
     }
 
     @Test

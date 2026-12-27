@@ -117,7 +117,7 @@ class SubscriptionsViewModel @Inject constructor(
         fun isCurrent() = current == generation.get() && store == requests.storeVersion.value
         return runSuspendCatching {
             val recurring = requests.recurringRequests()
-            val subscriptions = subscriptionsOf(recurring, requests.sentRequests())
+            val subscriptions = subscriptionsOf(recurring, requests.sentForLists().requests)
             if (isCurrent()) {
                 listedStore = store
                 show(recurring, subscriptions, hasLoaded = true)
@@ -130,9 +130,8 @@ class SubscriptionsViewModel @Inject constructor(
             if (it !is PaykitWalletClosedError) Logger.warn("Failed to load subscriptions", it, context = TAG)
             if (!isCurrent()) return@onFailure
             if (!isExpected) return@onFailure clear(hasLoaded = true)
-            // A failed read says nothing of what there is. Only that of a wallet another phone goes on with never works
-            // later.
-            if (PaykitWalletService.isFromPause(it)) listedStore = store
+            // A failed read says nothing of what there is, unless none works later either.
+            if (PaykitWalletService.isLasting(it)) listedStore = store
             _uiState.update { state -> state.copy(hasLoaded = listedStore == store) }
             if (it.isListIncomplete()) showSoFar(store, ::isCurrent)
         }.getOrNull()
@@ -144,7 +143,7 @@ class SubscriptionsViewModel @Inject constructor(
         // One shown as expired stays so.
         val now = Clock.System.now()
         val expired = uiState.value.subscriptions.filter { it.isExpired(now) }.map { it.id }.toSet()
-        val subscriptions = subscriptionsOf(recurring, requests.sentRequests())
+        val subscriptions = subscriptionsOf(recurring, requests.sentForLists().requests)
             .map { it.copy(mayBeBehind = it.id !in expired) }
         if (isCurrent()) show(recurring, subscriptions, hasLoaded = listedStore == store)
     }.onFailure { Logger.warn("Failed to load the subscriptions there are so far", it, context = TAG) }

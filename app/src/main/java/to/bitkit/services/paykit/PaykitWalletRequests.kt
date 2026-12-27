@@ -1026,9 +1026,9 @@ class PaykitWalletRequests internal constructor(
         private fun onReadFailed(error: Throwable) = synchronized(this) {
             nextMs?.takeIf { it <= clock.nowMs() }?.let(::onDue)
             // The lists are told once one that isn't complete yet is, and once a wallet opens after one that closed.
-            // Of any other failure nothing tells the end.
+            // Of any other failure nothing tells the end, but a damaged file reads the same each time.
             val isTold = error.isListIncomplete() || error is WalletException.Closed
-            hasFailed = readRetry.start(isOwed = !isTold) || hasFailed
+            hasFailed = readRetry.start(isOwed = !isTold && error !is SerializationException) || hasFailed
         }
 
         // Each moment counts once, or a list that keeps failing after it would have the others read on and on.
@@ -2430,8 +2430,16 @@ class PaykitWalletRequests internal constructor(
     /** The requests this identity sent, without those to a contact it blocked, as on Bitkit 3.2. */
     suspend fun sentRequests(): List<PaykitSentRequest> = readSent().requests
 
-    /** What [sentRequests] gives, for the lists that show it beside other requests, with when that was read. */
-    suspend fun sentForLists(): PaykitSentRead = readSent()
+    /**
+     * What [sentRequests] gives, for the lists that show it beside other requests, with when that was read. Nothing
+     * once its file is damaged, as no later read gets over that; the file stays as it is.
+     */
+    suspend fun sentForLists(): PaykitSentRead = try {
+        readSent()
+    } catch (e: SerializationException) {
+        Logger.warn("Failed to decode the sent requests: '${PaykitWalletService.describe(e)}'", context = TAG)
+        PaykitSentRead(emptyList(), clock.nowMs())
+    }
 
     private suspend fun readSent(): PaykitSentRead = sentExpiry.reading {
         val wallet = wallet()

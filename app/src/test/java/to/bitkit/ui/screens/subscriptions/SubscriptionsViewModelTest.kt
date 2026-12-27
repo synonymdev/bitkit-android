@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.serialization.SerializationException
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
@@ -41,6 +42,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.notListedError
 import to.bitkit.services.paykit.pausedWalletError
+import to.bitkit.services.paykit.stubSentForLists
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -60,6 +62,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         on { storeVersion } doReturn storeVersion
         onBlocking { isWalletExpected() } doReturn false
         onBlocking { recurringSoFar() } doReturn emptyList()
+        stubSentForLists()
     }
     private val actions = PaykitActionsUnderWay()
     private val pubkyRepo = mock<PubkyRepo> {
@@ -198,7 +201,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
 
     /** The requests tell the lists to make that read again after a while. */
     @Test
-    fun `a first read that failed doesn't count as loaded, unless another phone goes on with the wallet`() = test {
+    fun `a first read that failed doesn't count as loaded, unless no later one can work`() = test {
         whenever(requests.sentRequests()).thenReturn(emptyList())
         val failure = WalletException.RetryLater(mock<WalletFailure>())
         var error: Throwable? = failure
@@ -215,11 +218,13 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
             assertTrue(sut.uiState.value.hasLoaded, "$next")
         }
 
-        storeVersion.value++
-        error = PaykitRequestsError.WalletPaused()
-        requestChanges.emit(Unit)
-        advanceUntilIdle()
-        assertTrue(sut.uiState.value.hasLoaded, "No later read completes it")
+        for (lasting in listOf(PaykitRequestsError.WalletPaused(), SerializationException("damaged file"))) {
+            storeVersion.value++
+            error = lasting
+            requestChanges.emit(Unit)
+            advanceUntilIdle()
+            assertTrue(sut.uiState.value.hasLoaded, "$lasting")
+        }
     }
 
     @Test

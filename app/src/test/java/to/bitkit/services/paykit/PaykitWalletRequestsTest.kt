@@ -75,6 +75,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -6301,6 +6302,20 @@ class PaykitWalletRequestsTest {
         assertEquals(0, sut.showLoaded(wallet, missing = 1))
         assertEquals(listOf(PaykitSentRequest.Status.PAID), sut.sentRequests().map { it.status })
         assertTrue(changes.isNotEmpty())
+    }
+
+    /** No later read gets over it, so nothing has it read again, and what a list shows beside it still shows. */
+    @Test
+    fun `a damaged file of the sent requests gives the lists none, and stays as it is`() = runTest {
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val file = File(folder.root, "sent.json").apply { writeText("damaged") }
+        val changes = changesSeen()
+
+        assertEquals(emptyList(), sut.sentForLists().requests)
+        assertFailsWith<SerializationException>("Whoever counts on them hears of it") { sut.sentRequests() }
+        advanceTimeBy(5.minutes)
+        assertEquals(0, changes.size)
+        assertEquals("damaged", file.readText())
     }
 
     /** Its record is looked for only when it is past its expiry as the read begins, so the next read does. */
