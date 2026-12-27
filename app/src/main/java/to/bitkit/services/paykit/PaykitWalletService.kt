@@ -1052,7 +1052,8 @@ class PaykitWalletService @Inject constructor(
         if (key.ringPubky != null && !isBeforeSignIn && pubkyRepo.get().currentSignIn() == null) return null
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
         val isCurrent = { isInUse && !isTearingDown && generation.get() == startedAt }
-        if (isCurrent()) hasSignedOut = false
+        // Not with an open wallet: another start opened it, and a sign-out that began since keeps it for a last backup.
+        mutex.withLock { if (isCurrent() && nativeWallet == null) hasSignedOut = false }
         if (!isBeforeSignIn) {
             ensureSession(key, isCurrent).onFailure {
                 Logger.warn("Failed to extend the Pubky session for Paykit", it, context = TAG)
@@ -2060,6 +2061,8 @@ class PaykitWalletService @Inject constructor(
         forgetWallet()
         allowSignerRestore()
         if (state == null) return@endSignIn
+        // Also when the store can't be deleted: no identity goes on with it.
+        automaticPayments.get().forgetRemovals()
         // Before the store, with which this phone forgets how far it read.
         if (hasLeft) removeStoreBackup(state)
         runSuspendCatching { removeStore { store.delete() } }
