@@ -156,24 +156,30 @@ class WalletConnectionRecovery @Inject constructor(
         check(currentCoroutineContext()[ReceiptOperation] == null) { "Wallet replacement cannot drain itself" }
         val capturedGeneration = admittedGeneration()
         return lifecycleMutex.withLock {
-            checkGeneration(capturedGeneration)
-            if (!isStillNeeded()) throw CancellationException("Wallet identity transition no longer needed")
             // In a job of its own, so that a wipe can end this change and not its caller
             coroutineScope {
+                // Before anything is read: a wipe that comes now has to find the change it is to end
                 val change = currentCoroutineContext()[Job]
                 synchronized(stateLock) { identityChange = change }
                 try {
-                    currentCoroutineContext().ensureActive()
-                    val pending = beginWipe()
-                    withContext(NonCancellable) { pending.joinAll() }
-                    changeIdentity(beforeClientsSuspend, block)
+                    checkGeneration(capturedGeneration)
+                    if (!isStillNeeded()) throw CancellationException("Wallet identity transition no longer needed")
+                    replaceIdentity(beforeClientsSuspend, block)
                 } finally {
                     synchronized(stateLock) { identityChange = null }
-                    storeIdProvider.clearCache()
-                    endWipe()
                 }
             }
         }
+    }
+
+    private suspend fun <T> replaceIdentity(beforeClientsSuspend: suspend () -> Unit, block: suspend () -> T): T = try {
+        currentCoroutineContext().ensureActive()
+        val pending = beginWipe()
+        withContext(NonCancellable) { pending.joinAll() }
+        changeIdentity(beforeClientsSuspend, block)
+    } finally {
+        storeIdProvider.clearCache()
+        endWipe()
     }
 
     /**

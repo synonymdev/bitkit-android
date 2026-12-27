@@ -637,6 +637,25 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe also ends a change that still looks whether it is needed`() = test {
+        val steps = mutableListOf<String>()
+        val restore = launch {
+            runCatching {
+                sut.withIdentityChange(isStillNeeded = { awaitCancellation() }) { steps += "restored" }
+            }
+            steps += "restore ended"
+        }
+        runCurrent()
+
+        sut.takeOverIdentity(30.seconds) { steps += "wiped" }
+        restore.join()
+
+        assertEquals(setOf("restore ended", "wiped"), steps.toSet())
+        sut.withIdentityChange { steps += "next" }
+        assertEquals("next", steps.last())
+    }
+
+    @Test
     fun `a wipe that cannot end a change or an operation in 30 seconds fails and touches nothing`() = test {
         val owner = sut.captureOwner()
         val stuck = listOf<suspend (suspend () -> Unit) -> Unit>(
