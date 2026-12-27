@@ -136,6 +136,10 @@ const val ONCHAIN_RECOVERY_STOP_GAP = 1_000u
  * it. An account that is added later does not take it back; a lost store does.
  * @property indexed The accounts whose floor is the last index ldk-node handed out, on a wallet with
  * [nodeIndexCurrent]. They hand out the next one before their scan. A lost store ends it.
+ * @property syncOwed The main accounts whose floor rose to a known index that no sync has asked for since: one another
+ * device reserved, ldk-node revealed or a caller asked for. They hand out no address until a sync or a full scan that
+ * began at that floor succeeded. One is enough: it asks every revealed address, also behind a long unpaid stretch,
+ * and the next 25. A lost store keeps it.
  */
 @Serializable
 data class OnchainWalletFloors(
@@ -152,6 +156,7 @@ data class OnchainWalletFloors(
     val syncedOnce: Boolean = false,
     val completeOnce: Boolean = false,
     val indexed: Set<String> = emptySet(),
+    val syncOwed: Set<String> = emptySet(),
 ) {
     fun floorOf(account: OnchainAccount): UInt? = floors[account.floorKey()]
 
@@ -191,11 +196,21 @@ data class OnchainWalletFloors(
         return copy(floors = floors + (key to index))
     }
 
-    /** Addresses up to [index] are kept for contacts, which no scan so far knew of. */
+    /**
+     * Addresses of the main account [account] up to [index] may have been handed out elsewhere: a sync has to ask for
+     * them. What a scan has covered stays covered. Nothing at or below the floor.
+     */
     fun reserved(account: OnchainAccount, index: UInt): OnchainWalletFloors {
         val raised = raise(account, index)
-        return if (raised === this) this else raised.unscanned(account)
+        return if (raised === this) this else raised.copy(syncOwed = syncOwed + account.floorKey())
     }
+
+    /** True until a sync or a full scan has asked for every address of [account] up to its floor. */
+    fun isSyncOwed(account: OnchainAccount): Boolean = account.floorKey() in syncOwed
+
+    /** A sync or a full scan that began with [accounts] at their floors succeeded, and no floor of them rose since. */
+    fun synced(accounts: Collection<OnchainAccount>): OnchainWalletFloors =
+        if (syncOwed.isEmpty()) this else copy(syncOwed = syncOwed - accounts.map { it.floorKey() }.toSet())
 
     /** The required gap never shrinks. A wider one than before was covered by no scan so far. */
     fun requireGap(stopGap: UInt): OnchainWalletFloors {
@@ -217,9 +232,11 @@ data class OnchainWalletFloors(
 
     /**
      * Whether the next address of [account] is one nobody got before: a scan has covered the account, or the last
-     * index ldk-node handed out is known and only ldk-node had handed out any.
+     * index ldk-node handed out is known and only ldk-node had handed out any. In both cases a sync has asked for the
+     * addresses up to the floor since the floor rose.
      */
-    fun mayHandOut(account: OnchainAccount): Boolean = !isScanOwed(account) || account.floorKey() in indexed
+    fun mayHandOut(account: OnchainAccount): Boolean =
+        (!isScanOwed(account) || account.floorKey() in indexed) && !isSyncOwed(account)
 
     /** The floor of [account] is what ldk-node stored. Says something only while ldk-node's index is the last one. */
     fun indexed(account: OnchainAccount): OnchainWalletFloors =

@@ -118,6 +118,26 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a raise to a known index owes a sync and keeps every other fact`() = test {
+        val floors = OnchainWalletFloors(nodeIndexCurrent = true, completeOnce = true)
+            .requireGap(1_000u)
+            .indexed(TAPROOT)
+            .scanned(1_000u, listOf(SEGWIT))
+
+        val raised = floors.reserved(SEGWIT, 5u).reserved(TAPROOT, 6u)
+
+        assertEquals(floors.raise(SEGWIT, 5u).raise(TAPROOT, 6u), raised.copy(syncOwed = emptySet()))
+        assertFalse(raised.mayHandOut(SEGWIT))
+        assertFalse(raised.mayHandOut(TAPROOT))
+        val synced = raised.synced(listOf(SEGWIT))
+        assertTrue(synced.mayHandOut(SEGWIT))
+        assertFalse(synced.mayHandOut(TAPROOT))
+        // Nothing at or below the floor, and a lost store takes back no owed sync
+        assertEquals(synced, synced.reserved(SEGWIT, 5u))
+        assertTrue(synced.withLostStore().isSyncOwed(TAPROOT))
+    }
+
+    @Test
     fun `an account hands out an address after its scan, or from the last index of ldk-node`() = test {
         val owing = OnchainWalletFloors(nodeIndexCurrent = true).requireGap(1_000u)
 

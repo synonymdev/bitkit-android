@@ -175,6 +175,8 @@ class OnchainWalletNotOpen : AppError("On-chain wallet is not open")
  * since. Asked for an address: no full scan has covered the account, and its next address could be one that was handed
  * out, or paid, before. Asked for a send: the wallet's coins were never complete, see
  * [OnchainWalletFloors.completeOnce]. [OnchainWalletService.runOwedScan] runs the scan.
+ *
+ * Also when no scan is owed and only one sync is, for an address: see [OnchainWalletFloors.syncOwed].
  */
 class OnchainWalletScanOwed : AppError("On-chain wallet has not looked for its earlier payments yet")
 
@@ -195,7 +197,7 @@ data class OnchainAccountLoadFailure(val recordId: String, val error: Throwable)
 
 /**
  * @property replacedCorruptStore The store could not be read and was replaced by a new one.
- * @property owedScanStopGap Not null while a loaded account hands out no address, see [OnchainWalletScanOwed].
+ * @property owedScanStopGap Not null while a loaded account owes a full scan, see [OnchainWalletScanOwed].
  * @property importPending True while what ldk-node handed out of a loaded account was not read.
  * @property failedAccounts The watch-only accounts that did not load. The wallet is open without them.
  * @property accountStoreError Why the watch-only accounts could not be read. The wallet is open without any of them.
@@ -215,12 +217,14 @@ data class OnchainWalletOpenResult(
  * @property completeOnce The wallet's coins were complete once, so it sends. An account added later changes nothing.
  * @property scanOwed A loaded account owes a full scan.
  * @property importOwed What ldk-node handed out of a loaded account was not read yet.
+ * @property syncOwed The floor of a loaded account rose, and it hands out no address until the next sync.
  */
 data class OnchainWalletFacts(
     val syncedOnce: Boolean,
     val completeOnce: Boolean,
     val scanOwed: Boolean,
     val importOwed: Boolean,
+    val syncOwed: Boolean,
 )
 
 /**
@@ -444,9 +448,9 @@ class OnchainWalletService @Inject constructor(
 
     /**
      * Runs the full scan a loaded account owes, with the gap the wallet requires. True when a scan ran to its end,
-     * false when none is owed or a sync, a scan, a server change or the import is running: an index that the import
-     * brings during the scan would cost the account another one. A scan that fails is thrown and stays owed. An
-     * account that was loaded, or revealed by the caller, while the scan ran still owes one afterwards.
+     * false when none is owed or a sync, a scan, a server change or the import is running: what the import finds
+     * can widen the scan that is owed. A scan that fails is thrown and stays owed. An
+     * account that was loaded, or a watch-only one that was revealed, while the scan ran still owes one afterwards.
      *
      * A caller that gives up ends its wait and not the scan. A stop, a wipe and a server change end it.
      */
@@ -484,24 +488,30 @@ class OnchainWalletService @Inject constructor(
     // One sync of bitkit-core, and what it says about the wallet: written before the drain, so that a death in the
     // drain does not take it back.
     private suspend fun syncCore(open: OpenedWallet): Result<OnchainSyncResult> {
-        val (looksComplete, raisesBefore) = storeTurn.withLock {
+        val before = storeTurn.withLock {
             // An account whose reveal failed is tried again first, so that this sync can count for it
             open.belowFloor.toList().forEach { revealToFloor(open, it) }
             val floors = record(open)
             val loaded = open.wallet.loadedAccounts()
-            loaded.none { floors.isImportOwed(it) || it in open.belowFloor } to open.floorRaises
+            ViewBeforeSync(
+                looksComplete = loaded.none { floors.isImportOwed(it) || it in open.belowFloor },
+                floorRaises = open.floorRaises,
+                atFloor = open.atFloor(loaded),
+            )
         }
         val synced = runSuspendCatching { open.wallet.sync() }
         if (synced.isFailure) return synced
         withContext(NonCancellable) {
             storeTurn.withLock {
                 if (opened !== open) return@withLock
-                val isComplete = looksComplete && open.floorRaises == raisesBefore
+                val isComplete = before.looksComplete && open.floorRaises == before.floorRaises
+                val asked = open.stillAtFloor(before.atFloor)
                 val floors = record(open)
-                val known = floors.copy(syncedOnce = true, completeOnce = floors.completeOnce || isComplete)
+                val known = floors.synced(asked)
+                    .copy(syncedOnce = true, completeOnce = floors.completeOnce || isComplete)
                 // Most syncs learn nothing new and write nothing
                 if (known == floors) return@withLock
-                updateRecord(open) { it.copy(syncedOnce = true, completeOnce = known.completeOnce) }
+                updateRecord(open) { it.synced(asked).copy(syncedOnce = true, completeOnce = known.completeOnce) }
             }
         }
         return synced
@@ -601,8 +611,8 @@ class OnchainWalletService @Inject constructor(
     ).map { it.toOnchainAddress() }
 
     /**
-     * The addresses up to [toIndex] count as handed out. On a wallet that requires a gap the account owes a scan
-     * afterwards, because the addresses it now has may have been paid.
+     * The addresses up to [toIndex] count as handed out, and may have been paid. So a main account hands out no
+     * further one until the next sync, and a watch-only account of a wallet that requires a gap owes a scan.
      *
      * A caller reveals addresses to give them to payers. So an index above the floor is refused as [newAddress]
      * refuses: with [OnchainWalletScanOwed] while the account may hand out none. An index at or below the floor hands
@@ -619,7 +629,13 @@ class OnchainWalletService @Inject constructor(
             return@withLock
         }
         applyReservedIndexes(open, listOf(account))
-        if (!record(open).mayHandOut(account)) throw OnchainWalletScanOwed()
+        // Read again: the index can be one that is reserved, and then it is a floor by now
+        val known = record(open)
+        if (known.floorOf(account)?.let { toIndex <= it } == true) {
+            revealToFloor(open, account).getOrThrow()
+            return@withLock
+        }
+        if (!known.mayHandOut(account)) throw OnchainWalletScanOwed()
         raiseFloor(open, account, toIndex, isLoaded = true) { it }
     }
 
@@ -646,7 +662,7 @@ class OnchainWalletService @Inject constructor(
      *
      * @param reread Reads the accounts that were imported before as well. It is for an app that still runs ldk-node
      * beside this wallet: the node reveals addresses on its own, and each start has to pick up the ones since the last
-     * read. An account whose index went up owes a scan again.
+     * read. An account whose index went up owes a sync, and a watch-only one a scan again.
      */
     suspend fun importLdkIndexes(reread: Boolean = false) {
         val open = requireOpen()
@@ -663,6 +679,7 @@ class OnchainWalletService @Inject constructor(
             completeOnce = floors.completeOnce,
             scanOwed = loaded.any(floors::isScanOwed),
             importOwed = loaded.any(floors::isImportOwed),
+            syncOwed = loaded.any(floors::isSyncOwed),
         )
     }
 
@@ -1003,7 +1020,10 @@ class OnchainWalletService @Inject constructor(
 
     // Reveals `account` up to `index` and makes that its floor; `then` is written together with the floor. For an
     // account that is not loaded only the floor is written, and the wallet reveals up to it when the account loads.
-    // Guarded by storeTurn.
+    // `index` is above the floor and within MAX_REVEAL_INDEX. Guarded by storeTurn.
+    //
+    // A main account keeps what a scan covered and owes a sync. A watch-only one owes the scan again, because
+    // bitkit-core looks only 20 addresses ahead there.
     private suspend fun raiseFloor(
         open: OpenedWallet,
         account: OnchainAccount,
@@ -1011,6 +1031,11 @@ class OnchainWalletService @Inject constructor(
         isLoaded: Boolean,
         then: (OnchainWalletFloors) -> OnchainWalletFloors,
     ) {
+        if (account.accountIndex == 0u) {
+            raiseMainFloor(open, account, index, isLoaded, then)
+            if (isLoaded) revealToFloor(open, account).getOrThrow()
+            return
+        }
         // Before the wallet has the addresses, so that a death in between costs a scan and not an address. A scan
         // that runs now does not count for the account either, see scan.
         open.changed(account)
@@ -1023,8 +1048,7 @@ class OnchainWalletService @Inject constructor(
 
     // Makes the highest index that is reserved for a contact the floor of each of `accounts`. It hands out nothing, so
     // it is not refused while a scan is owed, and it changes nothing for an account whose floor is there already.
-    // Floor and owed scan are one write, so that a reveal that keeps failing takes back a scan once and not at each
-    // try. The caller reveals up to the floors after it. Only account 0 has reserved addresses. Guarded by storeTurn.
+    // The caller reveals up to the floors after it. Only account 0 has reserved addresses. Guarded by storeTurn.
     private suspend fun applyReservedIndexes(open: OpenedWallet, accounts: List<OnchainAccount>) {
         val main = accounts.filter { it.accountIndex == 0u }
         if (main.isEmpty()) return
@@ -1040,11 +1064,8 @@ class OnchainWalletService @Inject constructor(
                 Logger.error("Refused the reserved index of '${account.floorKey()}': out of range", context = TAG)
                 return@forEach
             }
-            // A scan or a sync that runs now did not ask for these addresses
-            open.changed(account)
             open.floorRaises++
-            open.belowFloor += account
-            withContext(NonCancellable) { updateRecord(open) { it.reserved(account, index) } }
+            raiseMainFloor(open, account, index, isLoaded = true)
         }
     }
 
@@ -1055,6 +1076,21 @@ class OnchainWalletService @Inject constructor(
         } catch (error: OnchainReservedIndexesUnreadable) {
             Logger.error("Failed to read the indexes reserved for contacts: ${redacted(error)}", context = TAG)
         }
+    }
+
+    // One write, before the store reveals: a death in between leaves an account that hands out nothing, and a reveal
+    // that keeps failing changes nothing further. The caller reveals up to the floor. Guarded by storeTurn.
+    private suspend fun raiseMainFloor(
+        open: OpenedWallet,
+        account: OnchainAccount,
+        index: UInt,
+        isLoaded: Boolean,
+        then: (OnchainWalletFloors) -> OnchainWalletFloors = { it },
+    ) {
+        // A sync or a scan that runs now may have begun without these addresses
+        open.raised(account)
+        if (isLoaded) open.belowFloor += account
+        withContext(NonCancellable) { updateRecord(open) { then(it.reserved(account, index)) } }
     }
 
     // Starts the import for a wallet with an account that owes it and waits a short time for it. For a wallet
@@ -1339,13 +1375,14 @@ class OnchainWalletService @Inject constructor(
     }
 
     private suspend fun scanAndRecord(open: OpenedWallet, stopGap: UInt): Result<OnchainSyncResult> {
-        // An account that is loaded or revealed by the caller from here on, or that is below its floor now, may be in
-        // bitkit-core's plan as it was before, so the scan does not count for it.
-        val (changesBefore, belowFloorBefore) = storeTurn.withLock {
+        // An account that is loaded from here on, or that is below its floor now, may be in bitkit-core's plan as it
+        // was before, so the scan does not count for it. A watch-only one that is revealed neither. A main account
+        // whose floor rises stays covered and owes a sync after the scan.
+        val before = storeTurn.withLock {
             applyReservedIndexesLogged(open, open.wallet.loadedAccounts())
             // An account whose reveal failed is tried again first, so that this scan can count for it
             open.belowFloor.toList().forEach { revealToFloor(open, it) }
-            open.changes.toMap() to open.belowFloor.toSet()
+            ViewBeforeScan(open.changes.toMap(), open.belowFloor.toSet(), open.atFloor(open.wallet.loadedAccounts()))
         }
         val scanned = runSuspendCatching { open.wallet.fullScan(stopGap) }
         // Before the drain: dying in it then repeats no scan and holds back no address
@@ -1357,9 +1394,10 @@ class OnchainWalletService @Inject constructor(
                 val covered = result.syncedAccounts
                     .filter { it.kind == OnchainSyncKind.FULL_SCAN }
                     .map { OnchainAccount(it.account.addressType.toBitkitAddressType(), it.account.accountIndex) }
-                    .filter { open.changes[it] == changesBefore[it] && it !in belowFloorBefore }
+                    .filter { open.changes[it] == before.changes[it] && it !in before.belowFloor }
                 val loaded = open.wallet.loadedAccounts()
-                updateRecord(open) { it.scanned(stopGap, covered).completeWhenScanned(loaded) }
+                val asked = open.stillAtFloor(before.atFloor)
+                updateRecord(open) { it.scanned(stopGap, covered).synced(asked).completeWhenScanned(loaded) }
                 Logger.info("Ran full scan with stop gap '$stopGap' of '${covered.size}' accounts", context = TAG)
             }
         }
@@ -1400,8 +1438,8 @@ class OnchainWalletService @Inject constructor(
     }
 
     // The one look for unconfirmed activities the store does not list that a store of a seed used before owes, taken
-    // once no loaded account owes a scan or an import and every watch-only account on record is loaded: until then
-    // the store may not list everything the wallet has.
+    // once no loaded account owes a scan, an import or a sync and every watch-only account on record is loaded: until
+    // then the store may not list everything the wallet has.
     // A failure is logged and changes nothing else: the scan and its mark stand, addresses are handed out, and the
     // look is tried again after a later sync. It never starts a scan. Guarded by storeTurn.
     private suspend fun hideUnlistedLocked(open: OpenedWallet) {
@@ -1410,7 +1448,7 @@ class OnchainWalletService @Inject constructor(
             val floors = record(open)
             if (!floors.isUnlistedOwed()) return@runSuspendCatching
             val loaded = open.wallet.loadedAccounts()
-            val isOwed = loaded.any { floors.isScanOwed(it) || floors.isImportOwed(it) }
+            val isOwed = loaded.any { floors.isScanOwed(it) || floors.isImportOwed(it) || floors.isSyncOwed(it) }
             // A watch-only account that did not load is not in the wallet's list, and its payments are activities of
             // this wallet: they must not be taken for unlisted. Accounts that cannot be read are not known to be in.
             val isComplete = loaded.containsAll(trackedAccounts(watchOnlyAccountStore.load(), open.walletIndex))
@@ -1520,12 +1558,30 @@ private class OpenedWallet(
     @Volatile
     var importRetryAtMs: Long? = null
 
-    /** How often an account was loaded or revealed by the caller. Guarded by the service's store turn. */
+    /**
+     * How often an account was loaded, or a watch-only one was raised: a scan that ran meanwhile does not count for it.
+     * Guarded by the service's store turn.
+     */
     val changes = mutableMapOf<OnchainAccount, Int>()
 
     fun changed(account: OnchainAccount) {
         changes[account] = (changes[account] ?: 0) + 1
     }
+
+    /** How often a main account was raised to a known index. Only the owed sync looks at it. Same turn. */
+    private val raises = mutableMapOf<OnchainAccount, Int>()
+
+    fun raised(account: OnchainAccount) {
+        raises[account] = (raises[account] ?: 0) + 1
+    }
+
+    /** Those of [loaded] that a sync or scan which begins now asks up to their floor, as [stillAtFloor] takes them. */
+    fun atFloor(loaded: Collection<OnchainAccount>): Map<OnchainAccount, Int> =
+        loaded.filter { it !in belowFloor }.associateWith { raises[it] ?: 0 }
+
+    /** Those of [before] whose floor did not rise since. */
+    fun stillAtFloor(before: Map<OnchainAccount, Int>): Set<OnchainAccount> =
+        before.filter { (account, count) -> (raises[account] ?: 0) == count }.keys
 
     /** How often the import or a reservation raised a floor or began to. Guarded by the service's store turn. */
     var floorRaises = 0
@@ -1600,6 +1656,20 @@ private class OnchainNetworkCalls {
         scan?.cancel()
     }
 }
+
+/** What was so when a sync began, and what it can say afterwards rests on. */
+private class ViewBeforeSync(
+    val looksComplete: Boolean,
+    val floorRaises: Int,
+    val atFloor: Map<OnchainAccount, Int>,
+)
+
+/** The same for a full scan. */
+private class ViewBeforeScan(
+    val changes: Map<OnchainAccount, Int>,
+    val belowFloor: Set<OnchainAccount>,
+    val atFloor: Map<OnchainAccount, Int>,
+)
 
 private class OpenedStore(
     val wallet: OnchainWalletInterface,
