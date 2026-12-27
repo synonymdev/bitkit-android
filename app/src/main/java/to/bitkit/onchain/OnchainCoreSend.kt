@@ -276,8 +276,8 @@ internal class OnchainCoreSend(
 
     /**
      * An address of the wallet that nobody else was given to pay to, as far as there is one: a new one, else the one
-     * of a coin in [coins], a change coin first. Such an address is revealed and the wallet's own by definition. A
-     * coin the wallet does not list cannot be spent by the cancel either.
+     * of a coin in [coins], a change coin first. Such an address is revealed and the wallet's own by definition. With
+     * none of them listed the error of the new address stands.
      */
     private suspend fun ownAddress(
         wallet: OnchainWalletInterface,
@@ -288,7 +288,7 @@ internal class OnchainCoreSend(
         wallet.listSpendableOutputs()
             .filter { OnchainOutpoint(it.txid, it.vout) in coins }
             .minByOrNull { if (it.keychain == OnchainKeychainKind.INTERNAL) 0 else 1 }
-            ?.address ?: throw OnchainWalletException.UtxoNotSpendable()
+            ?.address ?: throw error
     }
 
     /** Broadcasts a prepared bump or child at once. An outcome that cannot be told is `Unknown` with its txid. */
