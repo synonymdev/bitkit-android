@@ -485,7 +485,61 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sign-out and a switch-off close the paykit wallet without a last backup`() = test {
+    fun `turning Paykit off has the open store backed up before the paykit wallet closes`() = test {
+        val backup = CompletableDeferred<Result<Unit>>()
+        whenever(backupRepo.finishPaykitStoreBackup()).doSuspendableAnswer { backup.await() }
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+        clearInvocations(paykitWalletService)
+
+        isPaykitSwitchOn.value = false
+        runCurrent()
+        verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
+        verify(paykitWalletService).isInUse = false
+        verifyBlocking(paykitWalletService, never()) { close() }
+
+        backup.complete(Result.success(Unit))
+        runCurrent()
+        verifyBlocking(paykitWalletService) { close() }
+    }
+
+    @Test
+    fun `turning Paykit off closes the paykit wallet at once when its last backup fails`() = test {
+        whenever(backupRepo.finishPaykitStoreBackup()).thenReturn(Result.failure(AppError("offline")))
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        isPaykitSwitchOn.value = false
+        runCurrent()
+
+        verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
+        verifyBlocking(paykitWalletService) { close() }
+    }
+
+    @Test
+    fun `turning Paykit off keeps the paykit wallet open for seconds only for a last backup that never ends`() = test {
+        whenever(backupRepo.finishPaykitStoreBackup()).doSuspendableAnswer { awaitCancellation() }
+        started()
+        sut.onForeground()
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        isPaykitSwitchOn.value = false
+        runCurrent()
+        advanceTimeBy(5.seconds)
+        verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
+        verifyBlocking(paykitWalletService, never()) { close() }
+
+        runCurrent()
+        verifyBlocking(paykitWalletService) { close() }
+    }
+
+    @Test
+    fun `a sign-out closes the paykit wallet without another last backup`() = test {
         started()
         sut.onForeground()
         pubkySignIn.value = PubkySignIn("pubky-key", 1)
@@ -493,12 +547,8 @@ class PaykitWalletStarterTest : BaseUnitTest() {
 
         pubkySignIn.value = null
         advanceUntilIdle()
-        pubkySignIn.value = PubkySignIn("pubky-key", 2)
-        advanceUntilIdle()
-        isPaykitSwitchOn.value = false
-        advanceUntilIdle()
 
-        verifyBlocking(paykitWalletService, times(2)) { close() }
+        verifyBlocking(paykitWalletService) { close() }
         verifyBlocking(backupRepo, never()) { finishPaykitStoreBackup() }
     }
 

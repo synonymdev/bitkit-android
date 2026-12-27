@@ -8,6 +8,9 @@ import com.synonym.paykit.PayeeActivityList
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.RecurringRequest
 import com.synonym.paykit.RecurringRequestList
+import org.mockito.kotlin.KStubbing
+import org.mockito.kotlin.doSuspendableAnswer
+import kotlin.time.Clock
 
 // What Paykit lists, how many records it can't open right now, how many of these never, how many moved payments it has
 // yet to load, and whether it read all its records.
@@ -38,3 +41,20 @@ internal fun allowanceList(
     neverOpen: ULong = 0uL,
     complete: Boolean = true,
 ) = AllowanceList(entries.toList(), leftOut, neverOpen, complete)
+
+/** Has [PaykitWalletRequests.recurringForLists] give what [PaykitWalletRequests.recurringRequests] is stubbed with. */
+internal fun KStubbing<PaykitWalletRequests>.stubRecurringForLists(clock: Clock = Clock.System) {
+    onBlocking { recurringForLists() } doSuspendableAnswer {
+        PaykitRecurringRead(
+            (it.mock as PaykitWalletRequests).recurringRequests(),
+            clock.now().toEpochMilliseconds(),
+        )
+    }
+}
+
+/** Has [PaykitWalletRequests.sentForLists] give what a test stubs [PaykitWalletRequests.sentRequests] with. */
+internal fun KStubbing<PaykitWalletRequests>.stubSentForLists(clock: Clock = Clock.System) {
+    onBlocking { sentForLists() } doSuspendableAnswer {
+        PaykitSentRead((it.mock as PaykitWalletRequests).sentRequests(), clock.now().toEpochMilliseconds())
+    }
+}

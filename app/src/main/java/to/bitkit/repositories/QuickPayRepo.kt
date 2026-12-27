@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -121,10 +122,16 @@ class QuickPayRepo @Inject constructor(
         scope.launch { for (command in settingsCommands) handleSettingsCommand(command) }
     }
 
+    /**
+     * Opens [session] and returns what its screen shows. One built anew follows the payment of its request at once, so
+     * it also tells how that ended while the node is stopped, before [pay] is called.
+     */
     fun attach(session: QuickPaySession): Flow<QuickPaySessionEvent> {
         val flow = MutableSharedFlow<QuickPaySessionEvent>(extraBufferCapacity = 8)
         sessionFlows[session.id] = flow
-        return flow
+        return flow.onSubscription {
+            mutex.withLock { if (sessionFlows[session.id] != null) rejoinRequestLocked(session) }
+        }
     }
 
     fun detach(session: QuickPaySession) {
@@ -387,8 +394,14 @@ class QuickPayRepo @Inject constructor(
     /** Follows the payment that the request of [session] already has, as its screen can open again. */
     private fun rejoinRequestLocked(session: QuickPaySession): Boolean {
         val op = latestOp?.takeIf { it.requestId == session.requestId } ?: return false
+        if (op.sessionId == session.id) return true
         val outcome = op.outcome
-        if (outcome != null) emitToSession(session.id, outcome) else followLocked(op, session)
+        if (outcome == null) {
+            followLocked(op, session)
+        } else {
+            op.sessionId = session.id
+            emitToSession(session.id, outcome)
+        }
         return true
     }
 
@@ -521,7 +534,9 @@ class QuickPayRepo @Inject constructor(
 
     private suspend fun dispatchBolt11(invoice: ResolvedInvoice, op: InFlightOp, canDispatch: () -> Boolean) {
         var isAuthorizationLapsed = false
-        lightningRepo.payInvoiceAuthorizedAtSubmission(invoice.bolt11, sats = null, canDispatch) {
+        // The payment can wait for long before it is submitted, and its screen can close meanwhile.
+        val canSubmit = { canDispatch() && hasScreen(op) }
+        lightningRepo.payInvoiceAuthorizedAtSubmission(invoice.bolt11, sats = null, canSubmit) {
             isAuthorizationLapsed = !canDispatch()
             !isAuthorizationLapsed && tryMarkDispatched(op)
         }.fold(
@@ -548,6 +563,12 @@ class QuickPayRepo @Inject constructor(
         }
     }
 
+    private fun hasScreen(op: InFlightOp): Boolean = op.sessionId?.let { sessionFlows[it] } != null
+
+    /**
+     * Whether [op] goes out now. For one whose screen closed it doesn't, and it is given up, so that the next screen of
+     * its request pays instead.
+     */
     private suspend fun tryMarkDispatched(op: InFlightOp): Boolean {
         val settings = readSettings()
         return mutex.withLock {
@@ -556,6 +577,11 @@ class QuickPayRepo @Inject constructor(
             val rejection = sendRejectionLocked(current, settings)
             if (rejection != null) {
                 current.rejection = rejection
+                return@withLock false
+            }
+            if (!hasScreen(current)) {
+                refundUnsentLocked(current, QuickPaySessionEvent.FallBackToConfirm)
+                removeOpLocked(current)
                 return@withLock false
             }
             current.dispatched = true
@@ -637,7 +663,7 @@ class QuickPayRepo @Inject constructor(
                 parseError = null,
             )
             is QuickPayPayRequest.LnurlPay -> {
-                requestInvoice(session.requestId, request).fold(
+                requestInvoice(session, request)?.fold(
                     onSuccess = { ResolvedInvoice(it.bolt11, request.amountSats, null) },
                     onFailure = {
                         if (sessionFlows[session.id] != null) {
@@ -653,23 +679,28 @@ class QuickPayRepo @Inject constructor(
         }
     }
 
-    /** Asks for the invoice of [requestId] once, for all screens of it. One that fails is asked for again. */
+    /**
+     * Asks for the invoice of the request of [session] once, for all screens of it. One that fails is asked for again.
+     * Null once the screen is closed, which leaves the invoice of the open one alone.
+     */
     private suspend fun requestInvoice(
-        requestId: String,
+        session: QuickPaySession,
         request: QuickPayPayRequest.LnurlPay,
-    ): Result<LightningInvoice> = mutex.withLock {
-        latestInvoice?.takeIf { it.requestId == requestId } ?: RequestedInvoice(
-            requestId = requestId,
+    ): Result<LightningInvoice>? = mutex.withLock {
+        if (sessionFlows[session.id] == null) return@withLock null
+        latestInvoice?.takeIf { it.requestId == session.requestId } ?: RequestedInvoice(
+            requestId = session.requestId,
             answer = scope.async {
+                val fetch = currentCoroutineContext()[Job]
                 lightningRepo.fetchLnurlInvoice(
                     data = request.data,
                     amountMsats = request.data.callbackAmountMsats(request.amountSats),
                 ).onFailure {
-                    mutex.withLock { if (latestInvoice?.requestId == requestId) latestInvoice = null }
+                    mutex.withLock { if (latestInvoice?.answer === fetch) latestInvoice = null }
                 }
             },
         ).also { latestInvoice = it }
-    }.answer.await()
+    }?.answer?.await()
 
     private suspend fun handleDispatchError(
         op: InFlightOp,
@@ -1123,7 +1154,7 @@ class QuickPayRepo @Inject constructor(
         val paymentRequest: String,
         var dispatched: Boolean,
         var requestId: String,
-        var sessionId: String?,
+        @Volatile var sessionId: String?,
         var job: Job?,
         var paymentId: String?,
         var rejection: QuickPayRejection? = null,

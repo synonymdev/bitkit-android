@@ -19,6 +19,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -77,6 +79,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.toHex
 import to.bitkit.models.BalanceState
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.CurrencyRepo
@@ -110,6 +113,8 @@ import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
@@ -1773,6 +1778,33 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `an on-chain payment is the only one its plan pays`() = runTest {
+        for ((route, plan) in onchainPlans()) {
+            val payment = OnchainPayment(plan)
+
+            assertFailsWith<MethodException.NotSubmitted>("$route") { payment.pay(ATTEMPT, "another") }
+
+            // The commit of a swap moves no money yet.
+            val sends = if (route == PaykitRailOnchainSend.Route.SWAP) 0 else 1
+            assertEquals(sends, payment.sends, "$route")
+        }
+    }
+
+    @Test
+    fun `of two payments that read the same plan at once only one goes out`() = runTest {
+        for ((route, plan) in onchainPlans()) {
+            val payment = OnchainPayment(plan)
+
+            val ended = payment.payAtOnce(ATTEMPT, "another")
+
+            val refused = ended.mapNotNull { it.exceptionOrNull() }
+            assertIs<MethodException.NotSubmitted>(refused.singleOrNull(), "$route")
+            val sends = if (route == PaykitRailOnchainSend.Route.SWAP) 0 else 1
+            assertEquals(sends, payment.sends, "$route")
+        }
+    }
+
+    @Test
     fun `an on-chain payment counts as sent before anything of it is handed over`() = runTest {
         for ((route, plan) in onchainPlans()) {
             val payment = OnchainPayment(plan)
@@ -1901,7 +1933,18 @@ class PaykitLivePaymentRailsTest {
 
     /** A payment for each way an on-chain send goes out. */
     private fun onchainPlans(): Map<PaykitRailOnchainSend.Route, PaykitPaymentPlan> {
-        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL)
+        val plan = PaykitPaymentPlan(
+            rail = PaykitMethodAttempt.Rail.ONCHAIN,
+            amountSats = 1_000uL,
+            payee = PubkyPublicKeyFormat.fromBytes(ByteArray(32)),
+            destination = PaykitDestination(
+                appId = "app",
+                endpoint = checkNotNull(PaykitBitcoin.onchainIdentifier(ADDRESS)),
+                payload = ADDRESS,
+                payloadHash = "hash",
+                amount = PaykitBitcoin.amount(1_000uL),
+            ),
+        )
         val spending = plan.copy(viaSpending = true, spendingFeeCapSats = 10_000uL)
         return mapOf(
             PaykitRailOnchainSend.Route.SAVINGS to plan.copy(satsPerVbyte = 1u),
@@ -1961,20 +2004,36 @@ class PaykitLivePaymentRailsTest {
         )
         private var journal: PaykitMethodJournal = journal()
 
-        suspend fun pay(): MethodOutcome {
+        /** Has the method make each of [attemptIds] in turn while the plan's one payment runs. */
+        suspend fun pay(vararg attemptIds: String = arrayOf(ATTEMPT)): MethodOutcome {
             stubRails()
-            val payment = MethodPayment(
-                ByteArray(32),
-                ByteArray(32),
-                checkNotNull(PaykitBitcoin.onchainIdentifier(ADDRESS)),
-                ADDRESS,
-                PaykitBitcoin.amount(1_000uL),
-                ATTEMPT,
-                "",
-                userStarted = true,
-            )
-            return stage.plans.during(plan) { method().pay(payment) }
+            return stage.plans.during(plan) { attemptIds.map { method().pay(payment(it)) }.last() }
         }
+
+        /** Has the method make both of [attemptIds] while the plan's one payment runs, once each has read the plan. */
+        suspend fun payAtOnce(vararg attemptIds: String): List<Result<MethodOutcome>> {
+            stubRails()
+            val haveRead = CyclicBarrier(attemptIds.size)
+            val rails = object : PaykitPaymentRails by rails {
+                override fun stagedPlan() = rails.stagedPlan().also { haveRead.await(5, TimeUnit.SECONDS) }
+            }
+            return stage.plans.during(plan) {
+                withContext(Dispatchers.IO) {
+                    attemptIds.map { async { runCatching { method(rails).pay(payment(it)) } } }.awaitAll()
+                }
+            }
+        }
+
+        private fun payment(attemptId: String) = MethodPayment(
+            ByteArray(32),
+            ByteArray(32),
+            checkNotNull(PaykitBitcoin.onchainIdentifier(ADDRESS)),
+            ADDRESS,
+            PaykitBitcoin.amount(1_000uL),
+            attemptId,
+            null,
+            userStarted = true,
+        )
 
         suspend fun outcome(): MethodOutcome? = method().payment(ATTEMPT)
 
@@ -2011,7 +2070,7 @@ class PaykitLivePaymentRailsTest {
             ) { emptyList() },
         )
 
-        private fun method(): PaykitWalletPaymentMethod {
+        private fun method(rails: PaykitPaymentRails = this.rails): PaykitWalletPaymentMethod {
             val closesBefore = closes
             return PaykitWalletPaymentMethod(
                 rails = rails,

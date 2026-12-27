@@ -39,6 +39,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -5384,14 +5385,66 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `the payments of 3_2 are those of the identity whose wallet opened before its sign-in`() = test {
         val payment = LegacyPaykitPayment(VALID_CONTACT_KEY_A, "5", "usd", 1L, LegacyPaykitPayment.Kind.PAID)
-        whenever { paykitLegacyImport.payments(VALID_SELF_KEY) }.thenReturn(mapOf("old" to payment))
+        whenever { paykitLegacyImport.payments(VALID_SELF_KEY, isLeftOut = true) }
+            .thenReturn(mapOf("old" to payment))
         assertEquals(emptyMap(), sut.legacyPayments(), "Nobody's")
 
         whenever { paykitWalletService.openIdentity() }.thenReturn(VALID_SELF_KEY)
         assertEquals(mapOf("old" to payment), sut.legacyPayments())
 
-        whenever { paykitLegacyImport.payments(VALID_SELF_KEY) }.thenReturn(null)
+        whenever { paykitLegacyImport.payments(VALID_SELF_KEY, isLeftOut = true) }.thenReturn(null)
         assertNull(sut.legacyPayments(), "Some can't be shown yet")
+    }
+
+    @Test
+    fun `payments of 3_2 that can't be read are neither none nor unreached`() = test {
+        stubSavedSessionRestore().answer = { throw PubkyException.ConcurrentUpdate("Locked") }
+        whenever(paykitLegacyImport.isUnreached).thenReturn(MutableStateFlow(false))
+        whenever { paykitWalletService.openIdentity() }.thenReturn(VALID_SELF_KEY)
+        whenever { paykitLegacyImport.payments(any(), any()) }.thenReturn(null)
+        sut = createSut()
+        walletOpenToken.value = 1L
+        assertTrue(sut.areLegacyPaymentsUnreached.first())
+
+        whenever { paykitLegacyImport.payments(any(), any()) }.thenAnswer { throw TestAppError("Unavailable") }
+        assertFailsWith<TestAppError> { sut.legacyPayments() }
+        assertFalse(sut.areLegacyPaymentsUnreached.first())
+    }
+
+    /** Without a connection the wallet opens before its sign-in, which the import needs. */
+    @Test
+    fun `payments of 3_2 still to come are unreached while the import or its sign-in is`() = test {
+        val offline = PubkyException.ConcurrentUpdate("Locked")
+        val restore = stubSavedSessionRestore()
+        val first = CompletableDeferred<String>()
+        restore.answer = { first.await() }
+        val isImportUnreached = MutableStateFlow(false)
+        whenever(paykitLegacyImport.isUnreached).thenReturn(isImportUnreached)
+        whenever { paykitLegacyImport.payments(VALID_SELF_KEY) }.thenReturn(null)
+        whenever { paykitWalletService.openIdentity() }.thenReturn(VALID_SELF_KEY)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        sut = createSut(ioDispatcher = dispatcher)
+        val isUnreached = mutableListOf<Boolean>()
+        val collecting = launch(dispatcher) {
+            sut.areLegacyPaymentsUnreached.distinctUntilChanged().collect { isUnreached += it }
+        }
+        walletOpenToken.value = 1L
+        runCurrent()
+        assertEquals(listOf(false), isUnreached, "Signing in")
+
+        first.completeExceptionally(offline)
+        runCurrent()
+        assertEquals(listOf(false, true), isUnreached)
+
+        restore.answer = { VALID_SELF_KEY }
+        assertTrue(sut.restoreSessionIfNeeded())
+        runCurrent()
+        assertEquals(listOf(false, true, false), isUnreached, "The import can run")
+
+        isImportUnreached.value = true
+        runCurrent()
+        assertEquals(listOf(false, true, false, true), isUnreached)
+        collecting.cancel()
     }
 
     @Test
@@ -5419,6 +5472,155 @@ class PubkyRepoTest : BaseUnitTest() {
 
         whenever(sharedPubkyClient.ringCredential(ringPubky)).thenReturn(Result.success("ring_secret"))
         assertEquals("ring_secret", contacts.secretKey())
+    }
+
+    /** The user can have added back someone deleted on 3.2, whom the import would block. */
+    @Test
+    fun `an import from 3_2 tried again waits until the ring contacts are on the wallet`() = test {
+        stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val profile = CompletableDeferred<Unit>()
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)).doSuspendableAnswer {
+            profile.await()
+            null
+        }
+        whenever { paykitLegacyImport.run(any()) }.thenReturn(true)
+
+        openWallet()
+        runCurrent()
+        val tryAgain = async { sut.importLegacyContacts() }
+        runCurrent()
+        verify(paykitLegacyImport, never()).run(any())
+
+        profile.complete(Unit)
+        assertTrue(tryAgain.await())
+        val order = inOrder(paykitWalletService, paykitLegacyImport)
+        order.verify(paykitWalletService).importContacts(listOf(VALID_CONTACT_KEY_A))
+        order.verify(paykitLegacyImport, atLeastOnce()).run(any())
+    }
+
+    /** A first try can have noted them from an older backup, before the homeserver says that they were deleted. */
+    @Test
+    fun `ring contacts count as added by the user before the wallet has them and they are dropped`() = test {
+        val stored = stubRingStore(RingContact(VALID_CONTACT_KEY_A, ""))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var isOffline = true
+        whenever(paykitWalletService.importContacts(any())).thenAnswer {
+            if (isOffline) throw TestAppError("offline")
+            Unit
+        }
+        val keptAtNote = mutableListOf<List<String>>()
+        whenever { paykitLegacyImport.forget(VALID_SELF_KEY, setOf(VALID_CONTACT_KEY_A)) }.thenAnswer {
+            keptAtNote += stored().ringContacts[VALID_SELF_KEY].orEmpty().map { it.publicKey }
+            Unit
+        }
+        whenever { paykitLegacyImport.run(any()) }.thenReturn(true)
+        openWallet()
+        assertTrue(sut.importLegacyContacts())
+        assertEquals(1, stored().ringContacts[VALID_SELF_KEY]?.size, "It couldn't move")
+
+        isOffline = false
+        assertTrue(sut.importLegacyContacts())
+
+        assertTrue(stored().ringContacts[VALID_SELF_KEY].isNullOrEmpty())
+        assertTrue(keptAtNote.isNotEmpty() && keptAtNote.all { it == listOf(VALID_CONTACT_KEY_A) })
+        val order = inOrder(paykitLegacyImport, paykitWalletService)
+        order.verify(paykitLegacyImport).forget(VALID_SELF_KEY, setOf(VALID_CONTACT_KEY_A))
+        order.verify(paykitWalletService).importContacts(listOf(VALID_CONTACT_KEY_A))
+    }
+
+    @Test
+    fun `nobody is added while it can't be saved that the user did`() = test {
+        val stored = stubRingStore(RingContact(VALID_CONTACT_KEY_A, ""))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever { paykitLegacyImport.forget(any(), any()) }.thenAnswer { throw TestAppError("locked") }
+        openWallet()
+        sut.importLegacyContacts()
+        assertEquals(1, stored().ringContacts[VALID_SELF_KEY]?.size, "The next load moves it")
+        verify(paykitWalletService, never()).importContacts(any())
+
+        val profile = PubkyProfile.placeholder(VALID_CONTACT_KEY_B)
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_B, existingProfile = profile).isFailure)
+        verify(paykitWalletService, never()).keepContacts(any())
+    }
+
+    @Test
+    fun `a seller the Shop import added to the ring contacts doesn't count as added by the user`() = test {
+        val stored = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "Alice"))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
+        stubShopPurchases(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        sut.loadContacts()
+        assertTrue(sut.importShopContacts().isSuccess)
+        lateinit var contacts: PaykitLegacyImport.ContactList
+        whenever { paykitLegacyImport.run(any()) }.doSuspendableAnswer {
+            contacts = it.getArgument(0)
+            true
+        }
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { throw TestAppError("offline") }
+        openWallet()
+        assertTrue(sut.importLegacyContacts())
+        assertEquals(2, stored().ringContacts[VALID_SELF_KEY]?.size, "They couldn't move")
+
+        contacts.block(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), takenOver = { emptySet() })
+
+        verify(paykitWalletService).importBlocks(listOf(VALID_CONTACT_KEY_B), emptySet())
+        verify(paykitLegacyImport, atLeastOnce()).forget(VALID_SELF_KEY, setOf(VALID_CONTACT_KEY_A))
+        verify(paykitLegacyImport, atLeastOnce()).noteSellers(VALID_SELF_KEY, setOf(VALID_CONTACT_KEY_B))
+    }
+
+    /** Dropped with what was read before, nothing would tell any more that the user added them. */
+    @Test
+    fun `a seller the user added on another phone while the ring contacts move stays for the next move`() = test {
+        val stored = stubRingStore(RingContact(VALID_CONTACT_KEY_A, "", isFromShop = true))
+        val backup = mapOf(VALID_SELF_KEY to listOf(RingContact(VALID_CONTACT_KEY_A, "Alice")))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var isMerged = false
+        whenever(paykitWalletService.importContacts(any())).doSuspendableAnswer {
+            if (!isMerged) {
+                isMerged = true
+                backgroundScope.launch { sut.restoreRingContacts(backup) }
+                yield()
+                assertEquals(listOf(false), stored().ringContacts[VALID_SELF_KEY]?.map { it.isFromShop })
+            }
+            emptyList()
+        }
+        openWallet()
+        repeat(2) { sut.importLegacyContacts() }
+
+        verify(paykitLegacyImport).noteSellers(VALID_SELF_KEY, setOf(VALID_CONTACT_KEY_A))
+        verify(paykitLegacyImport).forget(VALID_SELF_KEY, setOf(VALID_CONTACT_KEY_A))
+        assertNull(stored().ringContacts[VALID_SELF_KEY])
+    }
+
+    @Test
+    fun `a seller the user added on another phone counts as added by the user here too`() = test {
+        val seller = RingContact(VALID_CONTACT_KEY_A, "", isFromShop = true)
+        val stored = stubRingStore(seller, seller.copy(publicKey = VALID_CONTACT_KEY_B))
+        val backup = listOf(RingContact(VALID_CONTACT_KEY_A, "Alice"), seller.copy(publicKey = VALID_CONTACT_KEY_B))
+
+        sut.restoreRingContacts(mapOf(VALID_SELF_KEY to backup)).getOrThrow()
+
+        val added = listOf(false, true)
+        assertEquals(added, stored().ringContacts[VALID_SELF_KEY]?.map { it.isFromShop })
+    }
+
+    @Test
+    fun `the import from 3_2 blocks no ring contact that couldn't move to the wallet`() = test {
+        stubRingStore(RingContact(VALID_CONTACT_KEY_A, ""))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.importContacts(any())).thenAnswer { throw TestAppError("offline") }
+        lateinit var contacts: PaykitLegacyImport.ContactList
+        whenever { paykitLegacyImport.run(any()) }.doSuspendableAnswer {
+            contacts = it.getArgument(0)
+            true
+        }
+        openWallet()
+        assertTrue(sut.importLegacyContacts())
+
+        contacts.block(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), takenOver = { emptySet() })
+
+        verify(paykitWalletService).importBlocks(listOf(VALID_CONTACT_KEY_B), emptySet())
     }
 
     @Test
@@ -7435,8 +7637,8 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.importShopContacts().isSuccess)
         advanceUntilIdle()
 
-        val kept = listOf(RingContact(VALID_CONTACT_KEY_A, "Alice"), RingContact(VALID_CONTACT_KEY_B, ""))
-        assertEquals(kept, store().ringContacts[VALID_SELF_KEY])
+        val seller = RingContact(VALID_CONTACT_KEY_B, "", isFromShop = true)
+        assertEquals(listOf(RingContact(VALID_CONTACT_KEY_A, "Alice"), seller), store().ringContacts[VALID_SELF_KEY])
         assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), sut.contacts.value.map { it.publicKey }.toSet())
         verify(paykitWalletService, never()).importContacts(any())
     }

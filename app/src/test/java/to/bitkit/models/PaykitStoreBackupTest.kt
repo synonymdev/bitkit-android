@@ -113,6 +113,25 @@ class PaykitStoreBackupTest {
     }
 
     @Test
+    fun `another identity's store is left out too when only a part that isn't read here is no text`() {
+        val half = "\\ud800"
+        val parts = listOf(
+            """"$identityHex":{"later":"$half"}""",
+            """"$identityHex":{"later":[{"part":"$half"}]}""",
+            """"$identityHex":{"$half":1}""",
+            """"$identityHex":"$half"""",
+            """"$half":{}""",
+        )
+        for (part in parts) {
+            val backup = decode("""{"version":2,"createdAt":1,"stores":{$part}}""").with(other, copy(1uL, 1uL))
+
+            val written = backup.encode(createdAtMs = 1).decodeToString()
+
+            assertTrue(written.startsWith("""{"version":2,"createdAt":1,"stores":{"$otherHex":{"""), "$part: $written")
+        }
+    }
+
+    @Test
     fun `another identity's store stays as it was stored`() {
         val theirs = """"$otherHex":{"appId":"x","generation":1.5,"laterPart":[null]}"""
 

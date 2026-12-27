@@ -22,8 +22,8 @@ import to.bitkit.services.paykit.PaykitWalletService
 import javax.inject.Inject
 
 /**
- * Whether the wallet stayed closed, or a new one unread, because something couldn't be reached, and the way to try that
- * again now.
+ * Whether the wallet stayed closed, or a new one unread or without the payments of Bitkit 3.2, because something
+ * couldn't be reached, and the way to try that again now.
  */
 @HiltViewModel
 class WalletUnreachedViewModel @Inject constructor(
@@ -34,7 +34,10 @@ class WalletUnreachedViewModel @Inject constructor(
     private val isOpenUnread = combine(
         walletService.openToken,
         walletService.isFirstReadUnreached,
-    ) { openToken, isFirstReadUnreached -> if (openToken == 0L) null else isFirstReadUnreached }
+        pubkyRepo.areLegacyPaymentsUnreached,
+    ) { openToken, isFirstReadUnreached, areLegacyPaymentsUnreached ->
+        if (openToken == 0L) null else isFirstReadUnreached || areLegacyPaymentsUnreached
+    }
 
     /** Also while it is tried again. An open wallet whose session couldn't be checked has its lists. */
     val isUnreached: StateFlow<Boolean> = combine(
@@ -79,6 +82,7 @@ class WalletUnreachedViewModel @Inject constructor(
                     viewModelScope.launch { pubkyRepo.awaitIdentityReady() }
                 }
                 walletService.readAgain()
+                pubkyRepo.importLegacyContacts()
             }
 
             // The sign-in goes on with the wallet, which can't open before it.

@@ -208,7 +208,7 @@ class PaykitPaymentOutcomesTest {
         val effects = PaykitAppOutcomeEffects(
             checks,
             linkContact = { _, _ -> },
-            notify = { notice, attempt -> notices += notice to attempt?.failure },
+            notify = { notice, ended -> notices += notice to ended.failure },
         )
         val attempt = PaykitMethodAttempt(
             attemptId = "a1",
@@ -261,16 +261,20 @@ class PaykitPaymentOutcomesTest {
             { PaymentOutcome.Uncertain(it) },
         )
         for ((index, outcome) in outcomes.withIndex()) {
-            val told = mutableListOf<Toast>()
-            val collected = backgroundScope.launch { ToastEventBus.events.collect { told += it } }
+            for (isInJournal in listOf(true, false)) {
+                val told = mutableListOf<Toast>()
+                val collected = backgroundScope.launch { ToastEventBus.events.collect { told += it } }
 
-            for (attemptId in listOf("$index a", "$index b")) {
-                effects.apply(outcome(attemptId), payment = null, attempt = attempt(attemptId))
+                for (attemptId in listOf("$index $isInJournal a", "$index $isInJournal b")) {
+                    val attempt = attempt(attemptId).takeIf { isInJournal }
+                    effects.apply(outcome(attemptId), payment = null, attempt = attempt)
+                }
+
+                assertEquals(2, told.size, "$told")
+                assertEquals(2, told.distinct().size, "$told")
+                assertEquals(1, told.distinctBy { it.description to it.testTag }.size, "$told")
+                collected.cancel()
             }
-
-            assertEquals(2, told.distinct().size, "$told")
-            assertEquals(1, told.distinctBy { it.description to it.testTag }.size, "$told")
-            collected.cancel()
         }
     }
 

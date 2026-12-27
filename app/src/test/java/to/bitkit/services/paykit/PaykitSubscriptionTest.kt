@@ -232,6 +232,25 @@ class PaykitSubscriptionTest {
     }
 
     @Test
+    fun `a proposal past its expiry stays shown until the list is complete, but takes no answer`() {
+        val expiry = Instant.fromEpochMilliseconds(1)
+        val proposals = listOf(
+            assertNotNull(request.copy(expiresAtMs = 1L).toSubscription()),
+            assertNotNull(sent.copy(expiresAtMs = 1L).toSubscription()),
+        )
+        for (proposal in proposals) {
+            assertFalse(proposal.isProposalVisible(expiry))
+            assertTrue(proposal.isExpired(expiry))
+
+            val behind = proposal.copy(mayBeBehind = true)
+            assertTrue(behind.isProposalVisible(expiry))
+            assertFalse(behind.isExpired(expiry))
+            assertFalse(behind.isProposalActionable(expiry))
+            assertFalse(behind.canCancel(expiry))
+        }
+    }
+
+    @Test
     fun `a subscription is named by its note, and a paid period knows its method`() {
         val subscription = assertNotNull(
             request.copy(

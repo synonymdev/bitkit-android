@@ -116,6 +116,8 @@ data class PaykitSubscription(
     val isAmountSupported: Boolean = true,
     /** The payee may have canceled it after the backup this wallet was restored from. */
     val isHeldAfterRestore: Boolean = false,
+    /** No whole list was read since its proposal expired, so a record still to come may say that it was accepted. */
+    val mayBeBehind: Boolean = false,
     /** The ways to pay the payee chose; empty when it takes any. */
     val acceptedEndpointIdentifiers: List<String> = emptyList(),
     val paidPeriods: List<PaykitBillingPeriod>,
@@ -148,11 +150,16 @@ data class PaykitSubscription(
     val isRecurrenceSupported: Boolean get() = recurrence.unit !in UNSUPPORTED_UNITS
 
     fun isProposalVisible(now: Instant): Boolean =
-        state == State.PROPOSED && !isPast(proposalExpiresAt, now) && !isPast(endsAt, now)
+        state == State.PROPOSED && !isProposalExpired(now) && !isPast(endsAt, now)
+
+    /** Whether it can still be accepted or withdrawn, by what is known of it. */
+    private fun isProposalOpen(now: Instant): Boolean = isProposalVisible(now) && !isPast(proposalExpiresAt, now)
+
+    private fun isProposalExpired(now: Instant): Boolean = !mayBeBehind && isPast(proposalExpiresAt, now)
 
     /** Whether the user can subscribe: only to one Bitkit could then pay. */
     fun isProposalActionable(now: Instant): Boolean =
-        isProposalVisible(now) && isRecurrenceSupported && isAmountSupported && isAnswerable
+        isProposalOpen(now) && isRecurrenceSupported && isAmountSupported && isAnswerable
 
     fun isActive(now: Instant): Boolean = state == State.ACTIVE && !isPast(endsAt, now)
 
@@ -160,10 +167,10 @@ data class PaykitSubscription(
         isCreatedByUser && (isProposalVisible(now) || isActive(now) || paidPeriods.isNotEmpty())
 
     fun canCancel(now: Instant): Boolean =
-        endsAt == null && (isActive(now) || isCreatedByUser && isProposalVisible(now))
+        endsAt == null && (isActive(now) || isCreatedByUser && isProposalOpen(now))
 
     fun isExpired(now: Instant): Boolean = state in EXPIRED || isPast(endsAt, now) ||
-        state == State.PROPOSED && isPast(proposalExpiresAt, now)
+        state == State.PROPOSED && isProposalExpired(now)
 
     /** A canceled subscription is paid for up to its last paid period, whatever its fixed end date. */
     fun canceledPaidThrough(): Instant? =
@@ -182,6 +189,10 @@ data class PaykitSubscription(
     fun nextPeriodAfter(now: Instant): PaykitBillingPeriod? =
         PaykitBillingPeriods.upcoming(recurrence, emptyList(), now.toEpochMilliseconds()).firstOrNull()
             ?.toPaykitBillingPeriod()
+
+    /** As a whole list read at [atMs] has it. */
+    fun asReadAt(atMs: Long): PaykitSubscription =
+        copy(mayBeBehind = !isPast(proposalExpiresAt, Instant.fromEpochMilliseconds(atMs)))
 
     private fun isPast(date: Instant?, now: Instant): Boolean = date != null && date <= now
 }

@@ -6,8 +6,11 @@ import com.synonym.bitkitcore.PubkyCompanionClaimException
 import com.synonym.bitkitcore.PubkyException
 import com.synonym.bitkitcore.PubkyGrantSession
 import com.synonym.bitkitcore.parsePubkyAuthUrl
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
@@ -386,6 +389,28 @@ class PubkyServiceTest : BaseUnitTest() {
             assertTrue("/pub/paykit/:rw" in signInCapabilities.split(','), held)
         }
     }
+
+    @Test
+    fun `the secret for the wallet's paths is only of a session that has them, also when it is replaced meanwhile`() =
+        test {
+            assertNull(sut.dispatchSessionSecret(PUBLIC_KEY), "No session")
+            whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
+            val narrow = grantSession("session-secret", capabilities = "/pub/pubky.app/:rw")
+            sut.activateRegisteredIdentity(narrow, "secret")
+            assertNull(sut.dispatchSessionSecret(PUBLIC_KEY))
+
+            val extended = grantSession("extended-secret", WALLET_CAPABILITIES)
+            whenever(narrow.publicKey).thenAnswer {
+                runBlocking { sut.activateRegisteredIdentity(extended, "secret") }
+                PUBLIC_KEY
+            }
+            // On another thread, as the replacement needs the queue that this test can run on.
+            val secret = withContext(Dispatchers.Default) { sut.dispatchSessionSecret(PUBLIC_KEY) }
+            assertNull(secret, "Replaced as it is read")
+
+            assertEquals("extended-secret", sut.dispatchSessionSecret(PUBLIC_KEY))
+            assertNull(sut.dispatchSessionSecret(OTHER_KEY))
+        }
 
     @Test
     fun `a session refresh keeps the dispatch paths the session already holds`() = test {

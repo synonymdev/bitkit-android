@@ -11,7 +11,9 @@ import com.synonym.paykit.EntryReceipt
 import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
+import com.synonym.paykit.MethodException
 import com.synonym.paykit.MethodOutcome
+import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
@@ -62,6 +64,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -74,6 +77,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -107,6 +111,7 @@ import to.bitkit.async.appScope
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.fromHex
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PaykitAmount
@@ -135,6 +140,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -146,6 +152,7 @@ class PaykitWalletRequestsTest {
     companion object {
         private val PAYER_BYTES = ByteArray(32) { 4 }
         private val PAYER = checkNotNull(PubkyPublicKeyFormat.fromBytes(PAYER_BYTES))
+        private val OTHER_PAYEE = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 5 }))
         private val HASH = ByteArray(32) { 9 }
         private val RECORD = ByteArray(8) { 7 }
         private val OTHER_HASH = ByteArray(32) { 10 }
@@ -167,6 +174,9 @@ class PaykitWalletRequestsTest {
     /** Whether the feed is read at once, for each failed call that can have left a message. */
     private val messagesLeft = mutableListOf<Boolean>()
     private val storeReads = mutableListOf<Pair<NativeWallet, WalletReceiveReport>>()
+
+    /** How many reads of the feed the wallet answered with its records listed. */
+    private var readsAnswered = 0
     private var onListsReceived: (NativeWallet, Set<String>) -> Unit = { _, _ -> }
     private lateinit var sut: PaykitWalletRequests
 
@@ -272,6 +282,7 @@ class PaykitWalletRequestsTest {
         onMessageLeft = { messagesLeft += it },
         isPaused = isPaused,
         onPaused = onPaused,
+        onReadAnswered = { readsAnswered++ },
         onStoreRead = { wallet, report -> storeReads += wallet to report },
         savedContacts = { savedContacts },
         isListSender = { it in listSenders },
@@ -297,10 +308,11 @@ class PaykitWalletRequestsTest {
         deadlineMs: ULong? = null,
         label: String? = null,
         metadata: String? = null,
+        reference: String = "Dinner",
     ) = mock<OneTimeRequest> {
         on { id } doReturn RequestId(PAYER_BYTES, ByteArray(32) { seed })
         on { amount } doReturn PaykitBitcoin.amount(1uL)
-        on { paymentReference } doReturn "Dinner"
+        on { paymentReference } doReturn reference
         on { this.status } doReturn status
         on { this.held } doReturn held
         on { proposalExpiresAtMs } doReturn expiresAtMs
@@ -359,7 +371,7 @@ class PaykitWalletRequestsTest {
 
         val result = sut.pay(RequestId(PAYER_BYTES, HASH), plan)
 
-        assertEquals(plan, staged?.copy(request = null, payee = null))
+        assertEquals(plan.copy(payee = PAYER, destination = reviewed), staged?.copy(request = null))
         assertNull(stage.current)
         assertEquals(PaykitPayResult.Outcome(outcome), result)
         verify(wallet).acknowledgePaymentOutcome(outcome)
@@ -502,7 +514,7 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a payment by hand waits while a slow read goes on or another payment runs, and ends soon after`() = runTest {
+    fun `a payment by hand waits while a slow read goes on, however long another payment takes`() = runTest {
         val writes = MutableStateFlow(0L)
         val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), storeWrites = writes)
         whenever(wallet.receive()).doSuspendableAnswer {
@@ -521,13 +533,13 @@ class PaykitWalletRequestsTest {
         assertEquals(49L, secondsOfAPayment(), "the last write came after 40")
 
         launch {
-            stage.during(byHand) {
+            stage.during(byHand.copy(payee = OTHER_PAYEE)) {
                 stage.began("other")
                 delay(25.seconds)
             }
         }
         runCurrent()
-        assertEquals(27L, secondsOfAPayment(), "the other payment ended after 25")
+        assertEquals(9L, secondsOfAPayment(), "nothing was written since")
         verify(wallet, never()).payRequest(any(), any())
     }
 
@@ -979,6 +991,132 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment the method gets only after its call ended never takes the place of the next one`() = runTest {
+        val paid = mutableListOf<String>()
+        val sut = createSut()
+        val method = payingMethod(sut, paid)
+        var pay: suspend () -> PaymentResult = { pending("") }
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer { pay() }
+        // Either the first call names its attempt, or only the references tell the two requests apart.
+        for ((reference, isNamed) in listOf("Dinner" to true, "Lunch" to false)) {
+            val (lateId, nextId) = "late $reference" to "next $reference"
+            val first = request(1, OneTimeRequestStatus.OPEN, reference = reference)
+            val second = request(2, OneTimeRequestStatus.OPEN, reference = "Dinner")
+            whenever(wallet.requests()).thenReturn(requestList(first, second))
+            sut.notifyChanged()
+            pay = {
+                if (!isNamed) throw WalletException.OutcomeUnknown(failure("transport_no_answer"))
+                pending(lateId)
+            }
+            sut.payUnderAllowance(shown(first.id, reference), "0303", 5uL) { true }
+            var late: Result<MethodOutcome>? = null
+            pay = {
+                late = runCatching { method.pay(automatic(lateId, reference)) }
+                method.pay(automatic(nextId, "Dinner"))
+                pending(nextId)
+            }
+            sut.payUnderAllowance(second.id, "0303", 5uL) { true }
+
+            assertIs<MethodException.NotSubmitted>(late?.exceptionOrNull(), reference)
+            assertEquals("invoice $nextId", paid.single(), reference)
+            assertNull(sut.journal.attempt(lateId), reference)
+            paid.clear()
+        }
+    }
+
+    private suspend fun payingMethod(
+        sut: PaykitWalletRequests,
+        paid: MutableList<String>,
+    ): PaykitWalletPaymentMethod {
+        whenever(rails.isNodeRunning()).thenReturn(true)
+        whenever(rails.stagedPlan()).thenAnswer { stage.current }
+        whenever(rails.began(any(), any())).thenAnswer { stage.began(it.getArgument(0), it.getArgument<String>(1)) }
+        whenever(rails.paymentHash(any())).thenAnswer { it.getArgument<String>(0) }
+        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any()))
+            .thenAnswer { paid += it.getArgument<String>(0) }
+        val scope = appScope(Dispatchers.Unconfined, "PaykitWalletRequestsTest")
+        return PaykitWalletPaymentMethod(rails, usdt = null, sut.journal, scope, lightningWait = Duration.ZERO)
+    }
+
+    /** What Paykit hands over for a request it pays under the Allowance "0303". */
+    private fun automatic(id: String, reference: String) = MethodPayment(
+        payer = ByteArray(32),
+        payee = PAYER_BYTES,
+        endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+        payload = "invoice $id",
+        amount = PaykitBitcoin.amount(5uL),
+        attemptId = id,
+        paymentReference = reference,
+        userStarted = false,
+        allowanceRecordKey = byteArrayOf(0x03, 0x03),
+    )
+
+    private fun pending(id: String) = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending(id)), emptyList())
+
+    @Test
+    fun `a request gets its payment whatever its reference says and no other one, listed or not`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val generated = PaykitPaymentReference.of(note = "", orderId = "0a1b2c3d")
+        val references = listOf(
+            generated,
+            PaykitPaymentReference.of(note = generated, orderId = "1"),
+            "  Lunch  with\u00A0Ana ",
+            "\uD83C\uDF5C e\u0301 ".repeat(51) + "!",
+            "x".repeat(256),
+        )
+        val payments = references.flatMapIndexed { index, reference ->
+            val request = request((index + 1).toByte(), OneTimeRequestStatus.OPEN, reference = reference)
+            listOf(requestList(request), requestList()).map { Triple(it, request.id, automatic("$index", reference)) }
+        }
+        val isFor = mutableListOf<Boolean?>()
+        for ((listed, id, automatic) in payments) {
+            whenever(wallet.requests()).thenReturn(listed)
+            val reference = checkNotNull(automatic.paymentReference)
+            val byHand = automatic.copy(payload = reviewed.payload, userStarted = true, allowanceRecordKey = null)
+            fun ask(payment: MethodPayment) = listOf(reference, "Gym").forEach {
+                isFor += stage.current?.isFor(payment.copy(paymentReference = it))
+            }
+            whenever(wallet.payRequest(any(), any())).thenAnswer {
+                ask(byHand)
+                pending("by hand")
+            }
+            whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).thenAnswer {
+                ask(automatic)
+                pending("automatic")
+            }
+
+            createSut().pay(shown(id, reference), plan, reviewed) { true }
+            assertEquals(listOf<Boolean?>(true, false), isFor, "By hand: '$reference'")
+            isFor.clear()
+            createSut().payUnderAllowance(shown(id, reference), "0303", 5uL) { true }
+            assertEquals(listOf<Boolean?>(true, false), isFor, "Under an allowance: '$reference'")
+            isFor.clear()
+        }
+    }
+
+    @Test
+    fun `a request the wallet doesn't list right now is paid by its own time and note`() = runTest {
+        whenever(wallet.requests()).thenReturn(requestList())
+        val request = shown(RequestId(PAYER_BYTES, HASH)).copy(expiresAtMs = 90_000L, note = "Lunch")
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val staged = mutableListOf<PaykitReviewedRequest?>()
+        whenever(wallet.payRequest(any(), any())).thenAnswer {
+            staged += stage.current?.request
+            pending("by hand")
+        }
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).thenAnswer {
+            staged += stage.current?.request
+            pending("automatic")
+        }
+
+        createSut().pay(request, plan, reviewed) { true }
+        createSut().payUnderAllowance(request, "0303", 5uL) { true }
+
+        val own = Instant.fromEpochMilliseconds(90_000L) to "Lunch"
+        assertEquals(listOf(own, own), staged.map { it?.expiresAt to it?.note })
+    }
+
+    @Test
     fun `nothing is paid under an allowance while more of the feed waits or it is stopped`() = runTest {
         whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
             .thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
@@ -1024,6 +1162,30 @@ class PaykitWalletRequestsTest {
                 assertEquals(isAtEnd, sut.readToEnd(wallet), "$index")
             }
         }
+
+    @Test
+    fun `each read that listed the records is told of as the wallet answers it, whoever asked for it`() = runTest {
+        val reads = listOf(
+            receiveReport() to 1,
+            receiveReport(more = true) to 1,
+            receiveReport(stopped = true) to 1,
+            receiveReport(recordsUnlisted = "listing") to 0,
+        )
+        reads.forEachIndexed { index, (report, told) ->
+            whenever(wallet.receive()).thenReturn(report)
+            readsAnswered = 0
+            sut.receive(wallet)
+            assertEquals(told, readsAnswered, "$index")
+
+            sut.readFeed(wallet)
+            assertEquals(2 * told, readsAnswered, "$index")
+        }
+
+        whenever(wallet.receive()).thenAnswer { throw WalletException.RetryLater(failure("offline")) }
+        readsAnswered = 0
+        assertTrue(runCatching { sut.receive(wallet) }.isFailure)
+        assertEquals(0, readsAnswered)
+    }
 
     @Test
     fun `an action is over once a read sent all that was kept, also while the wallet waits for a key`() = runTest {
@@ -1078,6 +1240,33 @@ class PaykitWalletRequestsTest {
                 assertFalse(sut.paymentNews.value.isPaying, message)
                 assertEquals(if (isDecided) undecided else undecided + 1, sut.paymentNews.value.undecided, message)
             }
+        }
+    }
+
+    @Test
+    fun `the news names the attempt of a payment until its call ended`() = runTest {
+        val open = request(1, OneTimeRequestStatus.OPEN)
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
+        val errors = listOf(
+            null,
+            WalletException.OutcomeUnknown(failure("timeout")),
+            WalletException.NotSent(failure("no_destination")),
+        )
+        for (error in errors) {
+            val sut = createSut()
+            val underWay = mutableListOf(sut.paymentNews.value.underWay)
+            whenever(wallet.payRequest(any(), any())).thenAnswer {
+                stage.began("attempt")
+                underWay += sut.paymentNews.value.underWay
+                error?.let { throw it }
+                pending("attempt")
+            }
+
+            runCatching { sut.pay(open.id, plan) }
+
+            underWay += sut.paymentNews.value.underWay
+            assertEquals(listOf(emptySet(), setOf("attempt"), emptySet()), underWay, "$error")
         }
     }
 
@@ -1955,7 +2144,7 @@ class PaykitWalletRequestsTest {
         asksMethod.complete(Unit)
         sheet.join()
 
-        assertEquals(plan, staged?.copy(request = null, payee = null))
+        assertEquals(plan.copy(payee = PAYER, destination = reviewed), staged?.copy(request = null))
         assertNull(stage.current)
         verify(wallet).acknowledgePaymentOutcome(outcome)
     }
@@ -2298,7 +2487,7 @@ class PaykitWalletRequestsTest {
 
         assertEquals(PaykitPayment(PaykitPayResult.Outcome(outcome), null), sut.pay(id, plan, ways.last()) { true })
         verify(wallet).payRequest(eq(id), check { assertPays(ways.last(), it) })
-        assertEquals(plan.copy(payee = PAYER), staged?.copy(request = null))
+        assertEquals(plan.copy(payee = PAYER, destination = ways.last()), staged?.copy(request = null))
     }
 
     @Test
@@ -3318,6 +3507,169 @@ class PaykitWalletRequestsTest {
         assertFailsWith<WalletException.Closed> { sut.sentRequests() }
         advanceTimeBy(31.seconds)
         assertEquals(4, changes.size)
+    }
+
+    @Test
+    fun `a list that can't be read is read again after a while, unless something else tells of it`() = runTest {
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val changes = changesSeen()
+        whenever(wallet.requests()).thenReturn(requestList(complete = false))
+        assertFailsWith<PaykitRequestsError.RecordsNotListed> { sut.incomingRequests() }
+        whenever(wallet.requests()).thenAnswer { throw WalletException.Closed() }
+        sut.expireReads()
+        assertFailsWith<WalletException.Closed> { sut.incomingRequests() }
+        advanceTimeBy(1.minutes)
+        assertEquals(0, changes.size)
+
+        doAnswer { throw WalletException.RetryLater(failure("transport")) }.whenever(wallet).requests()
+        repeat(2) {
+            sut.expireReads()
+            assertFailsWith<WalletException.RetryLater> { sut.incomingRequests() }
+            advanceTimeBy(29.seconds)
+            assertEquals(it, changes.size)
+            advanceTimeBy(2.seconds)
+            assertEquals(it + 1, changes.size)
+        }
+
+        doReturn(requestList(request(1, OneTimeRequestStatus.OPEN))).whenever(wallet).requests()
+        sut.expireReads()
+        assertEquals(1, sut.incomingRequests().size)
+        val told = changes.size
+        sut.incomingRequests()
+        advanceTimeBy(1.minutes)
+        assertEquals(told, changes.size)
+    }
+
+    /** Told at once, two screens would have each other read on and on without a pause. */
+    @Test
+    fun `lists that can be read only now and then are read again after a while, not at once`() = runTest {
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        var reads = 0
+        whenever(wallet.requests()).thenAnswer {
+            reads++
+            // It ends in any case, so that this fails and doesn't hang.
+            if (reads % 2 == 1 && reads < 20) throw WalletException.RetryLater(failure("transport"))
+            requestList()
+        }
+        repeat(2) {
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                sut.changes.onStart { emit(Unit) }.collect { runSuspendCatching { sut.incomingRequests() } }
+            }
+        }
+        runCurrent()
+        assertEquals(2, reads)
+        advanceTimeBy(29.seconds)
+        assertEquals(2, reads)
+        advanceTimeBy(2.seconds)
+        assertEquals(4, reads)
+    }
+
+    /** Only the first read that works after it tells the lists at once. */
+    @Test
+    fun `lists that can be read only now and then don't read on and on once a change came due`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val expiring = requestList(request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 60_000uL))
+        whenever(wallet.requests()).thenReturn(expiring)
+        repeat(2) {
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                sut.changes.onStart { emit(Unit) }.collect { runSuspendCatching { sut.incomingRequests() } }
+            }
+        }
+        runCurrent()
+        var reads = 0
+        doAnswer {
+            reads++
+            // It ends in any case, so that this fails and doesn't hang.
+            if (reads % 2 == 1 && reads < 20) throw WalletException.RetryLater(failure("transport"))
+            requestList()
+        }.whenever(wallet).requests()
+
+        advanceTimeBy(61.seconds)
+        assertEquals(4, reads)
+        advanceTimeBy(31.seconds)
+        assertEquals(6, reads)
+    }
+
+    /** The change that came due has them all read again at once only one more time. */
+    @Test
+    fun `a list that fails after a change came due doesn't have the others read on and on`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val expiring = requestList(request(1, OneTimeRequestStatus.OPEN, expiresAtMs = 60_000uL))
+        whenever(wallet.requests()).thenReturn(expiring)
+        val reads = listOf<suspend () -> Any>(sut::incomingRequests, sut::recurringRequests, sut::recurringRequests)
+        for (read in reads) {
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                sut.changes.onStart { emit(Unit) }.collect { runSuspendCatching { read() } }
+            }
+        }
+        runCurrent()
+        doAnswer { throw WalletException.RetryLater(failure("transport")) }.whenever(wallet).requests()
+        var recurringReads = 0
+        doAnswer {
+            recurringReads++
+            // It ends in any case, so that this fails and doesn't hang.
+            if (recurringReads % 2 == 1 && recurringReads < 20) throw WalletException.RetryLater(failure("transport"))
+            recurringRequestList()
+        }.whenever(wallet).recurringRequests()
+
+        advanceTimeBy(61.seconds)
+        assertEquals(4, recurringReads)
+        advanceTimeBy(30.seconds)
+        assertEquals(6, recurringReads)
+    }
+
+    @Test
+    fun `the lists are told at the moment they are to reload, unless the wallet closed`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val changes = changesSeen()
+
+        repeat(2) { sut.reloadAt(60_000) }
+        advanceTimeBy(60.seconds)
+        assertEquals(0, changes.size)
+        runCurrent()
+        assertEquals(1, changes.size)
+
+        sut.reloadAt(120_000)
+        sut.onReset()
+        assertEquals(2, changes.size)
+        advanceTimeBy(5.minutes)
+        assertEquals(2, changes.size)
+    }
+
+    @Test
+    fun `the lists are told at once when the moment they are to reload just passed`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        val changes = changesSeen()
+        advanceTimeBy(60.seconds)
+
+        sut.reloadAt(60_000)
+        advanceTimeBy(1.seconds)
+
+        assertEquals(1, changes.size)
+    }
+
+    @Test
+    fun `the lists are told once after a while of what couldn't be read beside them`() = runTest {
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val changes = changesSeen()
+
+        repeat(2) { sut.reloadLater() }
+        advanceTimeBy(29.seconds)
+        assertEquals(0, changes.size)
+        advanceTimeBy(5.minutes)
+        assertEquals(1, changes.size)
     }
 
     @Test
@@ -6111,6 +6463,49 @@ class PaykitWalletRequestsTest {
         assertTrue(changes.isNotEmpty())
     }
 
+    /** No later read gets over it, so nothing has it read again, and what a list shows beside it still shows. */
+    @Test
+    fun `a damaged file of the sent requests gives the lists none, and stays as it is`() = runTest {
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val file = File(folder.root, "sent.json").apply { writeText("damaged") }
+        val changes = changesSeen()
+
+        assertEquals(emptyList(), sut.sentForLists().requests)
+        assertFailsWith<SerializationException>("Whoever counts on them hears of it") { sut.sentRequests() }
+        advanceTimeBy(5.minutes)
+        assertEquals(0, changes.size)
+        assertEquals("damaged", file.readText())
+    }
+
+    /** Its record is looked for only when it is past its expiry as the read begins, so the next read does. */
+    @Test
+    fun `a sent request that expires while the list is read isn't told expired before the next read`() = runTest {
+        var nowMs = 0L
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(nowMs)
+        }
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
+        stubSending()
+        sut.sendRequest(PAYER, bitcoin(1_500uL), "coffee", expiresAtMs = 1_000L, listOf(invoice))
+        whenever(wallet.payeeActivity()).thenReturn(activityList(notLoaded = 1uL))
+        whenever(wallet.blockedCounterparties()).thenAnswer {
+            nowMs = 1_000
+            emptyList<ByteArray>()
+        }
+        sut.expireReads()
+        val changes = changesSeen()
+
+        val read = sut.sentForLists()
+        assertEquals(0L, read.atMs)
+        assertEquals(listOf(true), read.requests.map { it.isRecordUnloaded })
+        runCurrent()
+        assertEquals(1, changes.size)
+        assertEquals(listOf(true), sut.sentRequests().map { it.isRecordUnloaded }, "Its record is still to load")
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        sut.expireReads()
+        assertEquals(listOf(false), sut.sentRequests().map { it.isRecordUnloaded })
+    }
+
     @Test
     fun `an answer that comes while the records are read counts for the sent requests`() = runTest {
         stubSending()
@@ -6140,6 +6535,20 @@ class PaykitWalletRequestsTest {
 
             assertEquals(isLoading, sut.isHistoryLoading())
         }
+    }
+
+    /** A list without any payment shows that it is loading until that is told. */
+    @Test
+    fun `whether older payments are still to load is asked again after a while when it can't be told`() = runTest {
+        sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val changes = changesSeen()
+        whenever(wallet.requests()).thenReturn(requestList())
+        whenever(wallet.payeeActivity()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
+
+        assertFailsWith<WalletException.RetryLater> { sut.isHistoryLoading() }
+        assertEquals(0, changes.size)
+        advanceTimeBy(31.seconds)
+        assertEquals(1, changes.size)
     }
 
     @Test
@@ -6729,6 +7138,169 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment waits for the one to another contact only until that began`() = runTest {
+        val first = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1uL, payee = PAYER)
+        val second = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 2uL, payee = OTHER_PAYEE)
+        val answers = List(2) { CompletableDeferred<Unit>() }
+        val began = mutableListOf<Pair<PaykitPaymentPlan, String>>()
+        val payments = listOf(first, second).zip(answers) { plan, answer ->
+            backgroundScope.async { stage.during(plan, onBegan = { began += plan to it }) { answer.await() } }
+        }
+        runCurrent()
+        assertEquals(first, stage.current)
+
+        stage.began(first, "first")
+        runCurrent()
+        assertEquals(second, stage.current)
+
+        // Neither what the first does from then on nor its answer is the second one's.
+        stage.began(first, "late")
+        answers[0].complete(Unit)
+        runCurrent()
+        assertEquals(second, stage.current)
+
+        stage.began(second, "second")
+        assertNull(stage.current)
+        answers[1].complete(Unit)
+        payments.awaitAll()
+        assertEquals(listOf(first to "first", second to "second"), began)
+    }
+
+    @Test
+    fun `a payment that begins only after its call ended isn't taken for the next one to the contact`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1uL, payee = PAYER)
+        val began = mutableListOf<String>()
+        stage.during(plan) {}
+
+        stage.during(plan.copy(), onBegan = began::add) {
+            stage.began(plan, "late")
+            assertEquals(plan, stage.current)
+        }
+
+        assertEquals(emptyList(), began)
+    }
+
+    @Test
+    fun `no payee is kept once the last payment to them ended or gave up its turn`() = runTest {
+        fun plan(payee: String) = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1uL, payee = payee)
+        val answers = List(2) { CompletableDeferred<Unit>() }
+        val first = backgroundScope.async {
+            stage.during(plan(PAYER)) {
+                stage.began("first")
+                answers[0].await()
+            }
+        }
+        val waiting = List(2) { backgroundScope.async { stage.during(plan(PAYER)) { answers[1].await() } } }
+        val other = backgroundScope.async { runCatching { stage.during(plan(OTHER_PAYEE)) { error("refused") } } }
+        runCurrent()
+        assertTrue(other.isCompleted)
+        assertEquals(setOf(PAYER), stage.payees)
+
+        waiting[0].cancelAndJoin()
+        answers[0].complete(Unit)
+        first.await()
+        runCurrent()
+        assertEquals(setOf(PAYER), stage.payees)
+
+        answers[1].complete(Unit)
+        waiting[1].await()
+        assertEquals(emptySet(), stage.payees)
+    }
+
+    @Test
+    fun `a second payment to a contact waits until the first has its answer`() = runTest {
+        val answer = CompletableDeferred<PaymentResult>()
+        val asked = mutableListOf<RequestId>()
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            asked += it.getArgument<RequestId>(0)
+            stage.began("attempt")
+            answer.await()
+        }
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val ids = listOf(HASH, HASH, OTHER_HASH).map { RequestId(PAYER_BYTES, it) }
+
+        val payments = ids.map { id -> async { sut.pay(id, plan) }.also { runCurrent() } }
+
+        assertEquals(ids.take(1), asked)
+        answer.complete(pendingPayment())
+        payments.awaitAll()
+        // Paykit itself refuses a request that is paid or being paid already.
+        assertEquals(ids.groupingBy { it }.eachCount(), asked.groupingBy { it }.eachCount())
+    }
+
+    @Test
+    fun `a payment without a request goes while one to another contact waits for its answer`() = runTest {
+        val answer = CompletableDeferred<PaymentResult>()
+        var staged: PaykitPaymentPlan? = null
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            stage.began("first")
+            answer.await()
+        }
+        whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer {
+            staged = stage.current
+            stage.began("attempt")
+            pendingPayment()
+        }
+        val sut = createSut(canPayWithoutRequest = true)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val first = async { sut.pay(RequestId(PAYER_BYTES, HASH), plan) }
+        runCurrent()
+
+        val second = async { sut.payContact(OTHER_PAYEE, plan, reviewed.copy(isPublic = true)) { true }.result }
+        runCurrent()
+
+        assertTrue(second.isCompleted)
+        assertEquals(pendingPayment().payResult(), second.await())
+        assertEquals(OTHER_PAYEE, staged?.payee)
+        assertFalse(first.isCompleted)
+        answer.complete(pendingPayment())
+        first.await()
+    }
+
+    @Test
+    fun `how a payment ended is told once and as its own while one to another contact waits for its answer`() =
+        runTest {
+            val firstFailed: PaymentOutcome = PaymentOutcome.Failed("first", "no route")
+            val secondPaid: PaymentOutcome = PaymentOutcome.Paid("second", "message")
+            val told = mutableListOf<Pair<PaymentOutcome, Boolean>>()
+            val effects = recordingEffects { outcome, isShown -> told += outcome to isShown }
+            val sut = createSut(canPayWithoutRequest = true, effects = effects)
+            val answers = List(2) { CompletableDeferred<PaymentResult>() }
+            whenever(wallet.payments()).thenReturn(emptyList())
+            whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+                stage.began("first")
+                answers[0].await()
+            }
+            whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer {
+                stage.began("second")
+                answers[1].await()
+            }
+            val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+            var isSecondShown = true
+            val first = async { sut.pay(RequestId(PAYER_BYTES, HASH), plan) }
+            runCurrent()
+            val second = async { sut.payContact(OTHER_PAYEE, plan, reviewed) { isSecondShown } }
+            runCurrent()
+
+            // Each is left to its own screen, as long as that is open.
+            sut.handleOutcomes(listOf(firstFailed), wallet)
+            assertEquals(emptyList(), told)
+            isSecondShown = false
+            repeat(2) { sut.handleOutcomes(listOf(secondPaid), wallet) }
+            assertEquals(listOf(secondPaid to false), told)
+            answers[1].complete(PaymentResult(PaymentDecision.Outcome(secondPaid), emptyList()))
+            runCurrent()
+            assertEquals(true to false, second.isCompleted to first.isCompleted)
+            assertEquals(listOf(secondPaid to false), told)
+
+            answers[0].complete(PaymentResult(PaymentDecision.Outcome(firstFailed), emptyList()))
+            first.await()
+            assertEquals(listOf(secondPaid to false, firstFailed to true), told)
+        }
+
+    @Test
     fun `paying a contact without a request is unavailable while the gate is off`() = runTest {
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
 
@@ -6828,7 +7400,7 @@ class PaykitWalletRequestsTest {
         val result = createSut(canPayWithoutRequest = true).payContact(PAYER, plan)
 
         assertEquals(PaykitPayResult.Outcome(outcome), result)
-        assertEquals(plan.copy(payee = PAYER), staged)
+        assertEquals(plan.copy(payee = PAYER, destination = reviewed), staged)
         assertNull(stage.current)
         verify(wallet).payWithoutRequest(
             payee = check { assertTrue(it.contentEquals(PAYER_BYTES)) },
@@ -6969,6 +7541,42 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment told as its screen closed isn't told again by its answer`() = runTest {
+        val pending = PendingPaymentRepo()
+        val told = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+        val effects = PaykitAppOutcomeEffects(
+            checks(),
+            linkContact = { _, _ -> },
+            notify = { notice, _ -> told += notice },
+            isToldByApp = pending::tellsEnd,
+            follow = pending::follow,
+        )
+        val sut = createSut(canPayWithoutRequest = true, effects = effects)
+        val toldByClosing = mutableListOf<Boolean>()
+        var closes = false
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer {
+            sut.journal.begin(lightningAttempt())
+            stage.began("attempt")
+            PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message")), emptyList())
+        }
+        // The end was left to the screen by then, which closes before the payment is handed to it.
+        whenever(wallet.acknowledgePaymentOutcome(any())).doSuspendableAnswer {
+            sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.PAID) }
+            closes = true
+        }
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        sut.payContact(PAYER, plan, reviewed) {
+            if (closes) toldByClosing += pending.leaveScreen()
+            !closes
+        }
+        runCurrent()
+
+        assertEquals(listOf(true), toldByClosing)
+        assertEquals(emptyList(), told)
+    }
+
+    @Test
     fun `a payment that its method didn't make yet, or failed to, waits for Paykit's answer`() = runTest {
         for (state in listOf(PaykitMethodAttempt.State.SUBMITTING, PaykitMethodAttempt.State.FAILED)) {
             File(folder.root, "journal.json").delete()
@@ -6993,8 +7601,7 @@ class PaykitWalletRequestsTest {
         val answers = stubContactPayments(CompletableDeferred(), CompletableDeferred())
         val sut = createSut(canPayWithoutRequest = true)
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
-        val other = checkNotNull(PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 5 }))
-        val payments = listOf(PAYER, other).map { async { sut.payContact(it, plan) } }
+        val payments = listOf(PAYER, OTHER_PAYEE).map { async { sut.payContact(it, plan) } }
         runCurrent()
 
         answers.forEach { it.complete(pendingPayment()) }

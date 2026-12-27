@@ -145,6 +145,10 @@ class PubkyService @Inject constructor(
     /** The live session secret of [publicKey], for the Paykit host's homeserver. Null when it is not signed in. */
     fun sessionSecret(publicKey: String): String? = ownSessionSecret(publicKey)
 
+    /** As [sessionSecret], but null too while that session lacks some of the wallet's paths. */
+    fun dispatchSessionSecret(publicKey: String): String? =
+        ownSession(publicKey)?.takeIf { it.hasDispatchAccess() }?.sessionSecret
+
     /**
      * The Paykit wallet writes its paths through the identity's own session. A session restored with an older scope
      * lacks some of them, so it is replaced by a fresh sign-in, never kept beside a second one. Only the signed-in
@@ -166,8 +170,7 @@ class PubkyService @Inject constructor(
     }
 
     /** Whether [ensureDispatchSession] would have to replace the session. */
-    fun lacksDispatchAccess(): Boolean =
-        session?.let { !it.capabilities.split(',').containsAll(DISPATCH_CAPABILITIES) } == true
+    fun lacksDispatchAccess(): Boolean = session?.hasDispatchAccess() == false
 
     suspend fun initialize() = configureMutex.withLock {
         if (isConfigured) return@withLock
@@ -558,8 +561,13 @@ class PubkyService @Inject constructor(
         return paths.filter { it.startsWith(directory) }
     }
 
-    private fun ownSessionSecret(publicKey: String): String? =
-        session?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }?.sessionSecret
+    private fun ownSessionSecret(publicKey: String): String? = ownSession(publicKey)?.sessionSecret
+
+    private fun ownSession(publicKey: String): PubkyGrantSession? =
+        session?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
+
+    private fun PubkyGrantSession.hasDispatchAccess(): Boolean =
+        capabilities.split(',').containsAll(DISPATCH_CAPABILITIES)
 
     private fun publicFileUri(publicKey: String): String {
         val rawKey = requireNotNull(PubkyPublicKeyFormat.normalized(publicKey)) { "Invalid Pubky public key" }

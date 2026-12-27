@@ -8,6 +8,7 @@ import com.synonym.paykit.DeliveryEvent
 import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
+import com.synonym.paykit.MethodPayment
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PayeeActivityList
 import com.synonym.paykit.PayeeRequest
@@ -1011,6 +1012,24 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a proposal expires only by a complete list`() = runTest {
+        withDays {
+            nowMs = 2 * DAY
+            val open = subscription(acceptedAtMs = null)
+                .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+            for (proposal in listOf(open, open.copy(status = RecurringRequestStatus.EXPIRED))) {
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal, complete = false))
+                sut.notifyChanged()
+                assertEquals(PaykitSubscription.State.PROPOSED, sut.recurringSoFar().single().toSubscription()?.state)
+
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(proposal))
+                sut.notifyChanged()
+                assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.recurringRequests().single().status)
+            }
+        }
+    }
+
+    @Test
     fun `a subscription listed before stays while the list isn't complete`() = runTest {
         withDays {
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
@@ -1020,7 +1039,7 @@ class PaykitWalletSubscriptionsTest {
             sut.notifyChanged()
 
             assertEquals(listed.id, sut.recurringSoFar().single().id)
-            assertEquals(listOf(listed), sut.lastSubscriptions()?.first)
+            assertEquals(listOf(listed), sut.lastSubscriptions()?.first?.requests)
         }
     }
 
@@ -1512,7 +1531,7 @@ class PaykitWalletSubscriptionsTest {
         sut.notifyChanged()
         whenever(wallet.recurringRequests()).doSuspendableAnswer { awaitCancellation() }
         whenever(wallet.blockedCounterparties()).doSuspendableAnswer { awaitCancellation() }
-        assertEquals(recurring to sent, sut.lastSubscriptions())
+        assertEquals(recurring to sent, sut.lastSubscriptions()?.let { it.first.requests to it.second.requests })
 
         sut.onStoreReplaced()
         assertNull(sut.lastSubscriptions())
@@ -1829,6 +1848,39 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a period gets the payment that carries its subscription's reference and no other one`() = runTest {
+        withDays {
+            nowMs = 1
+            val generated = PaykitPaymentReference.of(note = "", orderId = "0a1b2c3d")
+            for (reference in listOf(generated, PaykitPaymentReference.of(generated, "1"), "x".repeat(256))) {
+                whenever(wallet.recurringRequests())
+                    .thenReturn(recurringRequestList(subscription().copy(paymentReference = reference)))
+                val sut = createSut()
+                val isFor = mutableListOf<Boolean?>()
+                whenever(wallet.payPeriod(any(), any(), any())).thenAnswer {
+                    isFor += listOf(reference, "Gym").map { stage.current?.isFor(payment(it)) }
+                    PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")), emptyList())
+                }
+
+                sut.payPeriod(sut.duePayments().single(), plan, reviewed) { true }
+
+                assertEquals(listOf<Boolean?>(true, false), isFor, reference)
+            }
+        }
+    }
+
+    private fun payment(reference: String) = MethodPayment(
+        payer = ByteArray(32),
+        payee = PAYER_BYTES,
+        endpoint = reviewed.endpoint,
+        payload = reviewed.payload,
+        amount = reviewed.amount,
+        attemptId = "attempt",
+        paymentReference = reference,
+        userStarted = true,
+    )
+
+    @Test
     fun `a period whose payment may have gone out is pending and never offered again`() = runTest {
         val errors = listOf(
             WalletException.OutcomeUnknown(failure("outcome_unknown")),
@@ -2103,6 +2155,37 @@ class PaykitWalletSubscriptionsTest {
                 advanceTimeBy(31.seconds)
                 assertEquals(told + 1, changes)
             }
+        }
+    }
+
+    /** Only a list read since then shows it as expired. */
+    @Test
+    fun `the lists are told once as a proposal expires`() = runTest {
+        withDays {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            sut = createSut(ioDispatcher = dispatcher)
+            var changes = 0
+            backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+            val open = subscription(acceptedAtMs = null)
+                .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+            val canceled = open.copy(
+                id = RequestId(PAYER_BYTES, ByteArray(32) { 7 }),
+                status = RecurringRequestStatus.CANCELLED,
+                proposalExpiresAtMs = (DAY / 2).toULong(),
+            )
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open, canceled))
+            assertEquals(2, sut.recurringRequests().size)
+
+            nowMs = DAY / 2
+            advanceTimeBy((DAY / 2 + 1).milliseconds)
+            assertEquals(0, changes)
+            nowMs = DAY
+            advanceTimeBy((DAY / 2).milliseconds)
+            assertEquals(1, changes)
+
+            assertTrue(sut.recurringRequests().any { it.status == PaykitIncomingRequest.Status.EXPIRED })
+            advanceTimeBy(DAY.milliseconds)
+            assertEquals(1, changes)
         }
     }
 

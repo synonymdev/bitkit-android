@@ -133,6 +133,7 @@ class SubscriptionsOverviewTest {
         val pubky = mock<PubkyRepo> {
             on { awaitsSession } doReturn MutableStateFlow(false)
             on { isRestoringSession } doReturn MutableStateFlow(false)
+            on { areLegacyPaymentsUnreached } doReturn MutableStateFlow(false)
         }
         val viewModel = WalletUnreachedViewModel(wallet, pubky)
         var uiState by mutableStateOf(SubscriptionsUiState())

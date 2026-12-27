@@ -1,7 +1,7 @@
 package to.bitkit.services.paykit
 
 import android.content.Context
-import androidx.core.os.bundleOf
+import android.os.Bundle
 import dagger.hilt.android.qualifiers.ApplicationContext
 import to.bitkit.R
 import to.bitkit.env.Env
@@ -29,7 +29,7 @@ class PaykitRequestNotifications internal constructor(
         context.pushNotification(
             title = context.getString(R.string.notification__payment_request__title),
             text = context.getString(R.string.notification__payment_request__body, name),
-            extras = bundleOf(EXTRA_PAYKIT_PAYMENT to request.key),
+            extras = Bundle().apply { putString(EXTRA_PAYKIT_PAYMENT, request.key) },
             id = requestNotificationId(request.key),
             tag = TAG,
         )

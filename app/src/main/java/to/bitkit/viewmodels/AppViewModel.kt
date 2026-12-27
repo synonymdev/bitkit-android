@@ -1681,7 +1681,7 @@ class AppViewModel @Inject constructor(
                 return
             }
             if (outcome.sessionNotified) return
-            if (closeActiveSendForFailedPayment(paymentHash, event.reason)) return
+            if (closeActiveSendForFailedPayment(paymentHash, event.reason) || isQuickPayShown(outcome.requestId)) return
             // Paykit's answer tells the ones it made, but for an Allowance's one, which is left to its request. Send
             // can have paid the invoice of one that failed before.
             val isTold = !isOfSend && (
@@ -1787,6 +1787,8 @@ class AppViewModel @Inject constructor(
 
     private suspend fun handlePaymentSuccessful(event: Event.PaymentSuccessful) {
         val paymentHash = event.paymentHash
+        // It has no failure to come any more, so the next one of its invoice is another payment's.
+        failedByEvent.remove(paymentHash, false)
         val quickPay = quickPayRepo.signalCompletion(
             paymentId = event.paymentId,
             paymentHash = paymentHash,
@@ -1816,6 +1818,10 @@ class AppViewModel @Inject constructor(
         if (_quickPayData.value == null || _currentSheet.value !is Sheet.Send) return false
         return _sendUiState.value.decodedInvoice?.paymentHash?.toHex() == paymentHash
     }
+
+    // Its screen shows how the payment ended, also when it is built anew meanwhile.
+    private fun isQuickPayShown(requestId: String?): Boolean =
+        requestId != null && requestId == _quickPayData.value?.id && _currentSheet.value is Sheet.Send
 
     private suspend fun refreshPaymentActivity(paymentHash: String) {
         // Spark records its own sends; the node's record of the hash is an earlier attempt that would overwrite it.
@@ -6479,7 +6485,7 @@ class AppViewModel @Inject constructor(
         // An invoice is paid at its own amount, so one that asks for another than the review showed is refused.
         if (_sendUiState.value.run { fixedLightningAmount?.let { it != amount } == true || isRefusedByLnurl() }) {
             toastPaykitRefusal(PaykitRefusal.CHANGED)
-            return
+            return returnToReview()
         }
         // Paying again an invoice already paid sends nothing: its earlier send of the same invoice is the receipt, with
         // the amount it paid. A repeat nothing backs, as with another invoice sharing the payment hash, is refused.
@@ -6547,9 +6553,13 @@ class AppViewModel @Inject constructor(
     private fun asksToReviewAgain(send: SendUiState): Boolean {
         if (!send.differsFromSwiped()) return false
         Logger.info("Asking to review a send whose amount or balance changed", context = TAG)
+        returnToReview()
+        return true
+    }
+
+    private fun returnToReview() {
         confirmedSendSession = null
         setSendEffect(SendEffect.ReviewAgain)
-        return true
     }
 
     /** Whether the LNURL to be paid doesn't accept the amount. A fixed one accepts only its own, in whole sats. */
@@ -6943,6 +6953,8 @@ class AppViewModel @Inject constructor(
         val mayBeUntold = wasPaidBefore || isSendReplaced(session) && currentSheet.value !is Sheet.Send
         result.onSuccess { actualPaymentHash ->
             Logger.info("Lightning send result payment hash: $actualPaymentHash", context = TAG)
+            // Its own event may have come before, or not at all.
+            failedByEvent.remove(paymentHash, false)
             // A repeat sends nothing, so it shows what the earlier payment sent, also when its amount was typed.
             val sentSats = if (wasPaidBefore) earlierLightningSend(actualPaymentHash)?.value else null
             onSendSuccess(
@@ -6970,6 +6982,8 @@ class AppViewModel @Inject constructor(
                 if (isReplaced) notifyReplacedPendingSend(pendingHash, pendingSats, settled, mayBeUntold)
                 return@onFailure
             }
+            // One that never went out has no event, so the next failure of its invoice is another payment's.
+            if (error !is LightningPaymentFailedError) failedByEvent.remove(paymentHash, false)
             createdMetadataPaymentId?.let { preActivityMetadataRepo.deletePreActivityMetadata(it) }
             lnurlComment?.let { activityRepo.clearPendingLightningMessage(paymentHash) }
             Logger.error("Error sending lightning payment", error, context = TAG)
@@ -7060,6 +7074,7 @@ class AppViewModel @Inject constructor(
             is Event.PaymentSuccessful if event.paymentHash == paymentHash ->
                 // The send screen may have moved on to another payment meanwhile, so only this send's contact counts.
                 PendingPaymentResolution.Success(paymentHash, amountWithFeeSats = null)
+                    .also { failedByEvent.remove(paymentHash, false) }
 
             is Event.PaymentFailed if event.paymentHash == paymentHash ->
                 PendingPaymentResolution.Failure(paymentHash, event.reason)
@@ -7334,8 +7349,14 @@ class AppViewModel @Inject constructor(
 
     fun resetQuickPay() = _quickPayData.update { null }
 
-    /** Makes a failed QuickPay a request of its own again, which gets a new payment. */
-    fun retryQuickPay() = _quickPayData.update { it?.copy(id = UUID.randomUUID().toString()) }
+    /**
+     * Makes the QuickPay request [failedId] one of its own again, which gets a new payment. False when it isn't the
+     * current one any more, as once it was tried again.
+     */
+    fun retryQuickPay(failedId: String?): Boolean {
+        val failed = _quickPayData.value?.takeIf { it.id == failedId } ?: return false
+        return _quickPayData.compareAndSet(failed, failed.copy(id = UUID.randomUUID().toString()))
+    }
 
     /**
      * Starts an empty send for the Send sheet on screen. The same sheet built anew with its activity, as after a change
@@ -9042,7 +9063,9 @@ class AppViewModel @Inject constructor(
         }
         // Left on screen it would tell the next identity.
         viewModelScope.launch {
-            pubkyRepo.publicKey.first { !PubkyPublicKeyFormat.matches(publicKey, it) }
+            combine(pubkyRepo.publicKey, toastManager.currentToast) { signedIn, shown ->
+                shown != toast || !PubkyPublicKeyFormat.matches(publicKey, signedIn)
+            }.first { it }
             toastManager.dismiss(toast)
         }
     }

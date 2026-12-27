@@ -43,9 +43,11 @@ import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitRequestSender.Companion.ANSWER_WAIT
 import to.bitkit.services.paykit.PaykitRequestsError
+import to.bitkit.services.paykit.PaykitSentRead
 import to.bitkit.services.paykit.PaykitSubscriptionAcceptance
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.stubRecurringForLists
 import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.theme.AppThemeSurface
 import java.io.IOException
@@ -82,7 +84,8 @@ class SubscriptionSheetTest {
             readError?.let { throw it }
             listOfNotNull(received)
         }
-        onBlocking { sentRequests() } doReturn emptyList()
+        stubRecurringForLists()
+        onBlocking { sentForLists() } doReturn PaykitSentRead(emptyList(), atMs = 0L)
         onBlocking { subscribe(any()) } doSuspendableAnswer {
             received = running
             PaykitSubscriptionAcceptance.Sent(PaykitFirstPayment(running))

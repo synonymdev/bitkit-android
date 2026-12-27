@@ -157,10 +157,11 @@ class PaykitStoreBackups internal constructor(
             .onFailure { Logger.warn("Failed to note a Paykit backup as this phone's", it, context = TAG) }
     }
 
-    /** The store is gone or another phone goes on with it, so nothing read of it counts any more. */
+    /** The store is gone or closed, or another phone goes on with it, so nothing read of it counts any more. */
     fun forgetReads() = synchronized(readLock) {
         lastRead = null
         asked = null
+        isTooLarge = false
     }
 
     /** No backup starts while the Pay screen is open, so none holds a payment up. Its result page doesn't count. */
@@ -171,9 +172,9 @@ class PaykitStoreBackups internal constructor(
     }
 
     /**
-     * Uploads the store as it is now. Fails when Paykit can't back it up now, or the server didn't take it: the change
-     * then still waits for its backup. What is stored stays once the wallet closed, whose next open asks again, and
-     * once its app left or stopped.
+     * Uploads the store as it is now. Fails when Paykit can't back it up now, as while the wallet closes, or the server
+     * didn't take it: the change then still waits for its backup, and the next open of the wallet asks again. Of a
+     * closed wallet there is nothing to upload until then. What is stored stays once its app left or stopped.
      */
     suspend fun upload() {
         awaitPayScreenClosed()
@@ -202,12 +203,9 @@ class PaykitStoreBackups internal constructor(
         val movesBefore = synchronized(readLock) { historyMoves }
         val data = runSuspendCatching { read.wallet.backup() to read.wallet.identity() }.getOrElse {
             Logger.warn("Failed to back up the Paykit store: '${describe(it)}'", context = TAG)
-            when (it) {
-                is WalletException.Closed -> synchronized(readLock) { asked = null }
-                is WalletException.Recovery -> Unit
-                else -> throw PaykitStoreNotBackedUp()
-            }
-            return
+            if (it is WalletException.Recovery) return
+            if (it is WalletException.Closed) synchronized(readLock) { asked = null }
+            throw PaykitStoreNotBackedUp()
         }
         val (bytes, identity) = data
         val copy = PaykitStoreCopy(read.appId, read.cursor.generation, read.cursor.sequence, bytes)
@@ -222,7 +220,9 @@ class PaykitStoreBackups internal constructor(
         }
         val result = runSuspendCatching { remote.save(identity, copy) }
         synchronized(readLock) {
-            isTooLarge = result.exceptionOrNull() is PaykitStoreTooLarge
+            // The store may be closed or gone by now, see [forgetReads].
+            isTooLarge = lastRead?.cursor?.appId == read.cursor.appId &&
+                result.exceptionOrNull() is PaykitStoreTooLarge
             // They moved after this copy was made.
             if (isTooLarge && historyMoves != movesBefore) onChanged()
         }

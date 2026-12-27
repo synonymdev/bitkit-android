@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import androidx.annotation.VisibleForTesting
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.DeliveryEvent
@@ -117,6 +118,8 @@ data class PaykitIncomingRequest(
     val isContradictory: Boolean = false,
     /** What a request being paid was until then, which it is again when Paykit was never told to pay it. */
     val statusBeforePayment: Status? = null,
+    /** Its payment reference as Paykit has it, which [note] doesn't always say; null where that isn't known. */
+    val paymentReference: String? = null,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -192,6 +195,7 @@ data class PaykitIncomingRequest(
             stopReason = PaykitStopReason.of(request.stopReason),
             isAutoPaid = request.allowance != null,
             isContradictory = isContradictory(request),
+            paymentReference = request.paymentReference,
         )
 
         @Suppress("CyclomaticComplexMethod")
@@ -295,6 +299,7 @@ data class PaykitIncomingRequest(
                 sharedEndpoints = (request.destination as? RequestDestination.Endpoints)
                     ?.takeUnless { request.perPeriodEndpoints }?.endpoints?.map { it.identifier },
                 isContradictory = isContradictory(request),
+                paymentReference = request.paymentReference,
             )
         }
 
@@ -644,6 +649,12 @@ enum class PaykitFeedReadEnd {
     }
 }
 
+/** The sent [requests] as read from [atMs] on, which says the ones that count as expired. */
+class PaykitSentRead(val requests: List<PaykitSentRequest>, val atMs: Long)
+
+/** All recurring [requests] as read at [atMs], which says the proposals that count as expired. */
+class PaykitRecurringRead(val requests: List<PaykitIncomingRequest>, val atMs: Long)
+
 /** A request this identity sent: the host's own order, kept before Paykit sends it. */
 @Serializable
 data class PaykitSentRequest(
@@ -872,25 +883,50 @@ data class PaykitSentRequest(
         }
 }
 
-/** The user's choice for the next payment, read by the method while Paykit pays. One payment runs at a time. */
+/**
+ * The user's choice for the next payment, which the method reads as it begins to pay. One is staged at a time, and each
+ * contact has one payment at a time.
+ */
 class PaykitPaymentPlans {
+    private class Staged(val plan: PaykitPaymentPlan, val onBegan: (attemptId: String) -> Unit)
+
+    /** Held until Paykit answered the payment. [payments] counts those that hold it or wait for it. */
+    private class Turn(val mutex: Mutex = Mutex(), var payments: Int = 0)
+
+    // Held while a payment is staged or previewed.
     private val mutex = Mutex()
 
-    @Volatile
-    var current: PaykitPaymentPlan? = null
-        private set
-
-    /** The attempt that pays [current], null before the payment method began one. */
-    @Volatile
-    var attemptId: String? = null
-        private set
+    // By payee, and only while a payment to them is under way.
+    private val turns = mutableMapOf<String, Turn>()
+    private val stagedLock = Any()
 
     @Volatile
-    private var onBegan: (String) -> Unit = {}
+    private var staged: Staged? = null
 
-    fun began(attemptId: String) {
-        this.attemptId = attemptId
-        onBegan(attemptId)
+    val current: PaykitPaymentPlan? get() = staged?.plan
+
+    @VisibleForTesting
+    val payees: Set<String> get() = synchronized(turns) { turns.keys.toSet() }
+
+    /**
+     * The method saved the attempt [attemptId], which pays [plan]. The plan pays no other one, so the next payment can
+     * be staged while Paykit still waits for this one or writes how it ended. False when [plan] is no longer staged,
+     * as another attempt pays it or its call ended.
+     */
+    fun began(plan: PaykitPaymentPlan, attemptId: String): Boolean {
+        val payment = staged?.takeIf { it.plan === plan } ?: return false
+        return end(payment) { payment.onBegan(attemptId) }
+    }
+
+    // Once for each payment, before the next one is staged. Its call goes on only after [atEnd].
+    private fun end(payment: Staged, atEnd: () -> Unit = {}): Boolean {
+        synchronized(stagedLock) {
+            if (staged !== payment) return false
+            atEnd()
+            staged = null
+        }
+        mutex.unlock()
+        return true
     }
 
     /** Set while Paykit only asks where a payment would go: no plan is staged then, and nothing is paid. */
@@ -898,7 +934,7 @@ class PaykitPaymentPlans {
     var preview: PaykitPreview? = null
         private set
 
-    /** Runs [body], which previews a payment as [preview] says, while no other payment or preview runs. */
+    /** Runs [body], which previews a payment as [preview] says, while no payment is staged or previewed. */
     suspend fun <T> previewing(preview: PaykitPreview, body: suspend () -> T): T = mutex.withLock {
         withContext(NonCancellable) {
             this@PaykitPaymentPlans.preview = preview
@@ -911,26 +947,32 @@ class PaykitPaymentPlans {
     }
 
     /**
-     * Stages [plan] while [body] pays; a second payment waits for the first, so neither reads the other's plan. A
-     * caller that ends meanwhile, as when its sheet closes, ends neither: Paykit pays on, and asks the method later.
-     * [onBegan] gets the attempt that pays the plan.
+     * Stages [plan] until [body], which pays, began the attempt that [onBegan] gets, so no payment reads another one's
+     * plan. A second payment to the same contact waits until [body] ends. A caller that ends meanwhile, as when its
+     * sheet closes, ends neither: Paykit pays on, and asks the method later.
      */
     suspend fun <T> during(
         plan: PaykitPaymentPlan,
         onBegan: (attemptId: String) -> Unit = {},
         body: suspend () -> T,
-    ): T = mutex.withLock {
+    ): T = inTurn(plan.payee.orEmpty()) {
+        mutex.lock()
         withContext(NonCancellable) {
-            attemptId = null
-            current = plan
-            this@PaykitPaymentPlans.onBegan = onBegan
+            val payment = Staged(plan, onBegan).also { staged = it }
             try {
                 body()
             } finally {
-                current = null
-                attemptId = null
-                this@PaykitPaymentPlans.onBegan = {}
+                end(payment)
             }
+        }
+    }
+
+    private suspend fun <T> inTurn(payee: String, pay: suspend () -> T): T {
+        val turn = synchronized(turns) { turns.getOrPut(payee) { Turn() }.also { it.payments++ } }
+        try {
+            return turn.mutex.withLock { pay() }
+        } finally {
+            synchronized(turns) { if (--turn.payments == 0) turns -= payee }
         }
     }
 }
