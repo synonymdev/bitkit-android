@@ -112,6 +112,9 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
             walletIdentity = null
             Unit
         }
+        whenever { paykitWalletService.untilSilent<Any>(any()) }.doSuspendableAnswer {
+            it.getArgument<suspend () -> Any>(0)()
+        }
         whenever(paykitWalletService.openToken).thenReturn(MutableStateFlow(0L))
         whenever(paykitWalletService.isPaused).thenReturn(MutableStateFlow(false))
         whenever(paykitWalletService.launchStart()).thenReturn(Job().apply { complete() })

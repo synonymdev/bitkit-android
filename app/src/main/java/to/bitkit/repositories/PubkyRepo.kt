@@ -25,6 +25,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -153,7 +154,7 @@ class PubkySignIn internal constructor(val publicKey: String, internal val gener
 @Serializable
 private data class StoredDeletedContacts(val pubkyDeletedContacts: Map<String, Set<String>>? = null)
 
-sealed class PubkyContactError(message: String) : AppError(message) {
+sealed class PubkyContactError(message: String, cause: Throwable? = null) : AppError(message, cause) {
     data object AlreadyExists : PubkyContactError("Contact already exists")
     data object CannotAddSelf : PubkyContactError("Cannot add your own pubky as a contact")
     data object InvalidFormat : PubkyContactError("Invalid pubky key format")
@@ -166,6 +167,10 @@ sealed class PubkyContactError(message: String) : AppError(message) {
 
     /** Subscriptions still run that deleting the profile would end, which the user wasn't told. */
     data object SubscriptionsToEnd : PubkyContactError("The profile has active subscriptions")
+
+    /** Paykit's server gave no answer so far. The change goes on, or Paykit sends it later, so it may go through. */
+    class Unconfirmed(cause: Throwable? = null) :
+        PubkyContactError("Paykit hasn't confirmed the change of the contact", cause)
 }
 
 private fun Throwable.hasCause(error: AppError): Boolean =
@@ -3240,14 +3245,23 @@ class PubkyRepo @Inject constructor(
             }
     }
 
-    /** Saves a contact for the sign-in current when it starts; once it ends, fails with `SignInChanged`. */
-    suspend fun addContact(
+    /**
+     * Saves a contact for the sign-in current when it starts; once it ends, fails with `SignInChanged`. While Paykit's
+     * server gives no answer, it fails with [PubkyContactError.Unconfirmed], and the save goes on.
+     */
+    suspend fun addContact(publicKey: String, existingProfile: PubkyProfile? = null): Result<Unit> {
+        val signIn = currentSignIn()
+        return untilSilent(signIn) { addContactToItsEnd(publicKey, existingProfile, signIn) }
+    }
+
+    private suspend fun addContactToItsEnd(
         publicKey: String,
-        existingProfile: PubkyProfile? = null,
+        existingProfile: PubkyProfile?,
+        startedBy: PubkySignIn?,
     ): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
             // Signed out before the add began: that is the sign-out's, as for a removal.
-            val signIn = currentSignIn() ?: throw PubkyContactError.SignInChanged
+            val signIn = startedBy ?: throw PubkyContactError.SignInChanged
             val prefixedKey = requireCanonicalAddableContactPublicKey(
                 publicKey = publicKey,
                 allowExisting = existingProfile != null,
@@ -3341,11 +3355,41 @@ class PubkyRepo @Inject constructor(
     suspend fun isDeletingContact(publicKey: String): Boolean =
         PubkyPublicKeyFormat.canonicalized(publicKey)?.let { paykitWalletService.isLeaving(it) } == true
 
+    /**
+     * What [change] of a contact ends with, or [PubkyContactError.Unconfirmed] once Paykit's server gives no sign of an
+     * answer. Only the caller stops waiting then: the change goes on to its end, or until [signIn] ends.
+     */
+    private suspend fun untilSilent(signIn: PubkySignIn?, change: suspend () -> Result<Unit>): Result<Unit> {
+        val running = scope.async(start = CoroutineStart.UNDISPATCHED) { change() }
+        val result = try {
+            paykitWalletService.untilSilent { running.await() }
+        } catch (error: CancellationException) {
+            withContext(NonCancellable) { running.cancelAndJoin() }
+            throw error
+        }
+        return result ?: runSuspendCatching {
+            // The next identity is told nothing of it.
+            whileSignedIn(signIn) {
+                Logger.warn("Got no answer yet to the change of a contact, which goes on", context = TAG)
+                scope.launch {
+                    running.await().onFailure { Logger.warn("Failed to change a contact late", it, context = TAG) }
+                }
+                throw PubkyContactError.Unconfirmed()
+            }
+        }
+    }
+
     /** Deletes a contact for the sign-in current when it starts; once it ends, fails with `SignInChanged`. */
     suspend fun removeContact(publicKey: String): Result<Unit> = removeContact(publicKey, currentSignIn())
 
-    /** Deletes a contact for [signIn]; once it ends, or with none, fails with `SignInChanged`. */
-    suspend fun removeContact(publicKey: String, signIn: PubkySignIn?): Result<Unit> = runSuspendCatching {
+    /**
+     * Deletes a contact for [signIn]; once it ends, or with none, fails with `SignInChanged`. Where the contact may
+     * still go later, it fails with [PubkyContactError.Unconfirmed].
+     */
+    suspend fun removeContact(publicKey: String, signIn: PubkySignIn?): Result<Unit> =
+        untilSilent(signIn) { removeContactToItsEnd(publicKey, signIn) }
+
+    private suspend fun removeContactToItsEnd(publicKey: String, signIn: PubkySignIn?) = runSuspendCatching {
         withContext(ioDispatcher) {
             // Signed out before the removal began: that is the sign-out's, as one that stops it on the way.
             signIn ?: throw PubkyContactError.SignInChanged
@@ -3367,11 +3411,18 @@ class PubkyRepo @Inject constructor(
             // A Ring identity's contacts are in the store alone, which forgets this one below.
             if (!keepsRingContacts()) {
                 // A sign-out closes the wallet under the removal, which then fails as closed: that is the sign-out's.
+                var mayArrive = false
                 runSuspendCatching {
-                    notingDeletion(signIn, listOf(prefixedKey)) { paykitWalletService.deleteContact(prefixedKey) }
+                    notingDeletion(signIn, listOf(prefixedKey)) {
+                        runSuspendCatching { paykitWalletService.deleteContact(prefixedKey) }.getOrElse {
+                            mayArrive = it is PaykitRequestsError.PartlyDeleted && it.begun.isNotEmpty() &&
+                                it.cause.leavesMessage()
+                            throw it
+                        }
+                    }
                 }.onFailure {
                     requireCurrentAfterFailure(signIn)
-                    throw it
+                    throw if (mayArrive) PubkyContactError.Unconfirmed(it) else it
                 }
             }
             requireCurrent(signIn)
@@ -4745,7 +4796,8 @@ class PubkyRepo @Inject constructor(
         runSuspendCatching { paykitWalletService.keepContacts(profiles.map { it.publicKey }) }.onFailure {
             // Whom the wallet surely doesn't have keeps the name from 3.2.
             val unsaved = runSuspendCatching { added - paykitWalletService.peers().contacts }.getOrDefault(emptySet())
-            if (unsaved.isNotEmpty()) paykitLegacyImport.remember(key, unsaved)
+            // Once the sign-in ended, the wallet asked can be the next identity's.
+            if (unsaved.isNotEmpty() && isCurrent(signIn)) paykitLegacyImport.remember(key, unsaved)
             // A sign-out closes the wallet under the write, which then fails as closed: that is the sign-out's.
             requireCurrentAfterFailure(signIn)
             throw it
@@ -4762,7 +4814,7 @@ class PubkyRepo @Inject constructor(
         updateStoreWhile(signIn) {
             it.copy(deletedContacts = it.deletedContacts + (key to it.deletedContacts[key].orEmpty() - publicKeys))
         }
-        notifyBackupStateChanged()
+        if (isCurrent(signIn)) notifyBackupStateChanged()
     }
 
     // A placeholder's name is its key, kept blank so the contact's profile name shows once it is found.

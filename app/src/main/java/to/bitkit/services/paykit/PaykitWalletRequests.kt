@@ -1703,7 +1703,7 @@ class PaykitWalletRequests internal constructor(
 
     /** What [ask] gives, or null after [ANSWER_WAIT] without any sign of an answer, which is a write to the store. */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun <T : Any> untilSilent(ask: suspend () -> T): T? {
+    suspend fun <T : Any> untilSilent(ask: suspend () -> T): T? {
         val answer = flow<T?> { emit(ask()) }
         val silence = storeWrites.transformLatest<Long, T?> {
             delay(ANSWER_WAIT)

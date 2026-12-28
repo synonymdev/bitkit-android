@@ -2184,17 +2184,24 @@ class PaykitWalletService @Inject constructor(
     /**
      * Deletes a contact: its payment list is withdrawn and both reasons it was admitted go, so it can't write first
      * until the user adds it back. It is not blocked, so a request it sent before can still be paid by hand. Refused
-     * while a subscription runs with it.
+     * while a subscription runs with it. Whatever else ends it, it fails with [PaykitRequestsError.PartlyDeleted], as
+     * [deleteAllContacts] does.
      */
     suspend fun deleteContact(publicKey: String) = withContext(ioDispatcher) {
-        whileOpen {
-            val wallet = openWallet()
-            requireNoActiveSubscription(publicKey)
-            val peers = listOf(peer(publicKey))
-            markRequestsShown(peers)
-            removePeers(peers) { removePeer(wallet, it) }
-        }
+        val begun = mutableSetOf<String>()
+        runSuspendCatching {
+            whileOpen {
+                val wallet = openWallet()
+                requireNoActiveSubscription(publicKey)
+                val peers = listOf(peer(publicKey))
+                markRequestsShown(peers)
+                removePeers(peers) { peer -> removePeer(wallet, peer) { begun += it } }
+            }
+        }.getOrElse { throw it as? PubkyContactError ?: PaykitRequestsError.PartlyDeleted(begun, it) }
     }
+
+    /** What [ask] gives, or null once Paykit's server gives no sign of an answer, see [PaykitWalletRequests]. */
+    suspend fun <T : Any> untilSilent(ask: suspend () -> T): T? = requests.get().untilSilent(ask)
 
     /**
      * To be called before [contacts] are noted as deleted: until [onDeletionEnded], which has to follow, no Allowance

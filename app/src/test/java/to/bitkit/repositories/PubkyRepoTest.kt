@@ -49,6 +49,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -56,6 +57,7 @@ import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.junit.Before
 import org.junit.Test
@@ -211,6 +213,10 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.canOpen()).thenReturn(false)
         whenever(paykitWalletService.mayHoldWallet(any())).thenReturn(false)
         whenever(paykitWalletService.isSessionRefused()).thenReturn(false)
+        // As when Paykit's server gives no sign of an answer.
+        whenever { paykitWalletService.untilSilent<Any>(any()) }.doSuspendableAnswer {
+            withTimeoutOrNull(9.seconds) { it.getArgument<suspend () -> Any>(0)() }
+        }
         whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
         whenever(settingsStore.data).thenReturn(settingsFlow)
         whenever(settingsStore.isPaykitSwitchOn).thenReturn(flowOf(true))
@@ -6793,6 +6799,155 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a deletion a silent server holds up goes on once its caller stopped waiting`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        fun deleted() = store().deletedContacts[VALID_SELF_KEY].orEmpty()
+        fun shown() = sut.contacts.value.map { it.publicKey }
+        for (failure in listOf(null, TestAppError("refused"))) {
+            pubkyStore.update { it.copy(deletedContacts = emptyMap()) }
+            stubContacts(VALID_CONTACT_KEY_A)
+            sut.loadContacts()
+            val answer = CompletableDeferred<Unit>()
+            whenever(paykitWalletService.deleteContact(VALID_CONTACT_KEY_A)).doSuspendableAnswer {
+                answer.await()
+                failure?.let { throw PaykitRequestsError.PartlyDeleted(setOf(VALID_CONTACT_KEY_A), it) }
+            }
+
+            val deletion = backgroundScope.async { sut.removeContact(VALID_CONTACT_KEY_A) }
+            advanceTimeBy(8.9.seconds)
+            assertFalse(deletion.isCompleted)
+            advanceTimeBy(0.2.seconds)
+
+            assertTrue(deletion.isCompleted, "$failure")
+            assertIs<PubkyContactError.Unconfirmed>(deletion.await().exceptionOrNull())
+            assertEquals(listOf(VALID_CONTACT_KEY_A), shown())
+            assertEquals(setOf(VALID_CONTACT_KEY_A), deleted())
+
+            answer.complete(Unit)
+            runCurrent()
+
+            assertEquals(if (failure == null) emptyList() else listOf(VALID_CONTACT_KEY_A), shown())
+            assertEquals(if (failure == null) setOf(VALID_CONTACT_KEY_A) else emptySet(), deleted())
+        }
+    }
+
+    @Test
+    fun `a save a silent server holds up goes on once its caller stopped waiting`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val answer = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.keepContacts(any())).doSuspendableAnswer { answer.await() }
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+
+        val save = backgroundScope.async { sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice) }
+        advanceTimeBy(8.9.seconds)
+        assertFalse(save.isCompleted)
+        advanceTimeBy(0.2.seconds)
+
+        assertTrue(save.isCompleted)
+        assertIs<PubkyContactError.Unconfirmed>(save.await().exceptionOrNull())
+        assertEquals(emptyList(), sut.contacts.value)
+
+        answer.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
+    fun `a failed deletion is unconfirmed only while Paykit still sends the removal`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        val kept = mock<WalletFailure> {
+            on { code() } doReturn "transport_no_answer"
+            on { keptBatch() } doReturn ByteArray(1)
+        }
+        val unanswered = WalletException.OutcomeUnknown(kept)
+        val refused = TestAppError("refused")
+        val sent = setOf(VALID_CONTACT_KEY_A)
+        var end = PaykitRequestsError.PartlyDeleted(sent, unanswered)
+        whenever(paykitWalletService.deleteContact(any())).thenAnswer { throw end }
+        suspend fun delete(begun: Set<String>, cause: Throwable): Pair<Throwable?, Set<String>> {
+            pubkyStore.update { it.copy(deletedContacts = emptyMap()) }
+            clearInvocations(paykitWalletService)
+            end = PaykitRequestsError.PartlyDeleted(begun, cause)
+            val error = sut.removeContact(VALID_CONTACT_KEY_A).exceptionOrNull()
+            return error to store().deletedContacts[VALID_SELF_KEY].orEmpty()
+        }
+
+        val (error, deleted) = delete(sent, unanswered)
+        assertEquals(unanswered, assertIs<PubkyContactError.Unconfirmed>(error).cause)
+        assertEquals(sent, deleted)
+
+        // Nothing of the removal went out, so nobody has to ask the wallet.
+        assertEquals(unanswered to emptySet(), delete(emptySet(), unanswered))
+        verify(paykitWalletService, never()).contacts()
+        assertEquals(refused to emptySet(), delete(sent, refused))
+    }
+
+    @Test
+    fun `a contact's change goes on beside a sign-out, and its end leaves the next identity alone`() = test {
+        assertLateChangesLeaveTheNextIdentityAlone { assertTrue(sut.signOut().isSuccess) }
+    }
+
+    @Test
+    fun `a contact's change goes on beside a wipe, and its end leaves the next wallet alone`() = test {
+        assertLateChangesLeaveTheNextIdentityAlone { sut.wipeLocalState() }
+    }
+
+    /** The changes of a contact end after [endSignIn] and the next sign-in, whose identity has the same contact. */
+    private suspend fun TestScope.assertLateChangesLeaveTheNextIdentityAlone(endSignIn: suspend () -> Unit) {
+        val store = stubRingStore()
+        val changes = mapOf<String, suspend () -> Result<Unit>>(
+            "a deletion" to { sut.removeContact(VALID_CONTACT_KEY_A) },
+            "a save" to { sut.addContact(NEW_RING_CONTACT_KEY, PubkyProfile.placeholder(NEW_RING_CONTACT_KEY)) },
+        )
+        val cases = changes.flatMap { (name, change) ->
+            listOf(null, TestAppError("refused")).map { Triple("$name, $it", change, it) }
+        }
+        for ((case, change, failure) in cases) {
+            val answer = CompletableDeferred<Unit>()
+            val held: suspend (Any) -> Unit = {
+                answer.await()
+                failure?.let { throw it }
+            }
+            whenever(paykitWalletService.deleteContact(any())).doSuspendableAnswer { held(it) }
+            whenever(paykitWalletService.keepContacts(any())).doSuspendableAnswer { held(it) }
+            whenever(paykitWalletService.peers()).thenReturn(PaykitPeers(emptySet(), emptySet()))
+            authenticateForTesting(publicKey = VALID_SELF_KEY, contacts = listOf(VALID_CONTACT_KEY_A))
+            sut.loadContacts()
+            val waiting = backgroundScope.async { change() }
+            advanceTimeBy(1.seconds)
+
+            val end = backgroundScope.async { endSignIn() }
+            runCurrent()
+            assertTrue(end.isCompleted, "$case holds it up")
+            end.await()
+            authenticateForTesting(
+                publicKey = VALID_CONTACT_KEY_B,
+                secret = "next_secret",
+                contacts = listOf(VALID_CONTACT_KEY_A),
+            )
+            sut.loadContacts()
+            advanceTimeBy(10.seconds)
+            assertTrue(waiting.isCompleted, case)
+            assertEquals(PubkyContactError.SignInChanged, waiting.await().exceptionOrNull(), case)
+            val before = Triple(store(), sut.contacts.value, sut.backupStateVersion.value)
+            clearInvocations(paykitLegacyImport)
+
+            answer.complete(Unit)
+            advanceTimeBy(1.seconds)
+
+            assertEquals(before, Triple(store(), sut.contacts.value, sut.backupStateVersion.value), case)
+            assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey }, case)
+            verify(paykitLegacyImport, never()).remember(any(), any())
+            assertTrue(sut.signOut().isSuccess)
+        }
+    }
+
+    @Test
     fun `an edit of a contact removed meanwhile fails and writes nothing back`() = test {
         val store = stubGatedPubkyStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
@@ -7510,8 +7665,13 @@ class PubkyRepoTest : BaseUnitTest() {
             advanceTimeBy(31.seconds)
 
             assertTrue(deletion.isCompleted)
-            val error = assertIs<PaykitRequestsError.DeletionTimeout>(deletion.await().exceptionOrNull())
-            assertEquals("offline", error.cause?.message)
+            val error = deletion.await().exceptionOrNull()
+            if (contact == VALID_CONTACT_KEY_B) {
+                // Its user is told earlier, while the wallet is still asked.
+                assertIs<PubkyContactError.Unconfirmed>(error)
+            } else {
+                assertEquals("offline", assertIs<PaykitRequestsError.DeletionTimeout>(error).cause?.message)
+            }
             assertTrue(contact in store().deletedContacts[VALID_SELF_KEY].orEmpty())
         }
         verify(paykitWalletService).deleteAllContacts()

@@ -33,6 +33,7 @@ import to.bitkit.repositories.PubkySignIn
 import to.bitkit.ui.components.ProfileEditLink
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendPaused
+import to.bitkit.ui.utils.sendUnconfirmed
 import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -310,8 +311,10 @@ class EditContactViewModel @Inject constructor(
                     } else {
                         R.string.contacts__delete_error
                     }
-                    if (!ToastEventBus.sendPaused(it, context)) {
-                        ToastEventBus.send(type = Toast.ToastType.ERROR, title = context.getString(error))
+                    when {
+                        ToastEventBus.sendPaused(it, context) -> Unit
+                        it is PubkyContactError.Unconfirmed -> ToastEventBus.sendUnconfirmed(context)
+                        else -> ToastEventBus.send(type = Toast.ToastType.ERROR, title = context.getString(error))
                     }
                     Logger.error("Failed to delete contact '$redactedPublicKey'", it, context = TAG)
                     _uiState.update { it.copy(isDeleting = false) }

@@ -9352,7 +9352,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             whenever(it.removeKeptPeer(ALICE_BYTES)).thenAnswer { throw refused }
         }
 
-        assertEquals(refused, assertFails { sut.deleteContact(ALICE) })
+        assertEquals(refused, assertFailsWith<PaykitRequestsError.PartlyDeleted> { sut.deleteContact(ALICE) }.cause)
 
         inOrder(wallet, automaticPayments) {
             verify(wallet).removeReply(ALICE_BYTES)
@@ -10029,6 +10029,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verify(wallet).removeReply(ALICE_BYTES)
         verify(wallet, times(2)).removeKeptPeer(ALICE_BYTES)
+    }
+
+    @Test
+    fun `deleting a contact tells whether anything of the removal was begun`() = test {
+        val unanswered = WalletException.OutcomeUnknown(mock<WalletFailure>())
+        val kept = AllowedPeer(ALICE_BYTES, kept = true, reply = null)
+        var read: () -> AllowList = { throw unanswered }
+        val wallet = runningWallet {
+            whenever(it.allowList()).thenAnswer { read() }
+            whenever(it.removeReply(ALICE_BYTES)).thenAnswer { throw unanswered }
+            whenever(it.removeKeptPeer(ALICE_BYTES)).thenAnswer { throw unanswered }
+        }
+        suspend fun begun(): Set<String> {
+            val failure = assertFailsWith<PaykitRequestsError.PartlyDeleted> { sut.deleteContact(ALICE) }
+            assertEquals(unanswered, failure.cause)
+            return failure.begun
+        }
+
+        assertEquals(emptySet(), begun(), "Only read")
+        verify(wallet, never()).removeKeptPeer(any())
+        val withReply = allowList(peers = listOf(kept.copy(reply = mock<ReplyGrant>())))
+        read = { withReply }
+        assertEquals(emptySet(), begun(), "Stays a contact")
+        val withoutReply = allowList(peers = listOf(kept))
+        read = { withoutReply }
+        assertEquals(setOf(ALICE), begun())
     }
 
     @Test
