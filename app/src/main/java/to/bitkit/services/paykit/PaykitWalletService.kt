@@ -1950,9 +1950,10 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Adds contacts the user chose: each is kept, then unblocked when blocked, so a save cut short leaves the block as
-     * it was. Being kept alone lets a peer write first, so it needs no reply grant.
+     * it was. Being kept alone lets a peer write first, so it needs no reply grant. [onSaving] comes for each right
+     * before the first call that may save them.
      */
-    suspend fun keepContacts(publicKeys: List<String>) = withContext(ioDispatcher) {
+    suspend fun keepContacts(publicKeys: List<String>, onSaving: (String) -> Unit) = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
             val peers = distinctPeers(publicKeys)
@@ -1962,8 +1963,9 @@ class PaykitWalletService @Inject constructor(
                 noteReturning(wallet, peers, list)
                 peers.forEach { peer ->
                     requireStillOpen(wallet)
-                    wallet.keepPeer(peer)
                     val contact = checkNotNull(PubkyPublicKeyFormat.fromBytes(peer))
+                    onSaving(contact)
+                    wallet.keepPeer(peer)
                     if (list.deny.any { it.contentEquals(peer) }) {
                         requireStillOpen(wallet)
                         wallet.unblock(peer)

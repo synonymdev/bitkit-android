@@ -3429,6 +3429,8 @@ class PubkyRepo @Inject constructor(
                 var isBegun = false
                 runSuspendCatching {
                     notingDeletion(signIn) { note ->
+                        // Again, as another identity's wallet can be open by now.
+                        requireCurrent(signIn)
                         paykitWalletService.deleteContact(prefixedKey) {
                             note(it)
                             isBegun = true
@@ -4748,7 +4750,7 @@ class PubkyRepo @Inject constructor(
                 contactEdits = data.withEdits(identity, edits + (profile.publicKey to edit)),
             )
         }
-        notifyBackupStateChanged()
+        if (isCurrent(signIn)) notifyBackupStateChanged()
     }
 
     private fun PubkyStoreData.editsOf(publicKey: String) = contactEdits[ringKey(publicKey)].orEmpty()
@@ -4809,13 +4811,18 @@ class PubkyRepo @Inject constructor(
         if (added.isNotEmpty()) paykitLegacyImport.forget(key, added)
         // Again, as another identity's wallet can be open by now.
         requireCurrent(signIn)
-        runSuspendCatching { paykitWalletService.keepContacts(profiles.map { it.publicKey }) }.onFailure {
+        var saving: String? = null
+        runSuspendCatching {
+            paykitWalletService.keepContacts(profiles.map { it.publicKey }) { saving = it }
+        }.onFailure {
             // Whom the wallet surely doesn't have keeps the name from 3.2. A save that Paykit still sends can arrive
             // after any look at the wallet.
-            val unsaved = if (it.leavesMessage()) {
+            val mayArrive = if (it.leavesMessage()) setOfNotNull(saving) else emptySet()
+            val unsaved = if (mayArrive.containsAll(added)) {
                 emptySet()
             } else {
-                runSuspendCatching { added - paykitWalletService.peers().contacts }.getOrDefault(emptySet())
+                runSuspendCatching { added - mayArrive - paykitWalletService.peers().contacts }
+                    .getOrDefault(emptySet())
             }
             // Once the sign-in ended, the wallet asked can be the next identity's.
             if (unsaved.isNotEmpty() && isCurrent(signIn)) paykitLegacyImport.remember(key, unsaved)

@@ -9284,6 +9284,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `saving contacts tells each right before the call that may save them`() = test {
+        val unanswered = WalletException.OutcomeUnknown(mock<WalletFailure>())
+        val calls = mutableListOf<String>()
+        var read: () -> AllowList = { throw unanswered }
+        runningWallet {
+            whenever(it.allowList()).thenAnswer { read() }
+            whenever(it.keepPeer(ALICE_BYTES)).thenAnswer { calls += "Alice kept" }
+            whenever(it.keepPeer(BOB_BYTES)).thenAnswer { throw unanswered }
+        }
+        suspend fun save() = assertFails { sut.keepContacts(listOf(ALICE, BOB, CAROL)) { calls += it } }
+
+        assertEquals(unanswered, save())
+        assertEquals(emptyList(), calls)
+        val list = allowList()
+        read = { list }
+        assertEquals(unanswered, save())
+
+        assertEquals(listOf(ALICE, "Alice kept", BOB), calls)
+    }
+
+    @Test
     fun `a contact isn't saved again while their allowances can't be stopped`() = test {
         val list = allowList(deny = listOf(ALICE_BYTES.copyOf()))
         // Before a wallet runs, which calls this mock from another thread.
@@ -12857,6 +12878,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     private fun reconciliation() =
         WalletReconciliation(resolved = emptyList(), doubtful = emptyList(), payerSkipped = false)
+
+    private suspend fun PaykitWalletService.keepContacts(publicKeys: List<String>) = keepContacts(publicKeys) {}
 
     private suspend fun PaykitWalletService.deleteContact(publicKey: String) = deleteContact(publicKey) {}
 
