@@ -1977,7 +1977,7 @@ class PaykitWalletService @Inject constructor(
             val peers = distinctPeers(publicKeys)
             savingContacts {
                 contactLists.get().contactsSaving(wallet, peers.mapNotNull(PubkyPublicKeyFormat::fromBytes))
-                val list = allowList(wallet)
+                val list = listBeforeChange(wallet)
                 noteReturning(wallet, peers, list)
                 peers.forEach { peer ->
                     requireStillOpen(wallet)
@@ -2000,7 +2000,7 @@ class PaykitWalletService @Inject constructor(
         whileOpen {
             val wallet = openWallet()
             savingContacts {
-                val list = allowList(wallet)
+                val list = listBeforeChange(wallet)
                 val known = (list.deny + list.peers.filter { it.kept }.map { it.pubky }).map { it.toList() }.toSet()
                 val new = distinctPeers(publicKeys).filter { it.toList() !in known }
                 noteReturning(wallet, new, list)
@@ -2275,7 +2275,7 @@ class PaykitWalletService @Inject constructor(
         val publicKey = checkNotNull(PubkyPublicKeyFormat.fromBytes(peer))
         contactLists.get().removing(wallet, publicKey) {
             requireStillOpen(wallet)
-            val allowed = allowList(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }
+            val allowed = listBeforeChange(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }
             requireStillOpen(wallet)
             if (allowed?.kept != true) {
                 onRemoving(publicKey)
@@ -2323,6 +2323,12 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun allowList(wallet: NativeWallet): AllowList = contactLists.get().allowList(wallet)
+
+    // Of a read, an unknown outcome is a plain failure: the change wasn't begun, so it surely doesn't go through later.
+    private suspend fun listBeforeChange(wallet: NativeWallet): AllowList =
+        runSuspendCatching { allowList(wallet) }.getOrElse {
+            throw if (it is WalletException.OutcomeUnknown) WalletException.RetryLater(it.failure) else it
+        }
 
     // A stop or sign-out on the way ends a contact change: what is left belongs to no one, or to the next identity.
     private fun requireStillOpen(wallet: NativeWallet) {

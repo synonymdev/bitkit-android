@@ -9775,13 +9775,54 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         suspend fun save() = assertFails { sut.keepContacts(listOf(ALICE, BOB, CAROL)) { calls += it } }
 
-        assertEquals(unanswered, save())
+        assertEquals(unanswered.failure, assertIs<WalletException.RetryLater>(save()).failure)
         assertEquals(emptyList(), calls)
         val list = allowList()
         read = { list }
         assertEquals(unanswered, save())
 
         assertEquals(listOf(ALICE, "Alice kept", BOB), calls)
+    }
+
+    @Test
+    fun `contacts that can't be read before an import are a plain failure, as none was begun to be saved`() = test {
+        val unanswered = WalletException.OutcomeUnknown(failure("transport_no_answer"))
+        val wallet = runningWallet { whenever(it.allowList()).thenAnswer { throw unanswered } }
+
+        val error = assertFailsWith<WalletException.RetryLater> { sut.importContacts(listOf(ALICE)) }
+
+        assertEquals(unanswered.failure, error.failure)
+        verify(wallet, never()).keepPeer(any())
+    }
+
+    @Test
+    fun `a contact is leaving after a removal without an answer, not when it never began`() = test {
+        val unanswered = WalletException.OutcomeUnknown(failure("transport_no_answer"))
+        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        var read: () -> AllowList = { throw unanswered }
+        lateinit var service: PaykitWalletService
+        val lists = keptLists(givenBy = "0102") { service }
+        service = createSut(testDispatcher, lists)
+        val wallet = runningWallet(service) {
+            whenever(it.appId()).thenReturn(byteArrayOf(1, 2))
+            whenever(it.allowList()).thenAnswer { read() }
+            whenever(it.removeKeptPeer(ALICE_BYTES)).thenAnswer { throw unanswered }
+        }
+        val begun = mutableListOf<String>()
+        // Until a read that sent all, one from before the start may still be kept.
+        lists.onRead(lists.onReading(), hasSentAll = true)
+        assertFalse(lists.hasPendingRemoval())
+
+        val error = assertFailsWith<WalletException.RetryLater> { service.deleteContact(ALICE) { begun += it } }
+        assertEquals(unanswered.failure, error.failure)
+        assertEquals(emptyList(), begun)
+        verify(wallet, never()).removeKeptPeer(any())
+        assertFalse(lists.hasPendingRemoval(), "Their payment list can go out again")
+
+        read = { list }
+        assertEquals(unanswered, assertFails { service.deleteContact(ALICE) { begun += it } })
+        assertEquals(listOf(ALICE), begun)
+        assertTrue(lists.hasPendingRemoval())
     }
 
     @Test
@@ -10562,7 +10603,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             return calls.toList() to deletion.exceptionOrNull()
         }
 
-        assertEquals(emptyList<String>() to unanswered, callsOf())
+        val (begun, error) = callsOf()
+        assertEquals(emptyList(), begun)
+        assertEquals(unanswered.failure, assertIs<WalletException.RetryLater>(error).failure)
         val list = allowList(peers = listOf(kept))
         read = { list }
         assertEquals(listOf("reply", "note", "contact") to null, callsOf())
