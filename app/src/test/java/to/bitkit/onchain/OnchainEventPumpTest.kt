@@ -101,18 +101,22 @@ class OnchainEventPumpTest : BaseUnitTest() {
         history: Boolean = false,
     ) = OnchainWalletEvent(id = nextEventId++, txid = txid, own = own, history = history, kind = kind)
 
-    private fun transaction(sats: Long, inputs: List<TxInput> = emptyList()) = OnchainEventTransaction(
+    private fun transaction(
+        sats: Long,
+        inputs: List<TxInput> = emptyList(),
+        address: String = "address-of-$sats",
+    ) = OnchainEventTransaction(
         amountSats = sats,
         feeSats = null,
         feeRate = null,
-        address = "address-of-$sats",
+        address = address,
         firstSeen = (NOW - 10).toULong(),
         inputs = inputs,
         outputs = listOf(
             TxOutput(
                 scriptpubkey = "script",
                 scriptpubkeyType = "v0_p2wpkh",
-                scriptpubkeyAddress = "address-of-$sats",
+                scriptpubkeyAddress = address,
                 value = abs(sats),
                 n = 0u,
             ),
@@ -128,7 +132,8 @@ class OnchainEventPumpTest : BaseUnitTest() {
         own: Boolean = false,
         history: Boolean = false,
         inputs: List<TxInput> = emptyList(),
-    ) = event(txid, OnchainWalletEventKind.Received(transaction(sats, inputs)), own, history)
+        address: String = "address-of-$sats",
+    ) = event(txid, OnchainWalletEventKind.Received(transaction(sats, inputs, address)), own, history)
 
     private fun confirmed(
         txid: String = TX,
@@ -475,6 +480,21 @@ class OnchainEventPumpTest : BaseUnitTest() {
             notices,
         )
     }
+
+    @Test
+    fun `a replacement of the same value to another address is announced, unless the old address is unknown`() =
+        pumpTest {
+            drain(received(TX, address = "other"))
+            drain(received(OTHER_TX), replaced(TX, by = OTHER_TX))
+            assertEquals(listOf(TX, OTHER_TX), receivedNotices().map { it.txid })
+
+            listOf("", "Loading...").forEach { unknown ->
+                activities.put(activity("old$unknown", value = SATS.toULong(), seenAt = 5uL, address = unknown))
+                drain(received("new$unknown"), replaced("old$unknown", by = "new$unknown"))
+                assertNotNull(stored("new$unknown").seenAt)
+            }
+            assertEquals(2, receivedNotices().size)
+        }
 
     @Test
     fun `a replacement of a payment that was never announced is announced`() = pumpTest {
@@ -888,7 +908,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
                         toldBefore = notices.size
                         throw OnchainWalletNotOpen()
                     }
-                    next(null)
+                    next(OnchainRestoreFacts())
                 }
             }
 
@@ -905,7 +925,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
         assertFailsWith<OnchainWalletNotOpen> {
             pump().drain(store, 0) { next ->
                 if (++turns == 2) throw OnchainWalletNotOpen()
-                next(null)
+                next(OnchainRestoreFacts())
             }
         }
 
@@ -1336,11 +1356,121 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an unconfirmed payment is silent for good while the scan of a restore is owed`() = pumpTest {
+        drainOwingScan(received())
+
+        assertEquals(emptyList(), notices)
+        assertNotNull(stored().seenAt)
+
+        drain(confirmed(blockTime = NOW - 60))
+        assertEquals(emptyList(), notices)
+
+        // The scan ended: the next payment is news
+        drain(received(OTHER_TX))
+        assertEquals(listOf(OTHER_TX), receivedNotices().map { it.txid })
+    }
+
+    @Test
+    fun `it is silent also when its block or a replacement in a block comes in the same read`() = pumpTest {
+        drainOwingScan(received(), confirmed())
+        drainOwingScan(received(OTHER_TX), confirmed(THIRD_TX), replaced(OTHER_TX, by = THIRD_TX))
+
+        assertEquals(emptyList(), receivedNotices())
+        listOf(TX, THIRD_TX).forEach { assertNotNull(stored(it).seenAt) }
+    }
+
+    @Test
+    fun `it is silent also when the events are applied one by one`() = pumpTest {
+        activities.before["apply"] = {
+            activities.before.clear()
+            error("not all at once")
+        }
+
+        drainOwingScan(received(), confirmed())
+
+        assertEquals(emptyList(), notices)
+        assertNotNull(stored().seenAt)
+    }
+
+    @Test
+    fun `a payment to a saved, last shown or told address is announced once while that scan is owed`() = pumpTest {
+        val address = "address-of-$SATS"
+        val sets = mapOf(
+            TX to OnchainShown(savedAddress = address),
+            OTHER_TX to OnchainShown(lastShownAddress = address),
+            THIRD_TX to OnchainShown(told = listOf(OnchainToldReceipt(address, 0uL))),
+        )
+        sets.forEach { (txid, set) ->
+            shown.value = set
+            drainOwingScan(received(txid))
+            drain(confirmed(txid))
+        }
+
+        assertEquals(sets.keys.toList(), receivedNotices().map { it.txid })
+    }
+
+    @Test
+    fun `a payment first seen in a new block is announced while that scan is owed`() = pumpTest {
+        drainOwingScan(confirmed())
+
+        assertEquals(listOf(TX), receivedNotices().map { it.txid })
+    }
+
+    @Test
+    fun `an unconfirmed payment the scan of a restore finds is silent for good, as is its replacement`() = pumpTest {
+        drainRestored(received(history = true))
+        assertNotNull(stored().seenAt)
+
+        drainRestored(confirmed())
+        assertEquals(emptyList(), notices)
+
+        drainRestored(received(OTHER_TX, history = true))
+        drainRestored(received(THIRD_TX), replaced(OTHER_TX, by = THIRD_TX))
+        assertEquals(emptyList(), receivedNotices())
+
+        drainRestored(received("other value", sats = 800), replaced(THIRD_TX, by = "other value"))
+        assertEquals(listOf("other value"), receivedNotices().map { it.txid })
+    }
+
+    @Test
+    fun `a replacement to the shown address of a payment that was kept silent is announced`() = pumpTest {
+        shown.value = OnchainShown(savedAddress = "address-of-$SATS")
+        drainOwingScan(received(TX, address = "old"))
+        assertNotNull(stored().seenAt)
+
+        drainOwingScan(received(OTHER_TX), replaced(TX, by = OTHER_TX))
+
+        assertEquals(listOf(OTHER_TX), receivedNotices().map { it.txid })
+    }
+
+    @Test
+    fun `a silent payment is not marked while the shown addresses cannot be read, and its block decides`() = pumpTest {
+        shown.value = OnchainShown(savedAddress = "address-of-$SATS")
+        shown.readError = IllegalStateException("unreadable")
+        drainOwingScan(received())
+        assertEquals(emptyList(), notices)
+        assertNull(stored().seenAt)
+
+        shown.readError = null
+        drainOwingScan(confirmed())
+
+        assertEquals(listOf(TX), receivedNotices().map { it.txid })
+    }
+
+    private suspend fun drainOwingScan(vararg events: OnchainWalletEvent) = drainRestored(*events, isScanOwed = true)
+
+    /** `confirmed` is in block 100, one above the tip of the restore. */
+    private suspend fun drainRestored(vararg events: OnchainWalletEvent, isScanOwed: Boolean = false) {
+        store.pending += events
+        pump().drain(store, 0) { read -> read(OnchainRestoreFacts(historyUpTo = 99u, isScanOwed)) }
+    }
+
+    @Test
     fun `a payment from before a restore is silent whatever finds it, and a later one is announced once`() = pumpTest {
         shown.value = OnchainShown(savedAddress = "address-of-$SATS", lastShownAddress = "")
         suspend fun drainRestored(historyUpTo: UInt, vararg events: OnchainWalletEvent) {
             store.pending += events
-            pump().drain(store, 0) { read -> read(historyUpTo) }
+            pump().drain(store, 0) { read -> read(OnchainRestoreFacts(historyUpTo)) }
         }
 
         // `confirmed` is in block 100
@@ -1630,6 +1760,7 @@ private fun activity(
     contact: String? = null,
     createdAt: ULong? = FAKE_NOW - 3_600uL,
     seenAt: ULong? = null,
+    address: String = "address",
 ) = OnchainActivity(
     walletId = walletId,
     id = id,
@@ -1638,7 +1769,7 @@ private fun activity(
     value = value,
     fee = 0uL,
     feeRate = 1uL,
-    address = "address",
+    address = address,
     confirmed = confirmed,
     timestamp = timestamp,
     isBoosted = isBoosted,
@@ -1836,6 +1967,7 @@ internal class FakeEventActivities : OnchainEventActivities {
             value = abs(transaction.amountSats).toULong(),
             timestamp = transaction.firstSeen,
             createdAt = FAKE_NOW,
+            address = transaction.address.orEmpty(),
         )
         put(
             activity.copy(

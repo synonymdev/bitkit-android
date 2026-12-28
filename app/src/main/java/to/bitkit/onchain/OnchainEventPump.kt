@@ -71,11 +71,13 @@ object OnchainEventRules {
 
     /**
      * @property amountSats Received minus sent, as the event has it.
+     * @property history A full scan found the payment, or it has no block and the scan of a restore is still owed.
      * @property blockTime The block's time in seconds, for a `Confirmed` event.
      * @property activity The activity as it is after the events were applied. Null when there is none.
      * @property isBeforeRestore The payment was in a block before the wallet was restored, so it is no news whatever
      * found it and whatever address it pays.
-     * @property replacesAnnounced The payment replaces one of the same value that was announced.
+     * @property replacesAnnounced The payment replaces one of the same value to the same address that was announced,
+     * or that was kept silent for good.
      * @property paysShownAddress The payment is to an address the user was shown, so it is news although a full scan
      * found it: it came during that scan.
      * @property alreadyTold The part of the amount the receive screen told the user before the wallet listed it.
@@ -205,11 +207,16 @@ class OnchainEventFailureStore internal constructor(
 }
 
 /**
- * Runs one read of a drain, see [OnchainEventPump.drain]. Returns what the read returns. The read takes the height up
- * to which a payment in a block is one from before a restore, see [OnchainWalletFloors.historyUpTo].
+ * What the wallet's record says of its restore. The defaults are those of a wallet that was not restored.
+ *
+ * @property historyUpTo See [OnchainWalletFloors.historyUpTo]. Null exactly when the wallet was not restored.
+ * @property isScanOwed See [OnchainWalletFloors.isRestoreScanOwed].
  */
+data class OnchainRestoreFacts(val historyUpTo: UInt? = null, val isScanOwed: Boolean = false)
+
+/** Runs one read of a drain, see [OnchainEventPump.drain]. Returns what the read returns. */
 fun interface OnchainEventTurn {
-    suspend fun take(read: suspend (historyUpTo: UInt?) -> Boolean): Boolean
+    suspend fun take(read: suspend (restore: OnchainRestoreFacts) -> Boolean): Boolean
 }
 
 /**
@@ -464,13 +471,13 @@ class OnchainEventPump internal constructor(
     suspend fun drain(
         wallet: OnchainWalletInterface,
         walletIndex: Int,
-        inTurn: OnchainEventTurn = OnchainEventTurn { it(null) },
+        inTurn: OnchainEventTurn = OnchainEventTurn { it(OnchainRestoreFacts()) },
     ): OnchainEventDrainResult {
         val drain = Drain(wallet, walletIndex)
         try {
             repeat(MAX_BATCHES) {
                 currentCoroutineContext().ensureActive()
-                val hasMore = inTurn.take { turn.withLock { read(drain, historyUpTo = it) } }
+                val hasMore = inTurn.take { turn.withLock { read(drain, restore = it) } }
                 if (!hasMore) return drain.result()
             }
             return drain.result()
@@ -480,8 +487,8 @@ class OnchainEventPump internal constructor(
     }
 
     // One read of events with all that follows from it. False when nothing is pending.
-    private suspend fun read(drain: Drain, historyUpTo: UInt?): Boolean {
-        drain.historyUpTo = historyUpTo
+    private suspend fun read(drain: Drain, restore: OnchainRestoreFacts): Boolean {
+        drain.restore = restore
         val events = drain.wallet.listPendingEvents(BATCH_SIZE)
         if (events.isEmpty()) return false
         // Local work with an end, so it is finished also when the caller stops waiting: a read cut off between the
@@ -671,8 +678,10 @@ class OnchainEventPump internal constructor(
 
     // Kept for the drain, because its first read can make the app leave an address that its next read pays
     private suspend fun noteShown(drain: Drain) {
+        drain.isShownKnown = false
         runSuspendCatching { shownAddresses.shown() }
             .onSuccess {
+                drain.isShownKnown = true
                 drain.shown += it.addresses
                 drain.told = it.told.mapTo(mutableSetOf()) { told -> told.address }
             }
@@ -681,8 +690,10 @@ class OnchainEventPump internal constructor(
 
     private suspend fun followIncoming(drain: Drain, incoming: List<Found>, read: List<OnchainWalletEvent>) {
         val transfers = markTransfers(incoming)
-        // Without a block and without news there is nothing to decide, which is most of a first scan
-        val candidates = incoming.filter { it.isNews(drain) || it.blockTime != null }
+        // The others have no block and are no news: nothing to decide, which is most of a first scan after an update
+        val candidates = incoming.filter {
+            it.isNews(drain) || it.blockTime != null || it.isUnconfirmedHistory(drain)
+        }
         if (candidates.isEmpty()) return
         val batch = Batch(
             transfers = transfers,
@@ -693,7 +704,7 @@ class OnchainEventPump internal constructor(
         if (batch.neverNews.isEmpty()) return
         // Best effort: one that is not marked is looked at again with its next block
         runSuspendCatching { activities.markSeen(batch.neverNews.values.toList()) }
-            .onFailure { Logger.error("Failed to mark confirmed payments as seen: ${redacted(it)}", context = TAG) }
+            .onFailure { Logger.error("Failed to mark silent payments as seen: ${redacted(it)}", context = TAG) }
     }
 
     // A withdrawal from Spending, the sweep of a closed channel and what spends a channel's funding output are
@@ -770,12 +781,11 @@ class OnchainEventPump internal constructor(
             doesExist = activity.doesExist,
         )
         val canBeMarked = facts.isReceived && !facts.isSeen
-        val replacesAnnounced = canBeMarked && found.isNews(drain) &&
-            replacesAnnounced(activity, batch.replaces[txid].orEmpty())
+        val replacesAnnounced = canBeMarked && found.isNews(drain) && replacesAnnounced(found, activity, batch)
         val receive = OnchainEventRules.Receive(
             amountSats = found.transaction.amountSats,
             own = found.event.own,
-            history = found.event.history,
+            history = found.isHistory(drain),
             isBeforeRestore = found.isBeforeRestore(drain),
             blockTime = found.blockTime,
             activity = facts,
@@ -789,6 +799,11 @@ class OnchainEventPump internal constructor(
             // A payment in a block was either announced or is never news: without the record a later block of the
             // same payment would announce it
             if (canBeMarked && found.blockTime != null) batch.neverNews[activity.id] = activity
+            // One without a block that is history counts as seen from here on: its block can be in the same read
+            if (canBeMarked && found.isUnconfirmedHistory(drain)) {
+                batch.neverNews[activity.id] = activity
+                batch.seen += activity.id
+            }
             return
         }
         // First the record, then the notice, at the end of the read: dying between the two loses the notice and never
@@ -805,10 +820,13 @@ class OnchainEventPump internal constructor(
         }
     }
 
-    private suspend fun replacesAnnounced(activity: OnchainActivity, replacedInRead: List<String>): Boolean {
-        val replacedTxids = activity.boostTxIds + replacedInRead
+    private suspend fun replacesAnnounced(found: Found, activity: OnchainActivity, batch: Batch): Boolean {
+        val replacedTxids = activity.boostTxIds + batch.replaces[activity.txId].orEmpty()
         if (replacedTxids.isEmpty()) return false
-        return activities.byTxid(replacedTxids).values.any { it.seenAt != null && it.value == activity.value }
+        return activities.byTxid(replacedTxids).values.any {
+            (it.seenAt != null || it.id in batch.seen) && it.value == activity.value &&
+                (it.address in UNKNOWN_ADDRESSES || found.pays(setOf(it.address)))
+        }
     }
 
     // The notices that have no record of their own. They are given after the acknowledgement, so a repeated event
@@ -844,6 +862,9 @@ class OnchainEventPump internal constructor(
 
 internal const val MS_PER_SECOND = 1_000L
 
+/** What an activity has for an address when none was found, the second one in a released version. */
+private val UNKNOWN_ADDRESSES = setOf("", "Loading...")
+
 /**
  * Time since the phone started, sleep included. `TimeSource.Monotonic` stops while the phone sleeps, so a day on an
  * idle phone could take several.
@@ -859,11 +880,14 @@ private class Drain(val wallet: OnchainWalletInterface, val walletIndex: Int) {
     var hasIncoming = false
     val skippedTxids = mutableListOf<String>()
 
-    /** See [OnchainEventTurn]. */
-    var historyUpTo: UInt? = null
+    /** As it is at the present read. */
+    var restore = OnchainRestoreFacts()
 
     /** The addresses the user was shown, at any read of this drain. */
     val shown = mutableSetOf<String>()
+
+    /** Whether [shown] could be read at the present read. */
+    var isShownKnown = false
 
     /** The addresses the receive screen told about. */
     var told: Set<String> = emptySet()
@@ -896,10 +920,24 @@ private class Found(
     val time: ULong get() = blockTime ?: transaction.firstSeen
 
     /** Passes the lines of the rule that need no activity. */
-    fun isNews(drain: Drain) = isIncoming && !isBeforeRestore(drain) && (!event.history || pays(drain.shown))
+    fun isNews(drain: Drain) = isIncoming && !isBeforeRestore(drain) && (!isHistory(drain) || pays(drain.shown))
+
+    /**
+     * A full scan found it, or it has no block and the scan of a restore is still owed: a sync that runs before that
+     * scan tells old payments without `history`.
+     */
+    fun isHistory(drain: Drain) = event.history || (blockTime == null && drain.restore.isScanOwed)
+
+    /**
+     * In a restored wallet: has no block and is no news because of its history. Its block is none either. In a wallet
+     * that was only updated the block is news, because the released app may not have told the payment. Without the
+     * shown addresses it is not known whether it pays one, so its block decides.
+     */
+    fun isUnconfirmedHistory(drain: Drain) = drain.restore.historyUpTo != null && drain.isShownKnown &&
+        isIncoming && blockTime == null && isHistory(drain) && !pays(drain.shown)
 
     fun isBeforeRestore(drain: Drain): Boolean {
-        val upTo = drain.historyUpTo ?: return false
+        val upTo = drain.restore.historyUpTo ?: return false
         return blockHeight != null && blockHeight <= upTo
     }
 
@@ -928,10 +966,10 @@ private class Batch(
     val replaces: Map<String, List<String>>,
     val byTxid: Map<String, OnchainActivity>,
 ) {
-    /** The ids of the activities marked as seen in this read. */
+    /** The ids of the activities marked as seen in this read, or to be marked at its end for good. */
     val seen = mutableSetOf<String>()
 
-    /** Incoming payments that are in a block and were not announced, by activity id. */
+    /** Incoming payments that were not announced, by activity id. They are marked as seen when the read ends. */
     val neverNews = mutableMapOf<String, OnchainActivity>()
 }
 

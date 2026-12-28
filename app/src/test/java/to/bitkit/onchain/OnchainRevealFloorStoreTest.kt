@@ -286,6 +286,27 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the scan of a restore is owed until every loaded account is covered, and never after the look`() {
+        val loaded = listOf(SEGWIT, TAPROOT)
+        val restored = OnchainWalletFloors(restored = true).requireGap(1_000u)
+        val scanned = restored.scanned(1_000u, loaded)
+        val looked = scanned.copy(unlistedHidden = true)
+
+        assertTrue(restored.isRestoreScanOwed(loaded))
+        assertTrue(restored.reached(100u).isRestoreScanOwed(loaded), "after the first sync")
+        assertTrue(restored.scanned(20u, loaded).isRestoreScanOwed(loaded), "after a scan that is too narrow")
+        assertTrue(restored.scanned(1_000u, listOf(SEGWIT)).isRestoreScanOwed(loaded), "one of two")
+        assertFalse(scanned.isRestoreScanOwed(loaded))
+        assertFalse(scanned.isRestoreScanOwed(loaded + SERVER_ACCOUNT), "a watch-only account")
+        assertTrue(looked.unscanned(SEGWIT).isScanOwed(SEGWIT))
+        assertFalse(looked.unscanned(SEGWIT).isRestoreScanOwed(loaded), "a later scan")
+        assertFalse(looked.isRestoreScanOwed(loaded + SERVER_ACCOUNT), "an account added after the look")
+        assertFalse(restored.copy(restored = false).isRestoreScanOwed(loaded), "not restored")
+        assertFalse(OnchainWalletFloors(restored = true).isRestoreScanOwed(loaded), "owes no scan")
+        assertFalse(restored.withLostStore().isRestoreScanOwed(loaded), "lost store")
+    }
+
+    @Test
     fun `a record of a restored wallet from before its tip was kept can be read`() = test {
         val stored = """{"wallets":{"0":{"restored":true,"syncedOnce":true},"1":{"syncedOnce":true}}}"""
 
