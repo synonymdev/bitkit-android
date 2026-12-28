@@ -249,7 +249,7 @@ internal fun PaymentRequestsContent(
                     testTag = "PaymentRequestsLoading",
                     topPadding = topPadding + 24.dp,
                     walletPausedCard = walletPausedCard,
-                    walletUnreached = walletUnreached.takeUnless { isWalletCutOff && !uiState.hasLoaded },
+                    walletUnreached = walletUnreached,
                     modifier = Modifier.weight(1f)
                 )
 

@@ -251,7 +251,7 @@ internal fun SubscriptionsContent(
                     testTag = "SubscriptionsLoading",
                     topPadding = headerHeight + 32.dp,
                     walletPausedCard = walletPausedCard,
-                    walletUnreached = walletUnreached.takeUnless { isWalletCutOff && !uiState.hasLoaded },
+                    walletUnreached = walletUnreached,
                     modifier = Modifier.fillMaxSize()
                 )
             } else if (!hasVisibleSubscriptions) {
