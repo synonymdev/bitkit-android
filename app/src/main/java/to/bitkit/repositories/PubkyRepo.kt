@@ -4142,8 +4142,12 @@ class PubkyRepo @Inject constructor(
                 // A deletion removes the backup.
                 signingOut(hasLastBackup = publicKey != null && !isProfileDeleted) {
                     var isRemovalOwed = publicKey != null
+                    // Leaving tries again on a shorter timeout. Nothing publishes during deletion, so a failed
+                    // retry cannot undo a withdrawal the homeserver already confirmed.
+                    val alreadyWithdrawn = isProfileDeleted && paykitWalletService.publicEndpointsWithdrawn
                     if (isProfileDeleted) leavePaykit(publicKey)
-                    val withdrawn = isProfileDeleted && paykitWalletService.publicEndpointsWithdrawn
+                    val withdrawn = alreadyWithdrawn ||
+                        (isProfileDeleted && paykitWalletService.publicEndpointsWithdrawn)
                     // Both before the session they write through is revoked, and side by side, so that neither takes
                     // the other's time.
                     withTimeoutOrNull(SIGN_OUT_NETWORK_TIMEOUT - SIGN_OUT_REVOKE_TIMEOUT) {

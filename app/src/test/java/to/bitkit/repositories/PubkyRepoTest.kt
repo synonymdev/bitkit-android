@@ -7674,8 +7674,24 @@ class PubkyRepoTest : BaseUnitTest() {
         order.verify(paykitWalletService).launchStart()
         order.verify(paykitWalletService).requireDeletableProfile()
         order.verify(paykitWalletService).withdrawPublicEndpoints()
+        order.verify(paykitWalletService).publicEndpointsWithdrawn
         order.verify(paykitWalletService).leave(VALID_SELF_KEY)
         order.verify(paykitWalletService).publicEndpointsWithdrawn
+    }
+
+    @Test
+    fun `deletion keeps a confirmed withdrawal when leaving cannot confirm it again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        openWallet()
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        var confirmed = false
+        whenever(paykitWalletService.withdrawPublicEndpoints()).thenAnswer { confirmed = true }
+        whenever(paykitWalletService.leave(VALID_SELF_KEY)).thenAnswer { confirmed = false }
+        whenever(paykitWalletService.publicEndpointsWithdrawn).thenAnswer { confirmed }
+
+        assertEquals(ProfileDeletion.COMPLETE, sut.deleteProfile().getOrThrow())
+        verify(paykitWalletService).leave(VALID_SELF_KEY)
+        assertNull(sut.publicKey.value)
     }
 
     @Test
@@ -7686,7 +7702,8 @@ class PubkyRepoTest : BaseUnitTest() {
         isWalletPaused.value = true
         assertTrue(sut.deleteProfile().isFailure)
         isWalletPaused.value = false
-        whenever(paykitWalletService.publicEndpointsWithdrawn).thenReturn(true)
+        // The first attempt failed, but leaving confirmed the withdrawal.
+        whenever(paykitWalletService.publicEndpointsWithdrawn).thenReturn(false, true)
 
         assertEquals(ProfileDeletion.COMPLETE, sut.deleteProfile().getOrThrow())
 
