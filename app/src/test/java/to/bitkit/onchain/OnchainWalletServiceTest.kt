@@ -2988,13 +2988,13 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the events of the first sync of a restored wallet are read with the height it reached`() = test {
+    fun `the events of the first sync of a restored wallet are read with what the record says of the restore`() = test {
         val wallet = wallet()
         stubOpen(wallet)
         whenever(wallet.sync()).thenReturn(fullScanResult().copy(tipHeight = 100u))
-        val heights = mutableListOf<UInt?>()
+        val facts = mutableListOf<OnchainRestoreFacts>()
         whenever(pump.drain(any(), any(), any())).doSuspendableAnswer { call ->
-            call.getArgument<OnchainEventTurn>(2).take { heights.add(it) }
+            call.getArgument<OnchainEventTurn>(2).take { facts.add(it) }
             OnchainEventDrainResult()
         }
         sut.wipeForSeed(0, isRestored = true)
@@ -3002,7 +3002,51 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         sut.open(0)
         sut.sync()
 
-        assertEquals(listOf<UInt?>(UInt.MAX_VALUE, 100u), heights)
+        assertEquals(
+            listOf(OnchainRestoreFacts(UInt.MAX_VALUE, true), OnchainRestoreFacts(100u, true)),
+            facts,
+        )
+        facts.clear()
+
+        assertTrue(sut.runOwedScan())
+
+        // Also the drain after the scan: an earlier one may have left events
+        assertEquals(listOf(OnchainRestoreFacts(100u, true)), facts)
+        facts.clear()
+
+        sut.sync()
+
+        assertEquals(listOf(OnchainRestoreFacts(100u, false)), facts)
+    }
+
+    @Test
+    fun `events a failed drain of a restored wallet left are read after the scan as from before it`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        val pending = mutableListOf<String>()
+        val applied = mutableMapOf<String, Boolean>()
+        var isFailing = true
+        whenever(pump.drain(any(), any(), any())).doSuspendableAnswer { call ->
+            call.getArgument<OnchainEventTurn>(2).take { restore ->
+                if (isFailing) throw IOException("database")
+                pending.forEach { applied[it] = restore.isScanOwed }
+                pending.clear()
+                false
+            }
+            OnchainEventDrainResult()
+        }
+        sut.wipeForSeed(0, isRestored = true)
+        sut.open(0)
+        pending += "old"
+        sut.sync()
+        assertEquals(emptyMap(), applied)
+
+        isFailing = false
+        assertTrue(sut.runOwedScan())
+        pending += "new"
+        sut.sync()
+
+        assertEquals(mapOf("old" to true, "new" to false), applied)
     }
 
     @Test

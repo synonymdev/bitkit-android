@@ -1678,14 +1678,17 @@ class OnchainWalletService @Inject constructor(
     }
 
     private suspend fun scan(open: OpenedWallet, stopGap: UInt) {
+        var wasRestoreScanOwed = false
         val scanned = try {
+            wasRestoreScanOwed = storeTurn.withLock { restoreFacts(open).isScanOwed }
             scanAndRecord(open, stopGap)
         } finally {
             // From here on syncs are not refused any more: the drain is no part of the scan
             open.calls.endScan()
         }
-        // Also after a scan that failed: it may have stored events before it did
-        drain(open)
+        // Also after a scan that failed: it may have stored events before it did. Events that an earlier drain left are
+        // from before the scan, so they are read as such.
+        drain(open, wasRestoreScanOwed)
         scanned.getOrThrow()
     }
 
@@ -1726,11 +1729,15 @@ class OnchainWalletService @Inject constructor(
     // The wallet's turn is taken for one read of events at a time, never for the drain: a new address, an open, a
     // stop and a wipe wait for one read at most, and a drain of a wallet that was stopped meanwhile ends there.
     // Not to be called with storeTurn held.
-    private suspend fun drain(open: OpenedWallet): Result<OnchainEventDrainResult> {
+    private suspend fun drain(
+        open: OpenedWallet,
+        wasRestoreScanOwed: Boolean = false,
+    ): Result<OnchainEventDrainResult> {
         val inTurn = OnchainEventTurn { read ->
             storeTurn.withLock {
                 if (opened !== open) throw OnchainWalletNotOpen()
-                read(record(open).historyUpTo())
+                val restore = restoreFacts(open)
+                read(if (wasRestoreScanOwed) restore.copy(isScanOwed = true) else restore)
             }
         }
         return runSuspendCatching { pump.drain(open.wallet, open.walletIndex, inTurn) }
@@ -1741,6 +1748,10 @@ class OnchainWalletService @Inject constructor(
             }
             .onFailure { Logger.warn("Failed to apply on-chain events: ${redacted(it)}", context = TAG) }
     }
+
+    // Guarded by storeTurn.
+    private suspend fun restoreFacts(open: OpenedWallet) =
+        record(open).restoreFacts(open.wallet.loadedAccounts())
 
     // Runs at the end of every sync and of every owed scan. Takes storeTurn, so it must not be called with it held.
     private suspend fun hideUnlistedOnce(open: OpenedWallet) {

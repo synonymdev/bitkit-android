@@ -1990,6 +1990,43 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the scan of a restore stays owed through syncs, a failed scan and a restart, and ends with the scan`() =
+        importTest {
+            var wallet = openRestored()
+            sut.sync()
+            assertTrue(record().isRestoreScanOwed(listOf(SEGWIT)))
+
+            wallet.scanError = IOException("half way")
+            assertFailsWith<IOException> { sut.runOwedScan() }
+            assertTrue(record().isRestoreScanOwed(listOf(SEGWIT)))
+
+            sut = service()
+            wallet = willOpen()
+            sut.open(0)
+            sut.sync()
+            assertTrue(record().isRestoreScanOwed(listOf(SEGWIT)))
+
+            assertTrue(sut.runOwedScan())
+            assertFalse(record().isRestoreScanOwed(listOf(SEGWIT)))
+        }
+
+    @Test
+    fun `the scan of a restore stays owed while one of two accounts could not be revealed for it`() = importTest {
+        ldkIndexes = listOf(index("native_segwit", 4u), index("taproot", 9u))
+        val wallet = openRestored(OnchainAddressType.NATIVE_SEGWIT, OnchainAddressType.TAPROOT)
+        val loaded = listOf(SEGWIT, TAPROOT)
+        wallet.revealErrors[TAPROOT] = OnchainWalletException.Persistence("disk full")
+        sut.sync()
+        assertTrue(sut.runOwedScan())
+        assertFalse(record().isScanOwed(SEGWIT))
+        assertTrue(record().isRestoreScanOwed(loaded))
+
+        wallet.revealErrors.clear()
+        assertTrue(sut.runOwedScan())
+        assertFalse(record().isRestoreScanOwed(loaded))
+    }
+
+    @Test
     fun `a record of a restored wallet without the tip gets it at the next sync`() = importTest {
         val wallet = openRestored()
         sut.sync()
@@ -2927,6 +2964,7 @@ internal class FakeWallet private constructor(private val types: MutableList<Onc
     /** What was revealed when the last sync or scan that succeeded began: the server was asked for all of it. */
     var asked = mapOf<OnchainAccount, UInt>()
     var syncError: Throwable? = null
+    var scanError: Throwable? = null
     var syncHold: Hold? = null
     var tip = 1u
 
@@ -3021,6 +3059,7 @@ internal class FakeWallet private constructor(private val types: MutableList<Onc
         }
         whenever(mock.fullScan(anyOrNull())).doSuspendableAnswer {
             calls += "fullScan(${it.getArgument<Any>(0)})"
+            scanError?.let { error -> throw error }
             // What the scan covers is planned when it starts
             val result = result(scanKind)
             val planned = revealed.toMap()

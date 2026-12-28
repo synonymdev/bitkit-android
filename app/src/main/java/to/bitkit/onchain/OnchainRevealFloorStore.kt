@@ -325,6 +325,18 @@ data class OnchainWalletFloors(
      */
     fun historyUpTo(): UInt? = if (restored) restoredTip ?: UInt.MAX_VALUE else null
 
+    /**
+     * True until full scans have covered every main one of the [loaded] accounts of a restored wallet: a scan that
+     * ended well does not count for an account that changed meanwhile or could not be revealed. A payment without a
+     * block that is found before can be an old one. After [unlistedHidden] a scan that is owed again does not count.
+     */
+    fun isRestoreScanOwed(loaded: Collection<OnchainAccount>): Boolean =
+        restored && !unlistedHidden && loaded.any { it.accountIndex == 0u && isScanOwed(it) }
+
+    /** What a read of events has to know of the restore. */
+    fun restoreFacts(loaded: Collection<OnchainAccount>) =
+        OnchainRestoreFacts(historyUpTo = historyUpTo(), isScanOwed = isRestoreScanOwed(loaded))
+
     /** An index that is read from here on says nothing about what a restored wallet handed out before. */
     fun withNodeStarted(): OnchainWalletFloors = if (restored) copy(nodeStarted = true) else this
 
