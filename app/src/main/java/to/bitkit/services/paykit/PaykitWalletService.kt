@@ -2392,16 +2392,16 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    /**
-     * Sign-out or an identity switch: the contacts' payment lists and the public endpoints are withdrawn, then the
-     * wallet stops, and its enrollment and store stay on this device, so the same identity opens the same app again
-     * when it signs in. The session Pubky Ring granted for it ends, as the identity's own does.
-     */
     /** Closes the open wallet where Ring has just approved [pubky], so the next start installs the app it approved. */
     suspend fun closeForApproval(pubky: String) {
         if (ringSignIn.isApprovedFor(pubky)) stop { shutdownLocked(opensAgain = true) }
     }
 
+    /**
+     * Sign-out or an identity switch: the contacts' payment lists and the public endpoints are withdrawn, then the
+     * wallet stops, and its enrollment and store stay on this device, so the same identity opens the same app again
+     * when it signs in. The session Pubky Ring granted for it ends, as the identity's own does.
+     */
     suspend fun signOut() = endSignIn {
         closeLocked()
         forgetWallet()
@@ -2834,7 +2834,7 @@ class PaykitWalletService @Inject constructor(
         val pubky = runSuspendCatching { ownPubky() }
             .onFailure { Logger.warn("Failed to read the identity's own key", it, context = TAG) }
             .getOrNull() ?: return
-        if (!KeychainPaykitEnrollmentStateStore(keychain, json).knownOf(pubky).isUnread) return
+        if (!KeychainPaykitEnrollmentStateStore(keychain, json).knownOf(pubky).mayBeReadLater) return
         val listed = sharedPubkyClient.listRingIdentities().getOrElse {
             if (it is RingUnavailableError) return
             throw RingApprovalUnanswered

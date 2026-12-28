@@ -27,4 +27,6 @@ data class PaykitRingKnowledge(
     val isSessionRefused: Boolean,
     /** One of the two can't be read, so it may say either. */
     val isUnread: Boolean = false,
+    /** As [isUnread], and a later read may tell. A damaged note never does. */
+    val mayBeReadLater: Boolean = false,
 )

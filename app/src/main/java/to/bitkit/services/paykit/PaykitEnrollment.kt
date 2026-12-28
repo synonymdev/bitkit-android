@@ -373,6 +373,8 @@ class KeychainPaykitEnrollmentStateStore(
             isSignedElsewhere = enrollment?.hasOtherSigner == true || note?.isSignedElsewhere == true,
             isSessionRefused = enrollment?.isSessionRefused == true || note?.isSessionRefused == true,
             isUnread = savedEnrollment.isFailure || savedNote.isFailure,
+            mayBeReadLater = savedEnrollment.isFailure ||
+                savedNote.exceptionOrNull().let { it != null && it !is SerializationException },
         )
     }
 
