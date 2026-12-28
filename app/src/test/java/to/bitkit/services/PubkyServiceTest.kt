@@ -27,6 +27,7 @@ import to.bitkit.async.ServiceQueue
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.ext.isPubkyConnectionFailure
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyAuthRequestError
@@ -335,6 +336,16 @@ class PubkyServiceTest : BaseUnitTest() {
         }
 
         assertTrue(result.isSuccess, "A pre-3.2.0 session failed to restore: ${result.exceptionOrNull()}")
+    }
+
+    @Test
+    fun `an import without the key the keychain doesn't give out names that as its cause`() = test {
+        val unread = KeychainError.FailedToLoad(Keychain.Key.PUBKY_SECRET_KEY.name)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer { throw unread }
+
+        onPubkyQueue {
+            assertSame(unread, assertFailsWith<AppError> { sut.importSession("secret") }.cause)
+        }
     }
 
     @Test

@@ -49,27 +49,26 @@ class WalletUnreachedViewModel @Inject constructor(
 
     private var ringRetry: Job? = null
 
-    // Asked again as each start ends, which can find it out, and as the wallet closes.
-    private val isRefused = combine(
-        walletService.isRefused,
-        walletService.openToken,
-        walletService.startsInProgress,
-        pubkyRepo.publicKey,
-    ) { isRefused, openToken, _, _ ->
-        openToken == 0L && (isRefused || ringSignInRepo.needsApproval())
-    }
-
-    /**
-     * Whether Ring ended the session of the open wallet's identity, or removed Bitkit from it, so that even an empty
-     * list may lack what there is. Asked as the wallet and the sign-in change.
-     */
-    val isCutOff: StateFlow<Boolean> = combine(
+    // Again as each start ends, as the wallet closes, as the sign-in changes and as its session is refused: each can
+    // tell that Ring has to approve Bitkit.
+    private val openTokens = combine(
         walletService.openToken,
         walletService.startsInProgress,
         pubkyRepo.publicKey,
         pubkyRepo.isRestoringSession,
-    ) { openToken, _, _, _ ->
-        ringSignInRepo.isRemoved() || openToken != 0L && ringSignInRepo.isSessionEnded()
+        pubkyRepo.identityRefreshVersion,
+    ) { openToken, _, _, _, _ -> openToken }
+
+    private val isRefused = combine(walletService.isRefused, openTokens) { isRefused, openToken ->
+        openToken == 0L && (isRefused || ringSignInRepo.needsApproval())
+    }
+
+    /**
+     * Whether Ring ended the session of the open wallet's identity, or only its approval opens the wallet, as once it
+     * removed Bitkit, so that even an empty list may lack what there is.
+     */
+    val isCutOff: StateFlow<Boolean> = openTokens.map { openToken ->
+        ringSignInRepo.needsApproval() || openToken != 0L && ringSignInRepo.isSessionEnded()
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     // Null while none is open.

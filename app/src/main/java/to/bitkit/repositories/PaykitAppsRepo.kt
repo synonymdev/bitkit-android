@@ -278,7 +278,7 @@ class PaykitAppsRepo @Inject constructor(
             val publicKey = pubkyRepo.checkExpectedSigner(authUrl).getOrThrow()
             requireShown(publicKey, shownPublicKey)
             // Bitkit itself joins the identity here, before its first shop. Where another app signs, nothing goes on.
-            walletService.startSigner()
+            startSigner()
             val wallet = walletService.signingWallet()
             requireShown(wallet.publicKey, publicKey)
             withSigner(wallet) { it.review(authUrl) }.close()
@@ -286,6 +286,14 @@ class PaykitAppsRepo @Inject constructor(
             wallet
         }
     }.onFailure { Logger.warn("Failed to open wallet: '${PaykitWalletService.describe(it)}'", context = TAG) }
+
+    // The wallet of a pubky made in Bitkit stays open when Pubky Ring ended its session, though only Ring signs for it
+    // then. While that can't be read nothing is signed either.
+    private suspend fun startSigner() {
+        walletService.startSigner()
+        if (walletService.isSessionRefused()) throw WalletException.NotSigner()
+        if (walletService.mayBeSessionRefused()) throw PaykitWalletClosedError()
+    }
 
     /**
      * Lets [shop], which calls itself [clientId], join the identity of [wallet], which [open] returned. The link
@@ -416,7 +424,7 @@ class PaykitAppsRepo @Inject constructor(
     /** The identity's apps, this device's own first. A disconnected app stays until all of its access has ended. */
     suspend fun loadApps(): Result<List<PaykitAuthorizedApp>> = runSuspendCatching {
         withContext(ioDispatcher) {
-            walletService.startSigner()
+            startSigner()
             val wallet = walletService.signingWallet()
             val apps = runSuspendCatching { withSigner(wallet) { it.listedApps() } }
                 .getOrElse { throw listError(it) }
@@ -457,7 +465,7 @@ class PaykitAppsRepo @Inject constructor(
     suspend fun disconnect(appId: String): Result<Boolean> = runSuspendCatching {
         // The user confirmed it, so a closed screen doesn't cut it short.
         withContext(ioDispatcher + NonCancellable) {
-            walletService.startSigner()
+            startSigner()
             val wallet = walletService.signingWallet()
             disconnectTurn(wallet, appId).withLock { endAccess(wallet, appId) }.also {
                 if (!it) resumeAtNextReturn(wallet.signInId)

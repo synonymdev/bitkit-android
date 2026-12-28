@@ -59,6 +59,11 @@ class RingSignInRepo @Inject constructor(
     @Volatile
     private var resuming: Job? = null
 
+    // Asks Ring for the own pubky that [signIn] signed in. Nobody waits for it, and it holds [signInMutex] as long as
+    // Ring doesn't answer, so whoever needs that ends it first and goes on with the same request.
+    @Volatile
+    private var ownRetry: Job? = null
+
     // Held while a caller signs in, so a return from Ring goes on only with a sign-in nobody waits for.
     private val signInMutex = Mutex()
 
@@ -85,6 +90,7 @@ class RingSignInRepo @Inject constructor(
         runSuspendCatching {
             requireNotNull(PubkyPublicKeyFormat.toBytes(pubky)) { "Invalid Pubky public key" }
             var isOwn = false
+            ownRetry?.cancelAndJoin()
             val hasProfile = signInMutex.withLock {
                 resuming?.cancelAndJoin()
                 val ringSignIn = paykitWalletService.ringSignIn
@@ -108,9 +114,16 @@ class RingSignInRepo @Inject constructor(
                 if (askRing(pubky)) adoptApproved(pubky, knownProfile) else null
             }
             // Once the lock is free, which the retry takes. The screen goes on meanwhile.
-            if (isOwn) scope.launch { retryPaykitWallet() }
+            if (isOwn) ownRetry = scope.launch { askRingAfterSignIn() }
             hasProfile
         }
+    }
+
+    private suspend fun askRingAfterSignIn() {
+        runSuspendCatching {
+            // With payments off nothing would use Ring's approval.
+            if (paykitWalletService.canOpen()) requestWalletNext { paykitWalletService.startIfInUse() }
+        }.onFailure { Logger.warn("Failed to ask Ring after a sign-in", it, context = TAG) }
     }
 
     /**
@@ -151,13 +164,6 @@ class RingSignInRepo @Inject constructor(
             .getOrDefault(false)
     }
 
-    /** Whether Ring removed Bitkit from the signed-in identity, one of its own, and hasn't approved it again. */
-    suspend fun isRemoved(): Boolean = withContext(ioDispatcher) {
-        runSuspendCatching { paykitWalletService.isRemovedByRing() }
-            .onFailure { Logger.warn("Failed to read whether Ring removed Bitkit", it, context = TAG) }
-            .getOrDefault(false)
-    }
-
     /** Asks Ring as [retryPaykitWallet] does when it removed Bitkit from the signed-in identity, else answers false. */
     suspend fun reconnectRemoved(): Result<Boolean> = withContext(ioDispatcher) {
         runSuspendCatching {
@@ -167,14 +173,18 @@ class RingSignInRepo @Inject constructor(
 
     /**
      * Has the wallet of the signed-in identity open, for a step that needs it now. It asks Ring as
-     * [retryPaykitWallet] does and waits for the wallet too. False when the user cancelled in Ring.
+     * [retryPaykitWallet] does and waits for the wallet too. False when the user cancelled in Ring. An
+     * open wallet whose session Ring ended has to open anew with the app Ring approved, so this fails while a payment
+     * keeps it open, or nobody says whether that approval stands.
      */
     suspend fun openPaykitWallet(): Result<Boolean> = withContext(ioDispatcher) {
         runSuspendCatching {
-            if (paykitWalletService.nativeWallet == null) {
+            if (paykitWalletService.nativeWallet == null || isSessionEnded()) {
                 urgentRequests.update { it + 1 }
+                var approvedAppId: String? = null
                 val isApproved = try {
                     requestWallet(::awaitApproval) {
+                        approvedAppId = paykitWalletService.run { signedInPubky()?.let { ringSignIn.grant(it)?.appId } }
                         // Ring's answer can arrive while Ring is still in front, and until Bitkit is no wallet opens.
                         paykitWalletService.awaitInUse()
                         paykitWalletService.launchStart().join()
@@ -183,13 +193,30 @@ class RingSignInRepo @Inject constructor(
                     urgentRequests.update { it - 1 }
                 }
                 if (!isApproved) return@runSuspendCatching false
-                if (paykitWalletService.nativeWallet == null) throw PaykitWalletClosedError()
+                val isOpen = paykitWalletService.nativeWallet != null && isApprovedApp(approvedAppId)
+                if (!isOpen) throw PaykitWalletClosedError()
             }
             true
         }
     }
 
+    // Whether the open wallet's app is the one Ring approved as [approvedAppId]. The one from before stays while a
+    // payment has no answer, and opens again while nobody says whether that approval stands. Without an approval here
+    // Ring must not have ended the session.
+    private suspend fun isApprovedApp(approvedAppId: String?): Boolean = runSuspendCatching {
+        if (approvedAppId == null) return@runSuspendCatching !paykitWalletService.mayBeSessionRefused()
+        paykitWalletService.signedInPubky()?.let { paykitWalletService.ringGrant(it)?.appId } == approvedAppId
+    }.getOrDefault(false)
+
     private suspend fun requestWallet(
+        awaitRing: suspend () -> Boolean = ::awaitApprovalUnlessUrgent,
+        open: suspend () -> Unit,
+    ): Boolean {
+        ownRetry?.cancelAndJoin()
+        return requestWalletNext(awaitRing, open)
+    }
+
+    private suspend fun requestWalletNext(
         awaitRing: suspend () -> Boolean = ::awaitApprovalUnlessUrgent,
         open: suspend () -> Unit,
     ): Boolean = signInMutex.withLock {

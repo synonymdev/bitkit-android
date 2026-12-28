@@ -82,6 +82,7 @@ import to.bitkit.ext.isPubkyIdentityError
 import to.bitkit.ext.isPubkyProfileIdentityChanged
 import to.bitkit.ext.isPubkySessionUnauthorized
 import to.bitkit.ext.isPubkyTemporarilyUnavailable
+import to.bitkit.ext.isTemporaryPubkyRestoreFailure
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.withWipeLock
@@ -1007,6 +1008,11 @@ class PubkyRepo @Inject constructor(
         if (_publicKey.value != null) return false
         return runSuspendCatching {
             val hasIdentity = hasIdentity()
+            if (!hasIdentity) {
+                // A read that failed before had put the restore off, and there is nothing to restore.
+                deferredRestoreGeneration = null
+                _awaitsSession.update { false }
+            }
             _identityRefreshVersion.update { it + 1 }
             hasIdentity && initializeSession(notifyFailure = false)
         }.onFailure { Logger.warn("Failed to retry Pubky session restoration", it, context = TAG) }
@@ -1023,7 +1029,7 @@ class PubkyRepo @Inject constructor(
                 ensureServiceInitialized(savedSession.getOrNull().takeUnless { isRemoved })
             }.onFailure {
                 Logger.error("Failed to initialize Pubky", it, context = TAG)
-                val isDeferred = it.isPubkyTemporarilyUnavailable()
+                val isDeferred = it.isTemporaryPubkyRestoreFailure()
                 deferredRestoreGeneration = signInGeneration.get().takeIf { isDeferred }
                 if (!isDeferred) _awaitsSession.update { false }
                 if (notifyFailure && it.isPubkyIdentityError() && hasSavedSession()) {
@@ -1143,11 +1149,12 @@ class PubkyRepo @Inject constructor(
             askAgainForRevocation()
             return false
         }
-        if (error.isPubkyTemporarilyUnavailable()) throw error
+        if (error.isTemporaryPubkyRestoreFailure()) throw error
         // Only this one comes with a removal: to wait for Ring after any other would leave the user no way back.
         if (!error.isPubkySessionUnauthorized()) return false
         if (!hasAskedForRevocation.getAndSet(true) && pubkyService.isGrantOver(sessionSecret)) {
             paykitWalletService.noteSessionRefused(pubky, wipesBefore)
+            _identityRefreshVersion.update { it + 1 }
         }
         return true
     }
@@ -1260,7 +1267,7 @@ class PubkyRepo @Inject constructor(
                 paykitWalletService.forgetSessionRefused()
                 InitResult.Restored(publicKey.ensurePubkyPrefix())
             }.getOrElse {
-                if (it.isPubkyTemporarilyUnavailable() && !paykitWalletService.isSessionRefused()) {
+                if (it.isTemporaryPubkyRestoreFailure() && !paykitWalletService.isSessionRefused()) {
                     Logger.warn("Deferred session restoration, keeping saved session", it, context = TAG)
                     return@getOrElse InitResult.RestorationDeferred
                 }
@@ -1315,7 +1322,7 @@ class PubkyRepo @Inject constructor(
     }
 
     private fun Throwable.toFailedInitResult(): InitResult =
-        if (isPubkyTemporarilyUnavailable()) InitResult.RestorationDeferred else InitResult.RestorationFailed
+        if (isTemporaryPubkyRestoreFailure()) InitResult.RestorationDeferred else InitResult.RestorationFailed
 
     fun clearSessionRestorationFailed() {
         _sessionRestorationFailed.update { false }
@@ -3824,9 +3831,9 @@ class PubkyRepo @Inject constructor(
         approvedClientId: String,
     ): Result<Unit> = identityChange {
         withContext(ioDispatcher) {
-            val secretKeyHex = requireNotNull(activeSecretKeyHex()) {
-                "No secret key available — use Ring to manage authorizations"
-            }
+            // While Ring has to approve Bitkit again, only Ring signs, also for a pubky made in Bitkit.
+            val secretKeyHex = activeSecretKeyHex().takeUnless { paykitWalletService.mayBeSessionRefused() }
+            requireNotNull(secretKeyHex) { "No secret key available — use Ring to manage authorizations" }
             requireExpectedSigner(authUrl, secretKeyHex)
             pubkyService.approveAuth(authUrl, expectedCapabilities, approvedClientId, secretKeyHex)
         }

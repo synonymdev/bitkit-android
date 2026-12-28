@@ -16,6 +16,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -81,6 +82,8 @@ class RingSignInRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.checkApproval(PUBKY)).thenAnswer {
             RingApproval.STANDING.takeIf { ringSignIn.isApprovedFor(PUBKY) }
         }
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        whenever(paykitWalletService.mayBeSessionRefused()).thenReturn(false)
         // One of Ring's, unless a test signs in with one made in Bitkit.
         whenever(paykitWalletService.signedInPubky()).thenAnswer { paykitWalletService.ringPubky() }
         whenever(paykitWalletService.needsRingApproval()).thenAnswer {
@@ -737,6 +740,18 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a step that needs the wallet doesn't take one that opened while nothing says whether ring ended it`() = test {
+        signInWithOwnPubky(isManagedByRing = false)
+        whenever(paykitWalletService.start()).thenAnswer {
+            whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+            false
+        }
+        whenever(paykitWalletService.mayBeSessionRefused()).thenReturn(true)
+
+        assertIs<PaykitWalletClosedError>(sut.openPaykitWallet().exceptionOrNull())
+    }
+
+    @Test
     fun `a retry goes on after a restart with the identity signed in`() = test {
         identityExists.value = true
         whenever(ringSignIn.identity()).thenReturn(PUBKY)
@@ -823,6 +838,63 @@ class RingSignInRepoTest : BaseUnitTest() {
         }
         verify(pubkyRepo, never()).abandonRingIdentity(any())
         verify(sharedPubkyClient, times(2)).openRing(LINK)
+    }
+
+    @Test
+    fun `a try again opens ring once more when the user came back from the sign-in without an answer`() = test {
+        whenever(pubkyRepo.isSeedPubky(PUBKY)).thenReturn(true)
+        signInWithOwnPubky()
+        assertEquals(true, sut.signIn(PUBKY).getOrThrow())
+        runCurrent()
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+        whenever(ringSignIn.isOpenFor(PUBKY)).thenReturn(true)
+        clearInvocations(ringSignIn)
+
+        val retry = async { sut.retryPaykitWallet() }
+        runCurrent()
+
+        verify(sharedPubkyClient, times(2)).openRing(LINK)
+        verify(ringSignIn, never()).cancel()
+        assertTrue(sut.isWaitingForRing.value)
+        assertFalse(retry.isCompleted)
+
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+
+        assertEquals(true, retry.await().getOrThrow())
+        runCurrent()
+        verify(paykitWalletService, times(1)).startIfInUse()
+        assertFalse(sut.isWaitingForRing.value)
+    }
+
+    @Test
+    fun `another sign-in doesn't wait for ring's answer after the one before`() = test {
+        whenever(pubkyRepo.isSeedPubky(PUBKY)).thenReturn(true)
+        signInWithOwnPubky()
+        repeat(2) {
+            val result = async { sut.signIn(PUBKY) }
+            runCurrent()
+
+            assertTrue(result.isCompleted)
+            assertEquals(true, result.await().getOrThrow())
+            verify(sharedPubkyClient, times(it + 1)).openRing(LINK)
+        }
+    }
+
+    @Test
+    fun `ring isn't asked after the own pubky's sign-in while no wallet may open`() = test {
+        whenever(pubkyRepo.isSeedPubky(PUBKY)).thenReturn(true)
+        signInWithOwnPubky()
+        for (canOpen in listOf({ false }, { error("Locked") })) {
+            whenever(paykitWalletService.canOpen()).thenAnswer { canOpen() }
+
+            assertEquals(true, sut.signIn(PUBKY).getOrThrow())
+            runCurrent()
+
+            assertFalse(sut.isWaitingForRing.value)
+            doReturn(true).whenever(paykitWalletService).canOpen()
+        }
+        verify(pubkyRepo, never()).ringSignInLink(any(), any())
+        verify(sharedPubkyClient, never()).openRing(any())
     }
 
     @Test

@@ -127,6 +127,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             Unit
         }
         whenever { walletService.appId() }.thenReturn("01")
+        whenever { walletService.isSessionRefused() }.thenReturn(false)
         whenever { walletService.mayBeSessionRefused() }.thenReturn(false)
         whenever { walletService.signerError(any()) }.thenAnswer { it.getArgument(0) }
         whenever(clock.now()).thenReturn(start)
@@ -168,6 +169,30 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
         assertTrue(signer.reviewed.isEmpty())
         assertTrue(signer.approved.isEmpty())
+    }
+
+    @Test
+    fun `an open wallet approves, lists and disconnects nothing while bitkit waits for ring's approval`() = test {
+        signer.listed = listOf(app(SHOP.appId, AppStandingView.Removed))
+        val calls = listOf<suspend () -> Result<*>>(
+            { sut.open(LINK, SELLER) },
+            { sut.loadApps() },
+            { sut.disconnect(SHOP.appId) },
+        )
+        whenever(walletService.mayBeSessionRefused()).thenReturn(true)
+        for ((index, call) in calls.withIndex()) {
+            assertIs<PaykitWalletClosedError>(call().exceptionOrNull(), "It can't be read, $index")
+        }
+
+        whenever(walletService.isSessionRefused()).thenReturn(true)
+        for ((index, call) in calls.withIndex()) {
+            assertIs<WalletException.NotSigner>(call().exceptionOrNull(), "$index")
+        }
+
+        // The start comes first, as it can bring a new session.
+        verifyBlocking(walletService, times(2 * calls.size)) { startSigner() }
+        assertTrue(signer.reviewed.isEmpty())
+        assertTrue(signer.disconnects.isEmpty())
     }
 
     @Test

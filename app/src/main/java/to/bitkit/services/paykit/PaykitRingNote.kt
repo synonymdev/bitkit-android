@@ -28,8 +28,6 @@ data class PaykitRingKnowledge(
     val isSignedElsewhere: Boolean,
     /** The homeserver refused Bitkit's session of the identity, and there is no new one yet. */
     val isSessionRefused: Boolean,
-    /** One of the two can't be read, so it may say either. */
-    val isUnread: Boolean = false,
-    /** As [isUnread], and a later read may tell. One that is damaged never does. */
+    /** The keychain doesn't give one of the two out, so it may say either. One that is damaged never says more. */
     val mayBeReadLater: Boolean = false,
 )
