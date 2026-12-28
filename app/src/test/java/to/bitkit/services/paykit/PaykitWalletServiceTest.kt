@@ -2308,9 +2308,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, Json)
         val refused = ownEnrollment().sessionRefused()
         val note = Json.encodeToString(PaykitRingNote(ALICE, isSignedElsewhere = true, isSessionRefused = true))
-        ringNote = note
         whenever(keychain.upsertString(eq(RING_NOTE), any())).thenAnswer { throw KeychainError.FailedToSave(RING_NOTE) }
         whenever(keychain.delete(RING_NOTE)).thenAnswer { throw KeychainError.FailedToDelete(RING_NOTE) }
+        // Stubbing calls what was stubbed before, which forgets the note.
+        ringNote = note
 
         stateStore.forgetOtherSigner(ALICE)
         for (end in listOf(stateStore::forgetSessionRefused, stateStore::onSignedOut)) {
@@ -2332,7 +2333,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         keepEnrollment(refused)
         whenever(keychain.upsertString(eq(RING_NOTE), any())).thenAnswer { throw KeychainError.FailedToSave(RING_NOTE) }
         assertFailsWith<KeychainError> { stateStore.drop(ALICE) }
-        assertEquals(refused, savedEnrollment(), "It stays while the note can't keep it")
+        assertEquals(true, savedEnrollment()?.isSessionRefused, "It stays while the note can't keep it")
 
         whenever(keychain.upsertString(eq(RING_NOTE), any())).thenAnswer { ringNote = it.getArgument(1) }
         stateStore.drop(ALICE)

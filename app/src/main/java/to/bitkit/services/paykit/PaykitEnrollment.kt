@@ -257,8 +257,8 @@ interface PaykitEnrollmentStateStore {
     }
 
     /**
-     * Deletes the enrollment as [deleteUnless] does, or saves what [keep] makes of it. One of [identity], the signed-in
-     * one, first leaves who signs for it and a refused session in the [PaykitRingNote]. Stays where that can't be saved.
+     * Deletes the enrollment, or saves what [keep] makes of it. One of [identity], the signed-in one, first leaves who
+     * signs for it and a refused session in the [PaykitRingNote]. It stays where that can't be saved.
      */
     suspend fun drop(identity: String, keep: (PaykitEnrollmentState) -> PaykitEnrollmentState? = { null }) =
         deleteUnless(keep)
