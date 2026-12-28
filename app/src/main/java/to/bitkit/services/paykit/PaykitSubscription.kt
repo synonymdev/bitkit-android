@@ -218,7 +218,7 @@ data class PaykitRunningSubscription(
     val endsAt: Instant? = null,
     /** Whether the Subscriptions screen shows it as active: not one with a blocked contact, nor one just canceled. */
     val isShown: Boolean = true,
-    /** Whether a payment of it is under way here or may have gone out. */
+    /** Whether a payment of it, or its acceptance, is under way here or may have gone out. */
     val mayBePaid: Boolean = false,
 )
 

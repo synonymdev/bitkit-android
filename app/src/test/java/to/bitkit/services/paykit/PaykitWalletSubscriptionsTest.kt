@@ -888,6 +888,37 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `one the user is subscribing to counts as running until that is over, and can't be ended before`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        withDays {
+            val open = subscription().copy(status = RecurringRequestStatus.OPEN, acceptanceCreatedAtMs = null)
+            val accepting = PaykitRunningSubscription(REQUEST_KEY, mayBePaid = true)
+            val subject: Subject = Subject.Subscription(REQUEST_KEY)
+            for (listed in listOf(listOf(open), listOf(subscription()), emptyList())) {
+                whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(*listed.toTypedArray()))
+                sut.notifyChanged()
+                val answer = CompletableDeferred<Unit>()
+                val action = async(start = CoroutineStart.UNDISPATCHED) {
+                    underWay.run(Action.ACCEPT, subject) { answer.await() }
+                }
+
+                val found = sut.runningSubscriptions().subscriptions
+                answer.complete(Unit)
+                action.await()
+
+                assertEquals(listOf(accepting), found)
+                val left = sut.runningSubscriptions().subscriptions
+                assertEquals(listed.filter { it != open }.map { it.id }, left.map { it.received })
+                assertTrue(left.none { it.mayBePaid })
+            }
+
+            underWay.run(Action.DECLINE, subject) {
+                assertEquals(emptyList(), sut.runningSubscriptions().subscriptions)
+            }
+        }
+    }
+
+    @Test
     fun `a record that can't be opened may be one more running subscription`() = runTest {
         whenever(wallet.payeeActivity()).thenReturn(activityList())
         assertTrue(sut.runningSubscriptions().isWhole)

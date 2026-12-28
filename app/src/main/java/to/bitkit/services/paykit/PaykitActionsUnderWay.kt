@@ -97,6 +97,10 @@ class PaykitActionsUnderWay(
     /** What is under way now, by what it is about. */
     val actions: StateFlow<ImmutableMap<Subject, Action>> = _actions.asStateFlow()
 
+    /** The subscriptions whose acceptance is under way. */
+    fun accepting(): Set<String> = actions.value.filterValues { it == Action.ACCEPT }.keys
+        .filterIsInstance<Subject.Subscription>().map { it.id }.toSet()
+
     private val _wentThrough = MutableSharedFlow<Done>(
         extraBufferCapacity = MAX_UNHEARD,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,

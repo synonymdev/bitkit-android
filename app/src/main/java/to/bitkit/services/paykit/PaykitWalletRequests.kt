@@ -1018,10 +1018,13 @@ class PaykitWalletRequests internal constructor(
     /**
      * The subscriptions still running, whichever side pays them, for a profile deletion, which has to end each. Unlike
      * [activeSubscriptions] it has those with a blocked contact too, as they go on, and one whose cancel isn't
-     * recorded yet: until then another app of the user pays it.
+     * recorded yet: until then another app of the user pays it. One the user is just subscribing to counts as well,
+     * and can't be ended before that is over, as its first payment.
      */
     suspend fun runningSubscriptions(): PaykitRunningSubscriptions = withContext(ioDispatcher) {
         val wallet = openWallet()
+        // Before the lists, which show one whose acceptance is over by then.
+        val accepting = underWay.accepting()
         val shown = shownActive().map { it.id }.toSet()
         val read = recurringRead.timed(wallet)
         val list = read.value.whole(wallet)
@@ -1043,7 +1046,11 @@ class PaykitWalletRequests internal constructor(
             Logger.warn("Failed to list what was sold: '${PaykitWalletService.describe(it)}'", context = TAG)
         }.getOrNull()
         val isWhole = list.leftOut == 0uL && records != null && records.complete && records.leftOut == 0uL
-        PaykitRunningSubscriptions(received + created, isWhole)
+        val running = (received + created).filter { it.id !in accepting }
+        PaykitRunningSubscriptions(
+            subscriptions = running + accepting.map { PaykitRunningSubscription(it, mayBePaid = true) },
+            isWhole = isWhole,
+        )
     }
 
     private fun PaykitSubscription.running(shown: Set<String>): PaykitRunningSubscription? =
