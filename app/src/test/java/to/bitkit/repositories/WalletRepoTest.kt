@@ -3523,6 +3523,44 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a told address stays when the wallet lists its payment, until another one is handed out`() = test {
+        givenToldAddress()
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        sut = createSut()
+        sut.loadFromCache()
+        whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress())
+            .thenReturn(Result.failure(OnchainWalletScanOwed()))
+
+        sut.replacePaidReceiveAddress(ADDRESS).getOrThrow()
+
+        assertEquals(ADDRESS, sut.walletState.value.onchainAddress)
+        assertEquals(ADDRESS, cached.onchainAddress)
+        assertTrue(sut.walletState.value.bip21.contains(ADDRESS))
+        assertFalse(sut.walletState.value.hasOnchainAddressError)
+
+        whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress())
+            .thenReturn(Result.success(ADDRESS_NEW))
+        onchainReadiness.update { it.copy(isScanRunning = false) }
+        testScheduler.runCurrent()
+
+        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+        assertTrue(sut.walletState.value.bip21.contains(ADDRESS_NEW))
+    }
+
+    @Test
+    fun `an address paid without being told leaves the screen while there is no other one`() = test {
+        keepCache(AppCacheData(onchainAddress = ADDRESS, bip21 = "bitcoin:$ADDRESS"))
+        sut = createSut()
+        sut.loadFromCache()
+        whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress())
+            .thenReturn(Result.failure(OnchainWalletScanOwed()))
+
+        assertTrue(sut.replacePaidReceiveAddress(ADDRESS).isFailure)
+
+        assertEquals("", sut.walletState.value.onchainAddress)
+    }
+
+    @Test
     fun `a payment told for an earlier address keeps the shown one`() = test {
         givenToldAddress()
         cached = cached.copy(onchainAddress = ADDRESS_NEW, bip21 = "bitcoin:$ADDRESS_NEW")

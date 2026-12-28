@@ -1081,14 +1081,19 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    /** Forgets the saved receive address when it is one of [paidAddresses], and returns it then. */
+    /**
+     * Forgets the saved receive address when it is one of [paidAddresses], and returns it then. One the user was told
+     * about stays saved: it is shown until there is another one.
+     */
     suspend fun invalidatePaidReceiveAddress(paidAddresses: Collection<String>): String? {
-        val cachedAddress = runSuspendCatching {
-            cacheStore.data.first().onchainAddress
+        val cache = runSuspendCatching {
+            cacheStore.data.first()
         }.onFailure {
             Logger.error("Failed to read cached receive address", it, context = TAG)
-        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
-        if (cachedAddress !in paidAddresses) return null
+        }.getOrNull() ?: return null
+        val cachedAddress = cache.onchainAddress
+        if (cachedAddress.isEmpty() || cachedAddress !in paidAddresses) return null
+        if (cache.isToldPaid(cachedAddress)) return cachedAddress
 
         val invalidated = runSuspendCatching {
             cacheStore.invalidateReceiveOnchainAddress(expectedAddress = cachedAddress)
