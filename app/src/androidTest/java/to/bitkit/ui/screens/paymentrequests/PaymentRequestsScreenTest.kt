@@ -233,20 +233,17 @@ class PaymentRequestsScreenTest {
     @Test
     fun rowsAddedAboveTheTopOfTheListShow() {
         val older = List(20) { sent("old-$it", PaykitSentRequest.Status.DECLINED).copy(createdAtMs = 0L) }
+        val withNewer = older + sent("new", PaykitSentRequest.Status.DECLINED)
         val uiState = mutableStateOf(loaded(sent = older))
         setChangingContent(uiState)
         composeTestRule.onNodeWithText("EARLIER").assertIsDisplayed()
 
-        composeTestRule.runOnIdle {
-            uiState.value = loaded(sent = older + sent("new", PaykitSentRequest.Status.DECLINED))
-        }
+        composeTestRule.runOnIdle { uiState.value = loaded(sent = withNewer) }
 
         composeTestRule.onNodeWithText("TODAY").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestRow-new").assertIsDisplayed()
 
-        composeTestRule.runOnIdle {
-            uiState.value = loaded(incoming = listOf(incoming()), sent = older)
-        }
+        composeTestRule.runOnIdle { uiState.value = loaded(incoming = listOf(incoming()), sent = withNewer) }
 
         composeTestRule.onNodeWithText("PAYMENT REQUESTS").assertIsDisplayed()
         composeTestRule.onNodeWithText("Dinner").assertIsDisplayed()

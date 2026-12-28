@@ -226,8 +226,6 @@ internal fun PaymentRequestsContent(
     val sections = remember(items, uiState.loadedAtMs) { PaymentRequestSections.from(items, uiState.loadedAtMs) }
     val density = LocalDensity.current
     var footerHeight by remember { mutableStateOf(0.dp) }
-    val listState = rememberLazyListState()
-    KeepListAtTop(listState, rows = sections to (walletPausedCard != null))
 
     Box(
         modifier = modifier
@@ -259,44 +257,49 @@ internal fun PaymentRequestsContent(
                         .padding(top = topPadding, bottom = footerHeight)
                 )
 
-                else -> LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(
-                        top = topPadding + 24.dp,
-                        bottom = footerHeight + 16.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 16.dp)
-                ) {
-                    walletPausedCard?.let { card -> item(key = "paused") { card() } }
-                    if (sections.active.isNotEmpty()) {
-                        item { SectionTitle(R.string.wallet__payment_requests_section) }
-                        items(sections.active, key = { it.key }) { request ->
-                            PaymentRequestCard(
-                                request = request,
-                                contact = contacts.contactFor(request.counterparty),
-                                onClick = { onDetails(request.key) },
-                                onPay = onPay,
-                                onDismiss = onDismiss,
-                            )
+                else -> {
+                    val listState = rememberLazyListState()
+                    KeepListAtTop(listState, rows = sections to (walletPausedCard != null))
+
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(
+                            top = topPadding + 24.dp,
+                            bottom = footerHeight + 16.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        walletPausedCard?.let { card -> item(key = "paused") { card() } }
+                        if (sections.active.isNotEmpty()) {
+                            item(key = "requests") { SectionTitle(R.string.wallet__payment_requests_section) }
+                            items(sections.active, key = { it.key }) { request ->
+                                PaymentRequestCard(
+                                    request = request,
+                                    contact = contacts.contactFor(request.counterparty),
+                                    onClick = { onDetails(request.key) },
+                                    onPay = onPay,
+                                    onDismiss = onDismiss,
+                                )
+                            }
                         }
-                    }
-                    sections.history.forEach { (period, requests) ->
-                        item(key = "history-${period.name}") { SectionTitle(period.titleRes) }
-                        items(requests, key = { it.key }) { request ->
-                            PaymentRequestCard(
-                                request = request,
-                                contact = contacts.contactFor(request.counterparty),
-                                subtitle = paymentRequestHistorySubtitle(request),
-                                onClick = { onDetails(request.key) },
-                                onPay = onPay,
-                                onDismiss = onDismiss,
-                            )
+                        sections.history.forEach { (period, requests) ->
+                            item(key = "history-${period.name}") { SectionTitle(period.titleRes) }
+                            items(requests, key = { it.key }) { request ->
+                                PaymentRequestCard(
+                                    request = request,
+                                    contact = contacts.contactFor(request.counterparty),
+                                    subtitle = paymentRequestHistorySubtitle(request),
+                                    onClick = { onDetails(request.key) },
+                                    onPay = onPay,
+                                    onDismiss = onDismiss,
+                                )
+                            }
                         }
+                        item { VerticalSpacer(8.dp) }
                     }
-                    item { VerticalSpacer(8.dp) }
                 }
             }
         }
