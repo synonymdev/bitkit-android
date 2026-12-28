@@ -83,9 +83,9 @@ import to.bitkit.onchain.OnchainBalance
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainReservedIndexesUnreadable
 import to.bitkit.onchain.OnchainSendAllQuote
+import to.bitkit.onchain.OnchainToldReceipt
 import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.onchain.OnchainWalletPhase
-import to.bitkit.onchain.OnchainToldReceipt
 import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.onchain.OnchainWalletService
 import to.bitkit.security.WipeCoordinator
@@ -3545,6 +3545,217 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
         assertTrue(sut.walletState.value.bip21.contains(ADDRESS_NEW))
+    }
+
+    @Test
+    fun `a told address is on the screen and saved until the next one is`() = test {
+        givenToldAddress()
+        sut = createSut()
+        sut.loadFromCache()
+        val shown = mutableListOf<String>()
+        backgroundScope.launch { sut.walletState.collect { shown += it.onchainAddress } }
+        val saved = mutableListOf<AppCacheData>()
+        whenever { cacheStore.update(any()) }.thenAnswer {
+            cached = it.getArgument<(AppCacheData) -> AppCacheData>(0)(cached)
+            saved += cached
+        }
+
+        sut.refreshReusableReceiveAddress().getOrThrow()
+
+        assertEquals(listOf(ADDRESS, ADDRESS_NEW), shown.distinct())
+        assertTrue(saved.isNotEmpty() && saved.all { it.onchainAddress == ADDRESS_NEW })
+        assertTrue(saved.none { it.bip21.contains(ADDRESS) })
+    }
+
+    @Test
+    fun `a told address stays when the next one cannot be saved`() = test {
+        givenToldAddress()
+        sut = createSut()
+        sut.loadFromCache()
+        whenever { cacheStore.update(any()) }.doSuspendableAnswer { throw IOException("disk") }
+
+        assertTrue(sut.refreshReusableReceiveAddress().isFailure)
+
+        assertEquals(ADDRESS, sut.walletState.value.onchainAddress)
+        assertEquals(ADDRESS, cached.onchainAddress)
+        assertTrue(sut.walletState.value.bip21.contains(ADDRESS))
+    }
+
+    /** Tag rows by payment id, as core keeps them: an address has one receive row. */
+    private fun givenTagRows(vararg rows: PreActivityMetadata): MutableMap<String, PreActivityMetadata> {
+        val stored = rows.associateByTo(mutableMapOf()) { it.paymentId }
+        whenever { preActivityMetadataRepo.getPreActivityMetadata(any(), any()) }.doSuspendableAnswer {
+            val key = it.getArgument<String>(0)
+            Result.success(if (it.getArgument(1)) stored.values.find { row -> row.address == key } else stored[key])
+        }
+        whenever { preActivityMetadataRepo.addPreActivityMetadata(any(), any()) }.doSuspendableAnswer {
+            val row = it.getArgument<PreActivityMetadata>(0)
+            stored.values.removeAll { other -> other.address == row.address }
+            stored[row.paymentId] = row
+            Result.success(Unit)
+        }
+        whenever { preActivityMetadataRepo.addPreActivityMetadataTags(any(), any(), any()) }.doSuspendableAnswer {
+            val id = it.getArgument<String>(0)
+            stored[id] = stored.getValue(id).let { row -> row.copy(tags = row.tags + it.getArgument<List<String>>(1)) }
+            Result.success(Unit)
+        }
+        return stored
+    }
+
+    private fun givenToldRequestWithInvoice(): MutableMap<String, PreActivityMetadata> {
+        givenToldAddress()
+        cached = cached.copy(
+            bolt11 = INVOICE,
+            bolt11PaymentHash = "010203",
+            bip21 = "bitcoin:$ADDRESS?lightning=$INVOICE",
+        )
+        return givenTagRows(taggedMetadata(ADDRESS, "rent").copy(paymentId = "010203"))
+    }
+
+    @Test
+    fun `a told payment keeps the tags of its request with an invoice, and the next address has them too`() = test {
+        val rows = givenToldRequestWithInvoice()
+        sut = createSut()
+        sut.loadFromCache()
+        sut.addTagToSelected("may").getOrThrow()
+
+        sut.refreshReusableReceiveAddress().getOrThrow()
+
+        assertEquals(setOf(ADDRESS, "010203"), rows.keys)
+        assertEquals(ADDRESS to listOf("rent", "may"), rows.getValue(ADDRESS).let { it.address to it.tags })
+        assertEquals(ADDRESS_NEW to listOf("may"), rows.getValue("010203").let { it.address to it.tags })
+    }
+
+    @Test
+    fun `opening Receive again leaves a told payment its tags, and the next address starts with none`() = test {
+        val rows = givenToldRequestWithInvoice()
+        sut = createSut()
+        sut.loadFromCache()
+        whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress())
+            .thenReturn(Result.failure(OnchainWalletScanOwed()))
+
+        sut.resetPreActivityMetadataTagsForCurrentInvoice()
+        sut.refreshReceiveState().getOrThrow()
+        assertEquals(listOf("rent"), rows.values.single { it.address == ADDRESS }.tags)
+
+        whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress())
+            .thenReturn(Result.success(ADDRESS_NEW))
+        sut.resetPreActivityMetadataTagsForCurrentInvoice()
+        sut.refreshReceiveState().getOrThrow()
+
+        assertEquals(listOf("rent"), rows.values.single { it.address == ADDRESS }.tags)
+        assertEquals(emptyList(), rows.values.single { it.address == ADDRESS_NEW }.tags)
+        verify(preActivityMetadataRepo, never()).resetPreActivityMetadataTags(any())
+    }
+
+    @Test
+    fun `a told payment keeps its tags when the Spark invoice on the screen is kept`() = test {
+        val rows = givenTagRows()
+        givenSparkInvoiceShownBeforeNodeStart()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        sut.addTagToSelected("rent").getOrThrow()
+        givenToldAddress()
+
+        sut.refreshBip21().getOrThrow()
+
+        assertEquals(INVOICE, sut.walletState.value.bolt11)
+        assertEquals(setOf(ADDRESS, "010203"), rows.keys)
+        assertEquals(listOf("rent"), rows.getValue(ADDRESS).tags)
+        assertEquals(ADDRESS_NEW to listOf("rent"), rows.getValue("010203").let { it.address to it.tags })
+    }
+
+    @Test
+    fun `the row of a kept told address is not the invoice's, and takes the tags added to it`() = test {
+        val rows = givenTagRows()
+        givenSparkInvoiceShownBeforeNodeStart()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        sut.addTagToSelected("rent").getOrThrow()
+        givenToldAddress()
+        whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress())
+            .thenReturn(Result.failure(OnchainWalletScanOwed()))
+
+        sut.resetPreActivityMetadataTagsForCurrentInvoice()
+        sut.refreshBip21().getOrThrow()
+        assertEquals(INVOICE, sut.walletState.value.bolt11)
+        assertEquals(mapOf(ADDRESS to listOf("rent")), rows.mapValues { it.value.tags })
+
+        sut.addTagToSelected("new").getOrThrow()
+        assertEquals(mapOf(ADDRESS to listOf("rent", "new")), rows.mapValues { it.value.tags })
+        assertEquals(listOf("new"), sut.walletState.value.selectedTags)
+    }
+
+    @Test
+    fun `an opening resets the tags of a told address again once the wallet lists the payment`() = test {
+        whenever { preActivityMetadataRepo.resetPreActivityMetadataTags(any()) }.thenReturn(Result.success(Unit))
+        givenToldAddress()
+        sut = createSut()
+        sut.loadFromCache()
+        sut.resetPreActivityMetadataTagsForCurrentInvoice()
+        verify(preActivityMetadataRepo, never()).resetPreActivityMetadataTags(any())
+
+        whenever { coreService.isAddressUsed(ADDRESS) }.thenReturn(true)
+        sut.resetPreActivityMetadataTagsForCurrentInvoice()
+
+        verify(preActivityMetadataRepo).resetPreActivityMetadataTags(ADDRESS)
+    }
+
+    @Test
+    fun `a told address whose tags cannot be read stays and uses up no other one`() = test {
+        givenToldAddress()
+        sut = createSut()
+        sut.loadFromCache()
+        whenever { preActivityMetadataRepo.getPreActivityMetadata(ADDRESS, true) }
+            .thenReturn(Result.failure(IOException("disk")))
+
+        assertTrue(sut.refreshReusableReceiveAddress().isFailure)
+
+        assertEquals(ADDRESS, sut.walletState.value.onchainAddress)
+        verify(privatePaykitAddressReservationRepo, never()).nextReusableReceiveAddress()
+    }
+
+    @Test
+    fun `a wipe while the tags are saved ends the refresh, and the next address still comes by itself`() = test {
+        givenToldAddress()
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull())).thenReturn(Result.failure(WipeIncomplete()))
+        sut = createSut()
+        sut.loadFromCache()
+        var wipes = 0
+        whenever { preActivityMetadataRepo.addPreActivityMetadata(any(), any()) }.doSuspendableAnswer {
+            wipes++
+            sut.wipeWallet()
+            Result.success(Unit)
+        }
+
+        assertTrue(sut.refreshReusableReceiveAddress().isFailure)
+        assertEquals(1, wipes)
+
+        // The same when the wallet hands out addresses again, twice
+        repeat(2) { round ->
+            givenToldAddress()
+            sut.setOnchainAddress(ADDRESS)
+            onchainReadiness.update { it.copy(isScanRunning = false) }
+            testScheduler.runCurrent()
+            assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+            assertEquals(2 + round, wipes)
+            onchainReadiness.update { it.copy(isScanRunning = true) }
+            testScheduler.runCurrent()
+        }
+    }
+
+    @Test
+    fun `the tags on the screen count for the address that follows a listed payment`() = test {
+        val rows = givenTagRows(taggedMetadata(ADDRESS, "rent").copy(tags = emptyList()))
+        sut.loadFromCache()
+        sut.addTagToSelected("rent").getOrThrow()
+        // The wallet moved the tags to the payment it lists, and the saved address was forgotten
+        rows.clear()
+        cached = cached.copy(onchainAddress = "")
+
+        sut.replacePaidReceiveAddress(ADDRESS).getOrThrow()
+
+        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+        assertEquals(listOf("rent"), rows.getValue(ADDRESS_NEW).tags)
     }
 
     @Test
