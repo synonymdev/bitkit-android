@@ -9,10 +9,16 @@ import com.synonym.paykit.WalletException
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
@@ -804,6 +810,67 @@ class EditProfileViewModelTest : BaseUnitTest() {
         answer.complete(true)
         advanceUntilIdle()
         assertTrue(sut.uiState.value.showDeleteDialog)
+    }
+
+    @Test
+    fun `a deletion is open from the tap on delete until its last question is answered`() = test {
+        val answer = CompletableDeferred<Boolean>()
+        whenever(paykitWalletService.hasSubscriptionsToEnd()).doSuspendableAnswer { answer.await() }
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull(), any())).thenReturn(
+            Result.failure(PubkyContactError.SubscriptionsToEnd),
+            Result.failure(TestAppError("Offline")),
+            Result.failure(PubkyContactError.ActiveSubscription()),
+        )
+        val sut = createSut()
+        advanceUntilIdle()
+        val seen = mutableListOf<Boolean>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            sut.uiState.map { it.isDeletionOpen }.distinctUntilChanged().toList(seen)
+        }
+
+        sut.showDeleteConfirmation()
+        runCurrent()
+        assertFalse(sut.uiState.value.showDeleteDialog)
+        assertEquals(listOf(false, true), seen)
+
+        answer.complete(false)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.showDeleteDialog)
+        sut.deleteProfile()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.showDeleteDialog)
+        sut.deleteProfile()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.showDeleteFailureDialog)
+        sut.retryDeleteProfile()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.showSubscriptionsDialog)
+        // Not for a moment in between.
+        assertEquals(listOf(false, true), seen)
+
+        sut.dismissSubscriptionsDialog()
+        runCurrent()
+        assertEquals(listOf(false, true, false), seen)
+    }
+
+    @Test
+    fun `a check that a save overtook asks nothing, and leaves no deletion open`() = test {
+        val answer = CompletableDeferred<Boolean>()
+        whenever(paykitWalletService.hasSubscriptionsToEnd()).doSuspendableAnswer { answer.await() }
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.showDeleteConfirmation()
+        sut.save()
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isSaving)
+
+        answer.complete(true)
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.showDeleteDialog)
+        assertFalse(sut.uiState.value.isDeletionOpen)
     }
 
     @Test

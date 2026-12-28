@@ -1071,7 +1071,7 @@ private fun RootNavHost(
         settings(navController, settingsViewModel)
         contacts(navController, settingsViewModel, appViewModel, activityListViewModel)
         paymentRequests(navController, settingsViewModel, appViewModel)
-        profile(navController, settingsViewModel)
+        profile(navController, settingsViewModel, appViewModel)
         shop(navController, settingsViewModel, appViewModel)
         generalSettingsSubScreens(navController, appViewModel, settingsViewModel)
         advancedSettingsSubScreens(navController)
@@ -1849,6 +1849,7 @@ private fun NavGraphBuilder.contacts(
 private fun NavGraphBuilder.profile(
     navController: NavHostController,
     settingsViewModel: SettingsViewModel,
+    appViewModel: AppViewModel,
 ) {
     deepLinkableComposable<Routes.Profile> {
         PaykitRouteGuard(
@@ -1938,6 +1939,7 @@ private fun NavGraphBuilder.profile(
                     navController.navigateTo(nextRoute) { popUpTo(Routes.Home) }
                 },
                 onManageSubscriptions = { navController.navigateTo(Routes.Subscriptions()) },
+                onDeletionOpenChange = appViewModel::setProfileDeletionOpen,
             )
         }
     }

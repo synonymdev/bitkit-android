@@ -650,6 +650,10 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var isPaymentRequestOverlayVisible = false
 
+    // Set from the UI: a profile deletion is prepared, asked about or under way there.
+    @Volatile
+    private var isProfileDeletionOpen = false
+
     /** The request or contact the Send sheet pays through Paykit, null for every other send. */
     @Volatile
     private var activeContactPayment: ContactPaymentContext? = null
@@ -4405,8 +4409,18 @@ class AppViewModel @Inject constructor(
         if (!isVisible) viewModelScope.launch { presentNextPaymentRequest() }
     }
 
+    /**
+     * Whether the user has a profile deletion open, which holds the next payment request, subscription proposal or
+     * Allowance offer back.
+     */
+    fun setProfileDeletionOpen(isOpen: Boolean) {
+        if (isProfileDeletionOpen == isOpen) return
+        isProfileDeletionOpen = isOpen
+        if (!isOpen) viewModelScope.launch { presentNextPaymentRequest() }
+    }
+
     private fun canPresentPaymentRequest() = isAppOnScreen() && canShowTimedSheet() &&
-        !isPaymentRequestOverlayVisible && sheetsSlidingOut.get() == 0
+        !isPaymentRequestOverlayVisible && !isProfileDeletionOpen && sheetsSlidingOut.get() == 0
 
     private fun isAppOnScreen(): Boolean = App.currentActivity?.hasStartedActivity == true
 
