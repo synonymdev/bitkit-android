@@ -2580,6 +2580,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a takeover that finds the store unreadable is made once, and the store stays where it is`() = feedTest {
+        val service = unenrolledPhone()
+        withHost(onLoad = { error("Nothing to load") }) { host, enrollment ->
+            stubApproval(host, enrollment) { throw WalletException.NotSigner() }
+            whenever(host.startAccountAgain(any(), anyOrNull(), any(), anyOrNull())).doSuspendableAnswer {
+                throw unreadable()
+            }
+            service.start(DISPATCH_ORIGIN)
+
+            assertFailsWith<WalletException.Storage> { service.manageHere(DISPATCH_ORIGIN) }
+
+            verifyBlocking(host, times(1)) { startAccountAgain(any(), anyOrNull(), any(), anyOrNull()) }
+        }
+        verify(store, never()).replace(any())
+    }
+
+    @Test
     fun `a pubky that couldn't be managed here stays as it was, and no start tries it again`() = feedTest {
         whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
         walletBackup.update { it.withSignerId(ALICE_BYTES, byteArrayOf(5)) }
@@ -2591,7 +2608,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             }
             assertTrue(service.start(DISPATCH_ORIGIN))
 
-            assertFailsWith<AppError> { service.manageHere(DISPATCH_ORIGIN) }
+            assertFailsWith<WalletException.OutcomeUnknown> { service.manageHere(DISPATCH_ORIGIN) }
             repeat(2) { assertTrue(service.start(DISPATCH_ORIGIN)) }
 
             verifyBlocking(host, times(1)) { startAccountAgain(any(), anyOrNull(), any(), anyOrNull()) }

@@ -478,13 +478,17 @@ class PaykitWalletService @Inject constructor(
 
     /** The user's tap that has this phone sign for their pubky, which takes signing over once, while [mayStart]. */
     private class SigningTakeOver(val mayStart: () -> Boolean) {
-        var isDone = false
-            private set
+        private var outcome: Result<Unit>? = null
 
-        suspend fun once(takeOver: suspend (mayStart: () -> Boolean) -> Unit) {
-            if (isDone) return
-            takeOver(mayStart)
-            isDone = true
+        val isDone: Boolean get() = outcome?.isSuccess == true
+
+        val failure: Throwable? get() = outcome?.exceptionOrNull()
+
+        /** Runs [takeOver], or throws again what it failed with. Paykit did nothing of one that found it busy. */
+        suspend fun once(takeOver: suspend () -> Unit) {
+            val made = outcome ?: runSuspendCatching { takeOver() }
+            if (!made.exceptionOrNull().isSignerInUse()) outcome = made
+            made.getOrThrow()
         }
     }
 
@@ -1643,6 +1647,7 @@ class PaykitWalletService @Inject constructor(
         val takeOver = SigningTakeOver { identityEnds.get() == endsBefore && !isPaused.value }
         if (nativeWallet == null) {
             val otherSigner = tryStart(dispatchOrigin, takeOver)
+            takeOver.failure?.let { throw it }
             if (otherSigner != null && !takeOver.isDone) throw otherSigner.error()
         }
         // The start doesn't when an app opened that is installed, or that Ring approved meanwhile.
@@ -1665,8 +1670,9 @@ class PaykitWalletService @Inject constructor(
         whileSignerInUse {
             wallet.run { host ->
                 withOwnKey(wallet.publicKey) { identity, identitySecret ->
-                    takeOver.once { mayStart ->
-                        enrollmentFlow(host, store).takeOverSigning(identity, identitySecret, dispatchOrigin, mayStart)
+                    takeOver.once {
+                        enrollmentFlow(host, store)
+                            .takeOverSigning(identity, identitySecret, dispatchOrigin, takeOver.mayStart)
                     }
                 } ?: throw PaykitWalletClosedError()
             }
@@ -1690,7 +1696,7 @@ class PaykitWalletService @Inject constructor(
     private suspend fun whileSignerInUse(call: suspend () -> Unit) {
         while (true) {
             val error = runSuspendCatching { call() }.exceptionOrNull() ?: return
-            if ((error as? WalletException.Storage)?.failure !is StorageException.InUse) throw error
+            if (!error.isSignerInUse()) throw error
             delay(SIGNER_IN_USE_DELAY)
         }
     }
@@ -2806,14 +2812,19 @@ class PaykitWalletService @Inject constructor(
         val identitySecret = key.secretKeyHex.fromHex()
         try {
             val flow = enrollmentFlow(host, handle)
-            return enrolling(setAside = { setRemovedAside(identity) }) {
+            return enrolling(
+                setAside = { setRemovedAside(identity) },
+                mayRepeat = { takeOver?.failure == null },
+            ) {
                 flow.enroll(
                     identity = identity,
                     identitySecret = identitySecret,
                     dispatchOrigin = dispatchOrigin,
                     giveBackSignerRestore = ::allowSignerRestore,
                     beforeApproval = {
-                        takeOver?.once { flow.takeOverSigning(identity, identitySecret, dispatchOrigin, it) }
+                        takeOver?.once {
+                            flow.takeOverSigning(identity, identitySecret, dispatchOrigin, takeOver.mayStart)
+                        }
                     },
                 ) { mayRestoreSigner(isCurrent) }
             }.also {
@@ -2867,18 +2878,22 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Runs a step that enrolls the next app, which Paykit does in the store the last one left. Once that was found
-     * unreadable twice in a row it goes aside, as in [PaykitStoreReplacement], or no app could ever be enrolled.
+     * unreadable twice in a row it goes aside, as in [PaykitStoreReplacement], or no app could ever be enrolled. Unless
+     * it [mayRepeat] the step, the next start does all that.
      */
-    private suspend fun <T> enrolling(setAside: suspend () -> Boolean, enroll: suspend () -> T): T =
-        runSuspendCatching { enroll() }.getOrElse { first ->
-            if (!PaykitStoreReplacement.isUnreadable(first)) throw first
-            // Only what was read of the file may be damaged, not the file.
-            store.closeDatabase()
-            runSuspendCatching { enroll() }.getOrElse {
-                if (!PaykitStoreReplacement.isUnreadable(it) || !setAside()) throw it
-                enroll()
-            }
+    private suspend fun <T> enrolling(
+        setAside: suspend () -> Boolean,
+        mayRepeat: () -> Boolean = { true },
+        enroll: suspend () -> T,
+    ): T = runSuspendCatching { enroll() }.getOrElse { first ->
+        if (!PaykitStoreReplacement.isUnreadable(first) || !mayRepeat()) throw first
+        // Only what was read of the file may be damaged, not the file.
+        store.closeDatabase()
+        runSuspendCatching { enroll() }.getOrElse {
+            if (!PaykitStoreReplacement.isUnreadable(it) || !setAside()) throw it
+            enroll()
         }
+    }
 
     // False when an app of [identity] is still installed in the store, or one went aside since the app started.
     private suspend fun setRemovedAside(identity: String): Boolean {
@@ -3912,3 +3927,7 @@ class PaykitWalletClosedError : AppError("Paykit wallet is not open")
 /** Whether Paykit had nothing to reconcile. */
 private val ReconciliationFinish.hadNothing: Boolean
     get() = this is ReconciliationFinish.Done && report == null
+
+/** Whether Paykit did nothing of a signer's call, as another one was under way. */
+private fun Throwable?.isSignerInUse(): Boolean =
+    (this as? WalletException.Storage)?.failure is StorageException.InUse
