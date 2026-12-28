@@ -482,6 +482,8 @@
 &lt;accent&gt;КОШЕЛЬКА&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Канал уведомлений для фоновой службы Lightning ноды</string>
     <string name="notification__channel_node__name">Уведомление Lightning ноды</string>
+    <string name="notification__payment_request__body">%1$s запрашивает платёж. Откройте Bitkit, чтобы оплатить его.</string>
+    <string name="notification__payment_request__title">Новый запрос на оплату</string>
     <string name="notification__received__body_amount">Получено %s</string>
     <string name="notification__received__title">Платёж получен</string>
     <string name="notification__service__body">Bitkit работает в фоновом режиме, чтобы вы могли получать платежи и запросы</string>
@@ -670,6 +672,7 @@
     <string name="profile__auth_error_other_pubky">Этот запрос предназначен для %1$s, а не для pubky этого кошелька.</string>
     <string name="profile__create_nav_title">Создать Профиль</string>
     <string name="profile__delete_active_subscription">Активные подписки не позволяют удалить этот профиль.</string>
+    <string name="profile__delete_addresses_unconfirmed">Профиль удалён. Ваши платёжные адреса всё ещё могут быть общедоступны.</string>
     <string name="profile__edit_nav_title">Редактировать Профиль</string>
     <string name="profile__nav_title">Профиль</string>
     <string name="profile__pay_contacts_description">Используйте Bitkit, чтобы отправлять платежи контактам напрямую — когда угодно и где угодно.</string>

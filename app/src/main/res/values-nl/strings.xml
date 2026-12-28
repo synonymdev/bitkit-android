@@ -471,6 +471,8 @@
     <string name="migration__title">WALLET\n&lt;accent&gt;MIGREREN&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Notificatiekanaal voor Lightning node voorgrondservice</string>
     <string name="notification__channel_node__name">Lightning node notificatie</string>
+    <string name="notification__payment_request__body">%1$s vraagt een betaling aan. Open Bitkit om te betalen.</string>
+    <string name="notification__payment_request__title">Nieuw betaalverzoek</string>
     <string name="notification__received__body_amount">%s ontvangen</string>
     <string name="notification__received__title">Betaling ontvangen</string>
     <string name="notification__service__body">Bitkit draait op de achtergrond zodat je betalingen en verzoeken kunt ontvangen</string>
@@ -655,6 +657,7 @@
     <string name="profile__auth_error_other_pubky">Dit verzoek is voor %1$s, niet voor de pubky van deze wallet.</string>
     <string name="profile__create_nav_title">Profiel aanmaken</string>
     <string name="profile__delete_active_subscription">Actieve abonnementen verhinderen het verwijderen van dit profiel.</string>
+    <string name="profile__delete_addresses_unconfirmed">Profiel verwijderd. Je betaaladressen zijn mogelijk nog openbaar.</string>
     <string name="profile__edit_nav_title">Profiel Bewerken</string>
     <string name="profile__nav_title">Profiel</string>
     <string name="profile__pay_contacts_description">Gebruik Bitkit met uw contacten om direct betalingen te versturen, altijd en overal.</string>

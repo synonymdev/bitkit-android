@@ -353,6 +353,8 @@ class SettingsViewModel @Inject constructor(
     val hideBalance = settingsStore.data.map { it.hideBalance }
         .asStateFlow(initialValue = false)
 
+    internal val visiblePaymentUnit = settingsStore.data.map { if (it.hideBalance) null else it.displayUnit }
+
     fun setHideBalance(value: Boolean) {
         viewModelScope.launch {
             settingsStore.update { it.copy(hideBalance = value) }

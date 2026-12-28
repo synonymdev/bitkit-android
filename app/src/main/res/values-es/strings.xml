@@ -471,6 +471,8 @@
     <string name="migration__title">MIGRANDO\n&lt;accent&gt;MONEDERO&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Canal de notificaciones para el servicio en segundo plano del nodo Lightning</string>
     <string name="notification__channel_node__name">Notificación del nodo Lightning</string>
+    <string name="notification__payment_request__body">%1$s solicita un pago. Abra Bitkit para pagarlo.</string>
+    <string name="notification__payment_request__title">Nueva solicitud de pago</string>
     <string name="notification__received__body_amount">Recibido %s</string>
     <string name="notification__received__title">Pago Recibido</string>
     <string name="notification__service__body">Bitkit se está ejecutando en segundo plano para que puedas recibir pagos y solicitudes</string>
@@ -654,6 +656,7 @@
     <string name="profile__auth_error_other_pubky">Esta solicitud es para %1$s, no para el pubky de este monedero.</string>
     <string name="profile__create_nav_title">Crear perfil</string>
     <string name="profile__delete_active_subscription">Las suscripciones activas impiden eliminar este perfil.</string>
+    <string name="profile__delete_addresses_unconfirmed">Perfil eliminado. Es posible que tus direcciones de pago sigan siendo públicas.</string>
     <string name="profile__edit_nav_title">Editar Perfil</string>
     <string name="profile__nav_title">Perfil</string>
     <string name="profile__pay_contacts_description">Use Bitkit con sus contactos para enviar pagos directamente, en cualquier momento y lugar.</string>

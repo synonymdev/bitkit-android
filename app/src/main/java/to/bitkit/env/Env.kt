@@ -128,7 +128,17 @@ internal object Env {
 
     /** The Pubky Dispatch the Paykit wallet enrolls at: staging off mainnet, none on mainnet until production runs. */
     val paykitDispatchOrigin: String?
-        get() = if (network == Network.BITCOIN) null else "https://dispatch.staging.pubky.app"
+        get() = when {
+            network == Network.BITCOIN -> null
+            paykitPushRelayOrigin != null -> "https://dispatch.test"
+            else -> "https://dispatch.staging.pubky.app"
+        }
+
+    /** Only the local test relay, explicitly enabled for a regtest debug build. */
+    val paykitPushRelayOrigin: String?
+        get() = "https://push.test".takeIf {
+            isDebug && network == Network.REGTEST && BuildConfig.PAYKIT_TEST_PUSH_ENABLED
+        }
 
     private val backupTestEndpoints get() = BackupTestEndpoints.resolve(
         enabled = isDebug && isE2eTest,

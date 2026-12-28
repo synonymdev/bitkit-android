@@ -473,6 +473,8 @@
     <string name="migration__title">WALLET\n&lt;accent&gt;MIGRATION&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Benachrichtigungskanal für den Lightning-Node-Vordergrunddienst</string>
     <string name="notification__channel_node__name">Lightning-Node-Benachrichtigung</string>
+    <string name="notification__payment_request__body">%1$s fordert eine Zahlung an. Öffne Bitkit, um sie zu bezahlen.</string>
+    <string name="notification__payment_request__title">Neue Zahlungsanforderung</string>
     <string name="notification__received__body_amount">%s empfangen</string>
     <string name="notification__received__title">Zahlung empfangen</string>
     <string name="notification__service__body">Bitkit läuft im Hintergrund, damit du Zahlungen und Anfragen empfangen kannst</string>
@@ -623,6 +625,7 @@
     <string name="profile__auth_error_other_pubky">Diese Anfrage ist für %1$s bestimmt, nicht für den Pubky dieses Wallets.</string>
     <string name="profile__create_nav_title">Profil erstellen</string>
     <string name="profile__delete_active_subscription">Aktive Abonnements verhindern das Entfernen dieses Profils.</string>
+    <string name="profile__delete_addresses_unconfirmed">Profil gelöscht. Deine Zahlungsadressen sind möglicherweise weiterhin öffentlich.</string>
     <string name="profile__edit_nav_title">Profil bearbeiten</string>
     <string name="profile__nav_title">Profil</string>
     <string name="profile__pay_contacts_description">Nutze Bitkit mit deinen Kontakten, um Zahlungen direkt zu senden, jederzeit und überall.</string>

@@ -38,6 +38,7 @@ import to.bitkit.models.PubkyAppLinkError
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.Toast
+import to.bitkit.repositories.ProfileDeletion
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
@@ -79,7 +80,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
     fun `pending deletion blocks duplicate actions and clears progress on failure`() = test {
         val sut = createSut()
         advanceUntilIdle()
-        val result = CompletableDeferred<Result<Unit>>()
+        val result = CompletableDeferred<Result<ProfileDeletion>>()
         whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull(), any())).doSuspendableAnswer { result.await() }
 
         sut.showDeleteConfirmation()
@@ -229,7 +230,8 @@ class EditProfileViewModelTest : BaseUnitTest() {
 
     @Test
     fun `profile created in Bitkit keeps delete copy`() = test {
-        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull(), any())).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull(), any()))
+            .thenReturn(Result.success(ProfileDeletion.COMPLETE))
         val sut = createSut()
         advanceUntilIdle()
 
@@ -239,6 +241,32 @@ class EditProfileViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         verify(context).getString(R.string.profile__delete_success)
         verify(context, never()).getString(R.string.profile__unlink_success)
+    }
+
+    @Test
+    fun `only a deleted profile whose withdrawal is unconfirmed shows the warning`() = test {
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(SIGN_IN))
+            .thenReturn(Result.success(ProfileDeletion.ADDRESSES_UNCONFIRMED))
+
+        ToastEventBus.events.test {
+            val profile = createSut()
+            advanceUntilIdle()
+            profile.deleteProfile()
+            advanceUntilIdle()
+            assertEquals(Toast.ToastType.WARNING, awaitItem().type)
+            verify(context).getString(R.string.profile__delete_addresses_unconfirmed)
+            verify(context, never()).getString(R.string.profile__delete_success)
+
+            val ring = createSut(isRingIdentity = true)
+            advanceUntilIdle()
+            assertEquals(ProfileRemoval.UNLINK, ring.uiState.value.removal)
+            ring.deleteProfile()
+            advanceUntilIdle()
+            assertEquals(Toast.ToastType.SUCCESS, awaitItem().type)
+            verify(context).getString(R.string.profile__unlink_success)
+            verify(context, times(1)).getString(R.string.profile__delete_addresses_unconfirmed)
+            expectNoEvents()
+        }
     }
 
     @Test
@@ -352,7 +380,8 @@ class EditProfileViewModelTest : BaseUnitTest() {
     @Test
     fun `a profile deletion belongs to the sign-in the screen loaded`() = test {
         val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
-        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull(), any())).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull(), any()))
+            .thenReturn(Result.success(ProfileDeletion.COMPLETE))
         val sut = createSut(signIn = signIn)
         advanceUntilIdle()
         whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 1))
@@ -526,7 +555,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
             val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
             val kept = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
             whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull(), any()))
-                .thenReturn(Result.failure(TestAppError("revocation failed")), Result.success(Unit))
+                .thenReturn(Result.failure(TestAppError("revocation failed")), Result.success(ProfileDeletion.COMPLETE))
             val sut = createSut(signIn = signIn)
             advanceUntilIdle()
             sut.deleteProfile()
@@ -551,7 +580,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
         val kept = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 1)
         whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull(), any()))
-            .thenReturn(Result.failure(TestAppError("revocation failed")), Result.success(Unit))
+            .thenReturn(Result.failure(TestAppError("revocation failed")), Result.success(ProfileDeletion.COMPLETE))
         val sut = createSut(signIn = signIn)
         advanceUntilIdle()
         sut.deleteProfile()
@@ -791,7 +820,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
     @Test
     fun `a subscription the user wasn't told of has the question asked again with it`() = test {
         whenever(pubkyRepo.deleteProfileWithSessionRetry(anyOrNull(), any()))
-            .thenReturn(Result.failure(PubkyContactError.SubscriptionsToEnd), Result.success(Unit))
+            .thenReturn(Result.failure(PubkyContactError.SubscriptionsToEnd), Result.success(ProfileDeletion.COMPLETE))
         val sut = createSut()
         advanceUntilIdle()
         sut.showDeleteConfirmation()

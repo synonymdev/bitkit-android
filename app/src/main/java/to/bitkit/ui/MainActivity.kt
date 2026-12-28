@@ -300,22 +300,26 @@ class MainActivity : FragmentActivity() {
                 )
 
                 val transactionSheetDetails by appViewModel.transactionSheet.collectAsStateWithLifecycle()
-                val hideBalance by settingsViewModel.hideBalance.collectAsStateWithLifecycle()
-                if (walletExists && !wipeState.isGateUp && isAuthenticated &&
-                    walletResetRecovery == WalletResetRecovery.Clear &&
-                    transactionSheetDetails != NewTransactionSheetDetails.EMPTY
-                ) {
+                val paymentUnit by settingsViewModel.visiblePaymentUnit.collectAsStateWithLifecycle(initialValue = null)
+                val canShowWallet = walletExists && !wipeState.isGateUp && isAuthenticated &&
+                    walletResetRecovery == WalletResetRecovery.Clear
+                if (canShowWallet && transactionSheetDetails != NewTransactionSheetDetails.EMPTY) {
                     NewTransactionSheet(
                         appViewModel = appViewModel,
                         activityListViewModel = activityListViewModel,
                         bottomSheetOverlayState = bottomSheetOverlayState,
-                        hideBalance = hideBalance,
+                        hideBalance = paymentUnit == null,
                     )
                 }
 
                 val currentToast by appViewModel.currentToast.collectAsStateWithLifecycle()
                 ToastOverlay(
                     toast = currentToast,
+                    paymentLabel = { payment ->
+                        payment.label(paymentUnit.takeIf { canShowWallet }) { key ->
+                            appViewModel.namedContact(key)?.name
+                        }
+                    },
                     hazeState = hazeState,
                     onDismiss = { appViewModel.hideToast() },
                     onDragStart = { appViewModel.pauseToast() },
@@ -353,9 +357,9 @@ class MainActivity : FragmentActivity() {
             intent.removeExtra(EXTRA_SPARK_EXIT)
             appViewModel.onSparkExitNotificationTapped()
         }
-        intent.getStringExtra(EXTRA_PAYKIT_DUE_PAYMENT)?.let {
-            intent.removeExtra(EXTRA_PAYKIT_DUE_PAYMENT)
-            appViewModel.onSubscriptionReminderTapped(it)
+        intent.getStringExtra(EXTRA_PAYKIT_PAYMENT)?.let {
+            intent.removeExtra(EXTRA_PAYKIT_PAYMENT)
+            appViewModel.onPaykitNotificationTapped(it)
         }
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             handleUsbAttachIntent(intent)

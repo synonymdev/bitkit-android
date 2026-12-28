@@ -119,19 +119,41 @@ class SendConfirmLockTest {
         assertEquals(1, addTags.size)
     }
 
-    private fun renderConfirm(isLocked: Boolean): Pair<List<Unit>, List<Unit>> {
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp")
+    @Test
+    fun `a replacing link waits for its own amount before showing the review`() {
+        var state by mutableStateOf(review(1L, 1_000u))
+        renderConfirm(isLocked = false) { state }
+        composeRule.onNodeWithTag("ReviewAmount").assertExists()
+
+        composeRule.runOnIdle { state = SendUiState(session = 2L) }
+        composeRule.onNodeWithTag("ReviewAmount").assertDoesNotExist()
+        composeRule.onNodeWithTag("SendConfirmContent").assertDoesNotExist()
+
+        composeRule.runOnIdle { state = review(2L, 1_500u) }
+        composeRule.onNodeWithTag("ReviewAmount").assertExists()
+        composeRule.onNodeWithTag("SendConfirmContent").assertExists()
+    }
+
+    private fun review(session: Long, amount: ULong) = SendUiState(
+        session = session,
+        amount = amount,
+        isAmountInputValid = true,
+        payMethod = SendMethod.LIGHTNING,
+        decodedInvoice = INVOICE.copy(amountSatoshis = 0u),
+    )
+
+    private fun renderConfirm(
+        isLocked: Boolean,
+        state: () -> SendUiState = { review(0L, 50_000u) },
+    ): Pair<List<Unit>, List<Unit>> {
         val backs = mutableListOf<Unit>()
         val addTags = mutableListOf<Unit>()
         composeRule.setContent {
             CompositionLocalProvider(LocalInspectionMode provides true) {
                 AppThemeSurface {
                     SendConfirmContent(
-                        uiState = SendUiState(
-                            amount = 50_000u,
-                            isAmountInputValid = true,
-                            payMethod = SendMethod.LIGHTNING,
-                            decodedInvoice = INVOICE.copy(amountSatoshis = 0u),
-                        ),
+                        uiState = state(),
                         isNodeRunning = true,
                         // Off, so only the lock gates the rows that loading also disables
                         isLoading = false,

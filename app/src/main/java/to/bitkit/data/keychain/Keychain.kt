@@ -379,6 +379,8 @@ class Keychain @Inject constructor(
         WAKE_CREDENTIALS,
         WAKE_REGISTRATION,
         PAYKIT_SHOWN_PAYMENT_REQUESTS,
+        PAYKIT_NOTIFIED_PAYMENT_REQUESTS,
+        PAYKIT_PUSH_REGISTRATIONS,
     }
 }
 

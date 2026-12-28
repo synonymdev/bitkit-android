@@ -1,0 +1,439 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.PushPlatform
+import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletPause
+import com.synonym.paykit.WalletPushRegistration
+import com.synonym.paykit.WalletPushRelay
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.whenever
+import to.bitkit.data.SettingsData
+import to.bitkit.data.SettingsStore
+import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.memoryKeychain
+import to.bitkit.utils.AppError
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
+    companion object {
+        private const val RELAY = "https://push.example.com"
+        private const val HOOK = "$RELAY/v1/hook"
+    }
+
+    private val settings = MutableStateFlow(SettingsData(notificationsGranted = true))
+    private val settingsStore = mock<SettingsStore> { on { data } doReturn settings }
+    private val feedReads = MutableSharedFlow<Unit>()
+    private var isFeedRead = true
+    private val requests = mock<PaykitWalletRequests> {
+        on { changes } doReturn feedReads
+        on { isSynced } doAnswer { isFeedRead }
+    }
+
+    private val records = mutableMapOf<String, String>()
+    private var systemPermission = true
+    private var token = "token"
+    private var isTokenFailing = false
+
+    /** Each read of the token, true when it also had FCM register this install. */
+    private val tokenReads = mutableListOf<Boolean>()
+
+    /** The push calls, in order. */
+    private val calls = mutableListOf<String>()
+    private val failures = ArrayDeque<Throwable>()
+
+    @Test
+    fun `a wallet that read its feed registers once, with this install's token`() = test {
+        val sut = createSut()
+
+        follow(sut, wallet())
+
+        assertEquals(listOf("register $HOOK token"), calls)
+        assertEquals(listOf(true), tokenReads)
+        assertTrue(sut.mayBeRegistered(enrollment()))
+    }
+
+    @Test
+    fun `nothing registers before the feed was read`() = test {
+        isFeedRead = false
+        val sut = createSut()
+
+        follow(sut, wallet())
+        feedReads.emit(Unit)
+        advanceTimeBy(1.days)
+        assertEquals(emptyList(), calls)
+
+        isFeedRead = true
+        feedReads.emit(Unit)
+        runCurrent()
+        assertEquals(1, calls.size)
+    }
+
+    @Test
+    fun `without a relay nothing registers and no token is read`() = test {
+        val sut = createSut(relayOrigin = null)
+        val wallet = wallet()
+
+        follow(sut, wallet)
+        sut.unregister(wallet)
+
+        assertEquals(emptyList(), calls)
+        assertEquals(emptyList(), tokenReads)
+        assertFalse(sut.mayBeRegistered(enrollment()))
+    }
+
+    @Test
+    fun `notifications turned off register nothing until the user allows them`() = test {
+        settings.update { it.copy(notificationsGranted = false) }
+        val sut = createSut()
+        follow(sut, wallet())
+        assertEquals(emptyList(), calls)
+
+        settings.update { it.copy(notificationsGranted = true) }
+        runCurrent()
+
+        assertEquals(1, calls.size)
+    }
+
+    @Test
+    fun `turning notifications off stops retries and later token updates until permission returns`() = test {
+        failures += WalletException.OutcomeUnknown(failure("transport_unavailable"))
+        val sut = createSut()
+        follow(sut, wallet())
+
+        settings.update { it.copy(notificationsGranted = false) }
+        runCurrent()
+        sut.onFcmRegistered()
+        advanceTimeBy(1.days)
+        assertEquals(listOf("register $HOOK token", "unregister"), calls)
+        assertTrue(records.isEmpty())
+
+        settings.update { it.copy(notificationsGranted = true) }
+        runCurrent()
+        settings.update { it.copy(notificationsGranted = false) }
+        runCurrent()
+        assertEquals(listOf("register $HOOK token", "unregister", "register $HOOK token", "unregister"), calls)
+    }
+
+    @Test
+    fun `revoking permission during registration withdraws even without an answer`() = test {
+        val wallet = wallet()
+        whenever(wallet.registerPush(any(), any(), any())).doSuspendableAnswer {
+            calls += "register"
+            awaitCancellation()
+        }
+        val sut = createSut()
+        follow(sut, wallet)
+        assertTrue(sut.mayBeRegistered(enrollment()))
+
+        settings.update { it.copy(notificationsGranted = false) }
+        runCurrent()
+
+        assertEquals(listOf("register", "unregister"), calls)
+        assertTrue(records.isEmpty())
+    }
+
+    @Test
+    fun `a wallet that opens again registers nothing new, one of another app does`() = test {
+        val sut = createSut()
+        follow(sut, wallet())
+        follow(sut, wallet())
+        assertEquals(1, calls.size)
+
+        follow(sut, wallet(appId = byteArrayOf(2)))
+
+        assertEquals(2, calls.size)
+    }
+
+    @Test
+    fun `taking back the same app registers this phone again`() = test {
+        val sut = createSut()
+        follow(sut, wallet())
+
+        sut.forgetRegistration()
+        follow(sut, wallet())
+
+        assertEquals(listOf("register $HOOK token", "register $HOOK token"), calls)
+    }
+
+    @Test
+    fun `a new token registers at once, the same one not again`() = test {
+        val sut = createSut()
+        follow(sut, wallet())
+
+        // FCM reports each registration, also the one this asked for.
+        sut.onFcmRegistered()
+        runCurrent()
+        assertEquals(1, calls.size)
+
+        token = "new"
+        sut.onFcmRegistered()
+        runCurrent()
+
+        assertEquals(listOf("register $HOOK token", "register $HOOK new"), calls)
+        assertEquals(listOf(true, false, false), tokenReads)
+    }
+
+    @Test
+    fun `a token that can't be read is asked for again with the next FCM registration`() = test {
+        isTokenFailing = true
+        val sut = createSut()
+        follow(sut, wallet())
+        assertEquals(emptyList(), calls)
+
+        isTokenFailing = false
+        sut.onFcmRegistered()
+        runCurrent()
+
+        assertEquals(1, calls.size)
+    }
+
+    @Test
+    fun `an unavailable relay is asked again after the time it names`() = test {
+        failures += WalletException.RetryLater(failure("push_relay_unavailable", retryAfter = 5.minutes))
+        follow(createSut(), wallet())
+
+        advanceTimeBy(5.minutes - 1.seconds)
+        assertEquals(1, calls.size)
+        advanceTimeBy(2.seconds)
+
+        assertEquals(2, calls.size)
+        advanceTimeBy(1.days)
+        assertEquals(2, calls.size)
+    }
+
+    @Test
+    fun `a relay that stays away is asked three times, never more than an hour apart`() = test {
+        repeat(9) { failures += WalletException.RetryLater(failure("push_relay_unavailable", retryAfter = 9.days)) }
+        val sut = createSut()
+        follow(sut, wallet())
+
+        advanceTimeBy(2.hours + 1.seconds)
+        assertEquals(3, calls.size)
+        advanceTimeBy(30.days)
+        assertEquals(3, calls.size)
+
+        // The next opening tries again.
+        failures.clear()
+        follow(sut, wallet())
+        assertEquals(4, calls.size)
+    }
+
+    @Test
+    fun `a registration whose answer got lost or that came too early is made again`() = test {
+        for (error in listOf(
+            WalletException.OutcomeUnknown(failure("transport_unavailable")),
+            WalletException.NeedsUser(failure("client_not_now")),
+        )) {
+            calls.clear()
+            failures += error
+            follow(createSut(), wallet())
+            advanceTimeBy(31.seconds)
+            assertEquals(2, calls.size)
+        }
+    }
+
+    @Test
+    fun `a full push key is replaced, which registers the device`() = test {
+        failures += WalletException.NeedsUser(failure("push_relay_quota_exceeded"))
+        val sut = createSut()
+
+        follow(sut, wallet())
+        follow(sut, wallet())
+
+        assertEquals(listOf("register $HOOK token", "rotate"), calls)
+    }
+
+    @Test
+    fun `a refusal is not repeated before the next opening`() = test {
+        failures += WalletException.NeedsUser(failure("push_relay_refused"))
+        val sut = createSut()
+        follow(sut, wallet())
+        advanceTimeBy(1.days)
+        assertEquals(1, calls.size)
+        // The service may have started it before the relay refused.
+        assertTrue(sut.mayBeRegistered(enrollment()))
+
+        follow(sut, wallet())
+        assertEquals(2, calls.size)
+    }
+
+    @Test
+    fun `after leaving nothing is registered, and the next sign-in registers anew`() = test {
+        val sut = createSut()
+        val wallet = wallet()
+        follow(sut, wallet)
+
+        sut.unregister(wallet)
+
+        assertEquals("unregister", calls.last())
+        assertFalse(sut.mayBeRegistered(enrollment()))
+        follow(sut, wallet())
+        assertEquals(listOf("register $HOOK token", "unregister", "register $HOOK token"), calls)
+        // The wipe has FCM forget this install.
+        assertEquals(listOf(true, true), tokenReads)
+        assertTrue(sut.mayBeRegistered(enrollment()))
+    }
+
+    @Test
+    fun `a registration that couldn't be taken back stays one to take back`() = test {
+        val sut = createSut()
+        val wallet = wallet()
+        follow(sut, wallet)
+        failures += WalletException.RetryLater(failure("transport_unavailable"))
+
+        runCatching { sut.unregister(wallet) }
+
+        assertTrue(sut.mayBeRegistered(enrollment()))
+        // Only a normal opening of this same app may retry the withdrawal, before it registers again.
+        follow(createSut(), wallet())
+        assertEquals(listOf("register $HOOK token", "unregister", "unregister", "register $HOOK token"), calls)
+    }
+
+    @Test
+    fun `a withdrawal cut off by sign-out resumes on the next opening with permission off`() = test {
+        val sut = createSut()
+        val wallet = wallet()
+        follow(sut, wallet)
+        doSuspendableAnswer {
+            calls += "withdrawal started"
+            awaitCancellation()
+        }.whenever(wallet).unregisterPush()
+
+        withTimeoutOrNull(3.seconds) { sut.unregister(wallet) }
+        assertEquals(listOf("register $HOOK token", "withdrawal started"), calls)
+        val restarted = createSut()
+        assertTrue(restarted.mayBeRegistered(enrollment()))
+        assertTrue(records.values.none { token in it })
+        systemPermission = false
+        follow(restarted, wallet())
+
+        assertEquals(listOf("register $HOOK token", "withdrawal started", "unregister"), calls)
+        assertTrue(records.isEmpty())
+        assertEquals(listOf(true), tokenReads)
+    }
+
+    @Test
+    fun `a restart with permission revoked withdraws only the matching identity and app`() = test {
+        follow(createSut(), wallet())
+        systemPermission = false
+        val restarted = createSut()
+        follow(restarted, wallet(appId = byteArrayOf(2)))
+        follow(restarted, wallet(identity = ByteArray(32) { 2 }))
+        assertEquals(listOf("register $HOOK token"), calls)
+        assertTrue(restarted.mayBeRegistered(enrollment()))
+
+        follow(restarted, wallet())
+        follow(createSut(), wallet())
+
+        assertEquals(listOf("register $HOOK token", "unregister"), calls)
+        assertTrue(records.isEmpty())
+    }
+
+    @Test
+    fun `a paused phone with a remembered registration never withdraws the other phone's pushes`() = test {
+        follow(createSut(), wallet())
+        systemPermission = false
+        val paused = wallet()
+        whenever(paused.paused()).thenReturn(WalletPause(1uL, 2uL))
+        val restarted = createSut()
+
+        follow(restarted, paused)
+        restarted.unregister(paused)
+
+        assertEquals(listOf("register $HOOK token"), calls)
+    }
+
+    @Test
+    fun `a paused wallet never replaces or ends the active phone's registration`() = test {
+        val sut = createSut()
+        val wallet = wallet()
+        whenever(wallet.paused()).thenReturn(WalletPause(1uL, 2uL))
+
+        follow(sut, wallet)
+        sut.unregister(wallet)
+
+        assertTrue(tokenReads.isEmpty())
+        assertTrue(calls.isEmpty())
+    }
+
+    private fun enrollment() = PaykitEnrollmentState(
+        reference = "ref",
+        clientKey = "key",
+        authSecret = "secret",
+        appId = "01",
+        identity = PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 1 }),
+    )
+
+    private fun createSut(relayOrigin: String? = RELAY) = PaykitPushRegistration(
+        relayOrigin = relayOrigin,
+        settingsStore = settingsStore,
+        keychain = memoryKeychain(records),
+        notificationsEnabled = { systemPermission },
+        requests = { requests },
+        pushToken = {
+            tokenReads += it
+            if (isTokenFailing) throw AppError("offline") else token
+        },
+    )
+
+    private suspend fun wallet(
+        appId: ByteArray = byteArrayOf(1),
+        identity: ByteArray = ByteArray(32) { 1 },
+    ): NativeWallet = mock<NativeWallet>().also { wallet ->
+        whenever(wallet.identity()).thenReturn(identity)
+        whenever(wallet.appId()).thenReturn(appId)
+        whenever(wallet.registerPush(any(), any(), any())).doSuspendableAnswer {
+            assertEquals(WalletPushRelay(RELAY, PushPlatform.Fcm), it.getArgument(0))
+            answer("register ${it.getArgument<String>(1)} ${it.getArgument<String>(2)}")
+        }
+        whenever(wallet.rotatePushKey(any())).doSuspendableAnswer { answer("rotate") }
+        whenever(wallet.unregisterPush()).doSuspendableAnswer {
+            answer("unregister")
+            Unit
+        }
+    }
+
+    private fun answer(call: String): WalletPushRegistration {
+        calls += call
+        failures.removeFirstOrNull()?.let { throw it }
+        return WalletPushRegistration(HOOK, handles = 1uL)
+    }
+
+    private fun failure(code: String, retryAfter: Duration? = null): WalletFailure = mock {
+        on { code() } doReturn code
+        on { retryAfterMs() } doReturn retryAfter?.inWholeMilliseconds?.toULong()
+    }
+
+    /** Follows [wallet] as its feed does; it ends with the test. */
+    private fun TestScope.follow(sut: PaykitPushRegistration, wallet: NativeWallet) {
+        backgroundScope.launch { sut.follow(wallet) }
+        runCurrent()
+    }
+}

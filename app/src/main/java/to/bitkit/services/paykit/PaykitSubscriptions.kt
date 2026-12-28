@@ -29,7 +29,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.flags.PaykitFeatureFlags
-import to.bitkit.ui.EXTRA_PAYKIT_DUE_PAYMENT
+import to.bitkit.ui.EXTRA_PAYKIT_PAYMENT
 import to.bitkit.ui.areNotificationsEnabled
 import to.bitkit.ui.pushNotification
 import to.bitkit.utils.Logger
@@ -278,7 +278,7 @@ class PaykitSubscriptionReminderWorker @AssistedInject constructor(
             title = applicationContext.getString(R.string.subscriptions__payment_due_title),
             text = applicationContext.getString(R.string.subscriptions__payment_due_description),
             extras = bundleOf(
-                EXTRA_PAYKIT_DUE_PAYMENT to inputData.getString(PaykitSubscriptionReminders.KEY_PAYMENT),
+                EXTRA_PAYKIT_PAYMENT to inputData.getString(PaykitSubscriptionReminders.KEY_PAYMENT),
             ),
         )
         return Result.success()

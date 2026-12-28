@@ -3465,6 +3465,50 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `an incomplete look before a wake keeps the earlier request manual across restarts`() = runTest {
+        nowMs = 60 * MINUTE
+        openWallet = { null }
+        isOpenAside = true
+        isListWhole = false
+        var earlier: String? = null
+        onReceive = {
+            onReceive = { report() }
+            assertTrue(journal.read().hasMissedLook)
+            entries.value = listOf(allowance(acceptedAtMs = nowMs))
+            earlier = receive(1, createdAtMs = nowMs + 5 * MINUTE)
+            report()
+        }
+        requests.receiveAside(nativeWallet)
+        openWallet = { nativeWallet }
+        isOpenAside = false
+        isListWhole = true
+        restart()
+        assertTrue(journal.read().hasMissedLook)
+        sut.onReading(nativeWallet) { false }
+        restart()
+        assertTrue(journal.read().hasMissedLook)
+        sut.onReading(nativeWallet) { true }
+        assertFalse(journal.read().hasMissedLook)
+        assertPaysOnlyLater(checkNotNull(earlier), later = 2)
+    }
+
+    @Test
+    fun `a wake leaves a request under an active allowance quiet but can name a manual one`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        val covered = receive(1)
+        receive(2, manualOnly = true)
+        val incoming = received.map { PaykitIncomingRequest.from(it, PAYEE, nowMs) }
+        assertEquals(setOf(covered), sut.coveredOnWake(nativeWallet, incoming))
+        keptPeer = KeptPeer.BLOCKED
+        assertTrue(sut.coveredOnWake(nativeWallet, incoming).isEmpty())
+        keptPeer = KeptPeer.KEPT
+        isEnabled.value = false
+        assertTrue(sut.coveredOnWake(nativeWallet, incoming).isEmpty())
+        assertTrue(paid.isEmpty())
+    }
+
+    @Test
     fun `what a contact asked for by the look that has their new allowance wait is the user's at once`() = runTest {
         requests.onSynced()
         isListWhole = false

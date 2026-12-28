@@ -21,6 +21,8 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
@@ -29,6 +31,7 @@ import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitPaymentCheck
+import to.bitkit.services.paykit.PaykitRequestNotifications
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -65,6 +68,8 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
     private var walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
     private var identity: String? = ALICE
+    private var posted = emptySet<Int>()
+    private val notifications = mock<PaykitRequestNotifications> { on { posted() } doAnswer { posted } }
 
     private var checks: List<PaykitPaymentCheck>? = emptyList()
 
@@ -75,11 +80,45 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         walletBackup = walletBackup,
         ioDispatcher = testDispatcher,
         checks = { checkNotNull(checks) { "unreadable" } },
+        notifications = notifications,
         identity = { identity },
     )
 
     @Test
     fun `a wipe waits out a mark under way, so nothing is saved after it`() = wipeWaitsFor { markShown(payable()) }
+
+    @Test
+    fun `each read takes away the notifications of settled requests, but not of one that came during it`() = test {
+        val incoming = listOf(payable(), payable(2))
+        whenever(requests.isSynced).thenReturn(false)
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.incomingRequests()).thenAnswer {
+            posted = setOf(1, 2)
+            incoming
+        }
+        val sut = presenter()
+
+        // Before the feed was read, the store may not have the notified request yet.
+        sut.presentNext({ false }) { _, _ -> }
+        verify(notifications, never()).removeSettled(any(), any())
+
+        whenever(requests.isSynced).thenReturn(true)
+        posted = setOf(1)
+        sut.presentNext({ false }) { _, _ -> }
+        verify(notifications).removeSettled(setOf(1), incoming)
+
+        whenever(requests.listedKeys()).thenReturn(null)
+        posted = setOf(2)
+        sut.presentNext({ false }) { _, _ -> }
+        verify(notifications, never()).removeSettled(setOf(2), incoming)
+    }
+
+    @Test
+    fun `leaving the identity takes its notifications away`() = test {
+        presenter().reset()
+
+        verify(notifications).clear()
+    }
 
     @Test
     fun `a wipe waits out the marks of a deletion too`() = wipeWaitsFor {
