@@ -146,8 +146,8 @@ const val ONCHAIN_EARLY_ADDRESSES = 20u
  * @property indexed The accounts whose floor is the last index ldk-node handed out: any on a wallet with
  * [nodeIndexCurrent], and the main ones of a [restored] wallet whose index was read before [nodeStarted]. They hand
  * out the next one before their scan, see [mayHandOut]. A lost store ends it.
- * @property earlyAddresses How many addresses each account of a restored wallet handed out before its scan. A lost
- * store ends it.
+ * @property earlyAddresses How many addresses each account handed out before its scan. It limits those of a restored
+ * wallet only, see [mayHandOut]. A lost store ends it.
  * @property syncOwed The main accounts whose floor rose to a known index that no sync has asked for since: one another
  * device reserved, ldk-node revealed or a caller asked for. They hand out no address until a sync or a full scan that
  * began at that floor succeeded. One is enough: it asks every revealed address, also behind a long unpaid stretch,
@@ -288,9 +288,9 @@ data class OnchainWalletFloors(
         else -> completeOnce && count <= ONCHAIN_EARLY_ADDRESSES - earlyAddressesOf(account)
     }
 
-    /** [count] addresses of [account] are handed out. Only those before the scan of a restored wallet are counted. */
+    /** [count] addresses of [account] are handed out. Only those before its scan are counted, see [mayHandOut]. */
     fun handedOut(account: OnchainAccount, count: UInt): OnchainWalletFloors =
-        if (nodeIndexCurrent || !isScanOwed(account)) {
+        if (!isScanOwed(account)) {
             this
         } else {
             copy(earlyAddresses = earlyAddresses + (account.floorKey() to earlyAddressesOf(account) + count))
