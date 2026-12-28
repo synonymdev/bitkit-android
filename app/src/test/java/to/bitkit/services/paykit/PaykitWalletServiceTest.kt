@@ -1729,7 +1729,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(contactLists.withdrawAll(any())).doSuspendableAnswer { answer("lists") }
         whenever(publicEndpoints.withdraw(any())).doSuspendableAnswer { answer("endpoints") }
         whenever(pushRegistration.unregister(any())).doSuspendableAnswer { answer("pushes") }
-        val calls = listOf("lists", "endpoints", "pushes")
+        val calls = listOf("endpoints", "lists", "pushes")
         for (index in calls.indices) {
             silent = calls[index]
             val service = createSut(StandardTestDispatcher(testScheduler))
@@ -1745,15 +1745,47 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             }
             advanceTimeBy(5.seconds)
 
-            verify(contactLists).withdrawAll(wallet)
-            verify(publicEndpoints, times(if (index >= 1) 1 else 0)).withdraw(wallet)
+            verify(publicEndpoints).withdraw(wallet)
+            verify(contactLists, times(if (index >= 1) 1 else 0)).withdrawAll(wallet)
+            // Also when the push relay gives no answer, what the lists kept was sent before.
+            verify(wallet, times(if (index >= 2) 1 else 0)).flush()
             verify(pushRegistration, times(if (index >= 2) 1 else 0)).unregister(wallet)
-            verify(wallet, never()).flush()
             verify(wallet).shutdown()
             assertTrue(close.await().isSuccess)
             assertEquals(43.seconds.inWholeMilliseconds, testScheduler.currentTime - start)
             verify(wallet, never()).leaveDispatch(any())
         }
+    }
+
+    @Test
+    fun `lists that use up all their time leave the endpoints of a wipe taken down`() = feedTest {
+        whenever(keychain.loadWipePending()).thenReturn("{}")
+        var isTakenDown = false
+        whenever(publicEndpoints.withdraw(any())).doSuspendableAnswer {
+            delay(2_900.milliseconds)
+            isTakenDown = true
+        }
+        whenever(contactLists.withdrawAll(any())).doSuspendableAnswer { awaitCancellation() }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        // As slow as the wipe allows all along.
+        val wallet = runningWallet(service) {
+            whenever(it.shutdown()).doSuspendableAnswer { delay(40.seconds) }
+        }
+        whenever(wallet.feedWait(any())).doSuspendableAnswer {
+            delay(4_900.milliseconds)
+            FeedWake.QUIET
+        }
+        runCurrent()
+        clearInvocations(wallet)
+        val start = testScheduler.currentTime
+
+        service.closeForWipe(withdraws = true)
+
+        assertEquals(50_800, testScheduler.currentTime - start)
+        assertTrue(isTakenDown)
+        verify(contactLists).withdrawAll(wallet)
+        verify(wallet, never()).flush()
+        verify(wallet).shutdown()
     }
 
     @Test
@@ -1769,10 +1801,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.closeForWipe(withdraws = true)
 
         inOrder(contactLists, publicEndpoints, pushRegistration, wallet) {
-            verify(contactLists).withdrawAll(wallet)
             verify(publicEndpoints).withdraw(wallet)
-            verify(pushRegistration).unregister(wallet)
+            verify(contactLists).withdrawAll(wallet)
             verify(wallet).flush()
+            verify(pushRegistration).unregister(wallet)
             verify(wallet).shutdown()
         }
     }
@@ -1819,6 +1851,75 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verify(contactLists).withdrawAll(installed)
         verify(publicEndpoints).withdraw(installed)
+    }
+
+    @Test
+    fun `a wipe still withdraws after a wipe gate that came down without a wipe`() = feedTest {
+        whenever(contactLists.hasListsToWithdraw(any())).thenReturn(true)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = runningWallet(service)
+        whenever(wallet.feedWait(any())).doSuspendableAnswer { awaitCancellation() }
+        val installed = installedWallet(service)
+        runCurrent()
+        service.close(isForWipe = true)
+        verify(contactLists, never()).withdrawAll(any())
+
+        service.onWipeGateDown()
+        service.closeForWipe(withdraws = true)
+
+        verify(publicEndpoints).withdraw(installed)
+        verify(contactLists).withdrawAll(installed)
+    }
+
+    @Test
+    fun `a wipe still withdraws after a wipe gate that came down before its close had its turn`() = feedTest {
+        whenever(contactLists.hasListsToWithdraw(any())).thenReturn(true)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        runningWallet(service) {
+            whenever(it.shutdown()).doSuspendableAnswer { delay(10.seconds) }
+        }
+        val installed = installedWallet(service)
+        var isSilent = true
+        whenever(installed.feedWait(any())).doSuspendableAnswer {
+            if (isSilent) awaitCancellation() else FeedWake.QUIET
+        }
+        runCurrent()
+        val ends = listOf<suspend () -> Unit>(
+            { service.shutdown() },
+            { service.close(isForWipe = true) },
+            { service.onWipeGateDown() },
+        ).map { end -> launch { end() }.also { runCurrent() } }
+        ends.joinAll()
+        verify(installed).feedWait(0u)
+        verify(publicEndpoints, never()).withdraw(any())
+
+        isSilent = false
+        service.closeForWipe(withdraws = true)
+
+        verify(publicEndpoints).withdraw(installed)
+        verify(contactLists).withdrawAll(installed)
+    }
+
+    @Test
+    fun `a wipe whose first try gave up before its turn still withdraws once`() = feedTest {
+        whenever(keychain.loadWipePending()).thenReturn("{}")
+        whenever(contactLists.hasListsToWithdraw(any())).thenReturn(true)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        runningWallet(service) {
+            whenever(it.shutdown()).doSuspendableAnswer { delay(70.seconds) }
+        }
+        val installed = installedWallet(service)
+        runCurrent()
+        val shutdown = launch { service.shutdown() }
+        runCurrent()
+
+        assertFailsWith<WipeDrainTimeout> { service.closeForWipe(withdraws = true) }
+        verify(publicEndpoints, never()).withdraw(any())
+        service.closeForWipe(withdraws = false)
+
+        verify(publicEndpoints).withdraw(installed)
+        verify(contactLists).withdrawAll(installed)
+        shutdown.join()
     }
 
     @Test
@@ -1899,8 +2000,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.wipe()
 
         inOrder(contactLists, publicEndpoints, wallet) {
-            verify(contactLists).withdrawAll(wallet)
             verify(publicEndpoints).withdraw(wallet)
+            verify(contactLists).withdrawAll(wallet)
             verify(wallet).flush()
             verify(wallet).shutdown()
         }

@@ -437,6 +437,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         // The wipe takes the payment lists back, so it must not find the wallet only shut down.
         verifyBlocking(paykitWalletService) { close(isForWipe = true) }
         verifyBlocking(paykitWalletService, never()) { shutdown() }
+        clearInvocations(paykitWalletService)
 
         // A wipe that failed keeps the gate up, on screen and with the node stopped or still running.
         wipe.value = WipeState.Failed(WipeStep.LDK_STORAGE, AppError("locked"))
@@ -444,11 +445,13 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
         sut.onForeground()
         advanceUntilIdle()
-        verifyBlocking(paykitWalletService, times(1)) { start() }
+        verifyBlocking(paykitWalletService, never()) { start() }
+        verifyBlocking(paykitWalletService, never()) { onWipeGateDown() }
 
         wipe.value = WipeState.Idle
         advanceUntilIdle()
-        verifyBlocking(paykitWalletService, times(2)) { start() }
+        verifyBlocking(paykitWalletService) { start() }
+        verifyBlocking(paykitWalletService) { onWipeGateDown() }
     }
 
     @Test

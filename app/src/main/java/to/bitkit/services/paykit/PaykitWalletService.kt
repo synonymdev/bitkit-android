@@ -192,8 +192,11 @@ class PaykitWalletService @Inject constructor(
         /** How long the server may take to answer before a wipe closes the wallet without withdrawing anything. */
         private val SIGN_OF_LIFE_LIMIT = 5.seconds
 
-        /** How long a wipe waits for the wallet to close, which one call of Paykit can hold up for 40 seconds. */
-        private val WIPE_CLOSE_LIMIT = 50.seconds
+        /**
+         * How long a wipe waits for the wallet to close. The sign of life and the withdrawals take up to 11 seconds,
+         * and then one call of Paykit can hold it up for 40.
+         */
+        private val WIPE_CLOSE_LIMIT = 55.seconds
 
         /** How long a wallet that closes may take to say whether another phone goes on with it. */
         private val PAUSE_TIMEOUT = 1.seconds
@@ -2469,9 +2472,18 @@ class PaykitWalletService @Inject constructor(
      * [withdraws]: a later try of the same wipe opens no wallet for it. After a failure the wallet goes on closing.
      */
     suspend fun closeForWipe(withdraws: Boolean) {
-        if (!withdraws) hasWithdrawnForWipe = true
-        withTimeoutOrNull(WIPE_CLOSE_LIMIT) { close(isForWipe = true) } ?: throw WipeDrainTimeout()
+        withTimeoutOrNull(WIPE_CLOSE_LIMIT) {
+            // In its turn, as the close of a try that gave up waiting may still have to withdraw.
+            if (!withdraws) stop { hasWithdrawnForWipe = true }
+            close(isForWipe = true)
+        } ?: throw WipeDrainTimeout()
     }
+
+    /**
+     * The wipe gate is down: what closed the wallet behind it was no wipe or is over, so the next one withdraws. Noted
+     * in its turn, as that close may still wait for its own.
+     */
+    suspend fun onWipeGateDown() = mutex.withLock { hasWithdrawnForWipe = false }
 
     /**
      * Sign-out or an identity switch: the contacts' payment lists and the public endpoints are withdrawn, then the
@@ -2755,20 +2767,30 @@ class PaykitWalletService @Inject constructor(
             Logger.warn("Withdrew nothing without a sign that the server answers", context = TAG)
             return
         }
-        withTimeoutOrNull(SIGN_OUT_WITHDRAW_TIMEOUT) {
-            val withdrawals = listOf<suspend () -> Unit>(
-                { contactLists.get().withdrawAll(wallet) },
-                { takeDownEndpoints(wallet) },
-                { pushRegistration.get().unregister(wallet) },
-                // Last, as it waits for every contact's server, and sends what the first one kept.
-                { flush(wallet) },
-            )
+        // The lists take a call for each contact, so the endpoints go before them, with a time of their own.
+        if (!withdrawEach(SIGN_OUT_WITHDRAW_TIMEOUT, { takeDownEndpoints(wallet) })) return
+        withdrawEach(
+            WITHDRAW_LISTS_TIMEOUT,
+            { contactLists.get().withdrawAll(wallet) },
+            // Sends what the lists kept.
+            { flush(wallet) },
+            // Last, as nobody can pay through it.
+            { pushRegistration.get().unregister(wallet) },
+        )
+    }
+
+    /** Whether each of [withdrawals] ended within [limit], also those that failed. */
+    private suspend fun withdrawEach(limit: Duration, vararg withdrawals: suspend () -> Unit): Boolean {
+        val hasEnded = withTimeoutOrNull(limit) {
             withdrawals.forEach { withdraw ->
                 runSuspendCatching { withdraw() }.onFailure {
                     Logger.warn("Failed to withdraw before a wipe: '${describe(it)}'", context = TAG)
                 }
             }
-        } ?: Logger.warn("Gave up withdrawing what the identity shares", context = TAG)
+            true
+        } == true
+        if (!hasEnded) Logger.warn("Gave up withdrawing what the identity shares", context = TAG)
+        return hasEnded
     }
 
     // Asked for a pause, Paykit first reads again what a failed call left, without which the wait asks the server

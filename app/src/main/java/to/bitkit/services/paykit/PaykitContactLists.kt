@@ -102,6 +102,9 @@ class PaykitContactLists internal constructor(
          */
         private val UNSENT_INVOICE_MAX_AGE = 1.days
 
+        /** How long withdrawing all lists goes on to the next one, as sending them needs some of the 3 seconds too. */
+        private val WITHDRAW_ALL_LIMIT = 2.seconds
+
         /** How long an address the server showed no money on isn't asked about again. */
         private val BALANCE_MAX_AGE = 1.days
 
@@ -327,13 +330,20 @@ class PaykitContactLists internal constructor(
      * until it expires, and the money still arrives.
      */
     suspend fun withdrawAll(wallet: NativeWallet) {
+        val startedAt = clock.now()
         try {
             if (!record().hasLists) return
             // Before the first pass they can be those of an app removed since, which this one can't take back.
             val appId = wallet.appId().toHex()
             change { it.of(appId) }
             val contacts = record().run { lists.keys + withdrawing }
-            contacts.forEach { mutex.withLock { withdraw(wallet, it) } }
+            contacts.forEach {
+                mutex.withLock {
+                    // What was withdrawn so far has still to be sent.
+                    if (clock.now() - startedAt >= WITHDRAW_ALL_LIMIT) return
+                    withdraw(wallet, it)
+                }
+            }
         } finally {
             change { it.copy(lists = emptyMap(), withdrawing = it.withdrawing + it.lists.keys) }
             sendPauses.clear()
