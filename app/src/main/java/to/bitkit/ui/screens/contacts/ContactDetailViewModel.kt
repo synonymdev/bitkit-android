@@ -295,6 +295,10 @@ class ContactDetailViewModel @Inject constructor(
                     // A sign-out, or a profile deletion under way, ends the change quietly, as a delete.
                     if (it == PubkyContactError.SignInChanged || !isTagChangeCurrent(signIn)) return@onFailure
                     if (it == PubkyContactError.NotSaved) return@onFailure onContactNotSaved()
+                    if (it is PubkyContactError.Unconfirmed) {
+                        dismissAddTagSheet()
+                        return@onFailure ToastEventBus.sendUnconfirmed(context)
+                    }
                     Logger.error("Failed to update tags for contact '$redactedPublicKey'", it, context = TAG)
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,

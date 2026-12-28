@@ -3300,9 +3300,22 @@ class PubkyRepo @Inject constructor(
     /**
      * Saves a contact's edited profile as [signIn]'s edit of it. Once that identity signs out or the next sign-in
      * starts, it fails with [PubkyContactError.SignInChanged] and writes no edit or contact row, least of all for the
-     * next identity, which may have saved a contact with the same key.
+     * next identity, which may have saved a contact with the same key. While Paykit's server holds up another change of
+     * the contacts, it fails with [PubkyContactError.Unconfirmed], and the edit follows that change.
      */
     suspend fun updateContact(
+        signIn: PubkySignIn,
+        publicKey: String,
+        name: String,
+        bio: String,
+        imageUrl: String?,
+        links: List<PubkyProfileLink>,
+        tags: List<String>,
+    ): Result<Unit> = untilSilent(signIn) {
+        updateContactToItsEnd(signIn, publicKey, name, bio, imageUrl, links, tags)
+    }
+
+    private suspend fun updateContactToItsEnd(
         signIn: PubkySignIn,
         publicKey: String,
         name: String,

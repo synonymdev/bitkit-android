@@ -266,7 +266,9 @@ class EditContactViewModel @Inject constructor(
                 _effects.emit(EditContactEffect.SaveSuccess)
             }.onFailure {
                 // A sign-out, or a profile deletion under way, ends the save quietly, as a delete.
-                if (it != PubkyContactError.SignInChanged && pubkyRepo.isCurrent(signIn)) {
+                if (it is PubkyContactError.Unconfirmed && pubkyRepo.isCurrent(signIn)) {
+                    ToastEventBus.sendUnconfirmed(context)
+                } else if (it != PubkyContactError.SignInChanged && pubkyRepo.isCurrent(signIn)) {
                     Logger.error("Failed to save contact '$redactedPublicKey'", it, context = TAG)
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,

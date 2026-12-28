@@ -27,6 +27,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -35,6 +36,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -6852,6 +6854,40 @@ class PubkyRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
+    fun `an edit behind a deletion a silent server holds up is kept, also once its screen is left`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        sut.loadContacts()
+        val signIn = checkNotNull(sut.currentSignIn())
+        val answer = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.deleteContact(VALID_CONTACT_KEY_A)).doSuspendableAnswer { answer.await() }
+        backgroundScope.launch { sut.removeContact(VALID_CONTACT_KEY_A) }
+        advanceTimeBy(10.seconds)
+
+        val screen = CoroutineScope(testDispatcher + Job())
+        val edit = screen.async {
+            sut.updateContact(signIn, VALID_CONTACT_KEY_B, "Bob", "", null, emptyList(), listOf("Friend"))
+        }
+        advanceTimeBy(8.9.seconds)
+        assertFalse(edit.isCompleted)
+        advanceTimeBy(0.2.seconds)
+        val isOver = edit.isCompleted
+        val result = if (isOver) edit.await() else null
+        screen.cancel()
+
+        assertTrue(isOver)
+        assertIs<PubkyContactError.Unconfirmed>(result?.exceptionOrNull())
+        assertEquals(emptyMap(), store().contactEdits)
+
+        answer.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf("Bob" to listOf("Friend")), sut.contacts.value.map { it.name to it.tags })
+        assertEquals(mapOf(VALID_CONTACT_KEY_B to "Bob"), store().editedNames(VALID_SELF_KEY))
     }
 
     @Test

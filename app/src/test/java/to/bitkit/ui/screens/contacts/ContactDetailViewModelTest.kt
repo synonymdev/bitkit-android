@@ -610,6 +610,29 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a tag change Paykit hasn't confirmed says so and closes the sheet`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__pending)).thenReturn("Pending")
+        whenever(context.getString(R.string.subscriptions__unanswered_description)).thenReturn("Not confirmed yet")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact(tags = listOf("Friend")))))
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(PubkyContactError.Unconfirmed()))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        sut.showAddTagSheet()
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+
+        assertEquals("Pending" to "Not confirmed yet", toasts.single().let { it.title to it.description })
+        assertFalse(sut.uiState.value.showAddTagSheet)
+        assertEquals(listOf("Friend"), sut.uiState.value.tags)
+        collectJob.cancel()
+    }
+
+    @Test
     fun `failed tag addition stays open and can be retried`() = test {
         whenever(context.getString(any())).thenReturn("")
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact(tags = listOf("Friend")))))

@@ -346,6 +346,27 @@ class EditContactViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a save Paykit hasn't confirmed says so and frees the form`() = test {
+        whenever(context.getString(R.string.subscriptions__pending)).thenReturn("Pending")
+        whenever(context.getString(R.string.subscriptions__unanswered_description)).thenReturn("Not confirmed yet")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(PubkyContactError.Unconfirmed()))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals("Pending" to "Not confirmed yet", toasts.single().let { it.title to it.description })
+        assertFalse(sut.uiState.value.isSaving)
+        collectJob.cancel()
+    }
+
+    @Test
     fun `a save stopped by a profile deletion while the sign-in lasts frees the form without a toast`() = test {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
         whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
