@@ -32,6 +32,7 @@ import to.bitkit.R
 import to.bitkit.env.Defaults
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.sanitizeNote
+import to.bitkit.ext.toInvoiceText
 import to.bitkit.models.MethodId
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAmountError
@@ -464,7 +465,9 @@ object PaymentRequestEndpoints {
         if (sats != null && MethodId.Bolt11.rawValue in methods) {
             val expiry = lifetime.coerceAtLeast(MIN_INVOICE_LIFETIME).inWholeSeconds
                 .coerceAtMost(UInt.MAX_VALUE.toLong())
-            val description = note.takeIf { it.toByteArray().size <= MAX_INVOICE_DESCRIPTION_BYTES }.orEmpty()
+            val description = note.toInvoiceText()
+                .takeIf { it.toByteArray().size <= MAX_INVOICE_DESCRIPTION_BYTES }
+                .orEmpty()
             add(ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, invoice(sats, description, expiry.toUInt())))
         }
         if (sats != null && methods.any { MethodId.fromRawValue(it)?.isOnchain == true }) {

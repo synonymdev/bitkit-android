@@ -64,6 +64,7 @@ import to.bitkit.R
 import to.bitkit.ext.commentAllowed
 import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.ext.formatInvoiceExpiryRelative
+import to.bitkit.ext.toInvoiceText
 import to.bitkit.models.FeeRate
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PubkyProfile
@@ -1020,7 +1021,7 @@ private fun LightningDetails(
             }
         }
 
-        if (!isLnurlPay && !description.isNullOrEmpty() && description.trim() != uiState.confirmationRequestNote) {
+        if (!isLnurlPay && !description.isNullOrEmpty() && !uiState.isRequestNote(description)) {
             SendCell(caption = stringResource(R.string.wallet__note)) {
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     BodySSB(text = description, maxLines = 1)
@@ -1065,6 +1066,12 @@ private fun ContactRecipient(
 
 private val SendUiState.confirmationRequestNote: String?
     get() = paymentRequestNote?.trim()?.takeIf { isPaymentRequest && it.isNotEmpty() }
+
+// A request's invoice holds its note, without what Spark would refuse.
+private fun SendUiState.isRequestNote(text: String): Boolean {
+    val note = confirmationRequestNote ?: return false
+    return text.trim() == note || text.trim() == note.toInvoiceText().trim()
+}
 
 @Composable
 private fun LnurlPayDetails(
