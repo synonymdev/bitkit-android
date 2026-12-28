@@ -1879,6 +1879,7 @@
     <string name="profile__delete_error_description">Δεν μπορέσαμε να διαγράψουμε τα δεδομένα του προφίλ σου. Δοκίμασε ξανά ή αποσύνδεσε αυτό το pubky από το Bitkit.</string>
     <string name="profile__delete_error_title">Αδυναμία διαγραφής προφίλ</string>
     <string name="profile__delete_profile">Διαγραφή προφίλ</string>
+    <string name="profile__delete_subscriptions_description">Αυτό θα ακυρώσει όλες τις ενεργές συνδρομές σου και θα διαγράψει το προφίλ σου.</string>
     <string name="profile__delete_success">Το προφίλ διαγράφηκε</string>
     <string name="profile__deriving_keys">Παραγωγή των κλειδιών σου…</string>
     <string name="profile__disconnect_error">Αποτυχία αποσύνδεσης προφίλ</string>
@@ -1902,6 +1903,7 @@
     <string name="profile__link_error_label_stored">Η ετικέτα αυτού του συνδέσμου δεν μπορεί να αποθηκευτεί. Αφαίρεσε τον σύνδεσμο και πρόσθεσέ τον ξανά.</string>
     <string name="profile__link_error_url_invalid">Εισήγαγε έναν έγκυρο σύνδεσμο ιστού, όπως example.com.</string>
     <string name="profile__link_error_url_length">Ο σύνδεσμος πρέπει να έχει έως 300 χαρακτήρες.</string>
+    <string name="profile__manage_subscriptions">Διαχείριση συνδρομών</string>
     <string name="profile__pubky_copied">Το pubky αντιγράφηκε στο πρόχειρο</string>
     <string name="profile__public_key">Δημόσιο κλειδί</string>
     <string name="profile__restore_nav_title">Επαναφορά προφίλ</string>

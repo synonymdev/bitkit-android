@@ -305,7 +305,7 @@ class EditContactViewModel @Inject constructor(
                         _uiState.update { state -> state.copy(isDeleting = false) }
                         return@onFailure
                     }
-                    val error = if (it == PubkyContactError.ActiveSubscription) {
+                    val error = if (it is PubkyContactError.ActiveSubscription) {
                         R.string.contacts__delete_active_subscription
                     } else {
                         R.string.contacts__delete_error

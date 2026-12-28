@@ -6586,14 +6586,18 @@ class PubkyRepoTest : BaseUnitTest() {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         openWallet()
         whenever(paykitWalletService.canOpen()).thenReturn(true)
-        whenever(paykitWalletService.requireDeletableProfile())
-            .thenAnswer { throw PubkyContactError.ActiveSubscription }
+        val refusals = listOf(PubkyContactError.ActiveSubscription(), PubkyContactError.SubscriptionsToEnd)
+        var refusal = refusals.first()
+        whenever(paykitWalletService.requireDeletableProfile()).thenAnswer { throw refusal }
 
-        val result = sut.deleteProfileWithSessionRetry()
+        for (expected in refusals) {
+            refusal = expected
 
-        assertEquals(PubkyContactError.ActiveSubscription, result.exceptionOrNull())
+            assertEquals(expected, sut.deleteProfileWithSessionRetry().exceptionOrNull())
+        }
+
         // Asked once: a fresh session ends no subscription.
-        verify(paykitWalletService, times(1)).requireDeletableProfile()
+        verify(paykitWalletService, times(refusals.size)).requireDeletableProfile()
         verifyNothingDeleted()
     }
 
@@ -10653,6 +10657,23 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         verifyBlocking(pubkyService, times(2)) { deletePubkyProfile(any(), eq(VALID_SELF_KEY)) }
+    }
+
+    @Test
+    fun `a profile deletion ends the subscriptions as the user was told, also with a fresh session`() = test {
+        val secretKey = "local_secret"
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(secretKey)
+        whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)))
+            .thenAnswer { throw TestAppError("Expired") }.thenReturn(Unit)
+        whenever(pubkyService.signIn(secretKey)).thenReturn(Unit)
+        whenever(pubkyService.publicKeyFromSecret(secretKey)).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        openWallet()
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+
+        assertTrue(sut.deleteProfileWithSessionRetry(endsSubscriptions = true).isSuccess)
+
+        verify(paykitWalletService, times(2)).requireDeletableProfile(endsSubscriptions = true)
     }
 
     @Test

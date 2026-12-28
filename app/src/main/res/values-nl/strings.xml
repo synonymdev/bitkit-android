@@ -1894,6 +1894,7 @@
     <string name="profile__delete_error_description">We konden uw profielgegevens niet verwijderen. Probeer het opnieuw, of ontkoppel deze pubky van Bitkit.</string>
     <string name="profile__delete_error_title">Kan profiel niet verwijderen</string>
     <string name="profile__delete_profile">Profiel verwijderen</string>
+    <string name="profile__delete_subscriptions_description">Hiermee worden al uw actieve abonnementen opgezegd en wordt uw profiel verwijderd.</string>
     <string name="profile__delete_success">Profiel verwijderd</string>
     <string name="profile__deriving_keys">Uw sleutels afleiden…</string>
     <string name="profile__disconnect_error">Profiel ontkoppelen mislukt</string>
@@ -1916,6 +1917,7 @@
     <string name="profile__link_error_label_stored">Het label van deze link kan niet worden opgeslagen. Verwijder de link en voeg hem opnieuw toe.</string>
     <string name="profile__link_error_url_invalid">Voer een geldige weblink in, zoals example.com.</string>
     <string name="profile__link_error_url_length">De link mag maximaal 300 tekens bevatten.</string>
+    <string name="profile__manage_subscriptions">Abonnementen beheren</string>
     <string name="profile__pubky_copied">pubky gekopieerd naar klembord</string>
     <string name="profile__public_key">Publieke sleutel</string>
     <string name="profile__restore_nav_title">Profiel herstellen</string>

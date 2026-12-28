@@ -182,6 +182,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -208,6 +209,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         private val RING_PUBKY = ALICE.removePrefix("pubky")
         private val OWN_COPY = PaykitStoreCopy(byteArrayOf(1, 2), 1uL, 2uL, byteArrayOf(5))
         private val ACCOUNT_LOSS = AccountLoss("https://lost.example", 1uL, AccountLossReason.DATA_LOST)
+        private val PAID = PaykitRunningSubscription("paid", received = RequestId(ALICE_BYTES, byteArrayOf(1)))
+        private val SENT = PaykitRunningSubscription("sent")
         private val NEW_SIGNER = LocalSigner(byteArrayOf(6), cutOff = emptyList(), recordsReplaced = false)
     }
 
@@ -233,6 +236,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val paymentNews = MutableStateFlow(PaykitPaymentNews())
     private val methodJournal = mock<PaykitMethodJournal>()
 
+    // What runs, how one of it ends, and whether a cancel is still on its way, of those just sent.
+    private var running = PaykitRunningSubscriptions(emptyList(), isWhole = true)
+    private var end: suspend (PaykitRunningSubscription) -> String? = { ended(it) }
+    private var isOnItsWay: (justSent: Set<String>) -> Boolean = { false }
+
     // What the requests do with the answer to a read before they hand it on.
     private var afterAnswer: suspend () -> Unit = {}
     private val requests = mock<PaykitWalletRequests> {
@@ -251,10 +259,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             it.getArgument<suspend () -> Any?>(1)()
         }
         onBlocking { followDeliveries(any()) } doReturn false
+        onBlocking { bringUpToDate(any()) } doReturn PaykitFeedReadEnd.COMPLETE
         onBlocking { missingPayments(any()) } doReturn 0
         onBlocking { payments(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).payments() }
         onBlocking { betweenOutcomes<Any?>(any()) } doSuspendableAnswer { it.getArgument<() -> Any?>(0)() }
         onBlocking { activeSubscriptions() } doReturn emptySet()
+        onBlocking { runningSubscriptions() } doSuspendableAnswer { running }
+        onBlocking { end(any(), any()) } doSuspendableAnswer { end(it.getArgument(0)) }
+        onBlocking { isCancelOnItsWay(any(), any()) } doSuspendableAnswer { isOnItsWay(it.getArgument(1)) }
     }
     private val rails = mock<PaykitLivePaymentRails> {
         on { paymentChanges } doReturn emptyFlow()
@@ -8381,7 +8393,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
         assertFailsWith<PubkyContactError.ActiveSubscription> { sut.deleteContact(ALICE) }
-        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireNoActiveSubscription() }
         sut.deleteContact(BOB)
 
         verify(wallet, never()).block(ALICE_BYTES)
@@ -8390,29 +8401,283 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         // Once it ended, the contact goes.
         subscribed = emptySet()
-        sut.requireNoActiveSubscription()
         sut.deleteContact(ALICE)
         verify(wallet).removeKeptPeer(ALICE_BYTES)
     }
 
     @Test
-    fun `a profile can go only while no subscription runs by what a new read brought`() = test {
-        var subscribed = emptySet<String>()
+    fun `a profile without a subscription goes, and one only a new read brings has the user asked again`() = test {
         var brought: () -> Unit = {}
-        whenever(requests.activeSubscriptions()).thenAnswer { subscribed }
         whenever(requests.bringUpToDate(any())).thenAnswer {
             brought()
             PaykitFeedReadEnd.COMPLETE
         }
         runningWallet()
 
+        assertFalse(sut.hasSubscriptionsToEnd())
         sut.requireDeletableProfile()
 
         // The other phone accepted it, which the list kept here doesn't know before the read.
-        brought = { subscribed = setOf(ALICE) }
-        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile() }
-        brought = { subscribed = emptySet() }
+        brought = { runs(PAID) }
+        assertFailsWith<PubkyContactError.SubscriptionsToEnd> { sut.requireDeletableProfile() }
+        verify(requests, never()).end(any(), any())
+        assertTrue(sut.hasSubscriptionsToEnd())
+
+        sut.requireDeletableProfile(endsSubscriptions = true)
+        verify(requests).end(eq(PAID), any())
+
+        // Nor does one that the dialog named, and that ended meanwhile, keep the profile.
+        brought = { runs() }
+        sut.requireDeletableProfile(endsSubscriptions = true)
+        verify(requests, times(1)).end(any(), any())
+    }
+
+    @Test
+    fun `deleting a profile ends the subscriptions of both sides, also those with a blocked contact`() = test {
+        val sent = mutableListOf<Set<String>>()
+        isOnItsWay = {
+            sent += it
+            false
+        }
+        val hidden = listOf(PAID.copy(id = "blocked", isShown = false), SENT.copy(id = "other", isShown = false))
+        runs(PAID, SENT, *hidden.toTypedArray())
+        val wallet = runningWallet()
+
+        assertTrue(sut.hasSubscriptionsToEnd())
+        sut.requireDeletableProfile(endsSubscriptions = true)
+
+        for (subscription in listOf(PAID, SENT) + hidden) verify(requests).end(subscription, wallet)
+        // The cancels just sent have to arrive.
+        assertEquals(setOf("message:sent", "message:other"), sent.last())
+        verifyBlocking(wallet, never()) { flush() }
+    }
+
+    @Test
+    fun `nothing ends while one subscription can't end here`() = test {
+        val first = Instant.fromEpochMilliseconds(1)
+        val last = Instant.fromEpochMilliseconds(2)
+        val fixed = PAID.copy(id = "fixed", endsAt = first)
+        runningWallet()
+        val refusals = listOf(
+            listOf(fixed) to first,
+            listOf(fixed, fixed.copy(id = "later", endsAt = last)) to last,
+            // An end date says when the profile can go only where each has one.
+            listOf(PAID, fixed) to null,
+            listOf(SENT, PAID.copy(id = "unclear", mayBePaid = true)) to null,
+            // No screen shows one with a blocked contact, but it goes on all the same.
+            listOf(PAID.copy(isShown = false, mayBePaid = true)) to null,
+            listOf(fixed.copy(isShown = false)) to first,
+            listOf(PAID, SENT, fixed.copy(isShown = false)) to null,
+        )
+        for ((subscriptions, endsAt) in refusals) {
+            runs(*subscriptions.toTypedArray())
+
+            assertFalse(sut.hasSubscriptionsToEnd())
+            for (endsSubscriptions in listOf(true, false)) {
+                val error = assertFailsWith<PubkyContactError.ActiveSubscription>("$subscriptions") {
+                    sut.requireDeletableProfile(endsSubscriptions)
+                }
+                assertEquals(endsAt, error.endsAt, "$subscriptions")
+            }
+        }
+        verify(requests, never()).end(any(), any())
+    }
+
+    @Test
+    fun `a deletion ends nothing of another identity whose wallet opens meanwhile`() = test {
+        runs(PAID)
+        whenever(requests.runningSubscriptions()).doSuspendableAnswer {
+            runningWallet()
+            running
+        }
+        runningWallet()
+
+        assertFailsWith<PaykitWalletClosedError> { sut.requireDeletableProfile(endsSubscriptions = true) }
+        verify(requests, never()).end(any(), any())
+    }
+
+    @Test
+    fun `a record that can't be opened keeps a profile only while a subscription has to end`() = test {
+        runningWallet()
+        running = PaykitRunningSubscriptions(emptyList(), isWhole = false)
         sut.requireDeletableProfile()
+
+        running = PaykitRunningSubscriptions(listOf(PAID), isWhole = false)
+        assertFalse(sut.hasSubscriptionsToEnd())
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile(endsSubscriptions = true) }
+        verify(requests, never()).end(any(), any())
+    }
+
+    @Test
+    fun `an identity of pubky ring stays while a subscription runs, and none ends`() = test {
+        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn("to.pubky.ring:$RING_PUBKY")
+        runningWallet()
+        for (subscription in listOf(PAID, SENT)) {
+            runs(subscription)
+            assertFalse(sut.hasSubscriptionsToEnd())
+            assertFailsWith<PubkyContactError.ActiveSubscription> {
+                sut.requireDeletableProfile(endsSubscriptions = true)
+            }
+        }
+        verify(requests, never()).end(any(), any())
+
+        // Nobody can see one with a blocked contact, nor end it here.
+        val hidden = PAID.copy(isShown = false)
+        for (subscription in listOf(hidden, hidden.copy(endsAt = Instant.fromEpochMilliseconds(1)))) {
+            runs(subscription)
+            sut.requireDeletableProfile()
+        }
+    }
+
+    @Test
+    fun `a profile stays when one subscription fails to end, and the others stay ended`() = test {
+        runs(PAID, SENT)
+        runningWallet()
+        end = { if (it == PAID) throw WalletException.NotSent(failure("transport")) else ended(it) }
+
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile(endsSubscriptions = true) }
+        verify(requests).end(eq(SENT), any())
+        assertEquals(listOf(PAID), running.subscriptions)
+
+        // Its end that Paykit keeps to record it later says as little.
+        end = { null }
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile(endsSubscriptions = true) }
+
+        end = { ended(it) }
+        sut.requireDeletableProfile(endsSubscriptions = true)
+        verify(requests, times(1)).end(eq(SENT), any())
+    }
+
+    @Test
+    fun `a subscription whose end gets no answer keeps a profile in time, and ends all the same`() = feedTest {
+        val answer = CompletableDeferred<Unit>()
+        end = {
+            if (it == PAID) answer.await()
+            ended(it)
+        }
+        runs(PAID, SENT)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        runningWallet(service)
+
+        val deletion = async { runCatching { service.requireDeletableProfile(endsSubscriptions = true) } }
+        advanceTimeBy(1.seconds)
+        // Neither waits for the other.
+        assertEquals(listOf(PAID), running.subscriptions)
+        assertFalse(deletion.isCompleted)
+        advanceTimeBy(30.seconds)
+        assertTrue(deletion.isCompleted)
+        assertIs<PubkyContactError.ActiveSubscription>(deletion.await().exceptionOrNull())
+
+        answer.complete(Unit)
+        advanceTimeBy(1.seconds)
+        assertEquals(emptyList(), running.subscriptions)
+    }
+
+    @Test
+    fun `a deletion that is cut off in the middle still ends what it began to`() = feedTest {
+        val answer = CompletableDeferred<Unit>()
+        end = {
+            answer.await()
+            ended(it)
+        }
+        runs(PAID, SENT)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        runningWallet(service)
+
+        val deletion = launch { service.requireDeletableProfile(endsSubscriptions = true) }
+        advanceTimeBy(1.seconds)
+        verify(requests, times(2)).end(any(), any())
+        deletion.cancel()
+        answer.complete(Unit)
+        advanceTimeBy(1.seconds)
+
+        assertTrue(deletion.isCancelled)
+        assertEquals(emptyList(), running.subscriptions)
+    }
+
+    @Test
+    fun `a contact that can't be reached keeps a profile in time, until the cancel arrived`() = feedTest {
+        val arrived = mutableSetOf<String>()
+        val cancels = mutableSetOf<String>()
+        end = { subscription -> ended(subscription)?.also { cancels += it } }
+        isOnItsWay = { (cancels - arrived).isNotEmpty() }
+        val other = SENT.copy(id = "other")
+        runs(SENT, other)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = runningWallet(service)
+        var send: suspend () -> Unit = { arrived += "message:other" }
+        val closed = CompletableDeferred<Unit>()
+        // It tries the other contact until the wallet closes.
+        whenever(wallet.flush()).doSuspendableAnswer {
+            send()
+            closed.await()
+        }
+        whenever(wallet.shutdown()).doSuspendableAnswer {
+            closed.complete(Unit)
+            Unit
+        }
+
+        val deletion = async { runCatching { service.requireDeletableProfile(endsSubscriptions = true) } }
+        advanceTimeBy(31.seconds)
+        assertTrue(deletion.isCompleted)
+        assertIs<PaykitRequestsError.DeletionTimeout>(deletion.await().exceptionOrNull())
+        assertEquals(emptyList(), running.subscriptions)
+        assertEquals(setOf("message:other"), arrived)
+
+        // Nothing is left to end, so what is on its way is tried once more.
+        clearInvocations(wallet)
+        send = {
+            delay(5.seconds)
+            arrived += "message:sent"
+        }
+        val again = async { runCatching { service.requireDeletableProfile() } }
+        advanceTimeBy(4.seconds)
+        assertFalse(again.isCompleted)
+        advanceTimeBy(3.seconds)
+        assertTrue(again.isCompleted)
+        assertTrue(again.await().isSuccess)
+        verifyBlocking(wallet) { flush() }
+        verify(requests, times(2)).end(any(), any())
+    }
+
+    @Test
+    fun `a profile stays once a try to send a cancel ended without it arriving`() = test {
+        isOnItsWay = { true }
+        val wallet = runningWallet()
+
+        assertFailsWith<PaykitRequestsError.DeletionTimeout> { sut.requireDeletableProfile() }
+        verifyBlocking(wallet) { flush() }
+
+        whenever(wallet.flush()).doSuspendableAnswer { throw AppError("offline") }
+        assertFailsWith<PaykitRequestsError.DeletionTimeout> { sut.requireDeletableProfile() }
+    }
+
+    @Test
+    fun `a profile stays when another phone or a new subscription comes while the others end`() = test {
+        val wallet = runningWallet()
+        runs(PAID)
+        end = { ended(it).also { runs(SENT) } }
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile(endsSubscriptions = true) }
+
+        runs(PAID)
+        end = { subscription ->
+            ended(subscription).also { whenever(wallet.paused()).thenReturn(WalletPause(1uL, 2uL)) }
+        }
+        assertFailsWith<PaykitRequestsError.WalletPaused> { sut.requireDeletableProfile(endsSubscriptions = true) }
+        assertTrue(sut.isPaused.value)
+    }
+
+    @Test
+    fun `a wallet that doesn't answer in time has the user asked as without subscriptions`() = feedTest {
+        whenever(requests.runningSubscriptions()).doSuspendableAnswer { awaitCancellation() }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        runningWallet(service)
+
+        val asked = async { service.hasSubscriptionsToEnd() }
+        advanceTimeBy(3.seconds)
+
+        assertTrue(asked.isCompleted)
+        assertFalse(asked.await())
     }
 
     @Test
@@ -8428,7 +8693,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertFailsWith<PaykitRequestsError.NotUpToDate>("$end") { sut.requireDeletableProfile() }
         }
 
-        verify(requests, never()).activeSubscriptions()
+        verify(requests, never()).runningSubscriptions()
         assertFalse(sut.isPaused.value)
     }
 
@@ -8451,24 +8716,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             assertTrue(service.isPaused.value)
         }
-        verify(requests, never()).activeSubscriptions()
+        verify(requests, never()).runningSubscriptions()
     }
 
     @Test
     fun `where no read can end any more what the wallet holds decides whether a profile can go`() = test {
-        var subscribed = emptySet<String>()
         var loss: () -> AccountLoss? = { throw removal() }
         var read: () -> PaykitFeedReadEnd = { throw removal() }
         var ringPubky: String? = "to.pubky.ring:$RING_PUBKY"
-        whenever(requests.activeSubscriptions()).thenAnswer { subscribed }
         whenever(requests.bringUpToDate(any())).thenAnswer { read() }
         whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenAnswer { ringPubky }
         runningWallet { whenever(it.accountLoss()).thenAnswer { loss() } }
 
+        // Nothing goes out any more either, so a cancel that Paykit kept holds up no deletion.
+        isOnItsWay = { true }
         // Pubky Ring removed the app, which its wallet then answers whatever it is asked.
         sut.requireDeletableProfile()
         assertFalse(sut.isAccountLost())
+        runs(PAID)
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile(endsSubscriptions = true) }
 
+        runs(PAID.copy(isShown = false))
         ringPubky = null
         loss = { AccountLoss(DISPATCH_ORIGIN, 1uL, AccountLossReason.DATA_LOST) }
         read = { throw WalletException.RetryLater(failure("transport")) }
@@ -8476,18 +8744,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         read = { PaykitFeedReadEnd.INCOMPLETE }
         sut.requireDeletableProfile()
         assertTrue(sut.isAccountLost())
-        subscribed = setOf(ALICE)
-        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile() }
+        runs(PAID)
+        assertFailsWith<PubkyContactError.ActiveSubscription> { sut.requireDeletableProfile(endsSubscriptions = true) }
 
         // Ring removes the app only after the read, so another try reads that.
         loss = { throw removal() }
         assertFailsWith<PaykitRequestsError.NotUpToDate> { sut.requireDeletableProfile() }
+        verify(requests, never()).end(any(), any())
     }
 
     @Test
     fun `a profile stays while its server shows other data than before, as that can still have the contacts`() = test {
         val loss = AccountLoss(DISPATCH_ORIGIN, 1uL, AccountLossReason.DATA_CONTRADICTS)
-        whenever(requests.activeSubscriptions()).thenReturn(emptySet())
         whenever(requests.bringUpToDate(any())).thenAnswer { throw refusal("stopped") }
         runningWallet { whenever(it.accountLoss()).thenReturn(loss) }
 
@@ -8602,7 +8870,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertFailsWith<PaykitRequestsError.NotUpToDate> { service.requireDeletableProfile() }
         advanceTimeBy(1.seconds)
 
-        verify(requests, never()).activeSubscriptions()
+        verify(requests, never()).runningSubscriptions()
         verifyBlocking(wallet, times(2)) { receive() }
         verifyBlocking(wallet, times(1)) { shutdown() }
         verify(requests, times(1)).onAppRemoved("0102", wallet)
@@ -11468,6 +11736,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
         runningWallet()
         sut.openSigningWallet = PaykitSigningWallet(host, ALICE, 0) {}
+    }
+
+    private fun runs(vararg subscriptions: PaykitRunningSubscription) {
+        running = PaykitRunningSubscriptions(subscriptions.toList(), isWhole = true)
+    }
+
+    // The payer is told of one this identity created.
+    private fun ended(subscription: PaykitRunningSubscription): String? {
+        running = running.copy(subscriptions = running.subscriptions - subscription)
+        return "message:${subscription.id}".takeIf { subscription.received == null }
     }
 
     private suspend fun runningWallet(

@@ -34,6 +34,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -1783,55 +1784,141 @@ class PaykitWalletService @Inject constructor(
         publicKeys.map(::peer).distinctBy { it.toList() }
 
     /**
-     * Refuses, as 3.2.0 did, while a subscription runs with [publicKey], or with anyone when it is null: none ends
-     * without the user ending it. An Allowance refuses nothing, as it pays no deleted contact.
+     * Refuses to delete the contact [publicKey], as 3.2.0 did, while a subscription runs with it: none ends without the
+     * user ending it. An Allowance refuses nothing, as it pays no deleted contact.
      */
-    suspend fun requireNoActiveSubscription(publicKey: String? = null) = withContext(ioDispatcher) {
-        whileOpen {
-            val counterparties = requests.get().activeSubscriptions()
-            val isActive = if (publicKey == null) {
-                counterparties.isNotEmpty()
-            } else {
-                counterparties.any { PubkyPublicKeyFormat.matches(it, publicKey) }
-            }
-            if (isActive) throw PubkyContactError.ActiveSubscription
+    private suspend fun requireNoActiveSubscription(publicKey: String) {
+        val counterparties = requests.get().activeSubscriptions()
+        if (counterparties.any { PubkyPublicKeyFormat.matches(it, publicKey) }) {
+            throw PubkyContactError.ActiveSubscription()
         }
     }
 
     /**
-     * Refuses a profile deletion while another phone goes on with the wallet, which uses the profile, or as
-     * [requireNoActiveSubscription] does. What this phone last read can be old, so the feed is read anew first, and one
-     * that can't be read to its end in time refuses too, with [PaykitRequestsError.NotUpToDate] whatever kept it from
-     * that. Only where no read can end any more does what the wallet holds decide, as once Pubky Ring removed the app.
+     * Whether deleting the profile ends subscriptions, by what this phone read last, for what the user is asked before.
+     * Not where one keeps the profile, which [requireDeletableProfile] refuses then.
      */
-    suspend fun requireDeletableProfile() = withContext(ioDispatcher) {
-        // All of it, as the wallet answers nothing else before the read it is at ends, also once nobody waits for that.
-        withTimeoutOrNull(DELETION_LIMIT) { checkDeletableProfile() } ?: throw PaykitRequestsError.NotUpToDate()
+    suspend fun hasSubscriptionsToEnd(): Boolean = withContext(ioDispatcher) {
+        withTimeoutOrNull(LISTS_FIRST) {
+            runSuspendCatching { subscriptionsToEnd(openWallet(), canEnd = ringPubky() == null).isNotEmpty() }
+                .onFailure { Logger.info("Found no subscriptions to end: '${describe(it)}'", context = TAG) }
+                .getOrDefault(false)
+        } ?: false
     }
 
-    private suspend fun checkDeletableProfile() {
+    /**
+     * Refuses a profile deletion while another phone goes on with the wallet, which uses the profile, or while a
+     * subscription runs. With [endsSubscriptions], as the user was told, those end first, and it returns only once each
+     * did and the contacts know. Where the user wasn't told of any it ends none, and fails with
+     * [PubkyContactError.SubscriptionsToEnd]. None ends either where one can't, which is
+     * [PubkyContactError.ActiveSubscription], as with a fixed end date or for an identity of Pubky Ring, which stays.
+     *
+     * What this phone last read can be old, so the feed is read anew first, and one that can't be read to its end in
+     * time refuses too, with [PaykitRequestsError.NotUpToDate] whatever kept it from that. Only where no read can end
+     * any more does what the wallet holds decide, as once Pubky Ring removed the app.
+     */
+    suspend fun requireDeletableProfile(endsSubscriptions: Boolean = false) = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            val read = runSuspendCatching { requests.get().bringUpToDate(wallet) }
-            requireStillOpen(wallet)
-            val error = read.exceptionOrNull()
-            if (checkPause(wallet) || error != null && isPaused(error)) {
-                onPaused(wallet)
-                throw PaykitRequestsError.WalletPaused()
-            }
-            if (error != null && isRemoved(error) && ringPubky() == null) {
-                // An identity made in Bitkit gets a new app, which reads on, once the feed finds the removal too.
-                feedReads.trySend(Unit)
-                throw PaykitRequestsError.NotUpToDate(error)
-            }
-            val isUpToDate = read.getOrNull() == PaykitFeedReadEnd.COMPLETE
-            val isAppGone = error != null && isRemoved(error)
-            // Neither an app Ring removed nor an account its Dispatch lost can read the feed any more.
-            if (!isUpToDate && !isAppGone && !isAccountLost(wallet)) {
-                throw PaykitRequestsError.NotUpToDate(error)
-            }
-            requireNoActiveSubscription()
+            // All of it, as the wallet answers nothing else before the read it is at ends, also once nobody waits for
+            // that.
+            val found = withTimeoutOrNull(DELETION_LIMIT) { checkDeletableProfile(wallet) }
+                ?: throw PaykitRequestsError.NotUpToDate()
+            if (found.toEnd.isNotEmpty() && !endsSubscriptions) throw PubkyContactError.SubscriptionsToEnd
+            if (found.toEnd.isNotEmpty() || found.hasCancelOnItsWay) endBeforeDeletion(wallet, found)
         }
+    }
+
+    /** What has to end before the profile goes, and whether a contact still has to hear of an earlier cancel. */
+    private class BeforeDeletion(
+        val toEnd: List<PaykitRunningSubscription>,
+        val canEnd: Boolean,
+        val hasCancelOnItsWay: Boolean,
+    )
+
+    private suspend fun checkDeletableProfile(wallet: NativeWallet): BeforeDeletion {
+        val read = runSuspendCatching { requests.get().bringUpToDate(wallet) }
+        requireStillOpen(wallet)
+        val error = read.exceptionOrNull()
+        requireNotPaused(wallet, error)
+        if (error != null && isRemoved(error) && ringPubky() == null) {
+            // An identity made in Bitkit gets a new app, which reads on, once the feed finds the removal too.
+            feedReads.trySend(Unit)
+            throw PaykitRequestsError.NotUpToDate(error)
+        }
+        val isUpToDate = read.getOrNull() == PaykitFeedReadEnd.COMPLETE
+        val isAppGone = error != null && isRemoved(error)
+        // Neither an app Ring removed nor an account its Dispatch lost can read the feed any more.
+        if (!isUpToDate && !isAppGone && !isAccountLost(wallet)) {
+            throw PaykitRequestsError.NotUpToDate(error)
+        }
+        // Nor does either record an end, or send a cancel that Paykit kept.
+        val canEnd = isUpToDate && ringPubky() == null
+        return BeforeDeletion(
+            toEnd = subscriptionsToEnd(wallet, canEnd),
+            canEnd = canEnd,
+            hasCancelOnItsWay = isUpToDate && requests.get().isCancelOnItsWay(wallet),
+        )
+    }
+
+    private suspend fun requireNotPaused(wallet: NativeWallet, error: Throwable? = null) {
+        if (checkPause(wallet) || error != null && isPaused(error)) {
+            onPaused(wallet)
+            throw PaykitRequestsError.WalletPaused()
+        }
+    }
+
+    // One with a blocked contact counts too, as it goes on though no screen shows it. Where none can end here it keeps
+    // no profile, as before. Nothing ends before each is sure to: one refuses with a fixed end date or a payment that
+    // may have gone out, and so does a record that can't be opened, as it can be of one more.
+    private suspend fun subscriptionsToEnd(wallet: NativeWallet, canEnd: Boolean): List<PaykitRunningSubscription> {
+        val found = requests.get().runningSubscriptions()
+        // Else they can be of the next identity.
+        requireStillOpen(wallet)
+        val running = found.subscriptions.filter { it.isShown || canEnd }
+        val canEndAll = canEnd && found.isWhole && running.all { it.endsAt == null && !it.mayBePaid }
+        if (running.isEmpty() || canEndAll) return running
+        val ends = running.mapNotNull { it.endsAt }
+        throw PubkyContactError.ActiveSubscription(endsAt = ends.takeIf { it.size == running.size }?.max())
+    }
+
+    // In this service's own scope, so what began to end does also when nobody waits for it any more. All beside each
+    // other, and so are the messages to the contacts: one whose server stays silent holds up no other.
+    private suspend fun endBeforeDeletion(wallet: NativeWallet, found: BeforeDeletion) {
+        val ends = found.toEnd.map {
+            scope.async {
+                runSuspendCatching { requests.get().end(it, wallet) }
+                    .onFailure { Logger.warn("Failed to end a subscription: '${describe(it)}'", context = TAG) }
+                    .getOrNull()
+            }
+        }
+        withTimeoutOrNull(DELETION_LIMIT) {
+            val sent = ends.awaitAll().filterNotNull().toSet()
+            requireAllEnded(wallet, found.canEnd)
+            awaitCancels(wallet, sent)
+            requireAllEnded(wallet, found.canEnd)
+        } ?: throw if (ends.all { it.isCompleted }) {
+            PaykitRequestsError.DeletionTimeout()
+        } else {
+            PubkyContactError.ActiveSubscription()
+        }
+    }
+
+    private suspend fun requireAllEnded(wallet: NativeWallet, canEnd: Boolean) {
+        requireStillOpen(wallet)
+        requireNotPaused(wallet)
+        if (subscriptionsToEnd(wallet, canEnd).isNotEmpty()) throw PubkyContactError.ActiveSubscription()
+    }
+
+    private suspend fun awaitCancels(wallet: NativeWallet, sent: Set<String>) {
+        if (!requests.get().isCancelOnItsWay(wallet, sent)) return
+        val sending = scope.launch { besideFeed(wallet, "send what ended subscriptions") { flush(wallet) } }
+        do {
+            withTimeoutOrNull(SENT_PAUSE) { sending.join() }
+            val isOver = sending.isCompleted
+            if (!requests.get().isCancelOnItsWay(wallet, sent)) return
+        } while (!isOver)
+        throw PaykitRequestsError.DeletionTimeout()
     }
 
     /**
