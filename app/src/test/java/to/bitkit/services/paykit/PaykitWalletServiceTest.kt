@@ -2304,6 +2304,85 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a refused first enrollment is dropped only once it is kept that another one signs`() = feedTest {
+        var noteAtDeletion: String? = null
+        val service = unenrolledPhone {
+            noteAtDeletion = ringNote
+            true
+        }
+        whenever(keychain.upsertString(eq(RING_NOTE), any())).thenAnswer { throw KeychainError.FailedToSave(RING_NOTE) }
+        withHost(onLoad = { error("Nothing to load") }) { host, enrolling ->
+            stubApproval(host, enrolling) { throw WalletException.NotSigner() }
+            assertEquals(OtherSigner.UNKNOWN, service.tryStart(DISPATCH_ORIGIN))
+            assertNotNull(savedEnrollment(), "The next start is refused again")
+
+            whenever(keychain.upsertString(eq(RING_NOTE), any())).thenAnswer { ringNote = it.getArgument(1) }
+            assertEquals(OtherSigner.UNKNOWN, service.tryStart(DISPATCH_ORIGIN))
+        }
+
+        assertNull(savedEnrollment())
+        assertNotNull(noteAtDeletion)
+    }
+
+    @Test
+    fun `an app restored after a refused enrollment opens without saying that bitkit signs`() = feedTest {
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        val service = unenrolledPhone()
+        val restored = mock<NativeWallet>().also { stubReads(it, ArrayDeque(listOf(report()))) }
+        withHost(onLoad = { error("Nothing to load") }, onRestore = { restored }) { host, enrolling ->
+            stubApproval(host, enrolling) { throw WalletException.NotSigner() }
+            assertEquals(OtherSigner.UNKNOWN, service.tryStart(DISPATCH_ORIGIN))
+            whenever(storeBackupStore.load(any())).thenReturn(OWN_COPY)
+            assertNull(service.tryStart(DISPATCH_ORIGIN))
+        }
+
+        assertSame(restored, service.nativeWallet)
+        assertEquals(RING_PUBKY, createSut(StandardTestDispatcher(testScheduler)).ringManagedPubky())
+        assertEquals(true, savedEnrollment()?.isSignedElsewhere)
+        service.signOut()
+        assertTrue(service.isManagedByRing(RING_PUBKY), "The app stays installed")
+    }
+
+    @Test
+    fun `a restored app whose signer another one took over keeps that`() = feedTest {
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        keepEnrollment(PaykitEnrollmentState.fresh(ALICE).restored(byteArrayOf(1, 2), missingSignerId = byteArrayOf(5)))
+        val host = mock<WalletHost>()
+        whenever(host.restoreOwnSigner(any(), any())).doSuspendableAnswer { throw WalletException.NotSigner() }
+        enrolling {
+            losingWallet(host) { awaitCancellation() }.first.allowSignerRestore()
+            runCurrent()
+        }
+
+        verifyBlocking(host) { restoreOwnSigner(any(), any()) }
+        assertNull(savedEnrollment()?.missingSignerId)
+        assertEquals(true, savedEnrollment()?.isSignedElsewhere)
+        assertNotNull(ringNote)
+        assertEquals(RING_PUBKY, createSut(StandardTestDispatcher(testScheduler)).ringManagedPubky())
+    }
+
+    @Test
+    fun `an answer that comes after the sign-out says nothing of the next sign-in`() = feedTest {
+        val host = mock<WalletHost>()
+        val isAnswered = CompletableDeferred<Unit>()
+        whenever(host.apps(any())).doSuspendableAnswer {
+            isAnswered.await()
+            throw WalletException.NotSigner()
+        }
+        val (service, _) = losingWallet(host) { awaitCancellation() }
+        keepEnrollment(ownEnrollment())
+        val call = async { runCatching { service.withSigner { it.apps() } } }
+        runCurrent()
+
+        service.signOut()
+        isAnswered.complete(Unit)
+
+        assertIs<WalletException.NotSigner>(call.await().exceptionOrNull())
+        assertNull(ringNote)
+        assertEquals(false, savedEnrollment()?.isSignedElsewhere)
+    }
+
+    @Test
     fun `what is known of who manages a pubky ends with its sign-in, and is never another pubky's`() = feedTest {
         whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
         val ends = mapOf<String, suspend (PaykitWalletService) -> Unit>(

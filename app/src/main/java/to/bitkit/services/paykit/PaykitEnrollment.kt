@@ -257,6 +257,9 @@ interface PaykitEnrollmentStateStore {
 
     /** This installation signs for [identity] by now, so no [PaykitRingNote] says otherwise any more. */
     suspend fun forgetOtherSigner(identity: String, wipesBefore: Int = wipes) = Unit
+
+    /** Whether another installation is known to sign for [identity], also where nothing is enrolled for it. */
+    fun hasOtherSigner(identity: String): Boolean = false
 }
 
 /**
@@ -357,13 +360,20 @@ class KeychainPaykitEnrollmentStateStore(
 
     /**
      * Keeps that another installation signs for [identity], also where nothing is enrolled for it. Saves nothing once
-     * more wipes began than the [wipesBefore] of when Paykit was asked, as [save].
+     * more wipes began than the [wipesBefore] of when Paykit was asked, as [save], or the sign-in it was asked for is
+     * no longer the one that [isCurrent].
      */
-    suspend fun saveSignedElsewhere(identity: String, wipesBefore: Int) = saving.withLock {
-        if (wipes != wipesBefore) return@withLock
+    suspend fun saveSignedElsewhere(
+        identity: String,
+        wipesBefore: Int,
+        isCurrent: suspend () -> Boolean,
+    ) = saving.withLock {
+        if (wipes != wipesBefore || !isCurrent()) return@withLock
         changeNote(identity) { it.copy(isSignedElsewhere = true) }
         load()?.takeIf { it.isFor(identity) && !it.hasOtherSigner }?.let { write(it.signedElsewhere()) }
     }
+
+    override fun hasOtherSigner(identity: String): Boolean = knownOf(identity).isSignedElsewhere
 
     override suspend fun forgetOtherSigner(identity: String, wipesBefore: Int) = saving.withLock {
         if (wipes == wipesBefore) changeNote(identity) { it.copy(isSignedElsewhere = false) }
@@ -643,7 +653,7 @@ class PaykitEnrollmentFlow<W>(
 
     /**
      * Restores the signer of an app of [identity] that came from a backup, which doesn't hold it, as [enroll] does.
-     * There is none to bring back once another installation signs for the identity.
+     * There is none to bring back once another installation signs for the identity, which it returns false for.
      */
     suspend fun restoreMissingSigner(
         identity: String,
@@ -651,9 +661,9 @@ class PaykitEnrollmentFlow<W>(
         dispatchOrigin: String,
         giveBackSignerRestore: () -> Unit = {},
         mayRestoreSigner: () -> Boolean,
-    ) {
-        val state = stateStore.load()?.takeIf { it.isFor(identity) } ?: return
-        val signerId = state.missingSignerId?.fromHex() ?: return
+    ): Boolean {
+        val state = stateStore.load()?.takeIf { it.isFor(identity) } ?: return true
+        val signerId = state.missingSignerId?.fromHex() ?: return true
         val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         val signsHere = runSuspendCatching {
             restoreSigner(publicKey, identitySecret, signerId, dispatchOrigin, giveBackSignerRestore, mayRestoreSigner)
@@ -664,6 +674,7 @@ class PaykitEnrollmentFlow<W>(
             Logger.info("Left the signer of a restored Paykit app to another installation", context = TAG)
         }.isSuccess
         endSignerRestore(state, signsHere)
+        return signsHere
     }
 
     // The marker of a wallet closed meanwhile may be gone, or a newer enrollment's. Where another installation signs,
@@ -688,13 +699,8 @@ class PaykitEnrollmentFlow<W>(
         mayRestoreSigner: () -> Boolean,
     ) {
         if (stateStore.load()?.takeIf { it.isFor(identity) }?.missingSignerId != null) {
-            return restoreMissingSigner(
-                identity,
-                identitySecret,
-                dispatchOrigin,
-                giveBackSignerRestore,
-                mayRestoreSigner,
-            )
+            restoreMissingSigner(identity, identitySecret, dispatchOrigin, giveBackSignerRestore, mayRestoreSigner)
+            return
         }
         val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         val signerId = walletBackup.load().signerId(publicKey) ?: throw WalletException.SignerRestoreRequired()

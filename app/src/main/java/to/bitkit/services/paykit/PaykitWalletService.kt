@@ -1048,10 +1048,13 @@ class PaykitWalletService @Inject constructor(
             .onFailure { Logger.warn("Failed to forget who manages the identity", it, context = TAG) }
     }
 
-    // Paykit answered that Bitkit isn't the signer of [pubky].
-    private suspend fun noteSignedElsewhere(pubky: String, wipesBefore: Int) {
+    // Paykit answered [wallet] that Bitkit isn't the signer of [pubky].
+    private suspend fun noteSignedElsewhere(pubky: String, wallet: PaykitSigningWallet) =
+        noteSignedElsewhere(pubky, wallet.wipesBefore) { wallet.signInId == signInId.value }
+
+    private suspend fun noteSignedElsewhere(pubky: String, wipesBefore: Int, isCurrent: suspend () -> Boolean) {
         runSuspendCatching {
-            KeychainPaykitEnrollmentStateStore(keychain, json).saveSignedElsewhere(pubky, wipesBefore)
+            KeychainPaykitEnrollmentStateStore(keychain, json).saveSignedElsewhere(pubky, wipesBefore, isCurrent)
         }.onFailure { Logger.warn("Failed to keep that Pubky Ring manages the identity", it, context = TAG) }
     }
 
@@ -1202,7 +1205,7 @@ class PaykitWalletService @Inject constructor(
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
                 val tells = !isReplaced(key) && isCurrent()
                 onEnd(it, tells)
-                return@withLock otherSignerOf(it, key, tells, wipesBefore)
+                return@withLock otherSignerOf(it, key, tells, wipesBefore, isCurrent)
             }
             isAppDropped = wallet == null
             // A reset that began during the open finds the wallet closed, never running.
@@ -1241,6 +1244,7 @@ class PaykitWalletService @Inject constructor(
         key: IdentityKey,
         tells: Boolean,
         wipesBefore: Int,
+        isCurrent: () -> Boolean,
     ): OtherSigner? {
         val signer = when {
             error is WalletException.UpdateRequired -> OtherSigner.NEWER
@@ -1253,11 +1257,11 @@ class PaykitWalletService @Inject constructor(
         if (key.ringPubky == null && isManagedElsewhere(error) && tells) {
             val pubky = runSuspendCatching { ownPubky() }.getOrNull()
             val isElsewhere = error is WalletException.NotSigner || lacksSignerId(error, pubky)
-            if (pubky != null && isElsewhere) noteSignedElsewhere(pubky, wipesBefore)
+            if (pubky != null && isElsewhere) noteSignedElsewhere(pubky, wipesBefore, isCurrent)
         }
         if (signer == OtherSigner.RING && tells) {
             ringManagedAnswer = RingManagedAnswer(key.ringPubky)
-            key.ringPubky?.let { noteSignedElsewhere(it, wipesBefore) }
+            key.ringPubky?.let { noteSignedElsewhere(it, wipesBefore, isCurrent) }
         }
         return signer
     }
@@ -1569,7 +1573,7 @@ class PaykitWalletService @Inject constructor(
                     )
                 }
             } catch (error: WalletException.NotSigner) {
-                key.ringPubky?.let { noteSignedElsewhere(it, wallet.wipesBefore) }
+                key.ringPubky?.let { noteSignedElsewhere(it, wallet) }
                 throw error
             } finally {
                 identitySecret.fill(0)
@@ -1596,7 +1600,7 @@ class PaykitWalletService @Inject constructor(
 
                 error is WalletException.NotSigner -> {
                     val isOwn = ringPubky() == null
-                    if (isOwn) noteSignedElsewhere(publicKey, wallet.wipesBefore)
+                    if (isOwn) noteSignedElsewhere(publicKey, wallet)
                     // Where Ring has the key, its state says nothing of a refusal.
                     accountLoss.signedElsewhere(lossVersion, keepsRefused = isOwn)
                 }
@@ -3081,7 +3085,9 @@ class PaykitWalletService @Inject constructor(
                 bringBackRecords()
             }
         } catch (error: WalletException.NotSigner) {
-            if (key.ringPubky == null) endRefused(identity)
+            if (key.ringPubky == null) {
+                endRefused(identity, signingWallet.wipesBefore) { isCurrent() && !isReplaced(key) }
+            }
             throw error
         } finally {
             identitySecret.fill(0)
@@ -3089,10 +3095,17 @@ class PaykitWalletService @Inject constructor(
     }
 
     // Another phone signs for [identity], and its copy of the wallet can be stored later. Without a marker the next
-    // start looks for that copy again, and first deletes what this enrollment left in the store.
-    private suspend fun endRefused(identity: String) = withContext(NonCancellable) {
+    // start looks for that copy again, and first deletes what this enrollment left in the store. Who signs is kept
+    // first, so that the app never ends knowing neither. While that can't be saved the enrollment is refused again.
+    private suspend fun endRefused(
+        identity: String,
+        wipesBefore: Int,
+        isCurrent: suspend () -> Boolean,
+    ) = withContext(NonCancellable) {
         runSuspendCatching {
-            KeychainPaykitEnrollmentStateStore(keychain, json).deleteUnless { state ->
+            val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+            stateStore.saveSignedElsewhere(identity, wipesBefore, isCurrent)
+            stateStore.deleteUnless { state ->
                 state.takeIf { !it.isFor(identity) || !it.isFirst }
             }
         }.onFailure { Logger.warn("Failed to end a refused Paykit enrollment: '${describe(it)}'", context = TAG) }
@@ -3281,10 +3294,11 @@ class PaykitWalletService @Inject constructor(
         withOwnKey(signingWallet.publicKey) { identity, identitySecret ->
             notingSigner(signingWallet) {
                 val dispatchOrigin = Env.paykitDispatchOrigin ?: throw PaykitWalletClosedError()
-                enrollmentFlow(host, store, signingWallet)
+                val signsHere = enrollmentFlow(host, store, signingWallet)
                     .restoreMissingSigner(identity, identitySecret, dispatchOrigin, ::allowSignerRestore) {
                         mayRestoreSigner { nativeWallet === wallet }
                     }
+                if (!signsHere) noteSignedElsewhere(identity, signingWallet)
             }
         }
     }
