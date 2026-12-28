@@ -116,6 +116,12 @@ class OnchainWalletStarter @Inject constructor(
 
         val ADDRESS_POLL_INTERVAL = 5.seconds
 
+        /** How long [watchAddress] waits for one answer. bitkit-core sets no limit for the connection. */
+        val ADDRESS_POLL_LIMIT = 10.seconds
+
+        /** Each request that stalled keeps a thread and a connection of bitkit-core until it ends. */
+        const val MAX_OPEN_ADDRESS_POLLS = 3
+
         /** How long screens can hold an owed scan back in all, per start of the app. */
         val SCAN_HOLD_LIMIT = 10.minutes
 
@@ -190,6 +196,7 @@ class OnchainWalletStarter @Inject constructor(
     private var syncFailures = 0
     private var lastEndedAt: ComparableTimeMark? = null
     private val raises = AtomicInteger(0)
+    private val openAddressPolls = AtomicInteger(0)
 
     // Scanning. Only on the lane.
     private var syncedSinceFresh = false
@@ -594,19 +601,29 @@ class OnchainWalletStarter @Inject constructor(
 
     /**
      * What the server has at [address], asked every 5 seconds and told when it changes. A change asks for a sync, which
-     * finds the payment. A failed request tells nothing. It ends with its collector.
+     * finds the payment. A request that fails tells nothing, and neither does one that takes longer than
+     * [ADDRESS_POLL_LIMIT], also when it ends later. It ends with its collector.
      */
     fun watchAddress(address: String): Flow<ULong> = flow {
         var last: ULong? = null
         while (true) {
-            val found = if (isStarted.get()) runSuspendCatching { wallet.addressBalanceSats(address) } else null
-            found?.getOrNull()?.let { sats ->
+            val found = if (isStarted.get()) balanceAt(address) else null
+            found?.let { sats ->
                 if (sats != (last ?: 0uL)) requestSync(OnchainSyncReason.ADDRESS_PAID)
                 if (sats != last) emit(sats)
                 last = sats
             }
             delay(ADDRESS_POLL_INTERVAL)
         }
+    }
+
+    // The request runs on its own, because leaving it does not end it in bitkit-core: it counts until it ends there
+    private suspend fun balanceAt(address: String): ULong? {
+        if (openAddressPolls.get() >= MAX_OPEN_ADDRESS_POLLS) return null
+        openAddressPolls.incrementAndGet()
+        val asking = scope.async { runSuspendCatching { wallet.addressBalanceSats(address) } }
+        asking.invokeOnCompletion { openAddressPolls.decrementAndGet() }
+        return withTimeoutOrNull(ADDRESS_POLL_LIMIT) { asking.await() }?.getOrNull()
     }
 
     private fun request(reason: OnchainSyncReason) {
