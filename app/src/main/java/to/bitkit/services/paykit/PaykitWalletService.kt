@@ -2828,8 +2828,8 @@ class PaykitWalletService @Inject constructor(
         return findOwnInRing().getOrElse { if (it is RingApprovalUnanswered) throw it else null }
     }
 
-    // While the enrollment or the note can't be read, either may say that Ring manages the pubky. Ring having it is then
-    // enough to wait, and nobody without Ring does.
+    // While the enrollment or the note can't be read, either may say that Ring manages the pubky. Ring having it is
+    // then enough to wait, and nobody without Ring does.
     private suspend fun requireReadWhileRingHasOwn() {
         val pubky = runSuspendCatching { ownPubky() }
             .onFailure { Logger.warn("Failed to read the identity's own key", it, context = TAG) }
