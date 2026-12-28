@@ -1257,6 +1257,37 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a takeover that was cut off is told as another app that signs, which only the user's tap finishes`() = test {
+        val left = mutableListOf<Throwable>()
+        whenever { walletService.withSigner<Any>(any(), any()) }.doSuspendableAnswer {
+            runCatching { it.getArgument<suspend (PaykitSigner) -> Any>(1).invoke(signer) }
+                .onFailure(left::add).getOrThrow()
+        }
+        whenever(walletService.canManageHere()).thenReturn(true)
+        signer.failures += unavailable()
+
+        assertIs<WalletException.NotSigner>(sut.loadApps().exceptionOrNull())
+        // The wallet service takes any answer of Paykit's for what its signer says.
+        assertFalse(left.single() is WalletException)
+
+        // One that Pubky Ring shares, or while another phone goes on with the wallet.
+        whenever(walletService.canManageHere()).thenReturn(false)
+        signer.failures += unavailable()
+        assertIs<WalletException.RetryLater>(sut.loadApps().exceptionOrNull())
+    }
+
+    @Test
+    fun `a server without an answer before the list is no takeover that was cut off`() = test {
+        whenever(walletService.canManageHere()).thenReturn(true)
+        signer.failures += WalletException.SignerRestoreRequired()
+        whenever(walletService.repairSigner(wallet)).doSuspendableAnswer { throw unavailable() }
+        assertIs<WalletException.RetryLater>(sut.loadApps().exceptionOrNull())
+
+        whenever(walletService.startSigner()).doSuspendableAnswer { throw unavailable() }
+        assertIs<WalletException.RetryLater>(sut.loadApps().exceptionOrNull())
+    }
+
+    @Test
     fun `the list is offered while the identity's key is here, though the wallet was never set up`() = test {
         whenever(walletService.canOpen()).thenReturn(false)
         whenever(walletService.hasSignerKey()).thenReturn(true)
@@ -1781,6 +1812,10 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         ResumedAppApprovals(SIGNER_ID, outcomes.map { ResumedAppApproval(SHOP.appId.fromHex(), it) }, periodicWorkError)
 
     private fun inUse() = WalletException.Storage(StorageException.InUse())
+
+    private fun unavailable() = WalletException.RetryLater(
+        mock<WalletFailure> { on { code() } doReturn "dispatch_unavailable" },
+    )
 
     private fun startUnfinished() = WalletException.Recovery(
         mock<WalletFailure> { on { code() } doReturn "account_start_unfinished" },
