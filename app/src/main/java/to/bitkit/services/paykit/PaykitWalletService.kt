@@ -1848,6 +1848,9 @@ class PaykitWalletService @Inject constructor(
      * What this phone last read can be old, so the feed is read anew first, and one that can't be read to its end in
      * time refuses too, with [PaykitRequestsError.NotUpToDate] whatever kept it from that. Only where no read can end
      * any more does what the wallet holds decide, as once Pubky Ring removed the app.
+     *
+     * A payment made here that Paykit hasn't answered yet refuses as well, before anything ends, with
+     * [PaykitRequestsError.PaymentUnderWay]. None starts once the deletion is under way.
      */
     suspend fun requireDeletableProfile(endsSubscriptions: Boolean = false) = withContext(ioDispatcher) {
         whileOpen {
@@ -1856,6 +1859,7 @@ class PaykitWalletService @Inject constructor(
             // that.
             val found = withTimeoutOrNull(DELETION_LIMIT) { checkDeletableProfile(wallet) }
                 ?: throw PaykitRequestsError.NotUpToDate()
+            if (requests.get().hasUnansweredPayment) throw PaykitRequestsError.PaymentUnderWay()
             if (found.toEnd.isNotEmpty() && !endsSubscriptions) throw PubkyContactError.SubscriptionsToEnd
             if (found.toEnd.isNotEmpty() || found.hasCancelOnItsWay) endBeforeDeletion(wallet, found)
         }

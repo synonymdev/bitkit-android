@@ -153,6 +153,7 @@ class PaykitAutomaticPaymentsTest {
     private var deleted = emptySet<String>()
     private var readContacts: () -> List<String> = { listOf(PAYEE, OTHER_PAYEE) }
     private var isRemovalPending = false
+    private var isDeletingProfile = false
 
     /** The contact the user is deleting now. */
     private var leaving: String? = null
@@ -2118,6 +2119,27 @@ class PaykitAutomaticPaymentsTest {
         assertLeftToUser(request)
         assertEquals(emptySet(), requests.paying.value)
         assertEquals(setOf(request), journal.load().manualRequests, "It holds after a restart too")
+    }
+
+    @Test
+    fun `nothing is paid while the profile is deleted, and what the user tried stays theirs after that`() = runTest {
+        startPaying()
+        isDeletingProfile = true
+        val byHand = receive(1)
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
+        assertFailsWith<PaykitWalletClosedError> { requests.pay(received.last().id, plan, destination) { true } }
+        val automatic = receive(2)
+
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+
+        isDeletingProfile = false
+        sut.afterReceive()
+
+        verify(nativeWallet, never()).payRequest(any(), any())
+        assertEquals(listOf(automatic), paid.map { it.first })
+        assertLeftToUser(byHand)
+        assertTrue(byHand in journal.load().manualRequests, "It holds after a restart too")
     }
 
     @Test
@@ -5127,6 +5149,7 @@ class PaykitAutomaticPaymentsTest {
         ioDispatcher = Dispatchers.Unconfined,
         clock = clock,
         covered = { incoming, tried -> sut.covered(incoming, tried) },
+        isDeletingProfile = { isDeletingProfile },
         onReading = { wallet, isAlone -> sut.onReading(wallet, isAlone) },
         onReadAnswered = { sut.onRead() },
         leaveToUser = { key, canWrite -> sut.leaveToUser(key, canWrite) },

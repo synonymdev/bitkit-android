@@ -8688,6 +8688,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment without an answer keeps the profile before the user is asked or anything ends`() = test {
+        runningWallet()
+        whenever(requests.hasUnansweredPayment).thenReturn(true)
+        for (subscriptions in listOf(emptyList(), listOf(PAID, SENT))) {
+            runs(*subscriptions.toTypedArray())
+            for (endsSubscriptions in listOf(true, false)) {
+                assertFailsWith<PaykitRequestsError.PaymentUnderWay>("$subscriptions") {
+                    sut.requireDeletableProfile(endsSubscriptions)
+                }
+            }
+        }
+        verify(requests, never()).end(any(), any())
+
+        whenever(requests.hasUnansweredPayment).thenReturn(false)
+        sut.requireDeletableProfile(endsSubscriptions = true)
+        verify(requests).end(eq(PAID), any())
+    }
+
+    @Test
     fun `a deletion ends nothing of another identity whose wallet opens meanwhile`() = test {
         runs(PAID)
         whenever(requests.runningSubscriptions()).doSuspendableAnswer {

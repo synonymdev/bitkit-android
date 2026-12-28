@@ -1924,13 +1924,14 @@ class PubkyRepo @Inject constructor(
             return@withContext initialResult
         }
         // A fresh session ends neither a subscription nor that another phone goes on with the wallet, and brings
-        // nothing the wallet still waits for, as reading its feed takes none.
+        // nothing the wallet still waits for, as reading its feed or a payment takes none.
         val error = initialResult.exceptionOrNull()
         val isPaused = error != null && PaykitWalletService.isFromPause(error)
         val isSubscribed = error is PubkyContactError.ActiveSubscription ||
             error == PubkyContactError.SubscriptionsToEnd
-        val isServerBehind = error is PaykitRequestsError.NotUpToDate || error is PaykitRequestsError.DeletionTimeout
-        if (isPaused || isSubscribed || isServerBehind) {
+        val isWalletWaiting = error is PaykitRequestsError.NotUpToDate ||
+            error is PaykitRequestsError.DeletionTimeout || error is PaykitRequestsError.PaymentUnderWay
+        if (isPaused || isSubscribed || isWalletWaiting) {
             return@withContext initialResult
         }
 

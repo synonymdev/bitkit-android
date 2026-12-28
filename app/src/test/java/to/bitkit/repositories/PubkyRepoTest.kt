@@ -6685,7 +6685,11 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(pubkyService.publicKeyFromSecret(secretKey)).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
         openWallet()
         whenever(paykitWalletService.canOpen()).thenReturn(true)
-        val refusals = listOf(PaykitRequestsError.WalletPaused(), PaykitRequestsError.NotUpToDate())
+        val refusals = listOf(
+            PaykitRequestsError.WalletPaused(),
+            PaykitRequestsError.NotUpToDate(),
+            PaykitRequestsError.PaymentUnderWay(),
+        )
         var refusal: PaykitRequestsError = refusals.first()
         whenever(paykitWalletService.requireDeletableProfile()).thenAnswer { throw refusal }
 
