@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
@@ -395,16 +396,20 @@ class KeychainPaykitEnrollmentStateStore(
 
     /** The signed-in identity signed out. Its next sign-in learns anew who manages it, but for its enrollment. */
     suspend fun onSignedOut() = saving.withLock {
-        loadNoteOrDrop()?.let { keychain.delete(Keychain.Key.PAYKIT_RING_NOTE.name) }
+        val hasNote = runSuspendCatching { loadNote() != null }.getOrDefault(true)
+        if (hasNote) keychain.delete(Keychain.Key.PAYKIT_RING_NOTE.name)
         load()?.takeIf { it.isSessionRefused }?.let { write(it.withSession()) }
     }
 
     private fun loadNote(): PaykitRingNote? = keychain.loadString(Keychain.Key.PAYKIT_RING_NOTE.name)
         ?.let { json.decodeFromString<PaykitRingNote>(it) }
 
-    // Only while [saving]. One that can't be read goes, so that it holds nothing back once an answer says more.
-    private suspend fun loadNoteOrDrop(): PaykitRingNote? = runSuspendCatching { loadNote() }.getOrElse {
-        warnUnread("note", it)
+    // Only while [saving]. A damaged one goes, so that it holds nothing back once an answer says more. One that the
+    // keychain doesn't give out stays, as that can pass.
+    private suspend fun loadNoteOrDrop(): PaykitRingNote? = try {
+        loadNote()
+    } catch (error: SerializationException) {
+        warnUnread("note", error)
         keychain.delete(Keychain.Key.PAYKIT_RING_NOTE.name)
         null
     }

@@ -2526,6 +2526,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a note that the keychain doesn't give out for a moment stays, except for a sign-out`() = feedTest {
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        val service = unenrolledPhone()
+        service.noteSessionRefused(ALICE, service.wipes)
+        val note = ringNote
+        whenever(keychain.loadString(RING_NOTE)).thenAnswer { throw KeychainError.FailedToLoad(RING_NOTE) }
+
+        service.forgetSessionRefused()
+        assertEquals(note, ringNote)
+
+        service.signOut()
+        assertNull(ringNote)
+    }
+
+    @Test
     fun `a refused session of the wiped identity isn't kept`() = feedTest {
         val service = unenrolledPhone()
         val wipesBefore = service.wipes
