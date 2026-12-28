@@ -1650,6 +1650,18 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a resume ends no access once bitkit waits for ring's approval, also when it began before`() = test {
+        whenever(walletService.mayBeSessionRefused()).thenReturn(false, true)
+        signer.listed = listOf(app("05", AppStandingView.Revoking(atDispatch = false)))
+
+        resume(AppApprovalOutcome.COMPLETED)
+
+        assertEquals(1, signer.resumes)
+        assertTrue(signer.disconnects.isEmpty())
+        assertTrue(sut.isResumeDue())
+    }
+
+    @Test
     fun `bitkit's own app that was removed before leaves the list once its grants ended`() = test {
         whenever(walletService.removedAppId(SELLER)).thenReturn("06")
         signer.listed = listOf(app("05", AppStandingView.Removed), app("06", AppStandingView.Removed))

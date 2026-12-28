@@ -506,6 +506,8 @@ class PaykitAppsRepo @Inject constructor(
         if (walletService.mayBeSessionRefused()) return
         val startedAt = clock.nowMs()
         val areApprovalsFinished = attempt("resume app approvals") { finishApprovals() }
+        // Once more, as Ring can have ended Bitkit's sign-in meanwhile.
+        if (walletService.mayBeSessionRefused()) return
         val areDisconnectsFinished = attempt("finish disconnecting apps") { finishDisconnects() }
         if (!areApprovalsFinished || !areDisconnectsFinished) return
         updateApprovals(signInId) { if (it.leftOpen == leftOpenBefore) it.copy(resumedAt = startedAt) else it }
