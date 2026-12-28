@@ -616,6 +616,27 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet created after a failed restore restores no backup`() = test {
+        listOf(WalletChangeStillRunning(), AppError("disk full")).forEach { error ->
+            whenever(walletRepo.restoreWallet(any(), anyOrNull())).thenReturn(Result.failure(error))
+            sut.restoreWallet("words", null)
+            assertEquals(RestoreState.Initial, sut.restoreState.value)
+        }
+        // The wallet is there before the create returns
+        whenever(walletRepo.createWallet(anyOrNull())).doSuspendableAnswer {
+            walletState.value = walletState.value.copy(walletExists = true)
+            runCurrent()
+            Result.success(Unit)
+        }
+
+        sut.createWallet(null)
+        advanceUntilIdle()
+
+        verify(backupRepo, never()).performFullRestoreFromLatestBackup(any(), anyOrNull())
+        assertEquals(RestoreState.Initial, sut.restoreState.value)
+    }
+
+    @Test
     fun `createWallet should call setInitNodeLifecycleState`() = test {
         whenever(walletRepo.createWallet(anyOrNull())).thenReturn(Result.success(Unit))
 
