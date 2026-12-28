@@ -3987,9 +3987,11 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(isRefused.value)
 
         whenever(paykitWalletService.checkApproval(pubky)).thenReturn(RingApproval.STANDING)
-        doAnswer { throw TestAppError("Offline") }.whenever(pubkyService).ensureDispatchSession("own_secret")
-        sut.ensureDispatchSession("own_secret") { true }
+        assertTrue(sut.ensureDispatchSession("own_secret") { true }.isSuccess)
         assertFalse(isRefused.value)
+        // One sign-in with all of its paths, which no second one extends.
+        verifyBlocking(pubkyService, times(1)) { signInForDispatch("own_secret") }
+        verifyBlocking(pubkyService, never()) { ensureDispatchSession(any()) }
 
         // The homeserver takes the saved session, as after a sign-in that the app didn't live to note.
         isRefused.value = true
