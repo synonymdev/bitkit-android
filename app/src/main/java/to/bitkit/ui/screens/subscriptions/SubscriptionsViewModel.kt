@@ -51,7 +51,7 @@ class SubscriptionsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val requests: PaykitWalletRequests,
     private val actions: PaykitActionsUnderWay,
-    pubkyRepo: PubkyRepo,
+    private val pubkyRepo: PubkyRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "SubscriptionsViewModel"
@@ -155,12 +155,14 @@ class SubscriptionsViewModel @Inject constructor(
 
     /**
      * Subscribes to [subscription], proposed by a contact. Null while another action on it is under way. The user is
-     * told that Paykit kept it for later only while its sheet [isShown].
+     * told that Paykit kept it for later only while its sheet [isShown]. It fails while the profile is being deleted.
      */
     suspend fun subscribe(
         subscription: PaykitSubscription,
         isShown: () -> Boolean = { true },
     ): Result<PaykitSubscriptionAcceptance>? = finish(Action.ACCEPT, subscription) {
+        // Under way already, so a deletion that begins now sees it: see [PaykitWalletRequests.runningSubscriptions].
+        if (pubkyRepo.isDeletingProfile()) throw PaykitWalletClosedError()
         requests.subscribe(received(subscription)).also {
             if (it == PaykitSubscriptionAcceptance.Kept) tellUnconfirmed(subscription, isShown)
         }

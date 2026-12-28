@@ -444,6 +444,44 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `nothing is accepted while the profile is being deleted, which is asked once the acceptance is under way`() =
+        test {
+            whenever(context.getString(R.string.common__error)).thenReturn("Oops")
+            whenever(context.getString(R.string.other__try_again)).thenReturn("Try again")
+            stubLoaded()
+            whenever(requests.subscribe(proposal)).thenReturn(PaykitSubscriptionAcceptance.Sent(null))
+            val sut = createSut()
+            advanceUntilIdle()
+            var isDeleting = true
+            val seen = mutableListOf<Set<String>>()
+            whenever(pubkyRepo.isDeletingProfile()).thenAnswer {
+                seen += actions.accepting()
+                isDeleting
+            }
+
+            ToastEventBus.events.test {
+                assertTrue(sut.subscribe(sut.subscription(proposal.key))?.isFailure == true)
+                assertEquals("Oops" to "Try again", awaitItem().let { it.title to it.description })
+            }
+            assertEquals(listOf(setOf(proposal.key)), seen)
+            verify(requests, never()).subscribe(any())
+            assertEquals(emptySet(), actions.accepting())
+
+            isDeleting = false
+            assertTrue(sut.subscribe(sut.subscription(proposal.key))?.isSuccess == true)
+        }
+
+    @Test
+    fun `ending a subscription goes on while the profile is being deleted`() = test {
+        stubLoaded()
+        whenever(pubkyRepo.isDeletingProfile()).thenReturn(true)
+        val sut = createSut()
+        advanceUntilIdle()
+
+        assertTrue(sut.cancel(sut.subscription(running.key))?.isSuccess == true)
+    }
+
+    @Test
     fun `an acceptance kept for later waits for no list, and says that it isn't confirmed unless its sheet closed`() =
         test {
             stubUnconfirmed()

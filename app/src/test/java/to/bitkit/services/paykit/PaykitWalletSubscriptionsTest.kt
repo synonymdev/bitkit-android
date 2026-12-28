@@ -912,6 +912,10 @@ class PaykitWalletSubscriptionsTest {
                 assertTrue(left.none { it.mayBePaid })
             }
 
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open))
+            sut.notifyChanged()
+            underWay.run(Action.ACCEPT, subject) { error("Refused") }
+            assertEquals(emptyList(), sut.runningSubscriptions().subscriptions, "one that failed")
             underWay.run(Action.DECLINE, subject) {
                 assertEquals(emptyList(), sut.runningSubscriptions().subscriptions)
             }
