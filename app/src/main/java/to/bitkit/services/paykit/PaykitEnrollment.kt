@@ -216,6 +216,13 @@ class PaykitEnrollmentState(
 
     fun isFor(publicKey: String): Boolean = identity != null && PubkyPublicKeyFormat.matches(identity, publicKey)
 
+    /**
+     * Whether Ring approved this one after [earlier] was read: another app, or the same with a new session. An app
+     * Bitkit enrolled itself, or a session that ended, is no approval.
+     */
+    fun isApprovedSince(earlier: PaykitEnrollmentState): Boolean = isRingApproved &&
+        (appId != earlier.appId || ringSession != null && ringSession != earlier.ringSession)
+
     /** The session Ring granted for [publicKey], or null: it is never used for another identity. */
     fun ringSessionOf(publicKey: String): String? = ringSession?.takeIf { isFor(publicKey) }
 }

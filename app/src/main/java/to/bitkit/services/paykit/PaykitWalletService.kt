@@ -983,8 +983,9 @@ class PaykitWalletService @Inject constructor(
         val state = stateStore.load()?.takeIf { it.isFor(pubky) && !it.isRemoved }
         // First, as the next sign-in would go on with an approval still kept for this app, without asking Ring.
         state?.appId?.let { ringSignIn.cancelApp(it) }
+        // Another enrollment can have taken its place, as once a store went aside. Only what Ring approved since stays.
         val ended = stateStore.update(wipesBefore) { saved ->
-            saved.takeIf { it.reference == state?.reference && !it.isRemoved }?.revoked()
+            saved.takeIf { state != null && it.isFor(pubky) && !it.isRemoved && !it.isApprovedSince(state) }?.revoked()
         }
         if (state == null || ended == null) {
             // Another caller can have ended it just now, without that approval, or a wipe have begun.
@@ -996,10 +997,11 @@ class PaykitWalletService @Inject constructor(
         approvedAppId?.let { ringSignIn.cancelApp(it) }
         Logger.warn("Closed the Paykit wallet, as Pubky Ring ended Bitkit's sign-in", context = TAG)
         scope.launch {
-            shutdownRemoved(state) {
+            shutdownRemoved(ended) {
                 // The identity may still list the app, so what it sent can be paid.
-                state.appId?.let { requests.get().onAppRemoved(it, wallet = null, endsSent = false) }
+                ended.appId?.let { requests.get().onAppRemoved(it, wallet = null, endsSent = false) }
             }
+            // The one read before, as only that still has the session to revoke.
             disconnectRemoved(state, pubky)
         }
     }
@@ -1812,7 +1814,10 @@ class PaykitWalletService @Inject constructor(
     suspend fun keepSignerId(wallet: PaykitSigningWallet, signerId: ByteArray) {
         runSuspendCatching {
             val identity = requireNotNull(PubkyPublicKeyFormat.toBytes(wallet.publicKey)) { "Invalid Pubky public key" }
-            wallet.run { walletBackup.update { it.withSignerId(identity, signerId) } }
+            // Paykit can answer after a wipe began, whose wallet this would bring back.
+            wallet.run {
+                walletBackup.update { if (wipes == wallet.wipesBefore) it.withSignerId(identity, signerId) else it }
+            }
         }.onFailure { Logger.warn("Failed to keep the Paykit signer ID: '${describe(it)}'", context = TAG) }
     }
 
