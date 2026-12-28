@@ -16,6 +16,7 @@
     <string name="authorized_apps__expired">Έληξε</string>
     <string name="authorized_apps__expires">Λήγει</string>
     <string name="authorized_apps__load_error_title">Δεν ήταν δυνατή η φόρτωση των εφαρμογών</string>
+    <string name="authorized_apps__manage_here">Διαχείριση αυτού του pubky στο Bitkit</string>
     <string name="authorized_apps__other_signer">Μια άλλη εφαρμογή ή συσκευή διαχειρίζεται αυτό το pubky. Οι εφαρμογές του εμφανίζονται εκεί.</string>
     <string name="authorized_apps__permissions">Δικαιώματα</string>
     <string name="authorized_apps__permissions_unavailable">Μη διαθέσιμα δικαιώματα</string>

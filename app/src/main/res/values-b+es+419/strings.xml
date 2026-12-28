@@ -16,6 +16,7 @@
     <string name="authorized_apps__expired">Vencida</string>
     <string name="authorized_apps__expires">Vence</string>
     <string name="authorized_apps__load_error_title">No se pudieron cargar las aplicaciones</string>
+    <string name="authorized_apps__manage_here">Administrar este pubky en Bitkit</string>
     <string name="authorized_apps__other_signer">Otra aplicación o dispositivo administra este pubky. Sus aplicaciones aparecen allí.</string>
     <string name="authorized_apps__permissions">Permisos</string>
     <string name="authorized_apps__permissions_unavailable">Permisos no disponibles</string>

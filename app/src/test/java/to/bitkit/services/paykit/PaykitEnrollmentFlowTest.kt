@@ -13,14 +13,20 @@ import com.synonym.paykit.WalletFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import org.junit.Test
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.di.json
 import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
@@ -33,6 +39,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class PaykitEnrollmentFlowTest : BaseUnitTest() {
     companion object {
@@ -120,6 +127,54 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             store.save(next)
             assertEquals(next.reference to false, store.load()?.let { it.reference to it.isRemoved })
         }
+    }
+
+    @Test
+    fun `changes of an enrollment at the same time are all kept`() = test {
+        val values = mutableMapOf<String, String>()
+        val keychain = memoryKeychain(values)
+        whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
+            delay(1.seconds)
+            values[it.getArgument(0)] = it.getArgument(1)
+        }
+        val store = KeychainPaykitEnrollmentStateStore(keychain, json)
+        store.save(PaykitEnrollmentState.fresh(IDENTITY).withRingSession("ring_session").installed(APP_ID))
+        val changes = listOf<(PaykitEnrollmentState) -> PaykitEnrollmentState>(
+            { it.withoutRingSession() },
+            { it.read() },
+            { it.reconciled() },
+        )
+
+        // Each caller makes its own store.
+        changes.map { launch { KeychainPaykitEnrollmentStateStore(keychain, json).update(change = it) } }.joinAll()
+
+        val kept = assertNotNull(store.load())
+        assertNull(kept.ringSession)
+        assertFalse(kept.isEnrolledUnread)
+        assertFalse(kept.isUnreconciled)
+    }
+
+    @Test
+    fun `a change begun before a wipe is waited for, and one that comes later changes nothing`() = test {
+        val values = mutableMapOf<String, String>()
+        val keychain = memoryKeychain(values)
+        val store = KeychainPaykitEnrollmentStateStore(keychain, json)
+        store.save(PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID))
+        whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
+            delay(1.seconds)
+            values[it.getArgument(0)] = it.getArgument(1)
+        }
+        val wipesBefore = store.wipes
+        launch { store.update(wipesBefore) { it.read() } }
+        yield()
+
+        KeychainPaykitEnrollmentStateStore.beginWipe()
+
+        assertEquals(false, store.load()?.isEnrolledUnread)
+        assertNull(store.update(wipesBefore) { it.reconciled() })
+        assertEquals(true, store.load()?.isUnreconciled)
+        // The wipe's own do, as those of a wallet it left as it was.
+        assertEquals(false, store.update { it.reconciled() }?.isUnreconciled)
     }
 
     @Test
@@ -555,6 +610,21 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an app ring approved stays so where another installation signs, until this phone does`() = test {
+        val given = PaykitEnrollmentState.fresh(IDENTITY).ringApproved().restored(APP_ID, SAVED_SIGNER_ID)
+        for ((error, isRingApproved) in listOf(WalletException.NotSigner() to true, null to false)) {
+            stateStore.state = given
+            steps.restoreError = error
+
+            sut.restoreMissingSigner(IDENTITY, IDENTITY_SECRET, ORIGIN) { true }
+
+            val kept = assertNotNull(stateStore.state)
+            assertNull(kept.missingSignerId)
+            assertEquals(isRingApproved, kept.isRingApproved)
+        }
+    }
+
+    @Test
     fun `an enrollment that went or was replaced while the signer came back stays as it is`() = test {
         for (current in listOf(null, PaykitEnrollmentState.fresh(IDENTITY))) {
             saveSignerId()
@@ -616,7 +686,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         steps.startError = null
         sut.startAccountAgain(IDENTITY, IDENTITY_SECRET, ORIGIN, LOSS) { true }
 
-        assertEquals(List(2) { SAVED_SIGNER_ID.toHex() }, steps.accountStarts.map { it.signerId.toHex() })
+        assertEquals(List(2) { SAVED_SIGNER_ID.toHex() }, steps.accountStarts.map { it.signerId?.toHex() })
         assertEquals(List(2) { LOSS }, steps.accountStarts.map { it.loss })
     }
 
@@ -634,7 +704,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         assertEquals(4, steps.accountStarts.size)
         assertEquals(2, steps.surveys.size)
         val calls = steps.accountStarts + steps.surveys
-        assertEquals(setOf(SAVED_SIGNER_ID.toHex()), calls.map { it.signerId.toHex() }.toSet())
+        assertEquals(setOf(SAVED_SIGNER_ID.toHex()), calls.map { it.signerId?.toHex() }.toSet())
         assertEquals(setOf(ORIGIN), calls.map { it.dispatchOrigin }.toSet())
     }
 
@@ -691,6 +761,87 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         }
 
         assertTrue(steps.accountStarts.isEmpty())
+    }
+
+    @Test
+    fun `signing is taken over without an id, whichever was saved, and the new one is kept`() = test {
+        val phones = listOf<suspend () -> Unit>(
+            { stateStore.state = null },
+            { saveSignerId() },
+            { restoreApp() },
+            // Ring approved the app, whose session ended since.
+            { stateStore.state = PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID).ringApproved() },
+        )
+        for (phone in phones) {
+            walletBackup.update { PaykitWalletBackup() }
+            phone()
+            val state = stateStore.state
+
+            sut.takeOverSigning(IDENTITY, IDENTITY_SECRET, ORIGIN) { true }
+
+            assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
+            assertEquals(state?.reference, stateStore.state?.reference)
+            assertNull(stateStore.state?.missingSignerId)
+            assertEquals(false, stateStore.state?.isRingApproved ?: false)
+        }
+        assertEquals(phones.size, steps.accountStarts.size)
+        for (start in steps.accountStarts) {
+            assertNull(start.signerId)
+            assertNull(start.loss)
+            assertEquals(ORIGIN, start.dispatchOrigin)
+        }
+    }
+
+    @Test
+    fun `a takeover that fails or may not start keeps everything as it was, and is made once`() = test {
+        restoreApp()
+        saveSignerId()
+        val errors = listOf(
+            WalletException.RetryLater(mock<WalletFailure>()),
+            WalletException.OutcomeUnknown(mock<WalletFailure>()),
+            recovery("stopped"),
+            recovery("dispatch_recovery_required"),
+        )
+        for (error in errors) {
+            steps.startError = error
+            val thrown = assertFailsWith<WalletException> {
+                sut.takeOverSigning(IDENTITY, IDENTITY_SECRET, ORIGIN) { true }
+            }
+            assertSame(error, thrown)
+        }
+        steps.startError = null
+        assertFailsWith<PaykitWalletClosedError> {
+            sut.takeOverSigning(IDENTITY, IDENTITY_SECRET, ORIGIN) { false }
+        }
+
+        assertEquals(errors.size, steps.accountStarts.size)
+        assertTrue(steps.surveys.isEmpty())
+        assertContentEquals(SAVED_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
+        assertEquals(SAVED_SIGNER_ID.toHex(), stateStore.state?.missingSignerId)
+    }
+
+    @Test
+    fun `an enrollment that ends right after a takeover goes on with it at the next start`() = test {
+        assertFailsWith<IllegalStateException> {
+            sut.enroll(
+                IDENTITY,
+                IDENTITY_SECRET,
+                ORIGIN,
+                beforeApproval = {
+                    // Paykit answered, and the ID it signs by wasn't saved yet.
+                    steps.startAccountAgain(IDENTITY_SECRET, signerId = null, ORIGIN, loss = null)
+                    error("killed")
+                },
+            ) { false }
+        }
+        assertEquals(0, steps.approvals)
+        val reference = assertNotNull(stateStore.state).reference
+
+        assertEquals("wallet", sut.enroll(IDENTITY, IDENTITY_SECRET, ORIGIN) { false })
+
+        assertEquals(setOf(reference), steps.references.toSet())
+        assertEquals(1, steps.accountStarts.size)
+        assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
     }
 
     @Test
@@ -762,6 +913,8 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         stateStore.state = PaykitEnrollmentState.fresh(IDENTITY).restored(APP_ID, signerId)
     }
 
+    private fun PaykitEnrollmentState.ringApproved() = withRingSession("ring_session").withoutRingSession()
+
     private suspend fun saveSignerId() = walletBackup.update { it.withSignerId(IDENTITY_BYTES, SAVED_SIGNER_ID) }
 
     private class MemoryStateStore : PaykitEnrollmentStateStore {
@@ -787,7 +940,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         }
     }
 
-    private class StartCall(val signerId: ByteArray, val dispatchOrigin: String, val loss: AccountLoss? = null)
+    private class StartCall(val signerId: ByteArray?, val dispatchOrigin: String, val loss: AccountLoss? = null)
 
     private class FakeSteps : PaykitEnrollmentSteps<String> {
         var startError: WalletException? = null
@@ -877,7 +1030,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
 
         override suspend fun startAccountAgain(
             identitySecret: ByteArray,
-            signerId: ByteArray,
+            signerId: ByteArray?,
             dispatchOrigin: String,
             loss: AccountLoss?,
         ): LocalSigner {

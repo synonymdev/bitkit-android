@@ -394,12 +394,28 @@ class PaykitAppsRepo @Inject constructor(
             .onFailure { logFailure("read whether Pubky Ring manages the identity", it) }
             .getOrNull() != null
 
+    /** Whether the user can have Bitkit manage the identity again, see [PaykitWalletService.canManageHere]. */
+    suspend fun canManageHere(): Boolean =
+        withContext(ioDispatcher) { runSuspendCatching { walletService.canManageHere() } }
+            .onFailure { logFailure("read whether Bitkit can manage the identity", it) }
+            .getOrDefault(false)
+
+    /** Has Bitkit manage the identity and its apps in place of the app or device that does, on the user's tap. */
+    suspend fun manageHere(): Result<Unit> = runSuspendCatching {
+        withContext(ioDispatcher + NonCancellable) {
+            walletService.manageHere()
+            // An app that is left out by it loses its homeserver access now, not at the next return to the app.
+            resume()
+        }
+    }.onFailure { logFailure("manage the identity here", it) }
+
     /** The identity's apps, this device's own first. A disconnected app stays until all of its access has ended. */
     suspend fun loadApps(): Result<List<PaykitAuthorizedApp>> = runSuspendCatching {
         withContext(ioDispatcher) {
             walletService.startSigner()
             val wallet = walletService.signingWallet()
-            val apps = withSigner(wallet) { it.apps() }
+            val apps = runSuspendCatching { withSigner(wallet) { it.apps() } }
+                .getOrElse { throw walletService.signerError(it) }
             val ownAppId = walletService.appId()
             val names = pubkyStore.data.first().authorizedAppNames[wallet.identity()].orEmpty()
             val finished = finishedDisconnects(wallet)

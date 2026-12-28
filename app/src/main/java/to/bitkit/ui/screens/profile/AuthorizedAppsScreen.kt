@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.profile
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +33,9 @@ import to.bitkit.ext.formatted
 import to.bitkit.models.PaykitAuthorizedApp
 import to.bitkit.models.PaykitAuthorizedApp.Kind
 import to.bitkit.models.PaykitAuthorizedApp.Status
+import to.bitkit.ui.appViewModel
+import to.bitkit.ui.components.AuthCheckView
+import to.bitkit.ui.components.BiometricsView
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BodySSB
@@ -47,8 +52,10 @@ import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.ScreenColumn
 import to.bitkit.ui.scaffold.SheetTopBar
+import to.bitkit.ui.settingsViewModel
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
+import to.bitkit.ui.utils.rememberBiometricAuthSupported
 import java.time.Instant
 
 /** What the list calls this device's own app. */
@@ -69,13 +76,21 @@ fun AuthorizedAppsScreen(
         onPauseOrDispose {}
     }
 
-    Content(
-        uiState = uiState,
-        onBack = onBack,
-        onRetry = { viewModel.load() },
-        onOpenRing = { viewModel.onClickOpenRing() },
-        onClickApp = { viewModel.showDetails(it) },
-    )
+    Box {
+        Content(
+            uiState = uiState,
+            onBack = onBack,
+            onRetry = { viewModel.load() },
+            onOpenRing = { viewModel.onClickOpenRing() },
+            onManageHere = { viewModel.onClickManageHere() },
+            onClickApp = { viewModel.showDetails(it) },
+        )
+        LocalAuth(
+            isShown = uiState.isAuthShown,
+            onSuccess = { viewModel.onAuthSuccess() },
+            onCancel = { viewModel.onAuthCancel() },
+        )
+    }
 
     uiState.selectedApp?.let { app ->
         DetailsSheet(
@@ -95,12 +110,46 @@ fun AuthorizedAppsScreen(
     }
 }
 
+/** The app's own check, where one is turned on, as before an app is approved. */
+@Composable
+private fun LocalAuth(isShown: Boolean, onSuccess: () -> Unit, onCancel: () -> Unit) {
+    val app = appViewModel ?: return
+    val settings = settingsViewModel ?: return
+    val isPinEnabled by settings.isPinEnabled.collectAsStateWithLifecycle()
+    val isBiometricEnabled by settings.isBiometricEnabled.collectAsStateWithLifecycle()
+    val canUseBiometrics by app.canUseBiometrics.collectAsStateWithLifecycle()
+    val isBiometrySupported = rememberBiometricAuthSupported()
+    if (!isShown) return
+
+    BackHandler(onBack = onCancel)
+    when (
+        resolvePubkyApprovalLocalAuthMode(
+            isPinEnabled = isPinEnabled,
+            isBiometricEnabled = isBiometricEnabled,
+            isBiometrySupported = isBiometrySupported,
+            canUseBiometrics = canUseBiometrics,
+        )
+    ) {
+        PubkyApprovalLocalAuthMode.AuthCheck -> AuthCheckView(
+            appViewModel = app,
+            settingsViewModel = settings,
+            onSuccess = onSuccess,
+            onBack = onCancel,
+        )
+
+        PubkyApprovalLocalAuthMode.Biometrics -> BiometricsView(onSuccess = onSuccess, onFailure = onCancel)
+
+        PubkyApprovalLocalAuthMode.None -> LaunchedEffect(Unit) { onSuccess() }
+    }
+}
+
 @Composable
 private fun Content(
     uiState: AuthorizedAppsUiState,
     onBack: () -> Unit = {},
     onRetry: () -> Unit = {},
     onOpenRing: () -> Unit = {},
+    onManageHere: () -> Unit = {},
     onClickApp: (PaykitAuthorizedApp) -> Unit = {},
 ) {
     ScreenColumn(modifier = Modifier.testTag("AuthorizedAppsScreen")) {
@@ -116,7 +165,7 @@ private fun Content(
 
             AuthorizedAppsLoadState.FAILED -> CenteredBox { LoadFailed(onRetry) }
 
-            AuthorizedAppsLoadState.OTHER_SIGNER -> CenteredBox { OtherSigner(uiState.canOpenRing, onOpenRing) }
+            AuthorizedAppsLoadState.OTHER_SIGNER -> CenteredBox { OtherSigner(uiState, onOpenRing, onManageHere) }
 
             AuthorizedAppsLoadState.UPDATE_REQUIRED -> CenteredBox {
                 Message(stringResource(R.string.profile__update_required), testTag = "AuthorizedAppsUpdateRequired")
@@ -180,15 +229,24 @@ private fun Message(text: String, testTag: String) {
 }
 
 @Composable
-private fun OtherSigner(canOpenRing: Boolean, onOpenRing: () -> Unit) {
+private fun OtherSigner(uiState: AuthorizedAppsUiState, onOpenRing: () -> Unit, onManageHere: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Message(stringResource(R.string.authorized_apps__other_signer), testTag = "AuthorizedAppsOtherSigner")
-        if (canOpenRing) {
+        if (uiState.canOpenRing) {
             VerticalSpacer(16.dp)
             SecondaryButton(
                 text = stringResource(R.string.other__contact_restart__open_ring),
                 onClick = onOpenRing,
                 modifier = Modifier.testTag("AuthorizedAppsOpenRing")
+            )
+        }
+        if (uiState.canManageHere) {
+            VerticalSpacer(16.dp)
+            SecondaryButton(
+                text = stringResource(R.string.authorized_apps__manage_here),
+                onClick = onManageHere,
+                isLoading = uiState.isManaging,
+                modifier = Modifier.testTag("AuthorizedAppsManageHere")
             )
         }
     }
@@ -376,7 +434,25 @@ private fun PreviewFailed() {
 private fun PreviewInRing() {
     AppThemeSurface {
         Content(
-            uiState = AuthorizedAppsUiState(loadState = AuthorizedAppsLoadState.OTHER_SIGNER, canOpenRing = true),
+            uiState = AuthorizedAppsUiState(
+                loadState = AuthorizedAppsLoadState.OTHER_SIGNER,
+                canOpenRing = true,
+                canManageHere = true,
+            ),
+        )
+    }
+}
+
+@Preview(showSystemUi = true)
+@Composable
+private fun PreviewManaging() {
+    AppThemeSurface {
+        Content(
+            uiState = AuthorizedAppsUiState(
+                loadState = AuthorizedAppsLoadState.OTHER_SIGNER,
+                canManageHere = true,
+                isManaging = true,
+            ),
         )
     }
 }
