@@ -97,12 +97,15 @@ class WipeWalletUseCase @Inject constructor(
     /**
      * The PIN, its attempt counter and the wipe-pending flag outlive every other local step, so a wipe interrupted
      * at any point relaunches locked and can be run again from the start. The flag is deleted last.
+     *
+     * Only the [isFirstTry] of a wipe withdraws what the identity shares: a later one opens no Paykit wallet for it.
      */
     suspend operator fun invoke(
         walletIndex: Int = 0,
         resetWalletState: () -> Unit,
         onSuccess: () -> Unit,
         expectedPendingAttemptId: String? = null,
+        isFirstTry: Boolean = true,
     ): Result<Unit> {
         if (!wipeMutex.tryLock()) return Result.failure(WipeAlreadyInProgress())
         var wipeAdmitted = false
@@ -121,9 +124,9 @@ class WipeWalletUseCase @Inject constructor(
                 // Before the admission below, which ends a session restore this still needs. A contact still on Paykit
                 // v0.1 would pay these after the wipe.
                 remoteStep("remove Paykit v0.1 payment endpoints") { pubkyRepo.removeLegacyPaymentEndpoints() }
-                // While the wallet is open, which the node's stop closes: that alone leaves the lists and the public
-                // endpoints payable.
-                remoteStep("withdraw payment lists and public endpoints") { paykitWalletService.withdrawPublished() }
+                // Before the node's stop closes it, which leaves the payment lists and the public endpoints payable,
+                // and before any lock of the identity, as a silent server can hold the wallet for long.
+                paykitWalletService.closeForWipe(withdraws = isFirstTry)
                 // Drain identity work first: backup reset must follow it and still precede VSS client suspension.
                 pubkyRepo.withWalletWipeAdmission {
                     connectionRecovery.withIdentityChange(

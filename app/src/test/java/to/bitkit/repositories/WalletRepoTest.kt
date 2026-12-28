@@ -3597,18 +3597,30 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `wipeWallet should call use case`() = test {
-        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull())).thenReturn(Result.success(Unit))
+        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull(), any())).thenReturn(Result.success(Unit))
 
         val result = sut.wipeWallet()
 
         assertTrue(result.isSuccess)
-        verify(wipeWalletUseCase).invoke(any(), any(), any(), isNull())
+        verify(wipeWalletUseCase).invoke(any(), any(), any(), isNull(), eq(true))
+    }
+
+    @Test
+    fun `a wipe that began before isn't at its first try`() = test {
+        whenever(wipeWalletUseCase.invoke(any(), any(), any(), anyOrNull(), any())).thenReturn(Result.success(Unit))
+
+        sut.resumeWipe()
+        verify(wipeWalletUseCase).invoke(any(), any(), any(), isNull(), eq(false))
+
+        sut.wipeWallet(expectedPendingAttemptId = "pending")
+        verify(wipeWalletUseCase).invoke(any(), any(), any(), eq("pending"), eq(false))
     }
 
     @Test
     fun `wipeWallet re-reads wallet existence when the wipe is incomplete`() = test {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
-        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull())).thenReturn(Result.failure(WipeIncomplete()))
+        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull(), any()))
+            .thenReturn(Result.failure(WipeIncomplete()))
 
         val result = sut.wipeWallet()
 
@@ -3621,7 +3633,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         sut.setWalletExistsState()
         assertTrue(sut.walletState.value.walletExists)
-        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull())).thenAnswer {
+        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull(), any())).thenAnswer {
             whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(false)
             throw CancellationException("Canceled after credential erasure")
         }
@@ -3631,7 +3643,7 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `wipeWallet should return failure when use case fails`() = test {
-        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull())).thenReturn(Result.failure(error))
+        whenever(wipeWalletUseCase.invoke(any(), any(), any(), isNull(), any())).thenReturn(Result.failure(error))
 
         val result = sut.wipeWallet()
 

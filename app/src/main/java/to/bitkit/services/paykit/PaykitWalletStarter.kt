@@ -171,7 +171,7 @@ class PaykitWalletStarter @Inject constructor(
                         pubkyRepo.get().awaitProfileDeletion()
                         if (isLeavingPaykit(wasSignedIn)) {
                             finishStoreBackup()
-                            paykitWalletService.close()
+                            paykitWalletService.close(isForWipe = wipeCoordinator.get().state.value.isGateUp)
                         } else {
                             paykitWalletService.shutdown()
                         }

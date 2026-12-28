@@ -920,13 +920,21 @@ class WalletRepo @Inject constructor(
     fun refreshWalletResetRecovery() = profileRemovalStore.refreshWalletResetRecovery()
 
     suspend fun wipeWallet(walletIndex: Int = 0, expectedPendingAttemptId: String? = null): Result<Unit> =
+        // One that is pending began before.
+        wipeWallet(walletIndex, expectedPendingAttemptId, isFirstTry = expectedPendingAttemptId == null)
+
+    /** Tries a wipe again that began before, maybe before the app restarted. */
+    suspend fun resumeWipe(): Result<Unit> = wipeWallet(walletIndex = 0, null, isFirstTry = false)
+
+    private suspend fun wipeWallet(walletIndex: Int, pendingAttemptId: String?, isFirstTry: Boolean): Result<Unit> =
         withContext(bgDispatcher) {
             try {
                 wipeWalletUseCase(
                     walletIndex = walletIndex,
                     resetWalletState = ::resetState,
                     onSuccess = {},
-                    expectedPendingAttemptId = expectedPendingAttemptId,
+                    expectedPendingAttemptId = pendingAttemptId,
+                    isFirstTry = isFirstTry,
                 )
             } finally {
                 runCatching { setWalletExistsState() }

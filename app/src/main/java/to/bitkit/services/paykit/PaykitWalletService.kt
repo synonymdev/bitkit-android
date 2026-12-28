@@ -82,6 +82,7 @@ import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.data.sharedpubky.SharedPubkyContract
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
+import to.bitkit.ext.WipeDrainTimeout
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.isPubkySessionRefused
 import to.bitkit.ext.nowMillis
@@ -187,6 +188,12 @@ class PaykitWalletService @Inject constructor(
 
         /** How long the end of a sign-in and a wipe wait for the contacts' payment lists to be withdrawn. */
         private val WITHDRAW_LISTS_TIMEOUT = 3.seconds
+
+        /** How long the server may take to answer before a wipe closes the wallet without withdrawing anything. */
+        private val SIGN_OF_LIFE_LIMIT = 5.seconds
+
+        /** How long a wipe waits for the wallet to close, which one call of Paykit can hold up for 40 seconds. */
+        private val WIPE_CLOSE_LIMIT = 50.seconds
 
         /** How long a wallet that closes may take to say whether another phone goes on with it. */
         private val PAUSE_TIMEOUT = 1.seconds
@@ -536,6 +543,10 @@ class PaykitWalletService @Inject constructor(
     // Set while a wallet reset removes the identity's state, so no start signs in or opens before it is all gone.
     @Volatile
     private var isTearingDown = false
+
+    /** Whether the wipe under way withdrew what the identity shares, or tried to: it does so at most once. */
+    @Volatile
+    private var hasWithdrawnForWipe = false
 
     /** Whether the last sign-in ended, though the identity's key may still be here, see [isWalletExpected]. */
     @Volatile
@@ -1911,6 +1922,7 @@ class PaykitWalletService @Inject constructor(
     @VisibleForTesting
     internal fun runWallet(wallet: NativeWallet) {
         nativeWallet = wallet
+        hasWithdrawnForWipe = false
         _mayOpenLater.update { false }
         _isRefused.update { false }
         _isFirstReadUnreached.update { false }
@@ -2407,16 +2419,6 @@ class PaykitWalletService @Inject constructor(
         requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
 
     /**
-     * Takes back what the identity shares before a wipe, with a wallet open or not: the contacts' payment lists and the
-     * public endpoints.
-     */
-    suspend fun withdrawPublished() = withContext(ioDispatcher) {
-        withTimeoutOrNull(SIGN_OUT_WITHDRAW_TIMEOUT) {
-            mutex.withLock { withdrawLocked(withdraw = ::withdrawPublished) }
-        } ?: Logger.warn("Gave up withdrawing what the identity shares", context = TAG)
-    }
-
-    /**
      * Ends the feed and releases the store's writer, so another handle can open it. The contacts keep their payment
      * lists and the public endpoints stay up, which can be paid meanwhile.
      */
@@ -2428,16 +2430,17 @@ class PaykitWalletService @Inject constructor(
      * The identity's sign-in ended, also as Pubky Ring removed Bitkit, or the user turned Paykit off: the contacts'
      * payment lists and the public endpoints are withdrawn, then the wallet shuts down. Where the server lost the
      * account, the next open finds that again. That another phone goes on with the wallet stays known until the sign-in
-     * ends, so the next identity never counts as paused.
+     * ends, so the next identity never counts as paused. [isForWipe] says that a wipe begins, maybe before the
+     * keychain does: the withdrawal then waits only shortly for a silent server and is done once.
      */
-    suspend fun close() {
+    suspend fun close(isForWipe: Boolean = false) {
         beginIdentityEnd()
         // As this begins: the next identity can sign in before the wallet is closed.
         val hasSignInEnded = pubkyRepo.get().run { currentSignIn() == null && !awaitsSession.value }
         // With Paykit only off, what it kept is still sent once it is on again.
         if (hasSignInEnded) requests.get().forgetActions()
         stop {
-            closeLocked()
+            closeLocked(isForWipe = isForWipe)
             accountLoss.reset()
             isEndingLost = false
             if (hasSignInEnded) _isPaused.update { false }
@@ -2458,6 +2461,16 @@ class PaykitWalletService @Inject constructor(
                 if (isWaiting() && requests.get().closeUnlessPaying(::beginStop)) shutdownLocked(opensAgain = true)
             }
         }.await()
+    }
+
+    /**
+     * Closes the wallet before a wipe erases anything, and waits for the call under way, which can take long while the
+     * server is silent. What the identity shares is withdrawn before, with a wallet open or not, but only if the wipe
+     * [withdraws]: a later try of the same wipe opens no wallet for it. After a failure the wallet goes on closing.
+     */
+    suspend fun closeForWipe(withdraws: Boolean) {
+        if (!withdraws) hasWithdrawnForWipe = true
+        withTimeoutOrNull(WIPE_CLOSE_LIMIT) { close(isForWipe = true) } ?: throw WipeDrainTimeout()
     }
 
     /**
@@ -2535,6 +2548,7 @@ class PaykitWalletService @Inject constructor(
         forgetWallet()
         allowSignerRestore()
         removeStore { store.wipe() }
+        hasWithdrawnForWipe = false
         // Under the lock a start notes one with, so this ends also what came during the wipe.
         serverWaits = emptyList()
     }
@@ -2557,7 +2571,10 @@ class PaykitWalletService @Inject constructor(
 
     // With [leaving] its app leaves the Dispatch too. Returns whether it did, and no other phone goes on with the
     // wallet: one that couldn't say whether it does counts as if it did.
-    private suspend fun closeLocked(leaving: PaykitEnrollmentState? = null): Boolean {
+    private suspend fun closeLocked(
+        leaving: PaykitEnrollmentState? = null,
+        isForWipe: Boolean = false,
+    ): Boolean {
         // Ends a pass under way first, which could send another list or publish, and lets no approval start any more.
         feedJob?.cancel()
         val signingWallet = openSigningWallet
@@ -2566,12 +2583,20 @@ class PaykitWalletService @Inject constructor(
         // Side by side, so an approval that runs and the withdrawals hold a sign-out up no longer than one of them.
         val withdrawal = coroutineScope {
             launch { signingWallet?.awaitCalls() }
-            withdrawLocked(leaving, ::withdrawPublished)
+            withdrawOnClose(leaving, isForWipe)
         }
         val hasLeft = shutdownLocked(signingWallet, leaves = leaving != null) || withdrawal.hasLeft
         // A tap on one would lead nowhere; the first feed pass of the next open brings them back.
         reminders.get().removeAll()
         return hasLeft && !withdrawal.mayBePaused
+    }
+
+    private suspend fun withdrawOnClose(leaving: PaykitEnrollmentState?, isForWipe: Boolean): Withdrawal {
+        if (leaving != null) return withdrawLocked(leaving, ::withdrawPublished)
+        val isWiping = isForWipe || keychain.isWipePendingOrUnreadable()
+        // A wipe that goes on after a restart, or that closed the wallet before, withdrew already.
+        if (isWiping && hasWithdrawnForWipe) return Withdrawal(mayBePaused = isPaused.value)
+        return withdrawLocked(withdraw = if (isWiping) ::withdrawInTurn else ::withdrawPublished)
     }
 
     // A leave closes the wallet too, whatever it answers. One that another phone goes on with never leaves. Returns
@@ -2721,6 +2746,36 @@ class PaykitWalletService @Inject constructor(
         launch { withdrawEndpoints(wallet) }
         launch { unregisterPush(wallet) }
     }
+
+    // A wipe waits for every call begun here to end, also for one it gave up on, and a silent server makes each a long
+    // one. So nothing begins before the server answered, and each call only after the answer of the one before.
+    private suspend fun withdrawInTurn(wallet: NativeWallet) {
+        hasWithdrawnForWipe = true
+        if (!hasSignOfLife(wallet)) {
+            Logger.warn("Withdrew nothing without a sign that the server answers", context = TAG)
+            return
+        }
+        withTimeoutOrNull(SIGN_OUT_WITHDRAW_TIMEOUT) {
+            val withdrawals = listOf<suspend () -> Unit>(
+                { contactLists.get().withdrawAll(wallet) },
+                { takeDownEndpoints(wallet) },
+                { pushRegistration.get().unregister(wallet) },
+                // Last, as it waits for every contact's server, and sends what the first one kept.
+                { flush(wallet) },
+            )
+            withdrawals.forEach { withdraw ->
+                runSuspendCatching { withdraw() }.onFailure {
+                    Logger.warn("Failed to withdraw before a wipe: '${describe(it)}'", context = TAG)
+                }
+            }
+        } ?: Logger.warn("Gave up withdrawing what the identity shares", context = TAG)
+    }
+
+    // Asked for a pause, Paykit first reads again what a failed call left, without which the wait asks the server
+    // nothing. The wait holds up no other call, but begins only once the wallet is free.
+    private suspend fun hasSignOfLife(wallet: NativeWallet): Boolean = withTimeoutOrNull(SIGN_OF_LIFE_LIMIT) {
+        askForPause(wallet) == false && runSuspendCatching { wallet.feedWait(0u) }.isSuccess
+    } == true
 
     private suspend fun unregisterPush(wallet: NativeWallet) {
         runSuspendCatching {
