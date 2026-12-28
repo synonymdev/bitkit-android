@@ -401,13 +401,14 @@ class CacheStore internal constructor(
         }
     }
 
-    /** Keeps a payment until its sheet can show. One that already waits stays: this one is in the activity list. */
+    /** Keeps a payment until its sheet can show. It replaces one that waits, which is in the activity list. */
     suspend fun setBackgroundReceive(details: NewTransactionSheetDetails) = store.updateData {
-        it.copy(backgroundReceive = it.backgroundReceive ?: details)
+        it.copy(backgroundReceive = details)
     }
 
-    suspend fun clearBackgroundReceive() {
-        store.updateData { it.copy(backgroundReceive = null) }
+    /** Drops the payment that waits, unless another one replaced [shown] meanwhile. */
+    suspend fun clearBackgroundReceive(shown: NewTransactionSheetDetails) {
+        store.updateData { if (it.backgroundReceive == shown) it.copy(backgroundReceive = null) else it }
     }
 
     suspend fun reset() {

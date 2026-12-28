@@ -11411,7 +11411,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.consumePaymentReceivedInBackground()
         advanceUntilIdle()
         assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
-        verify(cacheStore, never()).clearBackgroundReceive()
+        verify(cacheStore, never()).clearBackgroundReceive(any())
 
         // The end of the import shows it, without a return to the app
         val nodeState = lightningRepo.lightningState as MutableStateFlow<LightningState>
@@ -11421,7 +11421,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
         advanceUntilIdle()
         assertEquals("imported", sut.transactionSheet.value.paymentHashOrTxId)
-        verify(cacheStore).clearBackgroundReceive()
+        verify(cacheStore).clearBackgroundReceive(kept.firstValue)
 
         onchainNotices.send(OnchainEventNotice.Received("new", 2_000uL))
         advanceUntilIdle()
@@ -11449,13 +11449,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.consumePaymentReceivedInBackground()
         advanceUntilIdle()
         assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
-        verify(cacheStore, never()).clearBackgroundReceive()
+        verify(cacheStore, never()).clearBackgroundReceive(any())
 
         sut.enabledTransactionSheet(true)
         sut.consumePaymentReceivedInBackground()
         advanceUntilIdle()
         assertEquals(details, sut.transactionSheet.value)
-        verify(cacheStore).clearBackgroundReceive()
+        verify(cacheStore).clearBackgroundReceive(details)
     }
 
     @Test
@@ -11475,7 +11475,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(details, sut.transactionSheet.value)
-        verify(cacheStore).clearBackgroundReceive()
+        verify(cacheStore).clearBackgroundReceive(details)
     }
 
     @Test

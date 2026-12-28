@@ -10254,7 +10254,7 @@ class AppViewModel @Inject constructor(
                 val canShow = canShowTransactionSheet() && connectionRecovery.isCurrentGeneration(generation)
                 canShow.also { if (it) updateTransactionSheet(details) }
             }
-            if (isShown) cacheStore.clearBackgroundReceive()
+            if (isShown) cacheStore.clearBackgroundReceive(details)
         }
     }
 

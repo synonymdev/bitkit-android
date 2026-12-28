@@ -22,6 +22,7 @@ import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -49,7 +50,7 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment that waits for its sheet is not replaced by a later one`() = test {
+    fun `a payment that waits for its sheet is replaced by a later one, which is not cleared with it`() = test {
         val first = NewTransactionSheetDetails(
             type = NewTransactionSheetType.ONCHAIN,
             direction = NewTransactionSheetDirection.RECEIVED,
@@ -60,11 +61,12 @@ class CacheStoreTest : BaseUnitTest() {
 
         sut.setBackgroundReceive(first)
         sut.setBackgroundReceive(second)
-        assertEquals(first, sut.data.first().backgroundReceive)
-
-        sut.clearBackgroundReceive()
-        sut.setBackgroundReceive(second)
         assertEquals(second, sut.data.first().backgroundReceive)
+
+        sut.clearBackgroundReceive(first)
+        assertEquals(second, sut.data.first().backgroundReceive)
+        sut.clearBackgroundReceive(second)
+        assertNull(sut.data.first().backgroundReceive)
     }
 
     @Test
