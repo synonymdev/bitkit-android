@@ -27,7 +27,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
-import org.mockito.kotlin.verifyNoInteractions
+import org.mockito.kotlin.verifyNoMoreInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
@@ -197,6 +197,7 @@ class OnchainSwitchTest : BaseUnitTest() {
         ask("sync") { assertTrue(starter.sync(OnchainSyncReason.PULL_TO_REFRESH).isFailure) }
         ask("requestSync") { starter.requestSync(OnchainSyncReason.PULL_TO_REFRESH) }
         ask("scanSoon") { starter.scanSoon() }
+        ask("beforeNodeStarts") { starter.beforeNodeStarts(0) }
         ask("afterNodeStarted") { starter.afterNodeStarted() }
         ask("reconcileWithSettings") { starter.reconcileWithSettings() }
         ask("holdScan") { starter.holdScan(OnchainScanHold.RECEIVE_ADDRESS).close() }
@@ -215,7 +216,9 @@ class OnchainSwitchTest : BaseUnitTest() {
         }
 
         testScheduler.advanceUntilIdle()
-        verifyNoInteractions(wallet)
+        // The start of the node is noted whoever starts it: from then on its index in VSS proves nothing
+        verify(wallet).nodeStarts(0)
+        verifyNoMoreInteractions(wallet)
         assertEquals(before, readiness.state.value)
         val callable = OnchainWalletStarter::class.java.declaredMethods
             .filter { Modifier.isPublic(it.modifiers) && '$' !in it.name }.map { it.name.substringBefore('-') }

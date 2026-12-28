@@ -11097,7 +11097,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         whenever(cacheStore.data).thenReturn(cache)
         var nextIndex = 0
-        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
+        whenever(lightningRepo.newAddressInfoForType(eq(AddressType.P2WPKH), any())).doSuspendableAnswer {
             val index = nextIndex++
             Result.success(OnchainAddress(addresses[index], index.toUInt(), OnchainKeychain.RECEIVE))
         }
@@ -11239,7 +11239,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(setOf(1, 2, 3, 4), ledger.value.reservedReceiveIndexesByAddressType["nativeSegwit"])
 
         val taprootAddress = "bcrt1ppublic"
-        whenever(lightningRepo.newAddressInfoForType(AddressType.P2TR))
+        whenever(lightningRepo.newAddressInfoForType(eq(AddressType.P2TR), any()))
             .thenReturn(Result.success(OnchainAddress(taprootAddress, 0u, OnchainKeychain.RECEIVE)))
         whenever(lightningRepo.revealReceiveAddresses(any(), eq(AddressType.P2TR)))
             .thenReturn(Result.success(Unit))
@@ -11551,6 +11551,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         onchainReadiness.update { it.copy(scanOwed = false) }
         advanceUntilIdle()
         verify(lightningRepo, times(2)).pruneEmptyAddressTypesAfterRestore()
+    }
+
+    @Test
+    fun `contacts are published again when the scan ends, also if Receive had an address all the time`() = test {
+        isPaykitEnabled.value = true
+        onchainReadiness.update { it.copy(scanOwed = true, handsOutBeforeScan = true) }
+        runCurrent()
+        clearInvocations(privatePaykitRepo)
+
+        onchainReadiness.update { it.copy(isScanRunning = true) }
+        runCurrent()
+        verify(privatePaykitRepo, never())
+            .refreshKnownSavedContactEndpoints(eq("savings address available"), any(), any(), anyOrNull())
+
+        onchainReadiness.update { it.copy(scanOwed = false, handsOutBeforeScan = false, isScanRunning = false) }
+        runCurrent()
+
+        // Also those in a batch that runs, which can have been refused an address already
+        verify(privatePaykitRepo)
+            .refreshKnownSavedContactEndpoints(eq("savings address available"), any(), eq(true), anyOrNull())
     }
 
     @Test
@@ -23590,7 +23610,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(cacheStore.data).thenReturn(MutableStateFlow(AppCacheData(onchainAddress = "bcrt1qordinary")))
         val derived = CompletableDeferred<Unit>()
         val deliverAddress = CompletableDeferred<Unit>()
-        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).doSuspendableAnswer {
+        whenever(lightningRepo.newAddressInfoForType(eq(AddressType.P2WPKH), any())).doSuspendableAnswer {
             val oldWalletAddress = OnchainAddress("bcrt1qoldwallet", 1u, OnchainKeychain.RECEIVE)
             derived.complete(Unit)
             deliverAddress.await()

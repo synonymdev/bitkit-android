@@ -29,6 +29,20 @@ class OnchainAddressWaitTest {
     }
 
     @Test
+    fun `an account that hands out before its scan waits for the first sync, the import and an owed sync only`() {
+        val early = ready.copy(scanOwed = true, handsOutBeforeScan = true)
+        listOf(early, early.copy(isScanRunning = true), early.copy(isLastScanFailed = true)).forEach {
+            assertEquals(OnchainAddressWait.NONE, it.addressWait(), "$it")
+        }
+        listOf(
+            early.copy(phase = OnchainWalletPhase.CatchingUp),
+            early.copy(syncedOnce = false),
+            early.copy(importOwed = true),
+            early.copy(syncOwed = true),
+        ).forEach { assertEquals(OnchainAddressWait.LOADING, it.addressWait(), "$it") }
+    }
+
+    @Test
     fun `a failed scan is an error until the next one runs`() {
         val failed = ready.copy(scanOwed = true, isLastScanFailed = true)
 

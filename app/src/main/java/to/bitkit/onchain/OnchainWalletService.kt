@@ -65,6 +65,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -219,6 +220,8 @@ data class OnchainWalletOpenResult(
  * @property scanOwed A loaded account owes a full scan.
  * @property importOwed What ldk-node handed out of a loaded account was not read yet.
  * @property syncOwed The floor of a loaded account rose, and it hands out no address until the next sync.
+ * @property handsOutBeforeScan The primary account owes a scan and may hand out an address all the same.
+ * @property isRestored The user restored the wallet on this phone.
  */
 data class OnchainWalletFacts(
     val syncedOnce: Boolean,
@@ -226,6 +229,8 @@ data class OnchainWalletFacts(
     val scanOwed: Boolean,
     val importOwed: Boolean,
     val syncOwed: Boolean,
+    val handsOutBeforeScan: Boolean = false,
+    val isRestored: Boolean = false,
 )
 
 /**
@@ -240,7 +245,9 @@ data class OnchainWalletFacts(
  *
  * A seed that was used before may have been run by ldk-node, which handed out addresses this store knows nothing of.
  * The indexes ldk-node revealed are read from VSS into the floors, see [importLdkIndexes]. On a wallet that was updated
- * in place an account with such an index hands out the next address at once; every other one waits for its scan.
+ * in place an account with such an index hands out the next address at once. On one that was restored a main account
+ * hands out the next [ONCHAIN_EARLY_ADDRESSES] after the first sync that began behind the import. Every other account
+ * waits for its scan, and the scan stays owed for all of them.
  *
  * Addresses can be reserved for contacts that this store never handed out, see [OnchainReservedIndexes]. Their indexes
  * become floors by themselves, see [applyReservedIndexes], so that no caller of [newAddress] gets one.
@@ -291,6 +298,9 @@ class OnchainWalletService @Inject constructor(
          */
         val IMPORT_RETRY_INTERVAL = 60.seconds
 
+        /** How often a sync looks again behind payments it found, before a restored wallet waits for its scan. */
+        private const val MAX_FOLLOW_UP_SYNCS = 10
+
         /** A watch-only account with fewer revealed addresses than this above its highest paid one gets more. */
         private const val WATCH_ONLY_LOOK_AHEAD_LEFT = 500u
 
@@ -323,6 +333,13 @@ class OnchainWalletService @Inject constructor(
     // Told when an account comes to owe a sync, see [setSyncOwedHandler]
     @Volatile
     private var onSyncOwed: () -> Unit = {}
+
+    // Told when an account stops handing out addresses for now, see [setFactsHandler]
+    @Volatile
+    private var onFactsChanged: () -> Unit = {}
+
+    // The wallets whose node started in this run of the app. The record says it too, and a write of it can fail
+    private val nodesStarted = ConcurrentHashMap.newKeySet<Int>()
 
     /** The index of the wallet that is open, or null. */
     val openWalletIndex: Int? get() = opened?.walletIndex
@@ -378,9 +395,28 @@ class OnchainWalletService @Inject constructor(
 
     /**
      * [wipe] before the seed of a wallet the user had elsewhere is stored. The empty record it leaves keeps that wallet
-     * from passing for one of this app that was only updated.
+     * from passing for one of this app that was only updated. [isRestored] says that the user entered its words, see
+     * [OnchainWalletFloors.restored].
      */
-    suspend fun wipeForSeed(walletIndex: Int) = wipe(walletIndex, recordAfter = OnchainWalletFloors())
+    suspend fun wipeForSeed(walletIndex: Int, isRestored: Boolean) =
+        wipe(walletIndex, recordAfter = OnchainWalletFloors(restored = isRestored))
+
+    /**
+     * To be called before ldk-node starts: from then on it stores indexes of its own, which say nothing about what a
+     * restored wallet handed out before. An import that is owed gets a short time to end first, and what was imported
+     * until then stands. When the record cannot be written this throws, the node counts as started in this run all the
+     * same, and the next write of the record says so.
+     */
+    suspend fun nodeStarts(walletIndex: Int) {
+        val isWaiting = runSuspendCatching { floorStore.load(walletIndex)?.run { restored && !nodeStarted } }
+            .getOrNull() ?: false
+        if (isWaiting) opened?.takeIf { it.walletIndex == walletIndex }?.let { importDuringSync(it) }
+        nodesStarted += walletIndex
+        withContext(NonCancellable) { floorStore.update(walletIndex) { it?.withNodeStarted() } }
+    }
+
+    private fun OnchainWalletFloors.withNodeOf(open: OpenedWallet): OnchainWalletFloors =
+        if (open.walletIndex in nodesStarted) withNodeStarted() else this
 
     private suspend fun wipe(walletIndex: Int, recordAfter: OnchainWalletFloors?) = withContext(NonCancellable) {
         storeTurn.withLock {
@@ -396,6 +432,7 @@ class OnchainWalletService @Inject constructor(
             // A new store numbers its events from the start, so a failure counted for the old one could be taken for
             // an event of the new one. Before the record goes: a wipe that dies here is run again in full.
             pump.forgetFailures(walletIndex)
+            nodesStarted -= walletIndex
             floorStore.update(walletIndex) { recordAfter }
         }
         Logger.info("Wiped on-chain wallet '$walletIndex'", context = TAG)
@@ -426,6 +463,15 @@ class OnchainWalletService @Inject constructor(
      */
     fun setSyncOwedHandler(handler: () -> Unit) {
         onSyncOwed = handler
+    }
+
+    /**
+     * [handler] runs when [facts] changed in between: an account handed out the last address it may before its scan,
+     * or a sync has to be repeated before the next address. It is called in the store turn: it returns at once and
+     * calls nothing here.
+     */
+    fun setFactsHandler(handler: () -> Unit) {
+        onFactsChanged = handler
     }
 
     /**
@@ -461,7 +507,7 @@ class OnchainWalletService @Inject constructor(
         val syncing = scope.async {
             val synced = try {
                 importDuringSync(open)
-                syncCore(open)
+                syncUntilStill(open)
             } finally {
                 open.calls.endSync()
             }
@@ -512,9 +558,52 @@ class OnchainWalletService @Inject constructor(
         }
     }
 
+    // A sync after the first one asks 25 addresses past the last known one and does not go on behind what it finds. So
+    // before the scan of a restored wallet it is repeated until it finds nothing new. When that does not end, the
+    // addresses wait for the scan. The syncs are over when this returns; one that fails leaves the account owing one.
+    private suspend fun syncUntilStill(open: OpenedWallet): Result<OnchainSyncResult> {
+        val first = syncCore(open)
+        repeat(MAX_FOLLOW_UP_SYNCS) {
+            if (open.moved.isEmpty()) return first
+            syncCore(open).onFailure { error ->
+                Logger.warn("Failed to look behind the payments found: ${redacted(error)}", context = TAG)
+                return first
+            }
+        }
+        val moved = open.moved
+        if (moved.isEmpty()) return first
+        Logger.warn("Left the addresses of '${moved.size}' accounts to the scan", context = TAG)
+        withContext(NonCancellable) {
+            storeTurn.withLock {
+                if (opened !== open) return@withLock
+                updateRecord(open) { moved.fold(it) { floors, account -> floors.unindexed(account) } }
+            }
+        }
+        return first
+    }
+
+    // Those of `early` that this sync did not ask to their end, when it found transactions. bitkit-core does not tell
+    // how far an account is revealed, but only a new transaction moves that.
+    private suspend fun movedBy(
+        open: OpenedWallet,
+        result: OnchainSyncResult,
+        early: List<OnchainAccount>,
+        listedBefore: Set<String>?,
+    ): Set<OnchainAccount> {
+        if (early.isEmpty() || (listedBefore != null && listedTxids(open) == listedBefore)) return emptySet()
+        val asWhole = result.syncedAccounts.filter { it.kind == OnchainSyncKind.FULL_SCAN }
+            .map { OnchainAccount(it.account.addressType.toBitkitAddressType(), it.account.accountIndex) }
+        return early.toSet() - asWhole.toSet()
+    }
+
+    // Null when the list cannot be read: then every sync counts as one that found something
+    private suspend fun listedTxids(open: OpenedWallet): Set<String>? =
+        runSuspendCatching { open.wallet.listTransactions().map { it.txid }.toSet() }.getOrNull()
+
     // One sync of bitkit-core, and what it says about the wallet: written before the drain, so that a death in the
     // drain does not take it back.
     private suspend fun syncCore(open: OpenedWallet): Result<OnchainSyncResult> {
+        open.moved = emptySet()
         val before = storeTurn.withLock {
             // An account whose reveal failed is tried again first, so that this sync can count for it
             open.belowFloor.toList().forEach { revealToFloor(open, it) }
@@ -524,21 +613,35 @@ class OnchainWalletService @Inject constructor(
                 looksComplete = loaded.none { floors.isImportOwed(it) || it in open.belowFloor },
                 floorRaises = open.floorRaises,
                 atFloor = open.atFloor(loaded),
+                early = loaded.filter(floors::isEarly),
             )
         }
+        val listed = if (before.early.isEmpty()) null else listedTxids(open)
+        open.listedBeforeSync = listed
         val synced = runSuspendCatching { open.wallet.sync() }
-        if (synced.isFailure) return synced
+        val result = synced.getOrElse {
+            open.listedBeforeSync = null
+            return synced
+        }
+        val moved = movedBy(open, result, before.early, listed)
         withContext(NonCancellable) {
             storeTurn.withLock {
+                open.listedBeforeSync = null
                 if (opened !== open) return@withLock
                 val isComplete = before.looksComplete && open.floorRaises == before.floorRaises
                 val asked = open.stillAtFloor(before.atFloor)
                 val floors = record(open)
-                val known = floors.synced(asked)
+                open.moved = moved
+                val known = floors.synced(asked).moved(moved)
                     .copy(syncedOnce = true, completeOnce = floors.completeOnce || isComplete)
                 // Most syncs learn nothing new and write nothing
                 if (known == floors) return@withLock
-                updateRecord(open) { it.synced(asked).copy(syncedOnce = true, completeOnce = known.completeOnce) }
+                updateRecord(open) {
+                    it.synced(asked).moved(moved).copy(syncedOnce = true, completeOnce = known.completeOnce)
+                }
+                // Told now and not when the repeats are over: a screen that is refused an address meanwhile asks again
+                // once the account owes no sync, and has to see that it owed one
+                if (moved.isNotEmpty()) onFactsChanged()
             }
         }
         return synced
@@ -619,26 +722,45 @@ class OnchainWalletService @Inject constructor(
      * Fails with [OnchainWalletScanOwed] while the account may hand out none, see [OnchainWalletFloors.mayHandOut],
      * and with [OnchainReservedIndexesUnreadable] while the address could be one that is reserved for a contact.
      * Returns no address whose floor is not written.
+     *
+     * [isForContact] leaves the last address before the scan of a restored wallet to the receive screen.
      */
-    override suspend fun newAddress(account: OnchainAccount?): OnchainAddress = storeTurn.withLock {
+    override suspend fun newAddress(
+        account: OnchainAccount?,
+        isForContact: Boolean,
+    ): OnchainAddress = storeTurn.withLock {
         val open = requireOpen()
+        val needed = if (isForContact) 2u else 1u
         val target = account ?: open.wallet.primaryAccount()
         // Asked each time: another device's reservations can come in at any moment
         applyReservedIndexes(open, listOf(target))
         // Before the reveal, so that one that keeps failing reads as "not yet" and holds back no cancel
-        if (!record(open).mayHandOut(target)) throw OnchainWalletScanOwed()
+        if (!record(open).mayHandOut(target, needed)) throw OnchainWalletScanOwed()
         // Never an address at or below the floor: an account whose reveal failed is tried again first
         if (target in open.belowFloor) revealToFloor(open, target).getOrThrow()
         // Once the store has revealed the address, its floor is written whatever happens to the caller
         withContext(NonCancellable) {
-            if (!record(open).mayHandOut(target)) throw OnchainWalletScanOwed()
+            if (!record(open).mayHandOut(target, needed)) throw OnchainWalletScanOwed()
             val info = open.wallet.newAddressInfoForAccount(
                 target.addressType.toOnchainAddressType(),
                 target.accountIndex,
             )
-            updateRecord(open) { it.raise(target, info.index) }
+            if (isBehindRunningSync(open, target)) {
+                updateRecord(open) { it.raise(target, info.index).moved(setOf(target)) }
+                onSyncOwed()
+                throw OnchainWalletScanOwed()
+            }
+            updateRecord(open) { it.raise(target, info.index).handedOut(target, 1u) }
+            if (!record(open).mayHandOut(target)) onFactsChanged()
             info.toOnchainAddress()
         }
+    }
+
+    // bitkit-core moves the account as soon as it has the answer, and the record learns it a moment later. Asked after
+    // the address was taken, so that nothing can come in between.
+    private suspend fun isBehindRunningSync(open: OpenedWallet, account: OnchainAccount): Boolean {
+        val before = open.listedBeforeSync ?: return false
+        return record(open).isEarly(account) && listedTxids(open) != before
     }
 
     override suspend fun addressAt(account: OnchainAccount, keychain: OnchainKeychain, index: UInt): OnchainAddress =
@@ -687,8 +809,10 @@ class OnchainWalletService @Inject constructor(
             revealToFloor(open, account).getOrThrow()
             return@withLock
         }
-        if (!known.mayHandOut(account)) throw OnchainWalletScanOwed()
-        raiseFloor(open, account, toIndex, isLoaded = true) { it }
+        val next = known.floorOf(account)?.let { it + 1u } ?: 0u
+        val count = toIndex - next + 1u
+        if (!known.mayHandOut(account, count)) throw OnchainWalletScanOwed()
+        raiseFloor(open, account, toIndex, isLoaded = true) { it.handedOut(account, count) }
     }
 
     /**
@@ -814,12 +938,15 @@ class OnchainWalletService @Inject constructor(
         val open = requireOpen()
         val floors = record(open)
         val loaded = open.wallet.loadedAccounts()
+        val primary = open.wallet.primaryAccount()
         return OnchainWalletFacts(
             syncedOnce = floors.syncedOnce,
             completeOnce = floors.completeOnce,
             scanOwed = loaded.any(floors::isScanOwed),
             importOwed = loaded.any(floors::isImportOwed),
             syncOwed = loaded.any(floors::isSyncOwed),
+            handsOutBeforeScan = floors.isScanOwed(primary) && floors.mayHandOut(primary),
+            isRestored = floors.restored,
         )
     }
 
@@ -1160,10 +1287,12 @@ class OnchainWalletService @Inject constructor(
     // An open wallet has a record. One that is gone was lost with what was scanned, and it is not written back as if
     // nothing had been in it. It gets back the floors this session knows.
     private suspend fun record(open: OpenedWallet): OnchainWalletFloors =
-        open.known(floorStore.load(open.walletIndex) ?: lostOnchainWalletFloors())
+        open.known(floorStore.load(open.walletIndex) ?: lostOnchainWalletFloors()).withNodeOf(open)
 
     private suspend fun updateRecord(open: OpenedWallet, transform: (OnchainWalletFloors) -> OnchainWalletFloors) {
-        floorStore.update(open.walletIndex) { open.known(transform(open.known(it ?: lostOnchainWalletFloors()))) }
+        floorStore.update(open.walletIndex) {
+            open.known(transform(open.known(it ?: lostOnchainWalletFloors()).withNodeOf(open)))
+        }
     }
 
     // Reveals `account` up to `index` and makes that its floor; `then` is written together with the floor. For an
@@ -1774,6 +1903,14 @@ private class OpenedWallet(
     /** How often the import or a reservation raised a floor or began to. Guarded by the service's store turn. */
     var floorRaises = 0
 
+    /** What was listed when the running sync began, for a restored wallet before its scan. */
+    @Volatile
+    var listedBeforeSync: Set<String>? = null
+
+    /** The accounts behind whose new payments the last sync did not look. One sync at a time asks for it. */
+    @Volatile
+    var moved = emptySet<OnchainAccount>()
+
     /** Accounts with a floor the store was not revealed to. Guarded by the service's store turn. */
     val belowFloor = mutableSetOf<OnchainAccount>()
 
@@ -1850,6 +1987,7 @@ private class ViewBeforeSync(
     val looksComplete: Boolean,
     val floorRaises: Int,
     val atFloor: Map<OnchainAccount, Int>,
+    val early: List<OnchainAccount>,
 )
 
 /** The same for a full scan. */

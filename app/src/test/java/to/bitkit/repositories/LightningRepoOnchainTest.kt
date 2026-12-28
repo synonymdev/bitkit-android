@@ -29,6 +29,7 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -929,7 +930,11 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
         assertTrue(start.await().isSuccess)
         assertEquals(listOf("node start"), steps)
-        verify(starter).afterNodeStarted()
+        inOrder(starter, lightningService) {
+            verify(starter).beforeNodeStarts(0)
+            verify(lightningService).start(anyOrNull(), any())
+            verify(starter).afterNodeStarted()
+        }
     }
 
     @Test

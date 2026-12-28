@@ -56,7 +56,7 @@ class LdkOnchainBackend @Inject constructor(
 
     override suspend fun addressBalanceSats(address: String): ULong = lightningService.getAddressBalance(address)
 
-    override suspend fun newAddress(account: OnchainAccount?): OnchainAddress {
+    override suspend fun newAddress(account: OnchainAccount?, isForContact: Boolean): OnchainAddress {
         val info = when (account) {
             null -> lightningService.newAddressInfo()
             else -> lightningService.newAddressInfoForType(account.firstAccountType())

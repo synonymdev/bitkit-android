@@ -702,6 +702,8 @@ class LightningRepo @Inject constructor(
                         _lightningState.update {
                             it.copy(isConnectingChainSource = true, hasChainSourceConnected = false)
                         }
+                        // Before it: what the node stores from here on is this phone's
+                        onchainStarter.get().beforeNodeStarts(walletIndex)
                         try {
                             lightningService.start(timeout, ::onEvent)
                             reachedChainSourceUrl = chainSourceUrl
@@ -2076,11 +2078,13 @@ class LightningRepo @Inject constructor(
         runCatching { onchainBackend.newAddress().address }
     }
 
-    suspend fun newAddressInfoForType(addressType: AddressType): Result<OnchainAddress> =
-        withOnchainWallet("newAddressInfoForType") {
-            requireWalletRestoreComplete()
-            runSuspendCatching { onchainBackend.newAddress(OnchainAccount(addressType)) }
-        }
+    suspend fun newAddressInfoForType(
+        addressType: AddressType,
+        isForContact: Boolean = false,
+    ): Result<OnchainAddress> = withOnchainWallet("newAddressInfoForType") {
+        requireWalletRestoreComplete()
+        runSuspendCatching { onchainBackend.newAddress(OnchainAccount(addressType), isForContact) }
+    }
 
     suspend fun addressInfoForType(addressType: AddressType, receiveIndex: Int): Result<OnchainAddress> =
         withOnchainWallet("addressInfoForType") {

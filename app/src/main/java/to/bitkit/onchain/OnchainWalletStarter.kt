@@ -68,7 +68,7 @@ enum class OnchainSyncReason {
 
 /** A screen under which no scan starts, see [OnchainWalletStarter.holdScan]. */
 enum class OnchainScanHold {
-    /** The receive screen shows an on-chain address. */
+    /** The receive screen shows an on-chain address. It holds nothing on a wallet the user restored. */
     RECEIVE_ADDRESS,
 
     /** The pending screen offers a cancel, which a scan would refuse. It holds nothing while no cancel can be built. */
@@ -219,6 +219,7 @@ class OnchainWalletStarter @Inject constructor(
                 owedSyncTries = 0
             }
         }
+        wallet.setFactsHandler { onLane { refreshFacts() } }
         scope.launch { observeWalletExists() }
         scope.launch { observeRecoveryMode() }
         scope.launch { readiness.openRequests.collect { if (walletExists()) openOrJoin(walletIndex = 0) } }
@@ -560,6 +561,12 @@ class OnchainWalletStarter @Inject constructor(
     /** Asks for a sync and does not wait for it. It runs after the one that runs now, or after the scan. */
     fun requestSync(reason: OnchainSyncReason) = onLane { request(reason) }
 
+    /** To be called each time before the node starts, see [OnchainWalletService.nodeStarts]. It never fails. */
+    suspend fun beforeNodeStarts(walletIndex: Int) {
+        runSuspendCatching { wallet.nodeStarts(walletIndex) }
+            .onFailure { Logger.warn("Failed to note the start of ldk-node: ${redacted(it)}", context = TAG) }
+    }
+
     /**
      * To be called each time the node started: it can have handed out addresses since the last read. The next sync has
      * to know of them, so the import goes first.
@@ -710,8 +717,12 @@ class OnchainWalletStarter @Inject constructor(
     }
 
     private fun isScanHeld(): Boolean = heldFor < SCAN_HOLD_LIMIT && holds.any {
-        // While catching up no cancel can be built, and the scan can be what makes one possible
-        it.hold != OnchainScanHold.OFFERED_CANCEL || !readiness.state.value.isCatchingUp
+        when (it.hold) {
+            // The money of a restored wallet comes first. A payment to the shown address is told during the scan too
+            OnchainScanHold.RECEIVE_ADDRESS -> !readiness.state.value.isRestored
+            // While catching up no cancel can be built, and the scan can be what makes one possible
+            OnchainScanHold.OFFERED_CANCEL -> !readiness.state.value.isCatchingUp
+        }
     }
 
     private suspend fun runScan() {

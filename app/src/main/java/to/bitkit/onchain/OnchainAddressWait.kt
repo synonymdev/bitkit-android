@@ -18,12 +18,17 @@ enum class OnchainAddressWait {
 /** What an address waits for while the receive screen has none. */
 fun OnchainReadinessState.addressWait(): OnchainAddressWait = when {
     phase is OnchainWalletPhase.Unavailable -> OnchainAddressWait.FAILED
+    // Also while the scan runs: the wallet hands out an address beside it
+    handsOutBeforeScan && isViewKnown -> OnchainAddressWait.NONE
     isScanRunning -> OnchainAddressWait.LOADING
-    canSend && syncedOnce && !scanOwed && !importOwed && !syncOwed -> OnchainAddressWait.NONE
+    !scanOwed && isViewKnown -> OnchainAddressWait.NONE
     isOffline -> OnchainAddressWait.OFFLINE
     isLastSyncFailed || isLastScanFailed -> OnchainAddressWait.FAILED
     else -> OnchainAddressWait.LOADING
 }
+
+private val OnchainReadinessState.isViewKnown: Boolean
+    get() = canSend && syncedOnce && !importOwed && !syncOwed
 
 /** Whether only the on-chain address is missing: receiving on Lightning and Spark goes on without one. */
 fun Throwable.isOnlyOnchainAddressMissing(): Boolean = generateSequence(this) { it.cause }.any {

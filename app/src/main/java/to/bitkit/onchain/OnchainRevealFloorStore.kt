@@ -108,6 +108,12 @@ data class OnchainRevealFloorData(
 const val ONCHAIN_RECOVERY_STOP_GAP = 1_000u
 
 /**
+ * How many new addresses an account of a restored wallet hands out before its scan: as many as the first sync asked
+ * past the last known one.
+ */
+const val ONCHAIN_EARLY_ADDRESSES = 20u
+
+/**
  * @property floors The highest receive index handed out per account, by address type and account index. An account
  * without one handed out nothing.
  * @property isStoreCreated The wallet store was created. When this is set and the store is missing, the store was lost.
@@ -129,13 +135,19 @@ const val ONCHAIN_RECOVERY_STOP_GAP = 1_000u
  * @property nodeIndexCurrent The wallet was updated in place: ldk-node's files were here at the first open, without a
  * store or a record. No wallet but ldk-node had handed out addresses, so its index is the last one. A lost store ends
  * it.
+ * @property restored The user restored this wallet here from its words. A lost store ends it.
+ * @property nodeStarted ldk-node started here since the wallet was [restored]. Until it does, an index in VSS is one
+ * that ldk-node stored elsewhere: afterwards it can be one this phone's node wrote over an empty store.
  * @property syncedOnce One sync of the store succeeded, or the wallet owed nothing when it opened. A lost store ends
  * it.
  * @property completeOnce The store listed every coin of the wallet once: it owed nothing when it opened, or a sync that
  * began with every index of ldk-node revealed succeeded, or the last scan the loaded accounts owed did. Sends wait for
  * it. An account that is added later does not take it back; a lost store does.
- * @property indexed The accounts whose floor is the last index ldk-node handed out, on a wallet with
- * [nodeIndexCurrent]. They hand out the next one before their scan. A lost store ends it.
+ * @property indexed The accounts whose floor is the last index ldk-node handed out: any on a wallet with
+ * [nodeIndexCurrent], and the main ones of a [restored] wallet whose index was read before [nodeStarted]. They hand
+ * out the next one before their scan, see [mayHandOut]. A lost store ends it.
+ * @property earlyAddresses How many addresses each account of a restored wallet handed out before its scan. A lost
+ * store ends it.
  * @property syncOwed The main accounts whose floor rose to a known index that no sync has asked for since: one another
  * device reserved, ldk-node revealed or a caller asked for. They hand out no address until a sync or a full scan that
  * began at that floor succeeded. One is enough: it asks every revealed address, also behind a long unpaid stretch,
@@ -155,9 +167,12 @@ data class OnchainWalletFloors(
     val imported: Set<String> = emptySet(),
     val unlistedHidden: Boolean = false,
     val nodeIndexCurrent: Boolean = false,
+    val restored: Boolean = false,
+    val nodeStarted: Boolean = false,
     val syncedOnce: Boolean = false,
     val completeOnce: Boolean = false,
     val indexed: Set<String> = emptySet(),
+    val earlyAddresses: Map<String, UInt> = emptyMap(),
     val syncOwed: Set<String> = emptySet(),
     val refusedIndex: Set<String> = emptySet(),
 ) {
@@ -169,9 +184,12 @@ data class OnchainWalletFloors(
         scanned = emptySet(),
         unlistedHidden = false,
         nodeIndexCurrent = false,
+        restored = false,
+        nodeStarted = false,
         syncedOnce = false,
         completeOnce = false,
         indexed = emptySet(),
+        earlyAddresses = emptyMap(),
     ).requireGap(ONCHAIN_RECOVERY_STOP_GAP)
 
     /** bitkit-core refuses a stop gap outside 1 to 1000, so a record with one could never be paid. */
@@ -256,13 +274,55 @@ data class OnchainWalletFloors(
      * Whether the next address of [account] is one nobody got before: a scan has covered the account, or the last
      * index ldk-node handed out is known and only ldk-node had handed out any. In both cases a sync has asked for the
      * addresses up to the floor since the floor rose.
+     *
+     * On a restored wallet the index can be an old one: the wallet may have been used since on a phone that stores
+     * none. So syncs that began after the index was read have to look behind it until one finds nothing new, see
+     * [moved], which passes over the paid ones. The scan is waited for again after [ONCHAIN_EARLY_ADDRESSES]. With
+     * [count] the question is about that many addresses at once.
      */
-    fun mayHandOut(account: OnchainAccount): Boolean =
-        (!isScanOwed(account) || account.floorKey() in indexed) && !isSyncOwed(account)
+    fun mayHandOut(account: OnchainAccount, count: UInt = 1u): Boolean = when {
+        isSyncOwed(account) -> false
+        !isScanOwed(account) -> true
+        account.floorKey() !in indexed -> false
+        nodeIndexCurrent -> true
+        else -> completeOnce && count <= ONCHAIN_EARLY_ADDRESSES - earlyAddressesOf(account)
+    }
 
-    /** The floor of [account] is what ldk-node stored. Says something only while ldk-node's index is the last one. */
+    /** [count] addresses of [account] are handed out. Only those before the scan of a restored wallet are counted. */
+    fun handedOut(account: OnchainAccount, count: UInt): OnchainWalletFloors =
+        if (nodeIndexCurrent || !isScanOwed(account)) {
+            this
+        } else {
+            copy(earlyAddresses = earlyAddresses + (account.floorKey() to earlyAddressesOf(account) + count))
+        }
+
+    private fun earlyAddressesOf(account: OnchainAccount): UInt =
+        (earlyAddresses[account.floorKey()] ?: 0u).coerceAtMost(ONCHAIN_EARLY_ADDRESSES)
+
+    /**
+     * The floor of [account] is what ldk-node stored. Says something only while that is the last index ldk-node handed
+     * out. A watch-only account of a restored wallet waits for its scan: a raise of its floor owes no sync.
+     */
     fun indexed(account: OnchainAccount): OnchainWalletFloors =
-        if (nodeIndexCurrent) copy(indexed = indexed + account.floorKey()) else this
+        if (nodeIndexCurrent || (restored && !nodeStarted && account.accountIndex == 0u)) {
+            copy(indexed = indexed + account.floorKey())
+        } else {
+            this
+        }
+
+    /** An index that is read from here on says nothing about what a restored wallet handed out before. */
+    fun withNodeStarted(): OnchainWalletFloors = if (restored) copy(nodeStarted = true) else this
+
+    /** Whether [account] hands out addresses before its scan on a restored wallet, as far as it may. */
+    fun isEarly(account: OnchainAccount): Boolean =
+        !nodeIndexCurrent && isScanOwed(account) && account.floorKey() in indexed
+
+    /**
+     * A sync that asked only a fixed way past the last known addresses of [accounts] found new payments: more can be
+     * behind them, so another one has to look before an address is handed out.
+     */
+    fun moved(accounts: Collection<OnchainAccount>): OnchainWalletFloors =
+        copy(syncOwed = syncOwed + accounts.map { it.floorKey() })
 
     /** The last index ldk-node handed out of [account] is not known any more. */
     fun unindexed(account: OnchainAccount): OnchainWalletFloors = copy(indexed = indexed - account.floorKey())

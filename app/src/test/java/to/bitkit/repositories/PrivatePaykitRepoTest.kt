@@ -77,6 +77,7 @@ import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitUsdt
+import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.services.CoreService
 import to.bitkit.services.PaykitPreparedPrivateContactPayment
 import to.bitkit.services.PaykitPrivateContactPaymentResolution
@@ -3588,6 +3589,43 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         runCurrent()
         sut.awaitContactPreparation()
         verify(paykitSdkService, times(2)).syncPrivatePaymentListsWithReservations(any(), eq(false))
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `a contact refused an address in the running batch is published with one after the scan`() = test {
+        settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitOnchainEnabled = true,
+        )
+        val refused = CompletableDeferred<Unit>()
+        val resumeBatch = CompletableDeferred<Unit>()
+        whenever { addressReservationRepo.currentOrRotatedAddress(CONTACT_KEY) }
+            .thenReturn(Result.failure(OnchainWalletScanOwed()), Result.success(PRIVATE_ADDRESS))
+        whenever(addressReservationRepo.currentOrRotatedAddress(OTHER_CONTACT_KEY)) doSuspendableAnswer {
+            refused.complete(Unit)
+            resumeBatch.await()
+            Result.success(OTHER_PRIVATE_ADDRESS)
+        }
+        val published = mutableListOf<PrivatePaymentListReservationUpdateInput>()
+        whenever { paykitSdkService.syncPrivatePaymentListsWithReservations(any(), any()) }.thenAnswer {
+            val updates = it.getArgument<List<PrivatePaymentListReservationUpdateInput>>(0)
+            published += updates
+            privateListDeliveryReportForUpdates(updates)
+        }
+        sut.enableSharingAndPrepareSavedContacts({ listOf(CONTACT_KEY, OTHER_CONTACT_KEY) }).getOrThrow()
+        runCurrent()
+        assertTrue(refused.isCompleted)
+
+        // The scan ends while the batch still runs
+        sut.refreshKnownSavedContactEndpoints("savings address available", requeueActive = true).getOrThrow()
+        resumeBatch.complete(Unit)
+        runCurrent()
+        sut.awaitContactPreparation()
+
+        assertTrue(published.any { it.counterparty == CONTACT_KEY && it.reservations.isNotEmpty() })
         sut.closeAndClear()
     }
 
