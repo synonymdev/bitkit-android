@@ -294,7 +294,7 @@ class PaykitRingSignIn<W>(
             .after(enrollmentStore.load())
         // Not through [paykit]: a cancel there would leave the wallet open with nobody holding it.
         return try {
-            steps(approved).install(approved, state.appId.fromHex(), installing(state.nonce))
+            steps(approved).install(approved) { keepInstalled(approved, state) }
         } catch (error: WalletException) {
             if (error.endsApproval()) {
                 end(state.nonce, PaykitRingSignInResult.Refused, endsApproved = true)
@@ -306,12 +306,10 @@ class PaykitRingSignIn<W>(
     private fun WalletException.endsApproval() =
         this is WalletException.EnrollmentUnavailable || PaykitStoreReplacement.isUnreadable(this)
 
-    // Takes the installed app only while its sign-in goes on: the session of one that ended meanwhile is revoked.
-    private fun installing(nonce: String) = object : PaykitEnrollmentStateStore by enrollmentStore {
-        override suspend fun save(state: PaykitEnrollmentState) = mutex.withLock {
-            check(signInStore.load()?.nonce == nonce) { "The Ring sign-in ended" }
-            enrollmentStore.save(state)
-        }
+    // Only while its sign-in goes on: the session of one that ended meanwhile is revoked.
+    private suspend fun keepInstalled(approved: PaykitEnrollmentState, signIn: PaykitRingSignInState) = mutex.withLock {
+        check(signInStore.load()?.nonce == signIn.nonce) { "The Ring sign-in ended" }
+        enrollmentStore.saveNew { approved.after(it).installed(signIn.appId.fromHex()) }
     }
 
     /**

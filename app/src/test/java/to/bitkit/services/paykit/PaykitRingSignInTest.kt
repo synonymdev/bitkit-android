@@ -333,6 +333,21 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an app that is removed while the next one is installed is named by that one too`() = test {
+        val app = PaykitEnrollmentState("00", "00", "00", appId = "0f", identity = IDENTITY)
+        enrollmentStore.state = app
+        sut.begin(IDENTITY, ORIGIN)
+        relay.approve()
+        sut.await()
+        steps.onComplete = { enrollmentStore.state = app.removed() }
+
+        sut.install(IDENTITY)
+
+        assertEquals("0f", enrollmentStore.state?.removedAppId)
+        assertEquals(steps.appId.toHex(), enrollmentStore.state?.appId)
+    }
+
+    @Test
     fun `ring's approval brings bitkit back after the user ended its sign-in, which can end again`() = test {
         val app = PaykitEnrollmentState("00", "00", "00", appId = "0f", identity = IDENTITY, ringSession = "session")
         val ended = listOf(app.revoked(), PaykitEnrollmentState.fresh(IDENTITY).signedElsewhere().revoked())
@@ -828,7 +843,9 @@ class PaykitRingSignInTest : BaseUnitTest() {
         val ended = PaykitEnrollmentState.fresh(IDENTITY).withRingSession("session-1")
         val approvedAgain = PaykitEnrollmentState.fresh(IDENTITY).withRingSession("session-2")
         val others = PaykitEnrollmentState.fresh(OTHER_IDENTITY).withRingSession("session-3")
-        for (kept in listOf(approvedAgain, others, ended.withRingSession("session-4"), ended.withoutRingSession())) {
+        val next = PaykitEnrollmentState.fresh(IDENTITY).withRingSession("session-1")
+        val kepts = listOf(approvedAgain, others, next, ended.withRingSession("session-4"), ended.withoutRingSession())
+        for (kept in kepts) {
             enrollmentStore.state = kept
 
             sut.endSession(ended)
@@ -1035,9 +1052,12 @@ class PaykitRingSignInTest : BaseUnitTest() {
 
         override fun load() = state
 
-        override suspend fun save(state: PaykitEnrollmentState) {
+        override suspend fun save(
+            wipesBefore: Int,
+            make: (PaykitEnrollmentState?) -> PaykitEnrollmentState?,
+        ): PaykitEnrollmentState? = make(state)?.also {
             check(!isFailing) { "keychain" }
-            this.state = state
+            state = it
         }
 
         override suspend fun delete() {

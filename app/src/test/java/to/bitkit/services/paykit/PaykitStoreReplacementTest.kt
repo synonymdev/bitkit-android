@@ -132,6 +132,36 @@ class PaykitStoreReplacementTest : BaseUnitTest() {
     }
 
     @Test
+    fun `what changes while a store is replaced, or opens again, is kept`() = test {
+        val endSession = { stateStore.state = stateStore.state?.withoutRingSession() }
+        val moments = listOf(
+            { steps.onLoad = endSession },
+            { steps.onSetAside = endSession },
+            { steps.onRestore = endSession },
+        )
+        for ((index, atMoment) in moments.withIndex()) {
+            stateStore.state = INSTALLED.withRingSession("session")
+            steps.hasReplaced = false
+            atMoment()
+            steps.loadErrors += listOf(unreadable, unreadable)
+
+            assertEquals("restored", start(), "$index")
+
+            assertEquals(true, stateStore.state?.isReplacement, "$index")
+            assertNull(stateStore.state?.ringSession, "$index")
+            steps.onLoad = {}
+            steps.onSetAside = {}
+            steps.onRestore = {}
+        }
+
+        stateStore.state = INSTALLED.withRingSession("session").replaced()
+        steps.onLoad = endSession
+        assertEquals("loaded", start())
+        assertEquals(false, stateStore.state?.isReplacement)
+        assertNull(stateStore.state?.ringSession)
+    }
+
+    @Test
     fun `without a backup paykit can use the identity needs a new app, and the store stays aside`() = test {
         val cases = mapOf<String, () -> Unit>(
             "None" to { steps.backup = null },
@@ -298,9 +328,12 @@ class PaykitStoreReplacementTest : BaseUnitTest() {
 
         override fun load(): PaykitEnrollmentState? = state
 
-        override suspend fun save(state: PaykitEnrollmentState) {
-            saveError?.let { throw it }
-            this.state = state
+        override suspend fun save(
+            wipesBefore: Int,
+            make: (PaykitEnrollmentState?) -> PaykitEnrollmentState?,
+        ): PaykitEnrollmentState? = make(state)?.also {
+            saveError?.let { error -> throw error }
+            state = it
         }
 
         override suspend fun delete() {
@@ -314,6 +347,7 @@ class PaykitStoreReplacementTest : BaseUnitTest() {
         var backupError: Exception? = null
         var restoreError: WalletException? = null
         var keepError: Exception? = null
+        var onLoad: () -> Unit = {}
         var onSetAside: () -> Unit = {}
         var onRestore: () -> Unit = {}
         val restored = mutableListOf<PaykitStoreCopy>()
@@ -325,6 +359,7 @@ class PaykitStoreReplacementTest : BaseUnitTest() {
         override suspend fun load(appId: ByteArray): String {
             calls += "load"
             assertEquals(APP_ID.toHex(), appId.toHex())
+            onLoad()
             loadErrors.removeFirstOrNull()?.let { throw it }
             return "loaded"
         }

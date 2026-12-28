@@ -68,7 +68,7 @@ class PaykitStoreReplacement<W>(
         if (state.refusedStore == null) load(state, appId.fromHex())?.let { return it }
         // Named before it moves, so a start cut short goes on with the same one.
         val refused = state.takeIf { it.refusedStore != null }
-            ?: state.refused(steps.asideName(appId)).also { stateStore.save(it) }
+            ?: steps.asideName(appId).let { name -> stateStore.change(state) { it.refused(name) } }
         steps.setAside(checkNotNull(refused.refusedStore))
         val copy = back?.takeIf { it.isOf(refused) }?.copy ?: ownCopy(refused) ?: return null
         return restore.replace(refused, copy, steps::keepUnfinished)
@@ -94,7 +94,7 @@ class PaykitStoreReplacement<W>(
     private suspend fun endReplacement(state: PaykitEnrollmentState) = withContext(NonCancellable) {
         runSuspendCatching {
             steps.keepUnfinished()
-            stateStore.save(state.openedAgain())
+            stateStore.change(state) { it.openedAgain() }
         }.onFailure { Logger.warn("Failed to keep that the Paykit store opened again", it, context = TAG) }
     }
 

@@ -39,6 +39,14 @@ class PaykitSigningWallet(
     @Volatile
     internal var app: NativeWallet? = null
 
+    /**
+     * How many wipes began before this wallet opened. What its calls answer is saved only while no other one has, see
+     * [PaykitEnrollmentStateStore.save].
+     */
+    @Volatile
+    internal var wipesBefore = KeychainPaykitEnrollmentStateStore.wipesBegun
+        private set
+
     /** What shops were answered while the wallet is open, so none of it outlasts a sign-out or a wipe. */
     internal val shopAnswers = ConcurrentHashMap<PaykitShopAnswer.Key, PaykitShopAnswer>()
 
@@ -62,6 +70,11 @@ class PaykitSigningWallet(
      */
     suspend fun signStatement(label: String, fields: List<ByteArray>): SignedStatement =
         run { (app ?: throw PaykitWalletClosedError()).signStatement(label, fields) }
+
+    /** The wallet goes on after a wipe that failed before it closed this one. */
+    fun onWipeFailed() {
+        wipesBefore = KeychainPaykitEnrollmentStateStore.wipesBegun
+    }
 
     /** Lets no call start any more. */
     fun close() = calls.update { it.copy(isOpen = false) }

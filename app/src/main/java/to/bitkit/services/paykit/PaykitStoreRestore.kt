@@ -118,7 +118,7 @@ class PaykitStoreRestore<W>(
         val wallet = restoreUnlessUnusable(copy) ?: return null
         // Marked before the first read, so a kill from here on opens this app and never restores over it.
         closeUnlessDone(wallet, steps::close) {
-            stateStore.save(PaykitEnrollmentState.fresh(identity).restored(copy.appId, missingSignerId))
+            stateStore.saveNew { PaykitEnrollmentState.fresh(identity).restored(copy.appId, missingSignerId) }
         }
         Logger.info("Restored the Paykit store from its backup", context = TAG)
         return wallet
@@ -139,16 +139,22 @@ class PaykitStoreRestore<W>(
         if (!back.isOf(state)) return null
         val copy = back.copy
         val identity = requireNotNull(state.identity?.let(PubkyPublicKeyFormat::toBytes)) { "Invalid Pubky public key" }
+        val missingSignerId = signerId(identity)
         // Marked before, so a kill right after the restore still brings back the signer, which is the other phone's.
-        stateStore.save(state.restored(copy.appId, signerId(identity)))
+        stateStore.change(state) { it.restored(copy.appId, missingSignerId) }
         val wallet = runCatching { steps.restore(copy) }.getOrElse {
             // The app opens as before, so nothing is owed the first read after a restore.
-            withContext(NonCancellable) { runSuspendCatching { stateStore.save(state) } }
+            withContext(NonCancellable) { runSuspendCatching { putBack(state) } }
                 .onFailure { e -> Logger.error("Failed to put the Paykit enrollment back", e, context = TAG) }
             throw it
         }
         Logger.info("Took the Paykit store back from its backup", context = TAG)
         return wallet
+    }
+
+    // Also where the app was removed meanwhile, which it stays.
+    private suspend fun putBack(state: PaykitEnrollmentState) = stateStore.update { saved ->
+        saved.takeIf { it.reference == state.reference }?.notRestored(state)
     }
 
     /**
@@ -165,7 +171,7 @@ class PaykitStoreRestore<W>(
         val wallet = restoreUnlessUnusable(copy) ?: return null
         closeUnlessDone(wallet, steps::close) {
             keepUnfinished()
-            stateStore.save(state.replaced().withMissingSigner(missingSignerId))
+            stateStore.change(state) { it.replaced().withMissingSigner(missingSignerId) }
         }
         Logger.info("Replaced the Paykit store from its backup", context = TAG)
         return wallet
@@ -195,7 +201,7 @@ class PaykitStoreRestore<W>(
             }
             return false
         }
-        if (isRemoved == false) closeUnlessDone(wallet, steps::close) { stateStore.save(state.read()) }
+        if (isRemoved == false) closeUnlessDone(wallet, steps::close) { stateStore.change(state) { it.read() } }
         return true
     }
 }

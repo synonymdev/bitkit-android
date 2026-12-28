@@ -37,7 +37,7 @@ class PaykitRingSignerTest : BaseUnitTest() {
         walletBackup.update { it.withSignerId(ALICE_BYTES, ByteArray(16) { 10 }) }
         assertNull(sut.load(), "Set up before on this wallet only")
 
-        enrollments.save(installed)
+        enrollments.save { installed }
         assertEquals(pubky, sut.load()?.pubky)
         assertEquals("0a".repeat(16), sut.load()?.signerId)
 
@@ -55,24 +55,24 @@ class PaykitRingSignerTest : BaseUnitTest() {
     @Test
     fun `the app is there while the pubky is, whoever manages it`() = test {
         val pubky = ALICE.removePrefix("pubky")
-        enrollments.save(installed)
+        enrollments.save { installed }
         assertNull(sut.loadApp(), "No pubky is signed in")
 
         keychain.upsertString(Keychain.Key.SHARED_PUBKY_SOURCE.name, "to.pubky.ring:$pubky")
-        enrollments.save(asked)
+        enrollments.save { asked }
         assertNull(sut.loadApp(), "Not set up yet")
 
-        enrollments.save(installed)
+        enrollments.save { installed }
         assertEquals(pubky, sut.loadApp()?.pubky)
         assertEquals("0102", sut.loadApp()?.appId, "Without a signer ID, as after Ring took over")
 
-        enrollments.save(PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(3, 4)).withRingSession("session"))
+        enrollments.save { PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(3, 4)).withRingSession("session") }
         assertEquals("0304", sut.loadApp()?.appId, "Approved by Ring")
 
-        enrollments.save(PaykitEnrollmentState.fresh(BOB).installed(byteArrayOf(1, 2)))
+        enrollments.save { PaykitEnrollmentState.fresh(BOB).installed(byteArrayOf(1, 2)) }
         assertNull(sut.loadApp(), "Set up for another pubky")
 
-        enrollments.save(installed)
+        enrollments.save { installed }
         keychain.delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
         assertNull(sut.loadApp(), "Signed out")
     }
@@ -80,21 +80,21 @@ class PaykitRingSignerTest : BaseUnitTest() {
     @Test
     fun `no signer is there for a pubky bitkit doesn't manage`() = test {
         walletBackup.update { it.withSignerId(ALICE_BYTES, ByteArray(16) { 10 }) }
-        enrollments.save(installed)
+        enrollments.save { installed }
         assertNull(sut.load(), "No pubky is signed in")
 
         keychain.upsertString(Keychain.Key.SHARED_PUBKY_SOURCE.name, "to.pubky.ring:${ALICE.removePrefix("pubky")}")
         // Paykit answered that another signer manages it, so its app was never installed.
-        enrollments.save(asked)
+        enrollments.save { asked }
         assertNull(sut.load(), "Refused")
 
-        enrollments.save(installed.withRingSession("session"))
+        enrollments.save { installed.withRingSession("session") }
         assertNull(sut.load(), "Approved by Ring")
 
-        enrollments.save(installed.withRingSession("session").withoutRingSession())
+        enrollments.save { installed.withRingSession("session").withoutRingSession() }
         assertNull(sut.load(), "Approved by Ring before the last sign-out")
 
-        enrollments.save(PaykitEnrollmentState.fresh(BOB).installed(byteArrayOf(1, 2)))
+        enrollments.save { PaykitEnrollmentState.fresh(BOB).installed(byteArrayOf(1, 2)) }
         assertNull(sut.load(), "Set up for another pubky")
     }
 
@@ -103,26 +103,26 @@ class PaykitRingSignerTest : BaseUnitTest() {
         val pubky = ALICE.removePrefix("pubky")
         walletBackup.update { it.withSignerId(ALICE_BYTES, ByteArray(16) { 10 }) }
         keychain.upsertString(Keychain.Key.PUBKY_SECRET_KEY.name, ALICE_KEY)
-        enrollments.save(asked)
+        enrollments.save { asked }
         assertNull(sut.load(), "Not set up yet")
         assertNull(sut.loadApp(), "Not set up yet")
 
-        enrollments.save(installed)
+        enrollments.save { installed }
         assertEquals(pubky to "0a".repeat(16), sut.load()?.let { it.pubky to it.signerId })
         assertEquals(pubky to "0102", sut.loadApp()?.let { it.pubky to it.appId })
 
-        enrollments.save(installed.withRingSession("session"))
+        enrollments.save { installed.withRingSession("session") }
         assertNull(sut.load(), "Approved by Ring, which signs")
         assertEquals("0102", sut.loadApp()?.appId, "Approved by Ring")
 
-        enrollments.save(installed.withRingSession("session").withoutRingSession().withSigner())
+        enrollments.save { installed.withRingSession("session").withoutRingSession().withSigner() }
         assertEquals("0a".repeat(16), sut.load()?.signerId, "Approved by Ring, and Bitkit signs again")
 
-        enrollments.save(asked.restored(byteArrayOf(1, 2), missingSignerId = ByteArray(16) { 10 }))
+        enrollments.save { asked.restored(byteArrayOf(1, 2), missingSignerId = ByteArray(16) { 10 }) }
         assertNull(sut.load(), "The signer of a restored app isn't back yet")
         assertEquals("0102", sut.loadApp()?.appId, "Restored")
 
-        enrollments.save(installed)
+        enrollments.save { installed }
         keychain.upsertString(Keychain.Key.PUBKY_SECRET_KEY.name, BOB_KEY)
         assertNull(sut.load(), "Another pubky signed in")
         assertNull(sut.loadApp(), "Another pubky signed in")

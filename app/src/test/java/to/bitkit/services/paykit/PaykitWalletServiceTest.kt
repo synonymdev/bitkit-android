@@ -65,8 +65,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -87,6 +89,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -2317,43 +2320,44 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an older copy of the enrollment neither loses a refused session nor brings it back`() = feedTest {
+    fun `no other save of the enrollment loses a refused session or brings it back`() = feedTest {
         val service = unenrolledPhone()
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, Json)
         val before = ownEnrollment()
         val fresh = PaykitEnrollmentState.fresh(ALICE)
-        fun copies(state: PaykitEnrollmentState) = listOf(
-            state,
-            state.read(),
-            state.restored(byteArrayOf(1, 2), missingSignerId = null),
-            fresh.after(state),
-            fresh.withRingSession("ring_session").after(state).installed(byteArrayOf(3, 4)),
-            state.removed(),
+        val approved = fresh.withRingSession("ring_session")
+        val saves = listOf<suspend () -> PaykitEnrollmentState>(
+            { stateStore.change(before) { it.read() } },
+            { stateStore.change(before) { it.installed(byteArrayOf(1, 2)) } },
+            { stateStore.change(before) { it.restored(byteArrayOf(1, 2), missingSignerId = null) } },
+            { stateStore.change(before) { it.removed() } },
+            // Also one made of an older copy.
+            { stateStore.saveNew { fresh.after(before) } },
+            { stateStore.saveNew { fresh.after(before.sessionRefused()) } },
+            { stateStore.saveNew { approved.after(before).installed(byteArrayOf(3, 4)) } },
         )
-        for ((index, copy) in copies(before).withIndex()) {
+        for ((index, save) in saves.withIndex()) {
             keepEnrollment(before)
             service.noteSessionRefused(ALICE, service.wipes)
 
-            stateStore.save(copy)
+            val saved = save()
 
-            assertEquals(copy.reference to copy.appId, savedEnrollment()?.run { reference to appId }, "$index")
+            assertEquals(saved.reference to saved.appId, savedEnrollment()?.run { reference to appId }, "$index")
             assertTrue(service.isSessionRefused(), "$index")
             assertEquals(true, savedEnrollment()?.isSignedElsewhere, "$index")
-        }
-        for ((index, copy) in copies(before.sessionRefused()).withIndex()) {
+
             keepEnrollment(before)
             service.noteSessionRefused(ALICE, service.wipes)
             service.forgetSessionRefused()
 
-            stateStore.save(copy)
+            save()
 
-            assertEquals(copy.reference to copy.appId, savedEnrollment()?.run { reference to appId }, "$index")
             assertFalse(service.isSessionRefused(), "$index")
         }
 
         // It says nothing of another pubky.
         keepEnrollment(ownEnrollment(BOB).sessionRefused())
-        stateStore.save(before)
+        stateStore.saveNew { before }
         assertEquals(false, savedEnrollment()?.run { isSessionRefused || isSignedElsewhere })
     }
 
@@ -2364,9 +2368,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val approved = ownEnrollment().withRingSession("ring_session")
         val fresh = PaykitEnrollmentState.fresh(ALICE)
         val changes = listOf<suspend () -> Unit>(
-            { stateStore.save(fresh) },
-            { stateStore.save(fresh.after(approved)) },
-            { stateStore.save(fresh.restored(byteArrayOf(3, 4), missingSignerId = null)) },
+            { stateStore.saveNew { fresh } },
+            { stateStore.saveNew { fresh.after(it) } },
+            { stateStore.saveNew { fresh.restored(byteArrayOf(3, 4), missingSignerId = null) } },
             { stateStore.end(ALICE) },
         )
         for ((index, change) in changes.withIndex()) {
@@ -3049,6 +3053,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val (service, _) = losingWallet(host) { awaitCancellation() }
         val work = async(StandardTestDispatcher(testScheduler)) { service.withSigner { it.resumeAppApprovals() } }
         runCurrent()
+        verifyBlocking(host) { resumeAppApprovals(any(), any()) }
 
         service.tearingDown {
             answer.complete(ResumedAppApprovals(ByteArray(16), emptyList(), null))
@@ -3062,7 +3067,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `a takeover answered after a wipe brings nothing of the wallet back`() = feedTest {
         val (service, answer) = answersLate { awaitCancellation() }
 
-        answerAfterWipe(service, answer) { service.manageHere(DISPATCH_ORIGIN) }
+        val result = answerAfterWipe(service, answer) { service.manageHere(DISPATCH_ORIGIN) }
+
+        assertIs<PaykitWalletClosedError>(result.exceptionOrNull())
     }
 
     @Test
@@ -3070,36 +3077,112 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val (service, answer) = answersLate { report(stopped = accountLoss.version == 0) }
         runCurrent()
 
-        answerAfterWipe(service, answer) { service.startAccountAgain() }
+        val result = answerAfterWipe(service, answer) { service.startAccountAgain() }
+
+        assertEquals(false, result.getOrThrow())
+    }
+
+    @Test
+    fun `a signer call whose key is read only once a wipe began keeps nothing either`() = feedTest {
+        val host = mock<WalletHost>()
+        val isAnswered = CompletableDeferred<Unit>()
+        whenever(host.apps(any())).doSuspendableAnswer {
+            isAnswered.await()
+            throw WalletException.NotSigner()
+        }
+        whenever(host.restoreOwnSigner(any(), any())).doSuspendableAnswer {
+            isAnswered.await()
+            NEW_SIGNER
+        }
+        val (service, _) = losingWallet(host) { awaitCancellation() }
+        keepEnrollment(ownEnrollment())
+        val isKeyRead = CompletableDeferred<Unit>()
+        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).doSuspendableAnswer {
+            isKeyRead.await()
+            ALICE
+        }
+        val wallet = service.signingWallet()
+        service.allowSignerRestore()
+
+        enrolling {
+            val listing = async { runCatching { service.withSigner(wallet) { it.apps() } } }
+            val repair = async { runCatching { service.repairSigner(wallet) } }
+            runCurrent()
+            service.tearingDown {
+                isKeyRead.complete(Unit)
+                runCurrent()
+                verifyBlocking(host) { apps(any()) }
+                verifyBlocking(host) { restoreOwnSigner(any(), any()) }
+                service.shutdown()
+                walletBackup.update { PaykitWalletBackup() }
+            }
+            isAnswered.complete(Unit)
+
+            assertIs<WalletException.NotSigner>(listing.await().exceptionOrNull())
+            assertIs<PaykitWalletClosedError>(repair.await().exceptionOrNull())
+        }
+
+        assertEquals(false, savedEnrollment()?.isSignedElsewhere)
+        assertNull(walletBackup.load().signerId(ALICE_BYTES))
+    }
+
+    @Test
+    fun `a wallet that goes on after a wipe that failed keeps what its signer answers`() = feedTest {
+        val host = mock<WalletHost>()
+        whenever(host.apps(any())).doSuspendableAnswer { throw WalletException.NotSigner() }
+        whenever(host.startAccountAgain(any(), anyOrNull(), any(), anyOrNull())).thenReturn(NEW_SIGNER)
+        val (service, wallet) = losingWallet(host) { awaitCancellation() }
+        keepEnrollment(ownEnrollment())
+
+        assertFailsWith<AppError> { service.tearingDown { throw AppError("Failed") } }
+
+        assertSame(wallet, service.nativeWallet)
+        assertFailsWith<WalletException.NotSigner> { service.withSigner { it.apps() } }
+        assertEquals(true, savedEnrollment()?.isSignedElsewhere)
+        enrolling { service.manageHere(DISPATCH_ORIGIN) }
+        assertContentEquals(NEW_SIGNER.signerId, walletBackup.load().signerId(ALICE_BYTES))
+        assertEquals(false, savedEnrollment()?.isSignedElsewhere)
     }
 
     /** A running service whose signer answers a start of the account only once the second is completed. */
     private suspend fun TestScope.answersLate(
         read: suspend () -> WalletReceiveReport,
-    ): Pair<PaykitWalletService, CompletableDeferred<Unit>> {
+    ): Pair<PaykitWalletService, LateAnswer> {
+        val hasBegun = CompletableDeferred<Unit>()
         val isAnswered = CompletableDeferred<Unit>()
         val host = mock<WalletHost>()
         whenever(host.startAccountAgain(any(), anyOrNull(), any(), anyOrNull())).doSuspendableAnswer {
+            hasBegun.complete(Unit)
             isAnswered.await()
             NEW_SIGNER
         }
-        return losingWallet(host, read = read).first to isAnswered
+        return losingWallet(host, read = read).first to LateAnswer(hasBegun, isAnswered)
     }
 
-    private suspend fun TestScope.answerAfterWipe(
+    private class LateAnswer(val hasBegun: CompletableDeferred<Unit>, val isAnswered: CompletableDeferred<Unit>)
+
+    private suspend fun <T> TestScope.answerAfterWipe(
         service: PaykitWalletService,
-        isAnswered: CompletableDeferred<Unit>,
-        call: suspend () -> Unit,
-    ) = enrolling {
-        val tap = async(StandardTestDispatcher(testScheduler)) { runCatching { call() } }
-        runCurrent()
-        assertFalse(tap.isCompleted)
-        // The wallet's close gives up waiting for it.
-        service.tearingDown { walletBackup.update { PaykitWalletBackup() } }
-        isAnswered.complete(Unit)
-        tap.await()
+        answer: LateAnswer,
+        call: suspend () -> T,
+    ): Result<T> {
+        lateinit var tap: Deferred<Result<T>>
+        enrolling {
+            tap = async(StandardTestDispatcher(testScheduler)) { runCatching { call() } }
+            runCurrent()
+            assertTrue(answer.hasBegun.isCompleted)
+            assertFalse(tap.isCompleted)
+            service.tearingDown {
+                // Which gives up waiting for it.
+                service.shutdown()
+                walletBackup.update { PaykitWalletBackup() }
+            }
+            answer.isAnswered.complete(Unit)
+            tap.await()
+        }
 
         assertNull(walletBackup.load().signerId(ALICE_BYTES))
+        return tap.await()
     }
 
     @Test
@@ -4686,6 +4769,30 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(store, never()).setAside(any())
     }
 
+    @Test
+    fun `a sign-in the user ended in ring brings nothing of a wiped wallet back`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        // What waits for its save as a wipe begins.
+        stubRingSignIn(sessionSecret = "ring_session", appId = "0102") {
+            KeychainPaykitEnrollmentStateStore.beginWipe()
+        }
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        keepEnrollment(ringEnrollment())
+        val enrollment = checkNotNull(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name))
+
+        service.tearingDown { service.onSignInRevoked(RING_PUBKY) }
+        runCurrent()
+        assertEquals(enrollment, keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name), "During it")
+        service.onSignInRevoked(RING_PUBKY)
+        runCurrent()
+        assertEquals(enrollment, keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name), "Begun before it")
+        verifyBlocking(pubkyRepo, never()) { disconnectRemovedIdentity(any()) }
+
+        service.onSignInRevoked(RING_PUBKY)
+        assertEquals(true, savedEnrollment()?.isRemoved, "Of a wallet that is still there")
+    }
+
     // The wallet can wait long for a server that doesn't answer, and the user go back to Ring meanwhile.
     @Test
     fun `an app ring approves while the wallet of the one before closes opens, and its identity stays`() = feedTest {
@@ -5728,6 +5835,85 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verify(store).replace("0102-1")
             assertNextWarns()
         }
+
+    @Test
+    fun `a sign-in the user ends in ring while a store goes aside stays ended`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        // The next app isn't installed yet.
+        keepEnrollment(PaykitEnrollmentState.fresh(ALICE).after(ringEnrollment().removed()).refused("0102-1"))
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        whenever(store.replace("0102-1")).thenAnswer { runBlocking { service.onSignInRevoked(RING_PUBKY) } }
+
+        beginNextWithRing(service)
+
+        assertTrue(service.isRemovedByRing())
+        assertNextWarns()
+    }
+
+    @Test
+    fun `a sign-in the user ends in ring right as the store that went aside is replaced stays ended`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        val begun = PaykitEnrollmentState.fresh(ALICE).after(ringEnrollment().removed()).refused("0102-1")
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        var end: Job? = null
+        // It reads the enrollment right before the next one takes its place, and waits for that save.
+        keepEnrollment(begun, onSave = {
+            if (end == null) end = launch(start = CoroutineStart.UNDISPATCHED) { service.onSignInRevoked(RING_PUBKY) }
+        })
+
+        beginNextWithRing(service)
+        checkNotNull(end).join()
+        runCurrent()
+
+        assertNotEquals(begun.reference, savedEnrollment()?.reference)
+        assertTrue(service.isRemovedByRing())
+        assertNextWarns()
+        verifyBlocking(pubkyRepo, times(1)) { disconnectRemovedIdentity(RING_PUBKY) }
+    }
+
+    @Test
+    fun `the end of a sign-in in ring spares only what ring approved since`() = feedTest {
+        stubRingIdentity()
+        whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
+        val begun = PaykitEnrollmentState.fresh(ALICE).signedElsewhere()
+        val approved = PaykitEnrollmentState.fresh(ALICE).withRingSession("new_session")
+        val changes = mapOf(
+            "the next one without an app" to Triple(begun, PaykitEnrollmentState.fresh(ALICE).after(begun), true),
+            "an app Bitkit enrolled itself" to Triple(begun, begun.installed(byteArrayOf(1, 2)), true),
+            "a session that ended" to Triple(ringEnrollment(), ringEnrollment().withoutRingSession(), true),
+            "the first approval" to Triple(begun, approved.after(begun).installed(byteArrayOf(3, 4)), false),
+            "another app" to
+                Triple(ringEnrollment(), approved.after(ringEnrollment()).installed(byteArrayOf(3, 4)), false),
+            "the same app" to
+                Triple(ringEnrollment(), approved.after(ringEnrollment()).installed(byteArrayOf(1, 2)), false),
+        )
+        for ((name, change) in changes) {
+            val (before, since, isEnded) = change
+            clearInvocations(pubkyRepo, requests)
+            val earlierReads = ArrayDeque<PaykitEnrollmentState>()
+            keepEnrollment(since, onLoad = { earlierReads.removeFirstOrNull() })
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = if (since.appId != null) runningWallet(service) else null
+            earlierReads += before
+
+            service.onSignInRevoked(RING_PUBKY)
+            runCurrent()
+
+            assertEquals(isEnded, service.isRemovedByRing(), name)
+            verifyBlocking(pubkyRepo, times(if (isEnded) 1 else 0)) { disconnectRemovedIdentity(RING_PUBKY) }
+            if (isEnded) {
+                assertNull(service.nativeWallet, name)
+                since.appId?.let { verify(requests).onAppRemoved(it, wallet = null, endsSent = false) }
+            } else {
+                assertEquals(Json.encodeToString(since), Json.encodeToString(savedEnrollment()), name)
+                assertSame(wallet, service.nativeWallet, name)
+            }
+        }
+    }
 
     // It warns of the payments only the store that went knew, and what the app before it sent stays open.
     private fun assertNextWarns() {
@@ -8970,11 +9156,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     /** Keeps [state] as the keychain does, and what is saved in its place. */
-    private suspend fun keepEnrollment(state: PaykitEnrollmentState?) {
+    private suspend fun keepEnrollment(
+        state: PaykitEnrollmentState?,
+        onSave: () -> Unit = {},
+        onLoad: () -> PaykitEnrollmentState? = { null },
+    ) {
         var saved = state?.let { Json.encodeToString(it) }
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenAnswer { saved }
-        whenever(keychain.upsertString(eq(Keychain.Key.PAYKIT_ENROLLMENT.name), any()))
-            .thenAnswer { saved = it.getArgument(1) }
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name))
+            .thenAnswer { onLoad()?.let { Json.encodeToString(it) } ?: saved }
+        whenever(keychain.upsertString(eq(Keychain.Key.PAYKIT_ENROLLMENT.name), any())).thenAnswer {
+            onSave()
+            saved = it.getArgument(1)
+        }
     }
 
     @Test
@@ -10212,7 +10405,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private class MemoryStateStore(private var state: PaykitEnrollmentState?) : PaykitEnrollmentStateStore {
         override fun load() = state
 
-        override suspend fun save(state: PaykitEnrollmentState) = Unit
+        override suspend fun save(
+            wipesBefore: Int,
+            make: (PaykitEnrollmentState?) -> PaykitEnrollmentState?,
+        ): PaykitEnrollmentState? = make(state)
 
         override suspend fun delete() {
             state = null
@@ -10683,6 +10879,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         wallet.close()
         sut.keepSignerId(wallet, byteArrayOf(8))
+        assertContentEquals(byteArrayOf(7), walletBackup.load().signerId(identity))
+    }
+
+    @Test
+    fun `the id a wallet's signer goes by is not kept once a wipe began, unless that fails`() = test {
+        val wallet = PaykitSigningWallet(mock(), ALICE, 0) {}
+        val identity = checkNotNull(PubkyPublicKeyFormat.toBytes(ALICE))
+
+        KeychainPaykitEnrollmentStateStore.beginWipe()
+        sut.keepSignerId(wallet, byteArrayOf(7))
+        assertNull(walletBackup.load().signerId(identity))
+
+        wallet.onWipeFailed()
+        sut.keepSignerId(wallet, byteArrayOf(7))
         assertContentEquals(byteArrayOf(7), walletBackup.load().signerId(identity))
     }
 

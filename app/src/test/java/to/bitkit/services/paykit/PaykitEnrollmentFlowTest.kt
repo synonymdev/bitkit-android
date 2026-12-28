@@ -66,7 +66,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     private val steps = FakeSteps()
     private var randomCalls = 0
     private var mayRestoreSigner = true
-    private val sut = PaykitEnrollmentFlow(steps, stateStore, walletBackup, CLIENT_ID) { size ->
+    private val sut = PaykitEnrollmentFlow(steps, stateStore, walletBackup, CLIENT_ID, { 0 }) { size ->
         randomCalls++
         ByteArray(size) { randomCalls.toByte() }
     }
@@ -113,19 +113,23 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         for (ended in listOf(saved.removed(), saved.revoked(), saved.removed().replaced())) {
             val keychain = memoryKeychain()
             val store = KeychainPaykitEnrollmentStateStore(keychain, json)
-            store.save(saved)
+            store.save { saved }
             // Another caller's.
-            KeychainPaykitEnrollmentStateStore(keychain, json).save(ended)
+            KeychainPaykitEnrollmentStateStore(keychain, json).save { ended }
 
-            for (old in listOf(saved, saved.read(), saved.reconciled(), saved.replaced())) {
-                assertFailsWith<IllegalStateException> { store.save(old) }
-            }
-            assertEquals(true, store.load()?.isRemoved)
+            val changes = listOf<(PaykitEnrollmentState) -> PaykitEnrollmentState>(
+                { it.installed(APP_ID) },
+                { it.read() },
+                { it.replaced() },
+            )
+            for (change in changes) assertFailsWith<IllegalStateException> { store.change(saved, change) }
+            assertEquals(json.encodeToString(ended), json.encodeToString(store.load()))
 
-            store.save(ended.withoutRingSession())
-            val next = PaykitEnrollmentState.fresh(IDENTITY).after(ended).installed(APP_ID)
-            store.save(next)
+            assertNull(store.change(ended) { it.withoutRingSession() }.ringSession)
+            val next = store.saveNew { PaykitEnrollmentState.fresh(IDENTITY).after(it).installed(APP_ID) }
             assertEquals(next.reference to false, store.load()?.let { it.reference to it.isRemoved })
+            assertFailsWith<IllegalStateException> { store.change(ended) { it.read() } }
+            assertEquals(true, store.load()?.isEnrolledUnread)
         }
     }
 
@@ -138,7 +142,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             values[it.getArgument(0)] = it.getArgument(1)
         }
         val store = KeychainPaykitEnrollmentStateStore(keychain, json)
-        store.save(PaykitEnrollmentState.fresh(IDENTITY).withRingSession("ring_session").installed(APP_ID))
+        store.save { PaykitEnrollmentState.fresh(IDENTITY).withRingSession("ring_session").installed(APP_ID) }
         val changes = listOf<(PaykitEnrollmentState) -> PaykitEnrollmentState>(
             { it.withoutRingSession() },
             { it.read() },
@@ -159,7 +163,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         val values = mutableMapOf<String, String>()
         val keychain = memoryKeychain(values)
         val store = KeychainPaykitEnrollmentStateStore(keychain, json)
-        store.save(PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID))
+        store.save { PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID) }
         whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
             delay(1.seconds)
             values[it.getArgument(0)] = it.getArgument(1)
@@ -930,13 +934,16 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         var holdInstalled: CompletableDeferred<Unit>? = null
         val savingInstalled = CompletableDeferred<Unit>()
 
-        override suspend fun save(state: PaykitEnrollmentState) = run {
-            check(!failInstalled || state.appId == null) { "keychain" }
-            if (state.appId != null) {
+        override suspend fun save(
+            wipesBefore: Int,
+            make: (PaykitEnrollmentState?) -> PaykitEnrollmentState?,
+        ): PaykitEnrollmentState? = make(state)?.also {
+            check(!failInstalled || it.appId == null) { "keychain" }
+            if (it.appId != null) {
                 savingInstalled.complete(Unit)
                 holdInstalled?.await()
             }
-            this.state = state
+            state = it
         }
     }
 

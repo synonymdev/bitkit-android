@@ -32,13 +32,11 @@ class PaykitWalletBackupStore @Inject constructor(
     /** Asks for a wallet backup for a record that is kept elsewhere on this device. */
     fun onRecordsChanged() = _backupStateVersion.update { it + 1 }
 
-    /** Moves on with every wipe, so what was begun before one can tell, within [update], that its wallet is gone. */
-    @Volatile
-    var wipes = 0
-        private set
-
-    /** Called before the keychain is wiped. Waits for an update under way, which would bring back what it read. */
-    suspend fun beginWipe() = mutex.withWipeLock { wipes += 1 }
+    /**
+     * Called before the keychain is wiped, once the wipe counts, so that a later update can tell within its change that
+     * the wallet it was begun for is gone. Waits for an update under way, which would bring back what it read.
+     */
+    suspend fun beginWipe() = mutex.withWipeLock {}
 
     /** Saves what [change] makes of it, and asks for a wallet backup, only when that changes something. */
     suspend fun update(change: (PaykitWalletBackup) -> PaykitWalletBackup) = mutex.withLock {

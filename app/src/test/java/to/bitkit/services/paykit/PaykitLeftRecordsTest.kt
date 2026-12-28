@@ -113,7 +113,7 @@ class PaykitLeftRecordsTest {
     private fun marker(): PaykitEnrollmentState? = KeychainPaykitEnrollmentStateStore(keychain, Json).load()
 
     private suspend fun enroll(marker: PaykitEnrollmentState) =
-        KeychainPaykitEnrollmentStateStore(keychain, Json).save(marker)
+        KeychainPaykitEnrollmentStateStore(keychain, Json).save { marker }
 
     private fun app(identity: String, appId: String) =
         PaykitEnrollmentState("ref of $appId", "key", "auth", appId, PaykitEnrollmentState.SCOPES, identity)
