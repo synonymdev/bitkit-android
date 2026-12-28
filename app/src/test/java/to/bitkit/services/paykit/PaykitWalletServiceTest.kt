@@ -2530,7 +2530,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
         val service = unenrolledPhone()
         service.noteSessionRefused(ALICE, service.wipes)
-        val note = ringNote
+        val note = assertNotNull(ringNote)
         whenever(keychain.loadString(RING_NOTE)).thenAnswer { throw KeychainError.FailedToLoad(RING_NOTE) }
 
         service.forgetSessionRefused()
@@ -2538,6 +2538,19 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         service.signOut()
         assertNull(ringNote)
+    }
+
+    @Test
+    fun `the enrollment keeps an ended sign-in and another signer while the note can't be read`() = feedTest {
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        val service = unenrolledPhone()
+        keepEnrollment(ownEnrollment())
+        whenever(keychain.loadString(RING_NOTE)).thenAnswer { throw KeychainError.FailedToLoad(RING_NOTE) }
+
+        service.noteSessionRefused(ALICE, service.wipes)
+
+        assertTrue(service.isSessionRefused())
+        assertEquals(RING_PUBKY, service.ringManagedPubky())
     }
 
     @Test

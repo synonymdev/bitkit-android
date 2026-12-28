@@ -370,8 +370,10 @@ class KeychainPaykitEnrollmentStateStore(
         isCurrent: suspend () -> Boolean,
     ) = saving.withLock {
         if (wipes != wipesBefore || !isCurrent()) return@withLock
-        changeNote(identity) { it.copy(isSignedElsewhere = true) }
+        // The enrollment keeps it, too, when the note can't.
+        val noted = runSuspendCatching { changeNote(identity) { it.copy(isSignedElsewhere = true) } }
         load()?.takeIf { it.isFor(identity) && !it.hasOtherSigner }?.let { write(it.signedElsewhere()) }
+        noted.getOrThrow()
     }
 
     override fun hasOtherSigner(identity: String): Boolean = knownOf(identity).isSignedElsewhere
@@ -384,8 +386,11 @@ class KeychainPaykitEnrollmentStateStore(
     suspend fun saveSessionRefused(identity: String, wipesBefore: Int) = saving.withLock {
         if (wipes != wipesBefore) return@withLock
         // With who signs, as the refusal counts only while Ring manages the identity.
-        changeNote(identity) { it.copy(isSignedElsewhere = true, isSessionRefused = true) }
+        val noted = runSuspendCatching {
+            changeNote(identity) { it.copy(isSignedElsewhere = true, isSessionRefused = true) }
+        }
         load()?.takeIf { it.isFor(identity) }?.let { write(it.sessionRefused()) }
+        noted.getOrThrow()
     }
 
     /** The signed-in identity has a session again. */
