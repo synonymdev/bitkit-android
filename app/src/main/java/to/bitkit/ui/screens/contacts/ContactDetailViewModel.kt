@@ -33,6 +33,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendPaused
+import to.bitkit.ui.utils.sendUnconfirmed
 import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -230,8 +231,10 @@ class ContactDetailViewModel @Inject constructor(
                     } else {
                         R.string.contacts__delete_error
                     }
-                    if (!ToastEventBus.sendPaused(it, context)) {
-                        ToastEventBus.send(type = Toast.ToastType.ERROR, title = context.getString(error))
+                    when {
+                        ToastEventBus.sendPaused(it, context) -> Unit
+                        it is PubkyContactError.Unconfirmed -> ToastEventBus.sendUnconfirmed(context)
+                        else -> ToastEventBus.send(type = Toast.ToastType.ERROR, title = context.getString(error))
                     }
                     Logger.error("Failed to delete contact '$redactedPublicKey'", it, context = TAG)
                     _uiState.update { state -> state.copy(isLoading = false) }
@@ -292,6 +295,10 @@ class ContactDetailViewModel @Inject constructor(
                     // A sign-out, or a profile deletion under way, ends the change quietly, as a delete.
                     if (it == PubkyContactError.SignInChanged || !isTagChangeCurrent(signIn)) return@onFailure
                     if (it == PubkyContactError.NotSaved) return@onFailure onContactNotSaved()
+                    if (it is PubkyContactError.Unconfirmed) {
+                        dismissAddTagSheet()
+                        return@onFailure ToastEventBus.sendUnconfirmed(context)
+                    }
                     Logger.error("Failed to update tags for contact '$redactedPublicKey'", it, context = TAG)
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,

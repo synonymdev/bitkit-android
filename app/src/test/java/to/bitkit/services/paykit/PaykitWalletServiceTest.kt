@@ -9477,6 +9477,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `saving contacts tells each right before the call that may save them`() = test {
+        val unanswered = WalletException.OutcomeUnknown(mock<WalletFailure>())
+        val calls = mutableListOf<String>()
+        var read: () -> AllowList = { throw unanswered }
+        runningWallet {
+            whenever(it.allowList()).thenAnswer { read() }
+            whenever(it.keepPeer(ALICE_BYTES)).thenAnswer { calls += "Alice kept" }
+            whenever(it.keepPeer(BOB_BYTES)).thenAnswer { throw unanswered }
+        }
+        suspend fun save() = assertFails { sut.keepContacts(listOf(ALICE, BOB, CAROL)) { calls += it } }
+
+        assertEquals(unanswered, save())
+        assertEquals(emptyList(), calls)
+        val list = allowList()
+        read = { list }
+        assertEquals(unanswered, save())
+
+        assertEquals(listOf(ALICE, "Alice kept", BOB), calls)
+    }
+
+    @Test
     fun `a contact isn't saved again while their allowances can't be stopped`() = test {
         val list = allowList(deny = listOf(ALICE_BYTES.copyOf()))
         // Before a wallet runs, which calls this mock from another thread.
@@ -10121,42 +10142,46 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             whenever(it.removeKeptPeer(any())).doSuspendableAnswer { answers() }
         }
 
-        val slow = async { runCatching { service.deleteAllContacts() } }
+        val begun = mutableSetOf<String>()
+        suspend fun deleteAll(): Result<Unit> {
+            begun.clear()
+            return runCatching { service.deleteAllContacts { begun += it } }
+        }
+        val slow = async { deleteAll() }
         advanceTimeBy(41.seconds)
         assertTrue(slow.isCompleted)
         assertTrue(slow.await().isSuccess)
 
-        fun assertTimedOut(deletion: Result<Unit>, begun: Set<String>) {
-            val error = assertIs<PaykitRequestsError.PartlyDeleted>(deletion.exceptionOrNull())
-            assertIs<PaykitRequestsError.DeletionTimeout>(error.cause)
-            assertEquals(begun, error.begun)
+        fun assertTimedOut(deletion: Result<Unit>, removed: Set<String>) {
+            assertIs<PaykitRequestsError.DeletionTimeout>(deletion.exceptionOrNull())
+            assertEquals(removed, begun)
         }
         answers = { awaitCancellation() }
-        val silent = async { runCatching { service.deleteAllContacts() } }
+        val silent = async { deleteAll() }
         advanceTimeBy(31.seconds)
         assertTrue(silent.isCompleted)
-        assertTimedOut(silent.await(), begun = setOf(ALICE))
+        assertTimedOut(silent.await(), removed = setOf(ALICE))
 
         // Only the second one gets no answer.
         clearInvocations(wallet)
         var removals = 0
         answers = { if (removals++ == 0) delay(20.seconds) else awaitCancellation() }
-        val partly = async { runCatching { service.deleteAllContacts() } }
+        val partly = async { deleteAll() }
         advanceTimeBy(51.seconds)
         assertTrue(partly.isCompleted)
-        assertTimedOut(partly.await(), begun = setOf(ALICE, BOB))
+        assertTimedOut(partly.await(), removed = setOf(ALICE, BOB))
         verify(wallet).removeKeptPeer(ALICE_BYTES)
         verify(wallet).removeKeptPeer(BOB_BYTES)
 
         // The list isn't read at first, or for the second one only.
-        for ((answered, begun) in listOf(0 to emptySet(), 2 to setOf(ALICE))) {
+        for ((answered, removed) in listOf(0 to emptySet(), 2 to setOf(ALICE))) {
             var reads = 0
             readList = { if (reads++ < answered) list else awaitCancellation() }
             answers = {}
-            val unread = async { runCatching { service.deleteAllContacts() } }
+            val unread = async { deleteAll() }
             advanceTimeBy(31.seconds)
             assertTrue(unread.isCompleted)
-            assertTimedOut(unread.await(), begun)
+            assertTimedOut(unread.await(), removed)
         }
     }
 
@@ -10214,14 +10239,51 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             whenever(it.removeKeptPeer(ALICE_BYTES)).thenAnswer { if (++removals == 1) error("offline") }
         }
 
-        val failure = assertFailsWith<PaykitRequestsError.PartlyDeleted> { sut.deleteAllContacts() }
-        assertIs<IllegalStateException>(failure.cause)
-        assertEquals(setOf(ALICE), failure.begun)
+        val begun = mutableSetOf<String>()
+        assertFailsWith<IllegalStateException> { sut.deleteAllContacts { begun += it } }
+        assertEquals(setOf(ALICE), begun)
 
         sut.deleteAllContacts()
 
         verify(wallet).removeReply(ALICE_BYTES)
         verify(wallet, times(2)).removeKeptPeer(ALICE_BYTES)
+    }
+
+    @Test
+    fun `deleting a contact tells right before the call that may remove them, which waits for that`() = test {
+        val unanswered = WalletException.OutcomeUnknown(mock<WalletFailure>())
+        val kept = AllowedPeer(ALICE_BYTES, kept = true, reply = mock<ReplyGrant>())
+        val calls = mutableListOf<String>()
+        var read: () -> AllowList = { throw unanswered }
+        var isReplyGone = true
+        runningWallet {
+            whenever(it.allowList()).thenAnswer { read() }
+            whenever(it.removeReply(ALICE_BYTES)).thenAnswer {
+                calls += "reply"
+                if (!isReplyGone) throw unanswered
+            }
+            whenever(it.removeKeptPeer(ALICE_BYTES)).thenAnswer { calls += "contact" }
+        }
+        suspend fun callsOf(note: () -> Unit = {}): Pair<List<String>, Throwable?> {
+            calls.clear()
+            val deletion = runCatching {
+                sut.deleteContact(ALICE) {
+                    calls += "note"
+                    note()
+                }
+            }
+            return calls.toList() to deletion.exceptionOrNull()
+        }
+
+        assertEquals(emptyList<String>() to unanswered, callsOf())
+        val list = allowList(peers = listOf(kept))
+        read = { list }
+        assertEquals(listOf("reply", "note", "contact") to null, callsOf())
+        val full = WalletException.Permanent(failure("full"))
+        assertEquals(listOf("reply", "note") to full, callsOf { throw full })
+        // They surely stay a contact.
+        isReplyGone = false
+        assertEquals(listOf("reply") to unanswered, callsOf())
     }
 
     @Test
@@ -10235,7 +10297,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             kept.copy(kept = false) to setOf(ALICE),
             null to setOf(ALICE, BOB),
         )
-        for ((peer, begun) in cases) {
+        for ((peer, expected) in cases) {
             val bob = AllowedPeer(BOB_BYTES, kept = true, reply = null)
             val lists = listOf(listOf(kept, bob), listOfNotNull(peer, bob)).map { allowList(it) }
             val wallet = runningWallet {
@@ -10244,10 +10306,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 whenever(it.removeKeptPeer(any())).thenAnswer { throw unanswered }
             }
 
-            val failure = assertFailsWith<PaykitRequestsError.PartlyDeleted> { sut.deleteAllContacts() }
+            val begun = mutableSetOf<String>()
+            assertEquals(unanswered, assertFails { sut.deleteAllContacts { begun += it } })
 
-            assertEquals(unanswered, failure.cause)
-            assertEquals(begun, failure.begun, "$peer")
+            assertEquals(expected, begun, "$peer")
             verify(wallet, never()).block(any())
         }
     }
@@ -10355,9 +10417,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             }
         }
 
-        val failure = assertFailsWith<PaykitRequestsError.PartlyDeleted> { sut.deleteAllContacts() }
-        assertIs<PaykitWalletClosedError>(failure.cause)
-        assertTrue(failure.begun.isEmpty())
+        val begun = mutableSetOf<String>()
+        assertFailsWith<PaykitWalletClosedError> { sut.deleteAllContacts { begun += it } }
+        assertTrue(begun.isEmpty())
 
         verify(wallet, never()).removeKeptPeer(any())
     }
@@ -13026,6 +13088,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     private fun reconciliation() =
         WalletReconciliation(resolved = emptyList(), doubtful = emptyList(), payerSkipped = false)
+
+    private suspend fun PaykitWalletService.keepContacts(publicKeys: List<String>) = keepContacts(publicKeys) {}
+
+    private suspend fun PaykitWalletService.deleteContact(publicKey: String) = deleteContact(publicKey) {}
+
+    private suspend fun PaykitWalletService.deleteAllContacts() = deleteAllContacts {}
 
     private fun allowList(peers: List<AllowedPeer> = emptyList(), deny: List<ByteArray> = emptyList()) =
         AllowList(peers = peers, deny = deny, flagged = emptyList(), inviteCodes = emptyList())

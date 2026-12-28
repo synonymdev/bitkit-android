@@ -253,6 +253,27 @@ class AddContactViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a save Paykit hasn't confirmed says so and frees the screen`() = test {
+        val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
+        whenever(context.getString(R.string.subscriptions__pending)).thenReturn("Pending")
+        whenever(context.getString(R.string.subscriptions__unanswered_description)).thenReturn("Not confirmed yet")
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
+        whenever { pubkyRepo.addContact(TEST_PUBLIC_KEY, profile) }
+            .thenReturn(Result.failure(PubkyContactError.Unconfirmed()))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.saveContact()
+        advanceUntilIdle()
+
+        assertEquals("Pending" to "Not confirmed yet", toasts.single().let { it.title to it.description })
+        assertFalse(sut.uiState.value.isLoading)
+        collectJob.cancel()
+    }
+
+    @Test
     fun `a save refused as another phone goes on with the wallet says so`() = test {
         val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
         whenever(context.getString(R.string.subscriptions__phone_paused_title)).thenReturn("Paused")

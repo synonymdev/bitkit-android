@@ -256,6 +256,26 @@ class EditContactViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a delete Paykit hasn't confirmed says so and frees the form`() = test {
+        whenever(context.getString(R.string.subscriptions__pending)).thenReturn("Pending")
+        whenever(context.getString(R.string.subscriptions__unanswered_description)).thenReturn("Not confirmed yet")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn))
+            .thenReturn(Result.failure(PubkyContactError.Unconfirmed()))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.deleteContact()
+        advanceUntilIdle()
+
+        assertEquals("Pending" to "Not confirmed yet", toasts.single().let { it.title to it.description })
+        assertFalse(sut.uiState.value.isDeleting)
+        collectJob.cancel()
+    }
+
+    @Test
     fun `a second save or delete tapped before the first runs does nothing`() = test {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
         whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
@@ -322,6 +342,27 @@ class EditContactViewModelTest : BaseUnitTest() {
         assertFalse(sut.uiState.value.isSaving)
         assertEquals(Toast.ToastType.ERROR, toasts.single().type)
         assertEquals("Failed to save contact", toasts.single().title)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a save Paykit hasn't confirmed says so and frees the form`() = test {
+        whenever(context.getString(R.string.subscriptions__pending)).thenReturn("Pending")
+        whenever(context.getString(R.string.subscriptions__unanswered_description)).thenReturn("Not confirmed yet")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(PubkyContactError.Unconfirmed()))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals("Pending" to "Not confirmed yet", toasts.single().let { it.title to it.description })
+        assertFalse(sut.uiState.value.isSaving)
         collectJob.cancel()
     }
 

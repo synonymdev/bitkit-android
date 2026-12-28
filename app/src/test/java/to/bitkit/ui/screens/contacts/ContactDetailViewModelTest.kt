@@ -336,6 +336,27 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a delete Paykit hasn't confirmed says so and frees the screen`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__pending)).thenReturn("Pending")
+        whenever(context.getString(R.string.subscriptions__unanswered_description)).thenReturn("Not confirmed yet")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn))
+            .thenReturn(Result.failure(PubkyContactError.Unconfirmed()))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.deleteContact()
+        advanceUntilIdle()
+
+        assertEquals("Pending" to "Not confirmed yet", toasts.single().let { it.title to it.description })
+        assertFalse(sut.uiState.value.isLoading)
+        collectJob.cancel()
+    }
+
+    @Test
     fun `failed contact deletion restores loading state and shows an error`() = test {
         whenever(context.getString(any())).thenReturn("")
         whenever(context.getString(R.string.contacts__delete_error)).thenReturn("Failed to delete contact")
@@ -586,6 +607,29 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         assertFalse(sut.uiState.value.showAddTagSheet)
         assertEquals(listOf("Bitcoin"), sut.uiState.value.tags)
         verify(pubkyRepo, times(2)).resolvePendingContactProfile(TEST_PUBLIC_KEY)
+    }
+
+    @Test
+    fun `a tag change Paykit hasn't confirmed says so and closes the sheet`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__pending)).thenReturn("Pending")
+        whenever(context.getString(R.string.subscriptions__unanswered_description)).thenReturn("Not confirmed yet")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact(tags = listOf("Friend")))))
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(PubkyContactError.Unconfirmed()))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        sut.showAddTagSheet()
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+
+        assertEquals("Pending" to "Not confirmed yet", toasts.single().let { it.title to it.description })
+        assertFalse(sut.uiState.value.showAddTagSheet)
+        assertEquals(listOf("Friend"), sut.uiState.value.tags)
+        collectJob.cancel()
     }
 
     @Test
