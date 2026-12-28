@@ -3225,6 +3225,28 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a preview has the rates of a request that is only listed yet, as records can still be missing`() = runTest {
+        val rated = request(2, OneTimeRequestStatus.OPEN)
+        whenever(rated.conversion).thenReturn(RequestConversion.Fixed(listOf(ConversionRate("usdt", "100000"))))
+        whenever(wallet.requests()).thenReturn(requestList(rated, complete = false))
+        val previews = mutableListOf<PaykitPreview?>()
+        // The read that was under way has listed the last records by now, so Paykit answers.
+        whenever(wallet.requestDestinationPreview(any(), any())).thenAnswer {
+            previews += stage.preview
+            listOf(shown(reviewed))
+        }
+
+        for (code in listOf("records_not_listed", "scope_keys_awaited")) {
+            val refusal = WalletException.RetryLater(failure(code))
+            doAnswer { throw refusal }.whenever(wallet).request(any())
+            sut.destinations(rated.id, held = null)
+        }
+
+        val withRates = PaykitPreview(hasRates = true, paysFor = PaykitIncomingRequest.key(rated.id))
+        assertEquals(listOf<PaykitPreview?>(withRates, withRates), previews)
+    }
+
+    @Test
     fun `a preview Paykit refuses ends with that refusal, and none is confirmed for the user`() = runTest {
         for (code in listOf("held_after_restore", "may_be_paid", "counterparty_blocked", "unsupported_endpoint")) {
             val error = WalletException.NeedsUser(failure(code, mock()))
@@ -4237,7 +4259,8 @@ class PaykitWalletRequestsTest {
             assertEquals(PaykitIncomingRequest.Status.DECLINED, assertReadAlike()[OneTimeRequestStatus.OPEN])
 
             read()
-            assertReadAlike()
+            // Once it is sent, the record says how the request stands.
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, assertReadAlike()[OneTimeRequestStatus.OPEN])
         }
 
     @Test
@@ -4285,7 +4308,8 @@ class PaykitWalletRequestsTest {
         for ((code, refused) in refusals) {
             val refusal = refused(code)
             val ofLook = refused(code)
-            whenever(wallet.request(any())).thenAnswer { throw ofLook }
+            clearInvocations(wallet)
+            doAnswer { throw ofLook }.whenever(wallet).request(any())
             whenever(wallet.payRequest(any(), any())).thenAnswer {
                 PaymentResult(PaymentDecision.Error(refusal), emptyList())
             }
@@ -4293,7 +4317,9 @@ class PaykitWalletRequestsTest {
             val sut = createSut()
 
             assertEquals(PaykitPayResult.Refused(code), sut.pay(id, plan))
+            verify(wallet).request(id)
             assertSame(refusal, runCatching { sut.destinations(id, held = null) }.exceptionOrNull())
+            verify(wallet, times(2)).request(id)
         }
     }
 

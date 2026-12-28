@@ -801,10 +801,14 @@ class PaykitWalletRequests internal constructor(
             }
         }
 
-    // What the wallet has of a request that is about to be paid. Paykit itself refuses that payment, with the reason
-    // the user gets, while records can be missing.
+    // What the wallet has of a request that is about to be paid. Paykit refuses to tell one while records can be
+    // missing, which can be over by the time it is asked to pay, so what it lists of it by then counts.
     private suspend fun NativeWallet.requestToPay(id: RequestId): OneTimeRequest? =
-        runSuspendCatching { requestOrNull(id) }.getOrElse { if (it.isListIncomplete()) null else throw it }
+        runSuspendCatching { requestOrNull(id) }.getOrElse {
+            if (!it.isListIncomplete()) throw it
+            val key = PaykitIncomingRequest.key(id)
+            oneTimeRead.of(this).entries.firstOrNull { listed -> PaykitIncomingRequest.key(listed.id) == key }
+        }
 
     private suspend fun readReceived(
         wallet: NativeWallet,
