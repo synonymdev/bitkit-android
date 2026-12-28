@@ -2865,7 +2865,7 @@ class PaykitWalletService @Inject constructor(
             // A payment still open in an app Ring removed can only be looked up in its store, so that goes aside, and
             // before the marker that names the app.
             saved.removedAppId?.let { appId -> if (store.exists) removeStore { store.setAside(appId) } }
-            stateStore.drop(saved)
+            stateStore.dropApp(saved, identity)
         }
         // No marker for this identity on this device: the store was copied or restored, or belongs to the identity
         // signed in before, so it never goes live; enroll anew. Unless Ring approved the app in it, which gets its
@@ -2874,15 +2874,15 @@ class PaykitWalletService @Inject constructor(
         // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew. One whose
         // store was set aside gets another.
         if (state?.appId != null && state.refusedStore == null && !store.exists) {
-            stateStore.drop(state)
+            stateStore.dropApp(state, identity)
             return null
         }
         return state
     }
 
     // The app of [state] never opens again, so nothing writes with the session Ring granted it.
-    private suspend fun PaykitEnrollmentStateStore.drop(state: PaykitEnrollmentState) {
-        delete()
+    private suspend fun PaykitEnrollmentStateStore.dropApp(state: PaykitEnrollmentState, identity: String) {
+        drop(identity)
         state.ringSession?.let { ringSignIn.revoke(it) }
     }
 
@@ -3105,7 +3105,7 @@ class PaykitWalletService @Inject constructor(
         runSuspendCatching {
             val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
             stateStore.saveSignedElsewhere(identity, wipesBefore, isCurrent)
-            stateStore.deleteUnless { state ->
+            stateStore.drop(identity) { state ->
                 state.takeIf { !it.isFor(identity) || !it.isFirst }
             }
         }.onFailure { Logger.warn("Failed to end a refused Paykit enrollment: '${describe(it)}'", context = TAG) }

@@ -256,6 +256,13 @@ interface PaykitEnrollmentStateStore {
         update(change = keep) ?: delete()
     }
 
+    /**
+     * Deletes the enrollment as [deleteUnless] does, or saves what [keep] makes of it. One of [identity], the signed-in
+     * one, first leaves who signs for it and a refused session in the [PaykitRingNote]. Stays where that can't be saved.
+     */
+    suspend fun drop(identity: String, keep: (PaykitEnrollmentState) -> PaykitEnrollmentState? = { null }) =
+        deleteUnless(keep)
+
     /** This installation signs for [identity] by now, so no [PaykitRingNote] says otherwise any more. */
     suspend fun forgetOtherSigner(identity: String, wipesBefore: Int = wipes) = Unit
 
@@ -331,6 +338,22 @@ class KeychainPaykitEnrollmentStateStore(
     override suspend fun deleteUnless(keep: (PaykitEnrollmentState) -> PaykitEnrollmentState?) = saving.withLock {
         load()?.let(keep)?.let { write(it) } ?: delete()
     }
+
+    override suspend fun drop(identity: String, keep: (PaykitEnrollmentState) -> PaykitEnrollmentState?) =
+        saving.withLock {
+            val state = load()
+            val kept = state?.let(keep)
+            if (kept != null) return@withLock write(kept)
+            if (state != null && state.isFor(identity) && (state.isSignedElsewhere || state.isSessionRefused)) {
+                changeNote(identity) {
+                    it.copy(
+                        isSignedElsewhere = it.isSignedElsewhere || state.isSignedElsewhere,
+                        isSessionRefused = it.isSessionRefused || state.isSessionRefused,
+                    )
+                }
+            }
+            delete()
+        }
 
     private suspend fun write(state: PaykitEnrollmentState) =
         keychain.upsertString(Keychain.Key.PAYKIT_ENROLLMENT.name, json.encodeToString(state))

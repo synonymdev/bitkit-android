@@ -2324,6 +2324,35 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a dropped enrollment of the signed-in pubky leaves in the note what it knew`() = test {
+        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, Json)
+        whenever(keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)).doSuspendableAnswer { keepEnrollment(null) }
+        val refused = ownEnrollment().sessionRefused()
+
+        keepEnrollment(refused)
+        whenever(keychain.upsertString(eq(RING_NOTE), any())).thenAnswer { throw KeychainError.FailedToSave(RING_NOTE) }
+        assertFailsWith<KeychainError> { stateStore.drop(ALICE) }
+        assertEquals(refused, savedEnrollment(), "It stays while the note can't keep it")
+
+        whenever(keychain.upsertString(eq(RING_NOTE), any())).thenAnswer { ringNote = it.getArgument(1) }
+        stateStore.drop(ALICE)
+        assertNull(savedEnrollment())
+        assertEquals(
+            PaykitRingNote(ALICE, isSignedElsewhere = true, isSessionRefused = true),
+            ringNote?.let { Json.decodeFromString<PaykitRingNote>(it) },
+        )
+
+        // Neither one Ring approved since, nor one of another pubky, says anything.
+        ringNote = null
+        for (quiet in listOf(ownEnrollment().withRingSession("ring_session"), ownEnrollment(BOB).sessionRefused())) {
+            keepEnrollment(quiet)
+            stateStore.drop(ALICE)
+            assertNull(savedEnrollment())
+            assertNull(ringNote)
+        }
+    }
+
+    @Test
     fun `a refused first enrollment is dropped only once it is kept that another one signs`() = feedTest {
         var noteAtDeletion: String? = null
         val service = unenrolledPhone {
