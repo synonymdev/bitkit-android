@@ -18,6 +18,7 @@ object ToastEventBus {
         replaceKey: String? = null,
         interruptible: Boolean = true,
         waitsForUnlock: Boolean = false,
+        earlierPayment: Toast.EarlierPayment? = null,
     ) {
         _events.emit(
             Toast(
@@ -30,6 +31,7 @@ object ToastEventBus {
                 interruptible = interruptible,
                 replaceKey = replaceKey,
                 waitsForUnlock = waitsForUnlock,
+                earlierPayment = earlierPayment,
             )
         )
     }

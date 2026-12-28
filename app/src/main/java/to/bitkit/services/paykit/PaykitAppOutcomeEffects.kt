@@ -68,7 +68,11 @@ class PaykitAppOutcomeEffects internal constructor(
     }
 
     /** The attempt a notice is about, and why it failed if this phone knows that. */
-    data class Ended(val attemptId: String, val failure: PaykitPaymentFailure? = null)
+    data class Ended(
+        val attemptId: String,
+        val failure: PaykitPaymentFailure? = null,
+        val earlierPayment: Toast.EarlierPayment? = null,
+    )
 
     /** Where a paid attempt shows: a wallet activity, by payment hash or txid, or a USDT transfer. */
     sealed interface Activity {
@@ -128,6 +132,7 @@ class PaykitAppOutcomeEffects internal constructor(
                 testTag = testTag,
                 // Nothing else tells it, so a message about another payment waits, also one with the same words.
                 replaceKey = ended.attemptId,
+                earlierPayment = ended.earlierPayment,
                 interruptible = false,
             )
         },
@@ -154,7 +159,8 @@ class PaykitAppOutcomeEffects internal constructor(
                 addNote(payment, attempt)
                 when {
                     attempt?.allowance != null -> notifyPaidAutomatically(payment, attempt)
-                    !isToldByApp(attemptId, true, isShown) -> notify(Notice.PAID, Ended(attemptId))
+                    !isToldByApp(attemptId, true, isShown) ->
+                        notify(Notice.PAID, Ended(attemptId, earlierPayment = earlierPayment(payment)))
                 }
             }
 
@@ -164,7 +170,7 @@ class PaykitAppOutcomeEffects internal constructor(
                 if (attempt?.allowance == null && !isToldByApp(attemptId, false, isShown)) {
                     val isForNoRequest = payment != null && payment.requestHash == null
                     val notice = if (isForNoRequest) Notice.CONTACT_FAILED else Notice.FAILED
-                    notify(notice, Ended(attemptId, attempt?.failure))
+                    notify(notice, Ended(attemptId, attempt?.failure, earlierPayment(payment)))
                 }
             }
 
@@ -214,6 +220,11 @@ class PaykitAppOutcomeEffects internal constructor(
         val activity = if (isToldPaid) null else activityOf(attempt)
         return PaykitPaymentCheck.of(attempt.attemptId, requestHash, periodStartsAt, activity)
     }
+
+    private fun earlierPayment(payment: PaymentEntry?) = Toast.EarlierPayment(
+        publicKey = payment?.payee?.let(PubkyPublicKeyFormat::fromBytes),
+        sats = payment?.amount?.let(PaykitBitcoin::sats),
+    )
 
     private fun notifyPaidAutomatically(payment: PaymentEntry?, attempt: PaykitMethodAttempt) {
         val publicKey = payment?.payee?.let(PubkyPublicKeyFormat::fromBytes) ?: return

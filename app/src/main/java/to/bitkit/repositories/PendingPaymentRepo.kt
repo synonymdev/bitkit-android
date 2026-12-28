@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.updateAndGet
 import org.lightningdevkit.ldknode.PaymentFailureReason
 import to.bitkit.R
 import to.bitkit.models.NotificationDetails
+import to.bitkit.models.Toast
 import to.bitkit.utils.AppError
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -27,7 +28,7 @@ class PendingPaymentRepo @Inject constructor() {
 
     /** The Paykit attempts followed since launch, by ID. */
     private val attempts = MutableStateFlow<Map<String, FollowedAttempt>>(emptyMap())
-    private val _endedByPaykit = MutableSharedFlow<PendingPaymentResolution>()
+    private val _endedByPaykit = MutableSharedFlow<Pair<PendingPaymentResolution, Toast.EarlierPayment?>>()
 
     /** The ends of followed payments that Paykit reported before the payment's own event did. */
     val endedByPaykit = _endedByPaykit.asSharedFlow()
@@ -35,13 +36,14 @@ class PendingPaymentRepo @Inject constructor() {
     fun track(paymentHash: String) = track(paymentHash, attemptId = null)
 
     /** Follows a payment to its end, for the Paykit attempt [attemptId] when it is one. */
-    fun track(paymentHash: String, attemptId: String?) {
+    fun track(paymentHash: String, attemptId: String?, contact: Toast.EarlierPayment? = null) {
         lastResolutions.update { it - paymentHash }
         attempts.update { all ->
             // One that ended keeps how, for a notice of it that comes later.
             val others = all.filterValues { it.paymentHash != paymentHash || it.isPaid != null }
             if (attemptId == null) return@update others
-            others + (attemptId to FollowedAttempt(paymentHash, unseenEnd = all[attemptId]?.unseenEnd))
+            val attempt = FollowedAttempt(paymentHash, unseenEnd = all[attemptId]?.unseenEnd, contact = contact)
+            others + (attemptId to attempt)
         }
         _state.update { it.copy(pendingPayments = it.pendingPayments + paymentHash) }
     }
@@ -85,16 +87,22 @@ class PendingPaymentRepo @Inject constructor() {
 
     fun isPending(hash: String): Boolean = _state.value.pendingPayments.contains(hash)
 
-    suspend fun resolve(resolution: PendingPaymentResolution) {
+    /** Hands the contact details to the notifier once, without retaining them in the payment history. */
+    suspend fun resolve(resolution: PendingPaymentResolution): Toast.EarlierPayment? {
         _state.update { it.copy(pendingPayments = it.pendingPayments - resolution.paymentHash) }
         lastResolutions.update { it + (resolution.paymentHash to resolution) }
         val isPaid = resolution is PendingPaymentResolution.Success
-        attempts.update { all ->
+        val before = attempts.getAndUpdate { all ->
             all.mapValues { (_, it) ->
-                if (it.paymentHash == resolution.paymentHash && it.isPaid == null) it.copy(isPaid = isPaid) else it
+                if (it.paymentHash == resolution.paymentHash && it.isPaid == null) {
+                    it.copy(isPaid = isPaid, contact = null)
+                } else {
+                    it
+                }
             }
         }
         _resolution.emit(resolution)
+        return before.values.firstNotNullOfOrNull { if (it.paymentHash == resolution.paymentHash) it.contact else null }
     }
 
     /**
@@ -113,8 +121,8 @@ class PendingPaymentRepo @Inject constructor() {
         if (!isFollowed) return false
         if (attempt.isPaid != null) return attempt.isPaid == isPaid
         val resolution = resolution(attempt.paymentHash ?: return true, isPaid)
-        resolve(resolution)
-        _endedByPaykit.emit(resolution)
+        val contact = resolve(resolution)
+        _endedByPaykit.emit(resolution to contact)
         return true
     }
 
@@ -147,6 +155,7 @@ private data class FollowedAttempt(
     val paymentHash: String?,
     val isPaid: Boolean? = null,
     val unseenEnd: Boolean? = null,
+    val contact: Toast.EarlierPayment? = null,
 )
 
 data class PendingPaymentsState(
