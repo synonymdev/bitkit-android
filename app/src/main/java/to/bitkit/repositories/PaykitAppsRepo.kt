@@ -652,8 +652,14 @@ class PaykitAppsRepo @Inject constructor(
         val app = if (isOurs) findRevoked(wallet, appId) else null
         if (app == null) throw error
         logFailure("finish removing an app", error)
-        RevokedApp(AppStandingView.Revoking(atDispatch = false), app.appRecordPath)
+        val isOver = error is WalletException.ApprovalRefused && isOwnRemoved(wallet, app)
+        RevokedApp(if (isOver) app.standing else AppStandingView.Revoking(atDispatch = false), app.appRecordPath)
     }
+
+    // Paykit refuses to remove Bitkit's own apps, also the one before this one, whose records the wallet's store has.
+    // Once that one is listed as removed, nothing of it is left but its grants.
+    private fun isOwnRemoved(wallet: PaykitSigningWallet, app: AppSummaryView): Boolean =
+        app.standing is AppStandingView.Removed && walletService.removedAppId(wallet.publicKey) == app.appId.toHex()
 
     private suspend fun findRevoked(wallet: PaykitSigningWallet, appId: String): AppSummaryView? =
         runSuspendCatching { withSigner(wallet) { it.apps() } }

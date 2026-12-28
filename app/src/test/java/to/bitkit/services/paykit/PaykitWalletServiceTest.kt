@@ -2367,6 +2367,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the app of bitkit that was removed is known for its identity alone`() = feedTest {
+        val service = unenrolledPhone()
+        assertNull(service.removedAppId(ALICE))
+        val removed = ownEnrollment().removed()
+        val next = PaykitEnrollmentState.fresh(ALICE).after(removed).installed(byteArrayOf(3, 4))
+        for (enrollment in listOf(removed, next)) {
+            keepEnrollment(enrollment)
+            assertEquals("0102", service.removedAppId(RING_PUBKY))
+            assertNull(service.removedAppId(BOB))
+        }
+        keepEnrollment(ownEnrollment())
+        assertNull(service.removedAppId(ALICE))
+    }
+
+    @Test
     fun `a refused session is kept with the enrollment until there is a new one`() = feedTest {
         val service = unenrolledPhone()
         assertFalse(service.isSessionRefused())

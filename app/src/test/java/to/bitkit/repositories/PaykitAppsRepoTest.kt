@@ -1650,6 +1650,46 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `bitkit's own app that was removed before leaves the list once its grants ended`() = test {
+        whenever(walletService.removedAppId(SELLER)).thenReturn("06")
+        signer.listed = listOf(app("05", AppStandingView.Removed), app("06", AppStandingView.Removed))
+        // Paykit removes no app whose records the wallet's own store has.
+        signer.revokeFailure = WalletException.ApprovalRefused()
+        signer.grantsFailure = PubkyException.WriteFailed("offline")
+
+        sut.resumeOnce()
+
+        assertTrue(stored.value.disconnectedApps.isEmpty())
+        assertTrue(sut.isResumeDue())
+
+        signer.grantsFailure = null
+        repeat(2) { sut.resumeOnce() }
+
+        // The same answer about another app doesn't say that nothing is left of it.
+        assertEquals(finished("06"), stored.value.disconnectedApps)
+        assertEquals(listOf("05"), sut.loadApps().getOrThrow().map { it.appId })
+        assertEquals(2, signer.disconnects.count { it == "end /pub/paykit/v0/apps/06" })
+    }
+
+    @Test
+    fun `bitkit's own app stays on the list while its removal is still being published or failed otherwise`() = test {
+        whenever(walletService.removedAppId(SELLER)).thenReturn("06")
+        val unfinished = listOf(
+            AppStandingView.Revoking(atDispatch = true) to WalletException.ApprovalRefused(),
+            AppStandingView.Removed to WalletException.RuntimeUnavailable(),
+        )
+        for ((standing, error) in unfinished) {
+            signer.listed = listOf(app("06", standing))
+            signer.revokeFailure = error
+
+            sut.resumeOnce()
+
+            assertTrue(stored.value.disconnectedApps.isEmpty(), "$standing")
+            assertEquals(listOf("06"), sut.loadApps().getOrThrow().map { it.appId }, "$standing")
+        }
+    }
+
+    @Test
     fun `a disconnect and a resume that finishes the same one run one after the other, and only one ends it`() = test {
         signer.listed = listOf(app(SHOP.appId, AppStandingView.Removed))
         for (isResumeFirst in listOf(true, false)) {

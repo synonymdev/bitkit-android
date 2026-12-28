@@ -2825,6 +2825,11 @@ class PaykitWalletService @Inject constructor(
         }.find { PubkyPublicKeyFormat.matches(it, pubky) }
     }.onFailure { Logger.warn("Failed to read whether Pubky Ring manages the identity", it, context = TAG) }
 
+    /** The App ID of Bitkit's own app that was removed from [identity] last, or null. */
+    fun removedAppId(identity: String): String? = runCatching {
+        KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeIf { it.isFor(identity) }?.removedAppId
+    }.onFailure { Logger.warn("Failed to read which app was removed", it, context = TAG) }.getOrNull()
+
     /**
      * The marker of an enrollment of [identity] this app can resume, or null once a stale one and the store it named
      * are gone.
