@@ -496,6 +496,29 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a retry asks ring once the start failed and only ring's approval brings a session`() = test {
+        signInWithOwnPubky(isManagedByRing = false)
+        ending = PaykitRingSignInResult.Approved("session")
+        whenever(ringSignIn.isApprovedFor(PUBKY)).thenReturn(false)
+        whenever(pubkyRepo.needsRingForSession()).thenReturn(true)
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        assertEquals(true, sut.retryPaykitWallet().getOrThrow())
+        verify(pubkyRepo, never()).needsRingForSession()
+        verify(sharedPubkyClient, never()).openRing(any())
+
+        whenever(paykitWalletService.nativeWallet).thenReturn(null)
+        assertEquals(true, sut.retryPaykitWallet().getOrThrow())
+
+        inOrder(paykitWalletService, pubkyRepo, sharedPubkyClient) {
+            // As on the user's tap, whatever was asked before.
+            verify(pubkyRepo).askAgainForRevocation()
+            verify(pubkyRepo).needsRingForSession()
+            verify(sharedPubkyClient).openRing(LINK)
+            verify(paykitWalletService).startIfInUse()
+        }
+    }
+
+    @Test
     fun `a retry of a pubky made in bitkit goes on after a restart`() = test {
         identityExists.value = true
         whenever(ringSignIn.identity()).thenReturn(PUBKY)
