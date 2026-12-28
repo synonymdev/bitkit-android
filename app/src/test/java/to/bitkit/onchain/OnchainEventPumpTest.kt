@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
@@ -40,7 +41,7 @@ import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 import kotlin.time.TestTimeSource
 
-@OptIn(ExperimentalTime::class)
+@OptIn(ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class OnchainEventPumpTest : BaseUnitTest() {
     private companion object {
         val TEST_TIMEOUT = 20.seconds
@@ -865,12 +866,35 @@ class OnchainEventPumpTest : BaseUnitTest() {
         val kept = OnchainEventFailures(failing = OnchainEventFailures.Failing(1uL, "tx", 1))
         failureStore().save(0, kept)
 
+        val before = testScheduler.currentTime
         assertFailsWith<WalletChangeStillRunning> { pump.forgetFailures(0, 30.seconds) }
+        assertEquals(30_000L, testScheduler.currentTime - before)
 
         assertEquals(kept, failureStore().load(0))
         hold.release()
         draining.await()
     }
+
+    @Test
+    fun `a payment is told before the drain waits for its next turn, and nothing after a wipe took that turn`() =
+        pumpTest {
+            store.pending += received()
+            var turns = 0
+            var toldBefore = 0
+
+            assertFailsWith<OnchainWalletNotOpen> {
+                pump().drain(store, 0) { next ->
+                    if (++turns == 2) {
+                        toldBefore = notices.size
+                        throw OnchainWalletNotOpen()
+                    }
+                    next(null)
+                }
+            }
+
+            assertEquals(1, toldBefore)
+            assertEquals(1, notices.size)
+        }
 
     @Test
     fun `a drain ends before its next read when its turn is refused, and keeps what it applied`() = pumpTest {
@@ -1335,7 +1359,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the payments of one drain are told oldest first, and the one to the shown address last`() = pumpTest {
+    fun `the payments of one read are told oldest first, and the one to the shown address last`() = pumpTest {
         shown.value = OnchainShown(savedAddress = "address-of-$SATS")
 
         drain(

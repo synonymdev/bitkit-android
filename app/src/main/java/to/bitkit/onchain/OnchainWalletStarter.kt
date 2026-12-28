@@ -123,7 +123,7 @@ class OnchainWalletStarter @Inject constructor(
         /** From here on a sync counts as slow, see [OnchainReadinessState.isSyncSlow]. */
         val SLOW_SYNC = 5.seconds
 
-        /** Each request that stalled keeps a thread and a connection of bitkit-core until it ends. */
+        /** Per server. Each request that stalled keeps a thread and a connection of bitkit-core until it ends. */
         const val MAX_OPEN_ADDRESS_POLLS = 3
 
         /** How long screens can hold an owed scan back in all, per start of the app. */
@@ -200,7 +200,9 @@ class OnchainWalletStarter @Inject constructor(
     private var syncFailures = 0
     private var lastEndedAt: ComparableTimeMark? = null
     private val raises = AtomicInteger(0)
-    private val openAddressPolls = AtomicInteger(0)
+
+    // By server, because requests that stall at one say nothing about another
+    private val openAddressPolls = ConcurrentHashMap<String, AtomicInteger>()
 
     // Scanning. Only on the lane.
     private var syncedSinceFresh = false
@@ -623,10 +625,12 @@ class OnchainWalletStarter @Inject constructor(
 
     // The request runs on its own, because leaving it does not end it in bitkit-core: it counts until it ends there
     private suspend fun balanceAt(address: String): ULong? {
-        if (openAddressPolls.get() >= MAX_OPEN_ADDRESS_POLLS) return null
-        openAddressPolls.incrementAndGet()
+        val server = runSuspendCatching { wallet.electrumServer() }.getOrNull() ?: return null
+        val open = openAddressPolls.computeIfAbsent(server) { AtomicInteger(0) }
+        if (open.get() >= MAX_OPEN_ADDRESS_POLLS) return null
+        open.incrementAndGet()
         val asking = scope.async { runSuspendCatching { wallet.addressBalanceSats(address) } }
-        asking.invokeOnCompletion { openAddressPolls.decrementAndGet() }
+        asking.invokeOnCompletion { open.decrementAndGet() }
         return withTimeoutOrNull(ADDRESS_POLL_LIMIT) { asking.await() }?.getOrNull()
     }
 

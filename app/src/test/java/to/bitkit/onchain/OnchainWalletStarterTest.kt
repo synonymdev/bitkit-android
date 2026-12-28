@@ -6,6 +6,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -60,6 +61,7 @@ import kotlin.time.ExperimentalTime
 @OptIn(ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     private companion object {
+        const val OTHER_SERVER = "tcp://other:50001"
         val DONE = OnchainWalletFacts(
             syncedOnce = true,
             completeOnce = true,
@@ -762,6 +764,34 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(4, stalled.size)
         watching.cancelAndJoin()
     }
+
+    @Test
+    fun `another server is asked for the watched address although three requests stalled at the one before`() =
+        starterTest {
+            givenStarted()
+            val asked = mutableListOf<String>()
+            whenever { wallet.addressBalanceSats(any()) }.doSuspendableAnswer {
+                asked += server
+                if (server == OTHER_SERVER) 500uL else awaitCancellation()
+            }
+            val seen = mutableListOf<ULong>()
+            val watching = launch { sut.watchAddress("bcrt1q").collect { seen += it } }
+            advance(2.minutes)
+            assertEquals(3, asked.size)
+
+            val first = server
+            settings.update { it.copy(electrumServer = OTHER_SERVER) }
+            server = OTHER_SERVER
+            advance(10.seconds)
+            assertEquals(OTHER_SERVER, asked[3])
+            assertEquals(listOf(500uL), seen)
+
+            settings.update { it.copy(electrumServer = first) }
+            server = first
+            advance(1.minutes)
+            assertEquals(3, asked.count { it == first })
+            watching.cancelAndJoin()
+        }
 
     // endregion
 
