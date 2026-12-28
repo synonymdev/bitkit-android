@@ -27,6 +27,12 @@ with a request to approve Bitkit, and signs in once Ring did. The request surviv
 A return link from Ring only wakes the waiting sign-in; its content is never trusted. Bitkit never
 takes signing over from Ring by itself.
 
+Ring can also manage a pubky made in Bitkit, with the key Bitkit shares, once the user chooses so in Ring, or
+after an import into Ring. Ring reads Bitkit's signer and app from `SharedPubkyProvider`, as for its own
+pubkys. `PaykitWalletService.ringManagedPubky()` tells when to turn to Ring: Paykit answered that another
+installation signs, and the Ring on this phone shares the pubky itself. Then Ring approves shops and, after
+it removed Bitkit, Bitkit too. All else stays as before, with the key in Bitkit.
+
 ## Service Layer (`PubkyService`)
 
 Delegates Pubky operations to `PaykitSdkService`, which uses:
@@ -98,11 +104,11 @@ With a PIN, the trip to Ring locks Bitkit. The sheet stays open behind the lock,
 | `dispatch-refused/…` | Forgets the request, closes the sheet and asks to sign in from the service again |
 | Any other error | Asks to try again; the next tap opens Ring with the same request |
 
-If sending the details fails, the next tap sends the same message again without Ring. A return after the five minutes or for another pubky shares nothing and asks to sign in from the service again. When Android ended Bitkit meanwhile, the return or the next start goes on from the kept request once Bitkit is unlocked. While Ring still has to approve Bitkit itself, the shop waits for that answer too (`PaykitRingShopApproval.onSignIn`): once Ring approved Bitkit, it gets the shop's link without another tap. If Ring didn't, or too late, the user is asked to sign in from the service again. A sign-out forgets the request, and so does Bitkit when Ring no longer has the pubky. When another device signs for a pubky that isn't linked from Ring, the sheet says to approve the request there.
+If sending the details fails, the next tap sends the same message again without Ring. A return after the five minutes or for another pubky shares nothing and asks to sign in from the service again. When Android ended Bitkit meanwhile, the return or the next start goes on from the kept request once Bitkit is unlocked. While Ring still has to approve Bitkit itself, the shop waits for that answer too (`PaykitRingShopApproval.onSignIn`): once Ring approved Bitkit, it gets the shop's link without another tap. If Ring didn't, or too late, the user is asked to sign in from the service again. A sign-out forgets the request, and so does Bitkit when Ring no longer has the pubky. When another device signs for a pubky that the Ring on this phone doesn't manage, the sheet says to approve the request there.
 
 ### Authorized Apps
 
-`AuthorizedAppsScreen` opens from the profile and lists the identity's apps, this phone's own first. The profile offers it while payments are on and Bitkit has the identity's key or can read the one Pubky Ring shares (`PaykitAppsRepo.canListApps()`), also before the Paykit wallet was set up on this phone. It checks that again whenever the user comes back to the profile. Where another app or device signs for the pubky, the screen says so instead of listing anything.
+`AuthorizedAppsScreen` opens from the profile and lists the identity's apps, this phone's own first. The profile offers it while payments are on and Bitkit has the identity's key or can read the one Pubky Ring shares (`PaykitAppsRepo.canListApps()`), also before the Paykit wallet was set up on this phone. It checks that again whenever the user comes back to the profile. Where another app or device signs for the pubky, the screen says so instead of listing anything. When that is the Ring on this phone, a button opens it, and the screen loads the list again on the way back.
 
 - An app's name is what its sign-in link called itself when it was approved on this phone for this pubky. An app approved elsewhere is shown by its App ID.
 - An app with exactly a shop's rights is a service, and one that may pay, request payments and manage contacts is another wallet. For anything else the permissions are shown as unavailable.

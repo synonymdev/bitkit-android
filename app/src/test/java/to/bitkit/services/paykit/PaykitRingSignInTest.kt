@@ -132,6 +132,24 @@ class PaykitRingSignInTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request for a pubky made in bitkit is told from a sign-in until it ends`() = test {
+        sut.begin(IDENTITY, ORIGIN)
+        assertFalse(sut.isOwn())
+        sut.cancel()
+
+        sut.begin(IDENTITY, ORIGIN, isOwn = true)
+        // As after a restart.
+        sut = signIn()
+        assertTrue(sut.isOwn())
+        relay.approve()
+        sut.await()
+        assertTrue(sut.isOwn(), "Approved")
+
+        sut.cancel()
+        assertFalse(sut.isOwn())
+    }
+
+    @Test
     fun `a cancel in ring ends the sign-in, and the next try is a new request`() = test {
         val first = parameters(assertNotNull(sut.begin(IDENTITY, ORIGIN)))
         val waiting = async { sut.await() }

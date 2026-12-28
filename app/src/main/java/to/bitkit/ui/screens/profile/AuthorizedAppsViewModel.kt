@@ -19,17 +19,24 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
+import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.models.PaykitAuthorizedApp
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.Logger
 import javax.inject.Inject
 
 @HiltViewModel
 class AuthorizedAppsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val paykitAppsRepo: PaykitAppsRepo,
+    private val sharedPubkyClient: SharedPubkyClient,
 ) : ViewModel() {
+    companion object {
+        private const val TAG = "AuthorizedAppsViewModel"
+    }
+
     private val _uiState = MutableStateFlow(AuthorizedAppsUiState())
     val uiState = _uiState.asStateFlow()
 
@@ -45,6 +52,24 @@ class AuthorizedAppsViewModel @Inject constructor(
         reload()
     }
 
+    /** Back from Pubky Ring, which may manage the pubky no more, or have left this phone. */
+    fun onResume() {
+        if (_uiState.value.loadState == AuthorizedAppsLoadState.OTHER_SIGNER) reload()
+    }
+
+    fun onClickOpenRing() {
+        viewModelScope.launch {
+            sharedPubkyClient.openRingApp().onFailure {
+                Logger.warn("Failed to open Pubky Ring", it, context = TAG)
+                ToastEventBus.send(
+                    type = Toast.ToastType.ERROR,
+                    title = context.getString(R.string.common__error),
+                    description = context.getString(R.string.other__try_again),
+                )
+            }
+        }
+    }
+
     // A list that is shown stays until the next one is there, also when that can't be loaded.
     private fun reload() {
         loadJob?.cancel()
@@ -53,9 +78,10 @@ class AuthorizedAppsViewModel @Inject constructor(
                 .onSuccess { apps -> _uiState.update { it.withApps(apps) } }
                 .onFailure { error ->
                     val refused = error.refusedState()
+                    val canOpenRing = canOpenRing(refused)
                     _uiState.update {
                         when {
-                            refused != null -> it.withoutSigner(refused)
+                            refused != null -> it.withoutSigner(refused, canOpenRing)
                             it.loadState == AuthorizedAppsLoadState.LOADED -> it
                             else -> it.copy(loadState = AuthorizedAppsLoadState.FAILED)
                         }
@@ -90,7 +116,10 @@ class AuthorizedAppsViewModel @Inject constructor(
                     if (loadJob?.isActive == true) reload()
                 }
                 .onFailure { error ->
-                    error.refusedState()?.let { refused -> _uiState.update { it.withoutSigner(refused) } }
+                    error.refusedState()?.let { refused ->
+                        val canOpenRing = canOpenRing(refused)
+                        _uiState.update { it.withoutSigner(refused, canOpenRing) }
+                    }
                     showDisconnectFailed(error)
                 }
             _uiState.update { it.copy(disconnectingAppIds = (it.disconnectingAppIds - app.appId).toImmutableSet()) }
@@ -125,9 +154,13 @@ class AuthorizedAppsViewModel @Inject constructor(
         else -> null
     }
 
+    private suspend fun canOpenRing(refused: AuthorizedAppsLoadState?): Boolean =
+        refused == AuthorizedAppsLoadState.OTHER_SIGNER && paykitAppsRepo.isManagedByRing()
+
     // Another device or a newer version signs for the pubky now, so nothing here can be disconnected.
-    private fun AuthorizedAppsUiState.withoutSigner(loadState: AuthorizedAppsLoadState) = copy(
+    private fun AuthorizedAppsUiState.withoutSigner(loadState: AuthorizedAppsLoadState, canOpenRing: Boolean) = copy(
         loadState = loadState,
+        canOpenRing = canOpenRing,
         selectedAppId = null,
         isConfirmingDisconnect = false,
     )
@@ -151,6 +184,8 @@ enum class AuthorizedAppsLoadState { LOADING, LOADED, FAILED, OTHER_SIGNER, UPDA
 data class AuthorizedAppsUiState(
     val apps: ImmutableList<PaykitAuthorizedApp> = persistentListOf(),
     val loadState: AuthorizedAppsLoadState = AuthorizedAppsLoadState.LOADING,
+    /** Whether the other signer is the Pubky Ring on this phone, which lists the apps then. */
+    val canOpenRing: Boolean = false,
     val selectedAppId: String? = null,
     val isConfirmingDisconnect: Boolean = false,
     val disconnectingAppIds: ImmutableSet<String> = persistentSetOf(),

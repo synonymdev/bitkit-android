@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import com.synonym.bitkitcore.pubkyPublicKeyFromSecret
 import kotlinx.serialization.json.Json
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
@@ -9,8 +10,8 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import javax.inject.Inject
 
 /**
- * What Bitkit tells Pubky Ring about the signed-in identity of Ring. It is read each time Ring asks, so nothing is left
- * once the identity signed out or was deleted.
+ * What Bitkit tells Pubky Ring about the signed-in identity, whether it is one of Ring's or was made in Bitkit. It is
+ * read each time Ring asks, so nothing is left once the identity signed out or was deleted.
  */
 class PaykitRingSigner @Inject constructor(
     private val keychain: Keychain,
@@ -20,6 +21,8 @@ class PaykitRingSigner @Inject constructor(
     companion object {
         private const val SIGNER_ID_BYTES = 16
     }
+
+    internal var derivePublicKey: (String) -> String = ::pubkyPublicKeyFromSecret
 
     class Signer(val pubky: String, val signerId: String)
 
@@ -31,8 +34,8 @@ class PaykitRingSigner @Inject constructor(
      */
     fun load(): Signer? {
         val (pubky, enrollment) = loadEnrollment() ?: return null
-        // An app Ring approved has another signer, and so may one that isn't installed yet.
-        if (enrollment.appId == null || enrollment.isRingApproved) return null
+        // An app Ring approved has another signer, and so may one that isn't installed yet or came from a backup.
+        if (enrollment.appId == null || enrollment.isRingApproved || enrollment.missingSignerId != null) return null
         val signerId = PubkyPublicKeyFormat.toBytes(pubky)
             ?.let { walletBackup.load().signerId(it) }
             ?.takeIf { it.size == SIGNER_ID_BYTES }
@@ -51,8 +54,11 @@ class PaykitRingSigner @Inject constructor(
 
     private fun loadEnrollment(): Pair<String, PaykitEnrollmentState>? {
         val reference = keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)
-        val pubky = SharedPubkyContract.ringPubky(reference) ?: return null
+        val pubky = SharedPubkyContract.ringPubky(reference) ?: ownPubky() ?: return null
         val enrollment = KeychainPaykitEnrollmentStateStore(keychain, json).load() ?: return null
         return (pubky to enrollment).takeIf { enrollment.isFor(pubky) }
     }
+
+    private fun ownPubky(): String? = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
+        ?.let { SharedPubkyContract.pubkyFromSecret(it, derivePublicKey) }
 }

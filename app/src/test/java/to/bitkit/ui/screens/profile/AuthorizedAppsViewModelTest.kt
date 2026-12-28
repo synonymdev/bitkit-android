@@ -18,10 +18,12 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.R
+import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.models.PaykitAuthorizedApp
 import to.bitkit.repositories.PaykitAppsRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -44,7 +46,11 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
 
     private val context = mock<Context>()
     private val listChanges = MutableSharedFlow<Unit>()
-    private val paykitAppsRepo = mock<PaykitAppsRepo> { on { listChanges } doReturn listChanges }
+    private val paykitAppsRepo = mock<PaykitAppsRepo> {
+        on { listChanges } doReturn listChanges
+        onBlocking { isManagedByRing() } doReturn false
+    }
+    private val sharedPubkyClient = mock<SharedPubkyClient>()
 
     @Test
     fun `a failed load says so, is never an empty list, and can be retried`() = test {
@@ -64,7 +70,61 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
     fun `a pubky another device signs for is told apart from a failure`() = test {
         whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.NotSigner()))
 
-        assertEquals(AuthorizedAppsLoadState.OTHER_SIGNER, createSut().uiState.value.loadState)
+        val state = createSut().uiState.value
+        assertEquals(AuthorizedAppsLoadState.OTHER_SIGNER, state.loadState)
+        assertFalse(state.canOpenRing)
+    }
+
+    @Test
+    fun `where ring on this phone manages the pubky it can be opened, and the list loads again after`() = test {
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.NotSigner()))
+        whenever { paykitAppsRepo.isManagedByRing() }.thenReturn(true)
+        val sut = createSut()
+        assertTrue(sut.uiState.value.canOpenRing)
+
+        whenever { sharedPubkyClient.openRingApp() }.thenReturn(Result.success(Unit))
+        sut.onClickOpenRing()
+        verifyBlocking(sharedPubkyClient) { openRingApp() }
+
+        // Ring left the phone meanwhile.
+        whenever { paykitAppsRepo.isManagedByRing() }.thenReturn(false)
+        sut.onResume()
+        assertEquals(AuthorizedAppsLoadState.OTHER_SIGNER, sut.uiState.value.loadState)
+        assertFalse(sut.uiState.value.canOpenRing)
+
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.success(listOf(OWN, SHOP)))
+        sut.onResume()
+        assertEquals(listOf(OWN, SHOP), sut.uiState.value.apps)
+
+        // Only a page without a list asks again.
+        sut.onResume()
+        verifyBlocking(paykitAppsRepo, times(3)) { loadApps() }
+    }
+
+    @Test
+    fun `ring that can't be opened is told`() = test {
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.NotSigner()))
+        whenever { paykitAppsRepo.isManagedByRing() }.thenReturn(true)
+        whenever { sharedPubkyClient.openRingApp() }.thenReturn(Result.failure(AppError("not installed")))
+        whenever(context.getString(R.string.common__error)).thenReturn("error")
+        whenever(context.getString(R.string.other__try_again)).thenReturn("again")
+        val sut = createSut()
+
+        ToastEventBus.events.test {
+            sut.onClickOpenRing()
+            assertEquals("again", awaitItem().description)
+        }
+        assertTrue(sut.uiState.value.canOpenRing)
+    }
+
+    @Test
+    fun `no other failure offers ring`() = test {
+        whenever { paykitAppsRepo.isManagedByRing() }.thenReturn(true)
+        for (error in listOf(WalletException.RuntimeUnavailable(), WalletException.UpdateRequired())) {
+            whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(error))
+
+            assertFalse(createSut().uiState.value.canOpenRing, "$error")
+        }
     }
 
     @Test
@@ -179,6 +239,7 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
     @Test
     fun `a disconnect another device has to make closes the details and leaves no list`() = test {
         whenever { paykitAppsRepo.disconnect(SHOP.appId) }.thenReturn(Result.failure(WalletException.NotSigner()))
+        whenever { paykitAppsRepo.isManagedByRing() }.thenReturn(true)
         whenever(context.getString(R.string.authorized_apps__disconnect_error_title)).thenReturn("failed")
         whenever(context.getString(R.string.authorized_apps__other_signer)).thenReturn("other device")
         val sut = createSut(listOf(OWN, SHOP))
@@ -190,6 +251,7 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
         }
 
         assertEquals(AuthorizedAppsLoadState.OTHER_SIGNER, sut.uiState.value.loadState)
+        assertTrue(sut.uiState.value.canOpenRing)
         assertNull(sut.uiState.value.selectedApp)
     }
 
@@ -254,6 +316,6 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
 
     private suspend fun createSut(apps: List<PaykitAuthorizedApp>? = null): AuthorizedAppsViewModel {
         apps?.let { whenever(paykitAppsRepo.loadApps()).thenReturn(Result.success(it)) }
-        return AuthorizedAppsViewModel(context, paykitAppsRepo)
+        return AuthorizedAppsViewModel(context, paykitAppsRepo, sharedPubkyClient)
     }
 }

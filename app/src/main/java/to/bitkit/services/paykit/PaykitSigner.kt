@@ -38,7 +38,7 @@ class PaykitSdkSigner(
     private val host: WalletHost,
     private val identitySecret: ByteArray,
     private val grants: GrantApprover,
-    private val onPeriodicWork: (WalletException?) -> Unit,
+    private val onPeriodicWork: suspend (WalletException?) -> Unit,
     private val endGrantsFor: suspend (path: String) -> Unit,
 ) : PaykitSigner {
     override suspend fun apps() = host.apps(identitySecret)
