@@ -2456,6 +2456,7 @@ class PaykitWalletService @Inject constructor(
             generation.incrementAndGet()
             // Waits for an open already under way, which then shuts its wallet down instead of running it.
             mutex.withWipeLock {}
+            walletBackup.beginWipe()
             block()
         } finally {
             isTearingDown = false

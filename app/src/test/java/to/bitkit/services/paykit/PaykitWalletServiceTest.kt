@@ -2536,6 +2536,50 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a takeover answered after a wipe brings nothing of the wallet back`() = feedTest {
+        val (service, answer) = answersLate { awaitCancellation() }
+
+        answerAfterWipe(service, answer) { service.manageHere(DISPATCH_ORIGIN) }
+    }
+
+    @Test
+    fun `an account started again after a wipe brings nothing of the wallet back`() = feedTest {
+        val (service, answer) = answersLate { report(stopped = accountLoss.version == 0) }
+        runCurrent()
+
+        answerAfterWipe(service, answer) { service.startAccountAgain() }
+    }
+
+    /** A running service whose signer answers a start of the account only once the second is completed. */
+    private suspend fun TestScope.answersLate(
+        read: suspend () -> WalletReceiveReport,
+    ): Pair<PaykitWalletService, CompletableDeferred<Unit>> {
+        val isAnswered = CompletableDeferred<Unit>()
+        val host = mock<WalletHost>()
+        whenever(host.startAccountAgain(any(), anyOrNull(), any(), anyOrNull())).doSuspendableAnswer {
+            isAnswered.await()
+            NEW_SIGNER
+        }
+        return losingWallet(host, read = read).first to isAnswered
+    }
+
+    private suspend fun TestScope.answerAfterWipe(
+        service: PaykitWalletService,
+        isAnswered: CompletableDeferred<Unit>,
+        call: suspend () -> Unit,
+    ) = enrolling {
+        val tap = async(StandardTestDispatcher(testScheduler)) { runCatching { call() } }
+        runCurrent()
+        assertFalse(tap.isCompleted)
+        // The wallet's close gives up waiting for it.
+        service.tearingDown { walletBackup.update { PaykitWalletBackup() } }
+        isAnswered.complete(Unit)
+        tap.await()
+
+        assertNull(walletBackup.load().signerId(ALICE_BYTES))
+    }
+
+    @Test
     fun `a pubky that couldn't be managed here stays as it was, and no start tries it again`() = feedTest {
         whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
         walletBackup.update { it.withSignerId(ALICE_BYTES, byteArrayOf(5)) }

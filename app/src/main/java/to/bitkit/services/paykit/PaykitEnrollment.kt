@@ -387,6 +387,8 @@ class PaykitEnrollmentFlow<W>(
         private const val TAG = "PaykitEnrollmentFlow"
     }
 
+    private val wipesBefore = walletBackup.wipes
+
     /**
      * Enrolls [identity], whose key is [identitySecret]. When this device no longer holds its signer, as after a
      * reinstall, on a restored wallet or once another identity was open here, the signer is restored here once, by the
@@ -617,8 +619,11 @@ class PaykitEnrollmentFlow<W>(
         }
     }
 
-    private suspend fun saveSignerId(publicKey: ByteArray, signerId: ByteArray) =
-        walletBackup.update { it.withSignerId(publicKey, signerId) }
+    // Paykit can answer after the wallet was wiped, whose backup this would bring back.
+    private suspend fun saveSignerId(publicKey: ByteArray, signerId: ByteArray) = walletBackup.update {
+        if (walletBackup.wipes != wipesBefore) throw PaykitWalletClosedError()
+        it.withSignerId(publicKey, signerId)
+    }
 }
 
 /** Paykit asks for the signer this wallet saved, and the one restore of this launch or sign-in is used up. */
