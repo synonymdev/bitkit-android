@@ -41,6 +41,7 @@ import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.screens.wallets.activity.utils.previewActivityItems
 import to.bitkit.ui.screens.wallets.usdt.UsdtActivityRow
 import to.bitkit.ui.settingsViewModel
+import to.bitkit.ui.shared.effects.KeepListAtTop
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import java.time.Instant
@@ -77,6 +78,7 @@ fun ActivityListGrouped(
     ) {
         if (!items.isNullOrEmpty() || usdtItems.isNotEmpty()) {
             val groupedItems = remember(items, usdtItems) { groupActivityItems(items.orEmpty(), usdtItems) }
+            KeepListAtTop(listState, rows = groupedItems)
 
             LazyColumn(
                 state = listState,
