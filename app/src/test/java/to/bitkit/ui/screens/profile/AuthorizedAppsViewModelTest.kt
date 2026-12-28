@@ -171,6 +171,33 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a user who comes back while bitkit takes the pubky over still sees that, and no failure`() = test {
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.NotSigner()))
+        whenever { paykitAppsRepo.canManageHere() }.thenReturn(true)
+        val isManaged = CompletableDeferred<Unit>()
+        whenever { paykitAppsRepo.manageHere() }.doSuspendableAnswer {
+            isManaged.await()
+            Result.success(Unit)
+        }
+        val sut = createSut()
+        sut.onClickManageHere()
+        sut.onAuthSuccess()
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.RuntimeUnavailable()))
+
+        sut.onResume()
+
+        assertEquals(AuthorizedAppsLoadState.OTHER_SIGNER, sut.uiState.value.loadState)
+        assertTrue(sut.uiState.value.isManaging)
+        verifyBlocking(paykitAppsRepo, times(1)) { loadApps() }
+
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.success(listOf(OWN, SHOP)))
+        isManaged.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(OWN, SHOP), sut.uiState.value.apps)
+        assertFalse(sut.uiState.value.isManaging)
+    }
+
+    @Test
     fun `a pubky that couldn't be managed in bitkit is told, and only the next tap tries again`() = test {
         whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.NotSigner()))
         whenever { paykitAppsRepo.canManageHere() }.thenReturn(true)

@@ -53,9 +53,13 @@ class AuthorizedAppsViewModel @Inject constructor(
         reload()
     }
 
-    /** Back from Pubky Ring, which may manage the pubky no more, or have left this phone. */
+    /**
+     * Back from Pubky Ring, which may manage the pubky no more, or have left this phone. While Bitkit takes the pubky
+     * over nothing is loaded, as that ends with a load.
+     */
     fun onResume() {
-        if (_uiState.value.loadState == AuthorizedAppsLoadState.OTHER_SIGNER) reload()
+        val state = _uiState.value
+        if (state.loadState == AuthorizedAppsLoadState.OTHER_SIGNER && !state.isManaging) reload()
     }
 
     fun onClickOpenRing() {
