@@ -470,6 +470,8 @@
     <string name="migration__title">MIGRAZIONE\n&lt;accent&gt;WALLET&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Canale di notifica per il servizio in primo piano del nodo Lightning</string>
     <string name="notification__channel_node__name">Notifica nodo Lightning</string>
+    <string name="notification__payment_request__body">%1$s richiede un pagamento. Apri Bitkit per pagarlo.</string>
+    <string name="notification__payment_request__title">Nuova richiesta di pagamento</string>
     <string name="notification__received__body_amount">Ricevuto %s</string>
     <string name="notification__received__title">Pagamento Ricevuto</string>
     <string name="notification__service__body">Bitkit è in esecuzione in background per permetterti di ricevere pagamenti e richieste</string>

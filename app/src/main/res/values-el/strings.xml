@@ -471,6 +471,8 @@
     <string name="migration__title">ΜΕΤΑΒΑΣΗ\n&lt;accent&gt;ΠΟΡΤΟΦΟΛΙΟΥ&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Κανάλι ειδοποιήσεων για υπηρεσία προσκηνίου κόμβου Lightning</string>
     <string name="notification__channel_node__name">Ειδοποίηση κόμβου Lightning</string>
+    <string name="notification__payment_request__body">Ο/Η %1$s ζητά μια πληρωμή. Άνοιξε το Bitkit για να την πληρώσεις.</string>
+    <string name="notification__payment_request__title">Νέο αίτημα πληρωμής</string>
     <string name="notification__received__body_amount">Ελήφθησαν %s</string>
     <string name="notification__received__title">Ελήφθη πληρωμή</string>
     <string name="notification__service__body">Το Bitkit εκτελείται στο παρασκήνιο για να μπορείς να λαμβάνεις πληρωμές και αιτήματα</string>

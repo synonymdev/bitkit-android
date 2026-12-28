@@ -1220,8 +1220,11 @@ class AppViewModel @Inject constructor(
 
     fun onSparkExitNotificationTapped() = _isSparkExitRequested.update { true }
 
-    /** A subscription reminder was tapped: its payment opens before any other, once the unlocked wallet lists it. */
-    fun onSubscriptionReminderTapped(paymentKey: String) {
+    /**
+     * The notification of a payment request or a subscription reminder was tapped: its payment opens before any other,
+     * once the unlocked wallet lists it.
+     */
+    fun onPaykitNotificationTapped(paymentKey: String) {
         paymentRequestPresenter.open(paymentKey)
         presentIncomingPaymentRequest()
     }

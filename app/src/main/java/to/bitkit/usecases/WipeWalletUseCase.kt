@@ -43,6 +43,7 @@ import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
+import to.bitkit.services.paykit.PaykitRequestCheck
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.utils.AppError
@@ -86,6 +87,7 @@ class WipeWalletUseCase @Inject constructor(
     private val wakeRepo: WakeRepo,
     private val watchLinkRepo: Provider<WatchLinkRepo>,
     private val paymentRequestPresenter: Provider<PaymentRequestPresenter>,
+    private val paykitRequestCheck: Provider<PaykitRequestCheck>,
     private val paykitLegacyImport: Provider<PaykitLegacyImport>,
     private val quickPayRepo: QuickPayRepo,
 ) {
@@ -198,12 +200,14 @@ class WipeWalletUseCase @Inject constructor(
         // cleanup. It keeps its own wallet: it is never erased because the phone's wallet went.
         step("unpair watch") { watchLinkRepo.get().forget() }
         // Before the keychain goes: with the Paykit wallet stopped no send starts a swap claim, and no request check
-        // under way saves the shown requests back after it.
+        // under way saves the shown or notified requests back after it.
         paykitWalletService.shutdown()
         // Read from the keychain too, to end its wait and revoke what Ring granted.
         step("end Ring sign-in") { paykitWalletService.ringSignIn.cancel() }
         step("end Ring session") { paykitWalletService.ringSignIn.endSession() }
         pubkySwapsRouteRepo.resetForWipe()
+        // The check first, so none notifies after the presenter took the notifications away.
+        paykitRequestCheck.get().resetForWipe()
         paymentRequestPresenter.get().resetForWipe()
         paykitLegacyImport.get().resetForWipe()
         onCredentialWipe()

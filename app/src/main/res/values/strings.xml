@@ -622,6 +622,8 @@
     <string name="migration__title">MIGRATING\n&lt;accent&gt;WALLET&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Notification channel for Lightning node foreground service</string>
     <string name="notification__channel_node__name">Lightning node notification</string>
+    <string name="notification__payment_request__body">%1$s requests a payment. Open Bitkit to pay it.</string>
+    <string name="notification__payment_request__title">New Payment Request</string>
     <string name="notification__received__body_amount">Received %s</string>
     <string name="notification__received__title">Payment Received</string>
     <string name="notification__service__body">Bitkit is running in the background so you can receive payments and requests</string>

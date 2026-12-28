@@ -473,6 +473,8 @@
     <string name="migration__title">MIGRACE\n<accent>PENĚŽENKY</accent></string>
     <string name="notification__channel_node__body">Notifikační kanál pro službu Lightning uzlu na pozadí</string>
     <string name="notification__channel_node__name">Notifikace Lightning uzlu</string>
+    <string name="notification__payment_request__body">%1$s žádá o platbu. Otevřete Bitkit a zaplaťte ji.</string>
+    <string name="notification__payment_request__title">Nová žádost o platbu</string>
     <string name="notification__received__body_amount">Přijato %s</string>
     <string name="notification__received__title">Platba přijata</string>
     <string name="notification__service__body">Bitkit běží na pozadí, abyste mohli přijímat platby a žádosti</string>
