@@ -2525,7 +2525,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     @Test
     fun `without the pubky's own session nothing is taken over, and ring's app goes on with its own`() = feedTest {
-        whenever(pubkyService.dispatchSessionSecret(ALICE)).thenReturn("own_session")
         val host = mock<WalletHost>()
         whenever(host.startAccountAgain(any(), anyOrNull(), any(), anyOrNull())).thenReturn(NEW_SIGNER)
         for (endsSignIn in listOf(false, true)) {
@@ -2566,6 +2565,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertEquals("own_session", signedWith)
         assertNull(savedEnrollment()?.ringSession)
+    }
+
+    @Test
+    fun `an account that can't start again without a signer id leaves ring's app its session`() = feedTest {
+        keepEnrollment(ringEnrollment())
+        val host = mock<WalletHost>()
+        val (service, _) = losingWallet(host, signerId = null) { report(stopped = accountLoss.version == 0) }
+        runCurrent()
+
+        mockConstruction(PaykitSdkRingRelay::class.java).use {
+            enrolling { assertFailsWith<WalletException.SignerRestoreRequired> { service.startAccountAgain() } }
+        }
+
+        assertEquals("ring_session", savedEnrollment()?.ringSession)
+        assertEquals("ring_session", service.restoredSession(ALICE, ringEnrollment()))
+        verifyBlocking(host, never()) { startAccountAgain(any(), anyOrNull(), any(), anyOrNull()) }
     }
 
     @Test

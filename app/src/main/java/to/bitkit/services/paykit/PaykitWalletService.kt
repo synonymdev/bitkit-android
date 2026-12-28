@@ -1619,7 +1619,11 @@ class PaykitWalletService @Inject constructor(
         mayStart: () -> Boolean,
     ) {
         val dispatchOrigin = Env.paykitDispatchOrigin ?: throw PaykitWalletClosedError()
-        if (ringPubky() == null) useOwnSession(wallet.publicKey, mayStart)
+        if (ringPubky() == null) {
+            // First, as nothing starts without it, and the session Ring granted would be gone for that.
+            if (!hasSignerId(wallet.publicKey)) throw WalletException.SignerRestoreRequired()
+            useOwnSession(wallet.publicKey, mayStart)
+        }
         whileSignerInUse {
             wallet.run { host ->
                 withOwnKey(wallet.publicKey) { identity, identitySecret ->
@@ -1650,8 +1654,14 @@ class PaykitWalletService @Inject constructor(
     // needs that ID, and doesn't say that another installation signs. While the wallet is paused it tells nothing.
     private suspend fun lacksSignerId(error: Throwable, pubky: String?): Boolean {
         if (error !is WalletException.SignerRestoreRequired || isPaused.value || ringPubky() != null) return false
-        val identity = pubky?.let(PubkyPublicKeyFormat::toBytes) ?: return false
-        return walletBackup.load().signerId(identity) == null
+        return pubky != null && !hasSignerId(pubky)
+    }
+
+    // Whether this wallet knows who signed for [pubky] last: by its backup, or by the app that came back from one.
+    private suspend fun hasSignerId(pubky: String): Boolean {
+        val enrollment = KeychainPaykitEnrollmentStateStore(keychain, json).load()
+        if (enrollment?.takeIf { it.isFor(pubky) }?.missingSignerId != null) return true
+        return PubkyPublicKeyFormat.toBytes(pubky)?.let { walletBackup.load().signerId(it) } != null
     }
 
     /**
