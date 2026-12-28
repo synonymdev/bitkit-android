@@ -4084,7 +4084,44 @@ class PubkyRepoTest : BaseUnitTest() {
             assertTrue(sut.ensureDispatchSessionToManage("own_secret") { true }.isSuccess)
             verifyBlocking(pubkyService, times(1)) { signInForDispatch(any()) }
             verifyBlocking(pubkyService, never()) { signIn(any()) }
+            // The homeserver was only asked, and no session ended for that.
+            verifyBlocking(pubkyService, never()) { isGrantOver(any()) }
         }
+
+    @Test
+    fun `a refusal that couldn't be kept leaves the session for the next start to ask again`() = test {
+        stubRefusedOwnSession()
+        doReturn(Unit).whenever(paykitWalletService).noteSessionRefused(any(), any())
+
+        repeat(2) {
+            sut = createSut()
+            sut.awaitInitialization()
+
+            assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+            verifyBlocking(paykitWalletService, times(it + 1)) { noteSessionRefused(any(), any()) }
+        }
+
+        verifyBlocking(keychain, never()) { delete(any()) }
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+    }
+
+    @Test
+    fun `ring's approval counts over a refusal that couldn't be forgotten, which the next start forgets`() = test {
+        val pubky = VALID_SELF_KEY.removePrefix("pubky")
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubRefusedOwnSession(session = "test_secret").value = true
+        doReturn(Unit).whenever(paykitWalletService).forgetSessionRefused()
+        whenever(paykitWalletService.checkApproval(pubky)).thenReturn(RingApproval.STANDING)
+        repeat(2) { assertTrue(sut.ensureDispatchSession("own_secret") { true }.isSuccess) }
+        verifyBlocking(pubkyService, times(2)) { signInForDispatch("own_secret") }
+
+        val isRefused = stubRefusedOwnSession(session = "test_secret")
+        isRefused.value = true
+        doReturn(VALID_SELF_KEY).whenever(pubkyService).importSession("test_secret")
+        sut = createSut()
+        sut.awaitInitialization()
+        assertFalse(isRefused.value)
+    }
 
     @Test
     fun `while ring doesn't say whether it has the pubky nothing but the user's tap signs it in`() = test {

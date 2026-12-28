@@ -758,10 +758,13 @@ class PubkyRepo @Inject constructor(
         val isWithoutSession = _publicKey.value != null && pubkyService.currentPublicKey() == null
         if (isWithoutSession || paykitWalletService.isSessionRefused()) return true
         if (!asks) return false
-        // Also once Ring is gone, as a session it ended stays saved here. Without an answer that one stays in use.
-        val pubky = paykitWalletService.signedInPubky() ?: return false
-        return runSuspendCatching { isOwnSessionRefused(pubky, refusal = null) }
-            .getOrElse { if (it.isPubkyTemporarilyUnavailable()) false else throw it }
+        // Also once Ring is gone, as a session it ended stays saved here. The homeserver is only asked, so any other
+        // answer, or none, leaves that one in use.
+        val sessionSecret = keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)
+        if (sessionSecret.isNullOrEmpty()) return false
+        return runSuspendCatching { pubkyService.importSession(sessionSecret) }
+            .onSuccess { askAgainForRevocation() }
+            .exceptionOrNull()?.isPubkySessionUnauthorized() == true
     }
 
     /**
