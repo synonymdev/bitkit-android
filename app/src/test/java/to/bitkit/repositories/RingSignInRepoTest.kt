@@ -115,6 +115,26 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval that comes after the user left the list opens the open wallet anew`() = test {
+        signInWithOwnPubky(isManagedByRing = false)
+        whenever(ringSignIn.identity()).thenReturn(PUBKY)
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+
+        identityExists.value = true
+
+        sut.resume()
+        runCurrent()
+        verify(paykitWalletService, never()).closeForApproval(any())
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+        runCurrent()
+
+        inOrder(paykitWalletService) {
+            verify(paykitWalletService).closeForApproval(PUBKY)
+            verify(paykitWalletService).startIfInUse()
+        }
+    }
+
+    @Test
     fun `bitkit manages an identity ring doesn't, without opening ring`() = test {
         whenever(paykitWalletService.start()).thenReturn(false)
 

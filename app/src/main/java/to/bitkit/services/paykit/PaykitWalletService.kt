@@ -961,6 +961,21 @@ class PaykitWalletService @Inject constructor(
         true
     }
 
+    // Ring approved another app since this one, whose session ended then: that one is installed, and this one's records
+    // are kept as at a removal. Not before the approval is known to stand.
+    private suspend fun giveWayToApproved(identity: String, app: PaykitEnrollmentState): Boolean {
+        val appId = app.appId ?: return false
+        if (!ringSignIn.isApprovedFor(identity, appId)) return false
+        if (checkApproval(identity) { endApproval(identity, appId = it) } != RingApproval.STANDING) return false
+        // The identity may still list the app, so what it sent can be paid.
+        requests.get().onAppRemoved(appId, wallet = null, endsSent = false)
+        KeychainPaykitEnrollmentStateStore(keychain, json).update { saved ->
+            saved.takeIf { it.reference == app.reference }?.removed()?.withoutRingSession()
+        }
+        app.ringSession?.let { ringSignIn.revoke(it) }
+        return true
+    }
+
     // Asked right before, also when the sign-in just did: the wallet can open long after that.
     private suspend fun installApproved(identity: String): NativeWallet? =
         when (checkApproval(identity) { endApproval(identity, appId = it) }) {
@@ -2394,7 +2409,7 @@ class PaykitWalletService @Inject constructor(
 
     /** Closes the open wallet where Ring has just approved [pubky], so the next start installs the app it approved. */
     suspend fun closeForApproval(pubky: String) {
-        if (ringSignIn.isApprovedFor(pubky)) stop { shutdownLocked(opensAgain = true) }
+        if (ringSignIn.isApprovedFor(pubky, installedEnrollment()?.appId)) stop { shutdownLocked(opensAgain = true) }
     }
 
     /**
@@ -3056,7 +3071,7 @@ class PaykitWalletService @Inject constructor(
             load = ::loadRestorable,
             signerId = { if (key.ringPubky == null) walletBackup.load().signerId(it) else null },
         )
-        val own = state?.takeUnless { it.isRemoved }
+        val own = state?.takeUnless { it.isRemoved || giveWayToApproved(identity, it) }
         val opened = own?.let { app ->
             val taken = back?.takeIf { app.refusedStore == null }?.let { restore.takeBack(app, it) }
             taken ?: PaykitStoreReplacement(replacementSteps(host), stateStore, restore).open(app, back)

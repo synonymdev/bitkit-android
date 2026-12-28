@@ -2068,6 +2068,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval newer than the enrolled app is installed first, once it is known to stand`() = feedTest {
+        stubRingIdentity()
+        whenever(store.exists).thenReturn(true)
+        whenever(store.hasFiles).thenReturn(true)
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        keepEnrollment(ringEnrollment())
+        stubRingSignIn(sessionSecret = "new_session")
+        val old = openWallet()
+        val approved = openWallet()
+
+        // Not known to stand yet: the enrolled app goes on.
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(null)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        withHost(onLoad = { old }, enrolled = approved) { _, _ -> assertNull(service.tryStart(DISPATCH_ORIGIN)) }
+        assertSame(old, service.nativeWallet)
+        assertEquals("0102", savedEnrollment()?.appId)
+        service.shutdown()
+
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(true)
+        withHost(onLoad = { old }, enrolled = approved) { _, _ -> assertNull(service.tryStart(DISPATCH_ORIGIN)) }
+
+        assertSame(approved, service.nativeWallet)
+        assertEquals("0304", savedEnrollment()?.appId)
+        assertEquals("0102", savedEnrollment()?.removedAppId)
+        verify(requests).onAppRemoved("0102", wallet = null, endsSent = false)
+        verify(store, never()).delete()
+    }
+
+    @Test
     fun `a pubky another phone signs for goes on with that phone's app once its copy is there`() = feedTest {
         val service = unenrolledPhone()
         val restored = mock<NativeWallet>().also { stubReads(it, ArrayDeque(listOf(report()))) }
