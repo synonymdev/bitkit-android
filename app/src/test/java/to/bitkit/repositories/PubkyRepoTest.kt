@@ -3856,6 +3856,7 @@ class PubkyRepoTest : BaseUnitTest() {
             val isRefused = stubRefusedOwnSession()
             isRefused.value = wasRefused
             whenever(paykitWalletService.ringManagedPubky()).thenReturn(null)
+            whenever(paykitWalletService.knownRingManagedPubky()).thenReturn(null)
             clearInvocations(pubkyService)
 
             sut = createSut()
@@ -4064,6 +4065,29 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `while ring doesn't say whether it has the pubky nothing but the user's tap signs it in`() = test {
+        stubRefusedOwnSession()
+        whenever(paykitWalletService.ringManagedPubky()).thenReturn(null)
+        whenever(paykitWalletService.knownRingManagedPubky()).thenAnswer { throw RingApprovalUnanswered }
+        sut.awaitInitialization()
+        clearInvocations(keychain)
+
+        sut = createSut()
+        sut.awaitInitialization()
+
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertFalse(sut.sessionRestorationFailed.value)
+        whenever(pubkyService.currentPublicKey()).thenReturn(null)
+        assertEquals(RingApprovalUnanswered, sut.ensureDispatchSession("own_secret") { true }.exceptionOrNull())
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+        verifyBlocking(pubkyService, never()) { signInForDispatch(any()) }
+        verifyBlocking(keychain, never()) { delete(any()) }
+
+        assertTrue(sut.ensureDispatchSessionToManage("own_secret") { true }.isSuccess)
+        verifyBlocking(pubkyService) { signInForDispatch("own_secret") }
+    }
+
+    @Test
     fun `a pubky that waits for ring's approval keeps its contacts and their edits, and other changes fail`() = test {
         val store = stubRingStore()
         pubkyStore.update {
@@ -4188,7 +4212,9 @@ class PubkyRepoTest : BaseUnitTest() {
     ): MutableStateFlow<Boolean> {
         val pubky = VALID_SELF_KEY.removePrefix("pubky")
         val isRefused = MutableStateFlow(false)
+        whenever(paykitWalletService.signedInPubky()).thenReturn(pubky)
         whenever(paykitWalletService.ringManagedPubky()).thenReturn(pubky)
+        whenever(paykitWalletService.knownRingManagedPubky()).thenReturn(pubky)
         whenever(paykitWalletService.isSessionRefused()).thenAnswer { isRefused.value }
         whenever(paykitWalletService.noteSessionRefused(eq(pubky), any())).thenAnswer {
             isRefused.value = true

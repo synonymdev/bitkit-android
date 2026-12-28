@@ -1097,7 +1097,8 @@ class PubkyRepo @Inject constructor(
      * Before Bitkit signs the identity in again by itself. When Pubky Ring manages it, the session Bitkit has must
      * still stand, or Ring have approved Bitkit since, so that a sign-in the user ended in Ring stays ended. Fails with
      * what refused it, and signs out when Ring ended it, unless the identity was made in Bitkit. For that one it fails
-     * with [RingApprovalUnanswered] while the homeserver doesn't say whether an approval stands.
+     * with [RingApprovalUnanswered] while Ring doesn't say whether it has the identity, or the homeserver whether an
+     * approval stands.
      */
     private suspend fun requireStandingSignIn(refusal: Throwable? = null) {
         if (paykitWalletService.ringPubky() == null) return requireStandingOwnSignIn(refusal)
@@ -1114,9 +1115,10 @@ class PubkyRepo @Inject constructor(
             }
     }
 
-    // For an identity made in Bitkit that Ring manages by now. Its key counts where Ring doesn't, or nobody can tell.
+    // For an identity made in Bitkit that Ring manages by now. Its key counts where Ring doesn't, but not while Ring
+    // doesn't say whether it has the identity.
     private suspend fun requireStandingOwnSignIn(refusal: Throwable?) {
-        val pubky = paykitWalletService.ringManagedPubky() ?: return
+        val pubky = paykitWalletService.knownRingManagedPubky() ?: return
         val isRefused = paykitWalletService.isSessionRefused() || isOwnSessionRefused(pubky, refusal)
         if (isRefused && !isApprovedSince(pubky)) throw PubkySignInEndedError
     }

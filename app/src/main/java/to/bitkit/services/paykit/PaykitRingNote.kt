@@ -1,0 +1,28 @@
+package to.bitkit.services.paykit
+
+import kotlinx.serialization.Serializable
+import to.bitkit.models.PubkyPublicKeyFormat
+
+/**
+ * What Bitkit knows of who manages an identity, beside its enrollment, which is dropped when the first one is refused.
+ * Only an answer of Paykit's or the homeserver's writes it. No backup has it, and it goes with the sign-in and with a
+ * wipe.
+ */
+@Serializable
+data class PaykitRingNote(
+    val identity: String,
+    /** As [PaykitEnrollmentState.isSignedElsewhere]. */
+    val isSignedElsewhere: Boolean = false,
+    /** As [PaykitEnrollmentState.isSessionRefused]. */
+    val isSessionRefused: Boolean = false,
+) {
+    fun isFor(publicKey: String): Boolean = PubkyPublicKeyFormat.matches(identity, publicKey)
+}
+
+/** What the enrollment of an identity and its [PaykitRingNote] say together. */
+data class PaykitRingKnowledge(
+    /** Pubky Ring, or another installation, signs for the identity rather than this one. */
+    val isSignedElsewhere: Boolean,
+    /** The homeserver refused Bitkit's session of the identity, and there is no new one yet. */
+    val isSessionRefused: Boolean,
+)

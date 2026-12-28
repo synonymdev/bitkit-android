@@ -201,6 +201,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         private val NEW_APP = EnrollmentInfo(byteArrayOf(3, 4), "/pub/app/record:rw")
         private const val SECRET_KEY = "aa"
         private const val RING_KEY = "bb"
+        private const val RING_NOTE = "PAYKIT_RING_NOTE"
         private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
 
         /** The position of `beforeSubmit` among `PaykitPaymentRails.payLightning`'s arguments. */
@@ -228,7 +229,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val store = mock<PaykitWalletStore> {
         on { withFiles<Any?>(any()) } doAnswer { it.getArgument<() -> Any?>(0)() }
     }
-    private val keychain = mock<Keychain>()
+    private var ringNote: String? = null
+    private val keychain = mock<Keychain> {
+        on { loadString(RING_NOTE) } doAnswer { ringNote }
+        onBlocking { upsertString(eq(RING_NOTE), any()) } doAnswer { ringNote = it.getArgument(1) }
+        onBlocking { delete(RING_NOTE) } doAnswer { ringNote = null }
+    }
     private val publicKey = MutableStateFlow<String?>(ALICE)
     private val awaitsSession = MutableStateFlow(false)
     private val isRestoringSession = MutableStateFlow(false)
@@ -2259,6 +2265,72 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `that another one signs is known after a restart without an enrollment too, until this phone does`() =
+        feedTest {
+            whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+            val host = mock<WalletHost>()
+            val (service, _) = losingWallet(host) { awaitCancellation() }
+            for (periodicWork in listOf(WalletException.NotSigner(), null)) {
+                whenever(host.resumeAppApprovals(any(), any()))
+                    .thenReturn(ResumedAppApprovals(ByteArray(16), emptyList(), periodicWork))
+                service.withSigner { it.resumeAppApprovals() }
+
+                val restarted = createSut(StandardTestDispatcher(testScheduler))
+                assertEquals(RING_PUBKY.takeIf { periodicWork != null }, restarted.ringManagedPubky())
+            }
+        }
+
+    @Test
+    fun `who manages a pubky is known after a restart also where bitkit's first enrollment was refused`() = feedTest {
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        val service = unenrolledPhone()
+        withHost(onLoad = { error("Nothing to load") }) { host, enrolling ->
+            stubApproval(host, enrolling) { throw WalletException.NotSigner() }
+            assertEquals(OtherSigner.UNKNOWN, service.tryStart(DISPATCH_ORIGIN))
+            assertNull(savedEnrollment())
+
+            val restarted = createSut(StandardTestDispatcher(testScheduler))
+            assertEquals(RING_PUBKY, restarted.ringManagedPubky())
+            assertTrue(restarted.needsRingApproval())
+            restarted.noteSessionRefused(ALICE, restarted.wipes)
+
+            assertRefusedAfterRestarts("a refusal without an enrollment")
+            assertNull(savedEnrollment(), "The next start still looks for the app of another phone's copy")
+
+            whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.failure(RingUnavailableError()))
+            assertNull(createSut(StandardTestDispatcher(testScheduler)).ringManagedPubky(), "Ring is gone")
+        }
+    }
+
+    @Test
+    fun `what is known of who manages a pubky ends with its sign-in, and is never another pubky's`() = feedTest {
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        val ends = mapOf<String, suspend (PaykitWalletService) -> Unit>(
+            "a sign-out" to { it.signOut() },
+            "a deleted profile" to { it.leave(ALICE) },
+        )
+        for ((name, end) in ends) {
+            val service = unenrolledPhone()
+            service.noteSessionRefused(ALICE, service.wipes)
+            assertTrue(service.isSessionRefused(), name)
+
+            end(service)
+
+            val restarted = createSut(StandardTestDispatcher(testScheduler))
+            assertFalse(restarted.isSessionRefused(), name)
+            assertNull(restarted.ringManagedPubky(), name)
+        }
+
+        val service = unenrolledPhone()
+        service.noteSessionRefused(BOB, service.wipes)
+        assertFalse(service.isSessionRefused())
+        assertNull(service.ringManagedPubky())
+        service.noteSessionRefused(ALICE, service.wipes)
+        assertTrue(service.isSessionRefused())
+        assertEquals(RING_PUBKY, service.ringManagedPubky())
+    }
+
+    @Test
     fun `a refused session is kept with the enrollment until there is a new one`() = feedTest {
         val service = unenrolledPhone()
         assertFalse(service.isSessionRefused())
@@ -2296,6 +2368,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         service.noteSessionRefused(ALICE, wipesBefore)
         assertNull(savedEnrollment())
+        assertNull(ringNote)
 
         service.noteSessionRefused(ALICE, service.wipes)
         assertTrue(service.isSessionRefused(), "Of the next wallet")
@@ -2310,7 +2383,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertEquals(OtherSigner.UNKNOWN, service.tryStart(DISPATCH_ORIGIN))
         }
         keepEnrollment(ownEnrollment())
-        assertEquals(RING_PUBKY, service.ringManagedPubky(), "Known until the app ends")
+        assertEquals(RING_PUBKY, service.ringManagedPubky(), "Known without it")
 
         service.noteSessionRefused(ALICE, service.wipes)
 
@@ -2371,7 +2444,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             { stateStore.saveNew { fresh } },
             { stateStore.saveNew { fresh.after(it) } },
             { stateStore.saveNew { fresh.restored(byteArrayOf(3, 4), missingSignerId = null) } },
-            { stateStore.end(ALICE) },
         )
         for ((index, change) in changes.withIndex()) {
             keepEnrollment(approved)
@@ -2403,6 +2475,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             for ((answer, expected) in answers) {
                 whenever(sharedPubkyClient.listRingIdentities()).thenReturn(answer)
                 assertEquals(expected, service.ringManagedPubky(), "$answer, refused: $isRefused")
+                // Nothing signs in with the pubky's own key while Ring doesn't answer.
+                val isOpen = answer.exceptionOrNull()?.let { it !is RingUnavailableError } == true && !isRefused
+                val known = runCatching { service.knownRingManagedPubky() }
+                assertEquals(RingApprovalUnanswered.takeIf { isOpen }, known.exceptionOrNull(), "$answer")
+                assertEquals(expected, known.getOrNull(), "$answer, refused: $isRefused")
             }
         }
     }
@@ -2410,27 +2487,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a refused session is remembered whatever becomes of the enrollment that another signer refuses`() = feedTest {
         whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
-        val refused = ownEnrollment().sessionRefused()
-        val otherScopes = PaykitEnrollmentState("00", "00", "00", "0102", "pay", ALICE)
-        val restored = PaykitEnrollmentState.fresh(ALICE).restored(byteArrayOf(1, 2), missingSignerId = null)
-        val ofRing = ringEnrollment().restored(byteArrayOf(1, 2), missingSignerId = null)
+        val fresh = PaykitEnrollmentState.fresh(ALICE)
         val enrollments = mapOf(
-            "none before the refusal" to null,
-            "none yet" to PaykitEnrollmentState.fresh(ALICE).sessionRefused(),
-            "a removed app's" to refused.removed(),
-            "other scopes" to otherScopes.sessionRefused(),
-            "a restored app that was removed" to restored.sessionRefused(),
-            "one of ring's that was removed" to ofRing.sessionRefused(),
+            "none" to null,
+            "none installed yet" to fresh,
+            "a removed app's" to ownEnrollment().removed(),
+            "other scopes" to PaykitEnrollmentState("00", "00", "00", "0102", "pay", ALICE),
+            "a restored app that was removed" to fresh.restored(byteArrayOf(1, 2), missingSignerId = null),
+            "one of ring's that was removed" to ringEnrollment().restored(byteArrayOf(1, 2), missingSignerId = null),
         )
         for ((name, enrollment) in enrollments) {
+            ringNote = null
             val service = unenrolledPhone()
             keepEnrollment(enrollment)
+            service.noteSessionRefused(ALICE, service.wipes)
             val removed = mock<NativeWallet>()
             whenever(removed.receive()).doSuspendableAnswer { throw removal() }
             withHost(onLoad = { removed }) { host, enrolling ->
                 stubApproval(host, enrolling) { throw WalletException.NotSigner() }
                 service.tryStart(DISPATCH_ORIGIN)
-                if (enrollment == null) service.noteSessionRefused(ALICE, service.wipes)
 
                 assertRefusedAfterRestarts(name)
             }
@@ -2441,10 +2516,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a refused session is remembered once the store of its app was set aside`() = feedTest {
         whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
-        val refused = ownEnrollment().sessionRefused()
-        for ((name, enrollment) in mapOf("an installed app" to refused, "a removed app" to refused.removed())) {
+        val installed = ownEnrollment()
+        for ((name, enrollment) in mapOf("an installed app" to installed, "a removed app" to installed.removed())) {
+            ringNote = null
             val service = unenrolledPhone()
             installUnreadable(enrollment)
+            service.noteSessionRefused(ALICE, service.wipes)
             clearInvocations(store)
             withHost(onLoad = { throw unreadable() }) { host, enrolling ->
                 stubApproval(host, enrolling) { throw WalletException.NotSigner() }
@@ -2473,6 +2550,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 assertEquals(OtherSigner.UNKNOWN, service.tryStart(DISPATCH_ORIGIN), name)
             }
             assertNull(savedEnrollment(), name)
+            assertFalse(createSut(StandardTestDispatcher(testScheduler)).isSessionRefused(), name)
             service.shutdown()
         }
     }
@@ -2617,8 +2695,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
         assertSame(enrolled, service.nativeWallet)
-        assertNull(service.ringManagedPubky())
-        assertFalse(service.isSessionRefused())
+        for (each in listOf(service, createSut(StandardTestDispatcher(testScheduler)))) {
+            assertNull(each.ringManagedPubky())
+            assertFalse(each.isSessionRefused())
+        }
     }
 
     // Only Ring's approval brings the signed-in identity a session.
