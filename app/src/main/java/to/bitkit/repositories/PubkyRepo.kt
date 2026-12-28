@@ -1450,10 +1450,22 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    /** Whether the wallet's seed gives [pubky]. Throws where the seed can't be read, which doesn't say otherwise. */
+    suspend fun isSeedPubky(pubky: String): Boolean = seedSecretKeyOf(pubky) != null
+
+    // The seed's secret key where it is the one of [pubky].
+    private suspend fun seedSecretKeyOf(pubky: String): String? = withContext(ioDispatcher) {
+        deriveLocalSecretKeyFromWalletSeed()
+            .takeIf { PubkyPublicKeyFormat.matches(pubkyService.publicKeyFromSecret(it), pubky) }
+    }
+
     private suspend fun adoptLocked(pubky: String, knownProfile: () -> PubkyProfile?): Boolean {
         ensureServiceInitialized()
         check(!hasIdentity()) { "Sign out before adopting a Pubky Ring identity" }
-        val secretKeyHex = sharedPubkyClient.ringCredential(pubky).getOrThrow()
+        // The pubky the wallet's seed gives stays Bitkit's own, also when chosen from Ring's row: its own key signs in,
+        // and it isn't linked from Ring.
+        val seedSecretKey = seedSecretKeyOf(pubky)
+        val secretKeyHex = seedSecretKey ?: sharedPubkyClient.ringCredential(pubky).getOrThrow()
         val rawPublicKey = pubkyService.publicKeyFromSecret(secretKeyHex)
         require(PubkyPublicKeyFormat.matches(rawPublicKey, pubky)) {
             "Ring credential does not match '${redacted(pubky)}'"
@@ -1462,10 +1474,15 @@ class PubkyRepo @Inject constructor(
         isAdoptingRingIdentity.update { true }
         try {
             val publicKey = rawPublicKey.ensurePubkyPrefix()
-            keychain.upsertString(
-                Keychain.Key.SHARED_PUBKY_SOURCE.name,
-                "${SharedPubkyContract.RING_SOURCE_PREFIX}$pubky",
-            )
+            if (seedSecretKey == null) {
+                keychain.upsertString(
+                    Keychain.Key.SHARED_PUBKY_SOURCE.name,
+                    "${SharedPubkyContract.RING_SOURCE_PREFIX}$pubky",
+                )
+            } else {
+                // Without a source, the sign-in keeps the key as Bitkit's own.
+                keychain.delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
+            }
             storedIdentityRevision.incrementAndGet()
             // Before the session is saved: the app can end before it is known whether there is a profile to share for.
             settingsStore.setPubkyProfileUnread()

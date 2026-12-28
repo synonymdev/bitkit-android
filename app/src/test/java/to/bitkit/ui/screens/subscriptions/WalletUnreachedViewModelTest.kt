@@ -54,10 +54,12 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
     private val isWaitingForRing = MutableStateFlow(false)
     private var needsApproval = false
     private var isSessionEnded = false
+    private var isRemoved = false
     private val ringSignInRepo = mock<RingSignInRepo> {
         on { isWaitingForRing } doReturn isWaitingForRing
         onBlocking { needsApproval() } doSuspendableAnswer { needsApproval }
         onBlocking { isSessionEnded() } doSuspendableAnswer { isSessionEnded }
+        onBlocking { isRemoved() } doSuspendableAnswer { isRemoved }
     }
     private val context = mock<Context> {
         on { getString(R.string.profile__auth_error_title) } doReturn "Authorization Failed"
@@ -395,6 +397,14 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
         }
         verifyBlocking(ringSignInRepo, never()) { retryPaykitWallet() }
         verify(walletService, never()).launchStart()
+    }
+
+    @Test
+    fun `an identity ring removed bitkit from has no empty list, though its wallet is closed`() = test {
+        isRemoved = true
+        val sut = createSut()
+
+        assertTrue(sut.isCutOff.value, "An empty list says that it couldn't be reached")
     }
 
     private fun createSut() = WalletUnreachedViewModel(context, walletService, pubkyRepo, ringSignInRepo)

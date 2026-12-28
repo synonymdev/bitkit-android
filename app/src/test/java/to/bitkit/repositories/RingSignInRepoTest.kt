@@ -69,6 +69,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         whenever(pubkyRepo.identityExists).thenReturn(identityExists)
         whenever(pubkyRepo.ringReturns).thenReturn(ringReturns)
         whenever(pubkyRepo.currentSignIn()).thenReturn(adopted)
+        whenever(pubkyRepo.isSeedPubky(PUBKY)).thenReturn(false)
         whenever(pubkyRepo.adoptRingIdentity(eq(PUBKY), any())).thenReturn(Result.success(true))
         whenever(pubkyRepo.abandonRingIdentity(adopted)).thenReturn(Result.success(true))
         whenever(pubkyRepo.ringSignInLink(PUBKY)).thenReturn(Result.success(LINK))
@@ -790,5 +791,47 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         assertEquals(true, result.await().getOrThrow())
         verify(pubkyRepo, times(1)).adoptRingIdentity(any(), any())
+    }
+
+    @Test
+    fun `the wallet's own pubky signs in at once, and ring is asked after as for any own one`() = test {
+        whenever(pubkyRepo.isSeedPubky(PUBKY)).thenReturn(true)
+        // Ring signs for it, and Bitkit has no app.
+        signInWithOwnPubky()
+        whenever(paykitWalletService.needsApproval(PUBKY)).thenReturn(true)
+
+        val result = sut.signIn(PUBKY)
+        runCurrent()
+
+        assertEquals(true, result.getOrThrow())
+        verify(pubkyRepo).adoptRingIdentity(eq(PUBKY), any())
+        verify(pubkyRepo).completeRingAdoption()
+        verify(pubkyRepo, never()).abandonRingIdentity(any())
+        verify(pubkyRepo).ringSignInLink(PUBKY, isOwn = true)
+        verify(sharedPubkyClient).openRing(LINK)
+    }
+
+    @Test
+    fun `a cancel or refusal in ring leaves the own pubky signed in`() = test {
+        whenever(pubkyRepo.isSeedPubky(PUBKY)).thenReturn(true)
+        signInWithOwnPubky()
+        for (answer in listOf(PaykitRingSignInResult.Cancelled, PaykitRingSignInResult.Refused)) {
+            ending = answer
+
+            assertEquals(true, sut.signIn(PUBKY).getOrThrow())
+            runCurrent()
+        }
+        verify(pubkyRepo, never()).abandonRingIdentity(any())
+        verify(sharedPubkyClient, times(2)).openRing(LINK)
+    }
+
+    @Test
+    fun `a sign-in fails while nothing says whether the pubky is the wallet's own`() = test {
+        whenever(pubkyRepo.isSeedPubky(PUBKY)).thenAnswer { error("Locked") }
+
+        assertTrue(sut.signIn(PUBKY).isFailure)
+
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
+        verify(sharedPubkyClient, never()).openRing(any())
     }
 }

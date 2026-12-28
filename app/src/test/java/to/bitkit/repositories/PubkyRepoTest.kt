@@ -212,6 +212,10 @@ class PubkyRepoTest : BaseUnitTest() {
     fun setUp() = runBlocking {
         adoptedSource = null
         settingsFlow.value = SettingsData()
+        // The wallet's seed gives another pubky than the Ring rows, unless a test says it is theirs.
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("seed words")
+        whenever { pubkyService.secretKeyFromMnemonic("seed words") }.thenReturn("seed_secret")
+        whenever { pubkyService.publicKeyFromSecret("seed_secret") }.thenReturn("seed_pubky")
         whenever(paykitWalletService.openToken).thenReturn(walletOpenToken)
         whenever(paykitWalletService.launchStart()).thenAnswer { walletStart() }
         whenever(paykitWalletService.canOpen()).thenReturn(false)
@@ -528,6 +532,49 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(keychain.exists(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(false)
         whenever(keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenReturn(false)
         assertFalse(sut.hasLocalSecretKey())
+    }
+
+    @Test
+    fun `the ring row of the wallet's own pubky signs in with its own key and links nothing`() = test {
+        val ownPubky = stubSeedPubky()
+
+        val result = sut.adoptRingIdentity(ownPubky)
+
+        assertTrue(result.isSuccess)
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verifyBlocking(pubkyService) { signIn("seed_secret") }
+        verifyBlocking(sharedPubkyClient, never()) { ringCredential(any()) }
+        verifyBlocking(keychain, never()) { upsertString(eq(Keychain.Key.SHARED_PUBKY_SOURCE.name), any()) }
+        assertNull(adoptedSource)
+    }
+
+    @Test
+    fun `a ring row fails while the seed can't be read and never links by mistake`() = test {
+        val pubky = stubRingCredential()
+        for (read in listOf<() -> String?>({ null }, { throw TestAppError("Locked") })) {
+            whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenAnswer { read() }
+
+            val result = sut.adoptRingIdentity(pubky)
+
+            assertTrue(result.isFailure)
+            assertNull(sut.publicKey.value)
+        }
+        verifyBlocking(sharedPubkyClient, never()) { ringCredential(any()) }
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+        verifyBlocking(keychain, never()) { upsertString(eq(Keychain.Key.SHARED_PUBKY_SOURCE.name), any()) }
+    }
+
+    @Test
+    fun `a sign-in with the own key that fails from a ring row clears that key again`() = test {
+        val ownPubky = stubSeedPubky()
+        whenever(pubkyService.signIn("seed_secret")).thenAnswer { throw TestAppError("Relay unavailable") }
+        whenever(pubkyService.hasIdentityRecord(ownPubky)).thenReturn(true)
+
+        val result = sut.adoptRingIdentity(ownPubky)
+
+        assertTrue(result.isFailure)
+        assertNull(sut.publicKey.value)
+        verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
     }
 
     @Test
@@ -1413,6 +1460,12 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(sharedPubkyClient.ringCredential(ringPubky)).thenReturn(Result.success(secret))
         whenever(pubkyService.publicKeyFromSecret(secret)).thenReturn(ringPubky)
         return ringPubky
+    }
+
+    private suspend fun stubSeedPubky(): String {
+        val pubky = VALID_SELF_KEY.removePrefix("pubky")
+        whenever(pubkyService.publicKeyFromSecret("seed_secret")).thenReturn(pubky)
+        return pubky
     }
 
     private fun directSignupRequest() = PubkyAuthRequest.parseSignup(
@@ -11036,6 +11089,28 @@ class PubkyRepoTest : BaseUnitTest() {
         verify(keychain, never()).loadString(Keychain.Key.BIP39_MNEMONIC.name)
         verify(paykitWalletService).startIfInUse()
         httpClient.close()
+    }
+
+    @Test
+    fun `create profile after unlinking the wallet's own pubky from ring signs in with the own key`() = test {
+        val httpClient = identityHttpClient()
+        sut = createSut(httpClient)
+        stubSeedPubky()
+        stubAdoptedRingSource()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        assertTrue(sut.signOut().isSuccess)
+        assertNull(adoptedSource)
+        verifyBlocking(paykitWalletService) { signOut() }
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(null)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
+
+        val result = sut.createIdentity("Test", "", emptyList(), emptyList(), null)
+        httpClient.close()
+
+        assertTrue(result.isSuccess, "${result.exceptionOrNull()}")
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verifyBlocking(pubkyService) { signUp("seed_secret", "test-homeserver", "test-code") }
+        assertNull(adoptedSource)
     }
 
     @Test

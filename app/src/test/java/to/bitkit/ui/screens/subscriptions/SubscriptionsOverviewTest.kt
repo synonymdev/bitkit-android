@@ -145,6 +145,7 @@ class SubscriptionsOverviewTest {
         val ringSignIn = mock<RingSignInRepo> {
             onBlocking { needsApproval() } doReturn false
             onBlocking { isSessionEnded() } doReturn false
+            onBlocking { isRemoved() } doReturn false
         }
         val viewModel = WalletUnreachedViewModel(mock(), wallet, pubky, ringSignIn)
         var uiState by mutableStateOf(SubscriptionsUiState())

@@ -60,8 +60,8 @@ class WalletUnreachedViewModel @Inject constructor(
     }
 
     /**
-     * Whether Ring ended the session of the open wallet's identity, so that even an empty list may lack what came
-     * since. Asked as the wallet and the sign-in change.
+     * Whether Ring ended the session of the open wallet's identity, or removed Bitkit from it, so that even an empty
+     * list may lack what there is. Asked as the wallet and the sign-in change.
      */
     val isCutOff: StateFlow<Boolean> = combine(
         walletService.openToken,
@@ -69,7 +69,7 @@ class WalletUnreachedViewModel @Inject constructor(
         pubkyRepo.publicKey,
         pubkyRepo.isRestoringSession,
     ) { openToken, _, _, _ ->
-        openToken != 0L && ringSignInRepo.isSessionEnded()
+        ringSignInRepo.isRemoved() || openToken != 0L && ringSignInRepo.isSessionEnded()
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     // Null while none is open.
