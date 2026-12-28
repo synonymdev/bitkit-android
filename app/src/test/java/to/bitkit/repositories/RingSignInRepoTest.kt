@@ -95,6 +95,26 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a retry asks ring once it ended the session, also with the wallet open, and opens it anew`() = test {
+        signInWithOwnPubky(isManagedByRing = false)
+        whenever(paykitWalletService.isSessionRefused()).thenReturn(true)
+        whenever(paykitWalletService.ringManagedPubky()).thenReturn(PUBKY)
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+
+        val result = async { sut.retryPaykitWallet() }
+        runCurrent()
+        verify(sharedPubkyClient).openRing(LINK)
+        verify(paykitWalletService, never()).closeForApproval(any())
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+
+        assertEquals(true, result.await().getOrThrow())
+        inOrder(paykitWalletService) {
+            verify(paykitWalletService).closeForApproval(PUBKY)
+            verify(paykitWalletService).startIfInUse()
+        }
+    }
+
+    @Test
     fun `bitkit manages an identity ring doesn't, without opening ring`() = test {
         whenever(paykitWalletService.start()).thenReturn(false)
 

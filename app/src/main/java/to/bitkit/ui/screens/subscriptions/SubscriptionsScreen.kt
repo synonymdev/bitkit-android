@@ -158,6 +158,7 @@ fun SubscriptionsScreen(
     val showAllowances = settingsViewModel?.areAllowancesEnabled?.collectAsStateWithLifecycle()?.value == true
     val pausedCard = walletPausedCard()
     val unreached = walletUnreached()
+    val isCutOff = isWalletCutOff()
 
     AllowanceAuthorizationHost(viewModel = allowancesViewModel) {
         SubscriptionsContent(
@@ -170,6 +171,7 @@ fun SubscriptionsScreen(
             pendingPaymentRequestCount = pendingPaymentRequestCount,
             walletPausedCard = pausedCard,
             walletUnreached = unreached,
+            isWalletCutOff = isCutOff,
             onSubscription = { subscription ->
                 if (subscription.isPayer && subscription.isProposalVisible(now)) {
                     onReview(subscription.id)
@@ -189,6 +191,7 @@ fun SubscriptionsScreen(
                     },
                     walletPausedCard = pausedCard,
                     walletUnreached = unreached,
+                    isWalletCutOff = isCutOff,
                     viewModel = allowancesViewModel,
                 )
             },
@@ -209,6 +212,7 @@ internal fun SubscriptionsContent(
     pendingPaymentRequestCount: Int = 0,
     walletPausedCard: (@Composable () -> Unit)? = null,
     walletUnreached: (@Composable () -> Unit)? = null,
+    isWalletCutOff: Boolean = false,
     paymentsContent: @Composable (topPadding: Dp) -> Unit = {},
     allowancesContent: @Composable (topPadding: Dp) -> Unit = {},
 ) {
@@ -241,7 +245,7 @@ internal fun SubscriptionsContent(
                 paymentsContent(headerHeight)
             } else if (selectedTab == SubscriptionTab.Allowances) {
                 allowancesContent(headerHeight)
-            } else if (!uiState.hasLoaded && !hasVisibleSubscriptions) {
+            } else if ((!uiState.hasLoaded || isWalletCutOff) && !hasVisibleSubscriptions) {
                 // Whether there are subscriptions isn't known yet.
                 ListLoading(
                     testTag = "SubscriptionsLoading",

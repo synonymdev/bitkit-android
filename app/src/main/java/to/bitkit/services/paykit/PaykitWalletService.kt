@@ -2397,6 +2397,11 @@ class PaykitWalletService @Inject constructor(
      * wallet stops, and its enrollment and store stay on this device, so the same identity opens the same app again
      * when it signs in. The session Pubky Ring granted for it ends, as the identity's own does.
      */
+    /** Closes the open wallet where Ring has just approved [pubky], so the next start installs the app it approved. */
+    suspend fun closeForApproval(pubky: String) {
+        if (ringSignIn.isApprovedFor(pubky)) stop { shutdownLocked(opensAgain = true) }
+    }
+
     suspend fun signOut() = endSignIn {
         closeLocked()
         forgetWallet()

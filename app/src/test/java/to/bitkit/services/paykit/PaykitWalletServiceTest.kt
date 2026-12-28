@@ -4193,6 +4193,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val ringSignInRepo = mock<RingSignInRepo> {
             on { isWaitingForRing } doReturn MutableStateFlow(false)
             onBlocking { needsApproval() } doReturn false
+            onBlocking { isSessionEnded() } doReturn false
         }
         return WalletUnreachedViewModel(mock(), service, pubkyRepo, ringSignInRepo)
     }

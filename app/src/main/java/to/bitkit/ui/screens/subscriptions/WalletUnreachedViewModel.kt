@@ -33,8 +33,8 @@ import to.bitkit.utils.Logger
 import javax.inject.Inject
 
 /**
- * Whether the wallet stayed closed, or a new one unread or without the payments of Bitkit 3.2, because something
- * couldn't be reached or refused it, and the way to try that again now.
+ * Whether the wallet stayed closed, or a new one unread or without the payments of Bitkit 3.2, or an open one without
+ * its session, because something couldn't be reached or refused it, and the way to try that again now.
  */
 @HiltViewModel
 class WalletUnreachedViewModel @Inject constructor(
@@ -59,13 +59,27 @@ class WalletUnreachedViewModel @Inject constructor(
         openToken == 0L && (isRefused || ringSignInRepo.needsApproval())
     }
 
+    /**
+     * Whether Ring ended the session of the open wallet's identity, so that even an empty list may lack what came
+     * since. Asked as the wallet and the sign-in change.
+     */
+    val isCutOff: StateFlow<Boolean> = combine(
+        walletService.openToken,
+        walletService.startsInProgress,
+        pubkyRepo.publicKey,
+        pubkyRepo.isRestoringSession,
+    ) { openToken, _, _, _ ->
+        openToken != 0L && ringSignInRepo.isSessionEnded()
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     // Null while none is open.
     private val isOpenUnread = combine(
         walletService.openToken,
         walletService.isFirstReadUnreached,
         pubkyRepo.areLegacyPaymentsUnreached,
-    ) { openToken, isFirstReadUnreached, areLegacyPaymentsUnreached ->
-        if (openToken == 0L) null else isFirstReadUnreached || areLegacyPaymentsUnreached
+        isCutOff,
+    ) { openToken, isFirstReadUnreached, areLegacyPaymentsUnreached, isCutOff ->
+        if (openToken == 0L) null else isFirstReadUnreached || areLegacyPaymentsUnreached || isCutOff
     }
 
     /** Also while it is tried again. An open wallet whose session couldn't be checked has its lists. */
@@ -105,7 +119,7 @@ class WalletUnreachedViewModel @Inject constructor(
 
     private suspend fun tryAgain() {
         when {
-            walletService.openToken.value != 0L -> {
+            walletService.openToken.value != 0L && !ringSignInRepo.isSessionEnded() -> {
                 // It goes on by itself, however long it takes.
                 if (pubkyRepo.awaitsSession.value && !pubkyRepo.isRestoringSession.value) {
                     viewModelScope.launch { pubkyRepo.awaitIdentityReady() }
@@ -127,7 +141,7 @@ class WalletUnreachedViewModel @Inject constructor(
         var isWithoutRing = false
         val retry = viewModelScope.launch {
             // Within the retry, as the user can leave the list while Ring is looked up.
-            if (ringSignInRepo.needsApproval()) askRing() else isWithoutRing = true
+            if (ringSignInRepo.needsApproval() || ringSignInRepo.isSessionEnded()) askRing() else isWithoutRing = true
         }
         ringRetry = retry
         merge(flow { emit(retry.join()) }, ringSignInRepo.isWaitingForRing.filter { it }.map {}).first()

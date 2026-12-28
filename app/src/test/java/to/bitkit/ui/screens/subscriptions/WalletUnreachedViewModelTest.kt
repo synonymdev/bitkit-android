@@ -53,9 +53,11 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
     }
     private val isWaitingForRing = MutableStateFlow(false)
     private var needsApproval = false
+    private var isSessionEnded = false
     private val ringSignInRepo = mock<RingSignInRepo> {
         on { isWaitingForRing } doReturn isWaitingForRing
         onBlocking { needsApproval() } doSuspendableAnswer { needsApproval }
+        onBlocking { isSessionEnded() } doSuspendableAnswer { isSessionEnded }
     }
     private val context = mock<Context> {
         on { getString(R.string.profile__auth_error_title) } doReturn "Authorization Failed"
@@ -337,6 +339,26 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
 
         sut.stopWalletRetry()
         assertFalse(isWaitingForRing.value, "The list was left")
+    }
+
+    @Test
+    fun `an open wallet whose session ring ended is unreached, and try again asks ring`() = test {
+        openToken.value = 1L
+        isSessionEnded = true
+        whenever(ringSignInRepo.retryPaykitWallet()).thenReturn(Result.success(true))
+        val sut = createSut()
+        assertTrue(sut.isCutOff.value)
+        assertTrue(sut.isUnreached.value)
+
+        sut.onClickTryAgain()
+
+        verify(ringSignInRepo).retryPaykitWallet()
+        verify(walletService, never()).readAgain()
+
+        isSessionEnded = false
+        openToken.value = 2L
+        assertFalse(sut.isCutOff.value, "Ring approved bitkit, and the wallet opened again")
+        assertFalse(sut.isUnreached.value)
     }
 
     @Test

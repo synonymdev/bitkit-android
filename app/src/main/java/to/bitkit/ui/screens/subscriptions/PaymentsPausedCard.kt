@@ -84,6 +84,13 @@ internal fun walletUnreached(viewModel: WalletUnreachedViewModel = hiltViewModel
     return { WalletUnreached(isWorking = isWorking, onClickTryAgain = viewModel::onClickTryAgain) }
 }
 
+/** Whether an empty list shows [walletUnreached] too, as Ring ended the session of the open wallet. */
+@Composable
+internal fun isWalletCutOff(viewModel: WalletUnreachedViewModel = hiltViewModel()): Boolean {
+    val isCutOff by viewModel.isCutOff.collectAsStateWithLifecycle()
+    return isCutOff
+}
+
 /**
  * What a tab shows until its list is there: a spinner, or [walletUnreached] in its place, below the [walletPausedCard]
  * if there is one.

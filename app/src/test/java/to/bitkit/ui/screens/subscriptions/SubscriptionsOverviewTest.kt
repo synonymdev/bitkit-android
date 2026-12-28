@@ -142,7 +142,10 @@ class SubscriptionsOverviewTest {
             on { isRestoringSession } doReturn MutableStateFlow(false)
             on { areLegacyPaymentsUnreached } doReturn MutableStateFlow(false)
         }
-        val ringSignIn = mock<RingSignInRepo> { onBlocking { needsApproval() } doReturn false }
+        val ringSignIn = mock<RingSignInRepo> {
+            onBlocking { needsApproval() } doReturn false
+            onBlocking { isSessionEnded() } doReturn false
+        }
         val viewModel = WalletUnreachedViewModel(mock(), wallet, pubky, ringSignIn)
         var uiState by mutableStateOf(SubscriptionsUiState())
         composeRule.setContent {

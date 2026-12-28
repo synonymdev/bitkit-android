@@ -126,6 +126,17 @@ class RingSignInRepo @Inject constructor(
             .getOrDefault(false)
     }
 
+    /**
+     * Whether Ring ended Bitkit's session of the signed-in identity, which was made in Bitkit. An open wallet then
+     * reads only what it holds, until Ring approved Bitkit again.
+     */
+    suspend fun isSessionEnded(): Boolean = withContext(ioDispatcher) {
+        runSuspendCatching {
+            paykitWalletService.isSessionRefused() && paykitWalletService.ringManagedPubky() != null
+        }.onFailure { Logger.warn("Failed to read whether Ring ended the session", it, context = TAG) }
+            .getOrDefault(false)
+    }
+
     /** Asks Ring as [retryPaykitWallet] does when it removed Bitkit from the signed-in identity, else answers false. */
     suspend fun reconnectRemoved(): Result<Boolean> = withContext(ioDispatcher) {
         runSuspendCatching {
@@ -167,11 +178,18 @@ class RingSignInRepo @Inject constructor(
         val isOwn = paykitWalletService.ringPubky() == null
         // Also with an approval that is here already: Ring isn't opened for that one, see [askRing].
         val isOpen = paykitWalletService.ringSignIn.isOpenFor(pubky)
+        val isEnded = isOwn && isSessionEnded()
         // What is known already comes first: a start that can't reach anybody doesn't tell that Ring manages it.
-        val mustAsk = isOpen || paykitWalletService.needsRingApproval() || isManagedByRing() || isOwn && lacksSession()
+        val mustAsk = isOpen || isEnded || paykitWalletService.needsRingApproval() || isManagedByRing() ||
+            isOwn && lacksSession()
         // The identity may have signed out, or another signed in, before the wallet answered.
         if (!mustAsk || paykitWalletService.signedInPubky() != pubky) return@withLock true
-        askRing(pubky, isOwn, awaitRing).also { if (it) openApproved(open) }
+        askRing(pubky, isOwn, awaitRing).also {
+            if (!it) return@also
+            // The one that is open would stay without the session.
+            if (isEnded) paykitWalletService.closeForApproval(pubky)
+            openApproved(open)
+        }
     }
 
     /** Opens Ring again for the request [signIn] waits with. It makes no new one and ends none. */
