@@ -970,7 +970,7 @@ class PaykitWalletService @Inject constructor(
         // The identity may still list the app, so what it sent can be paid.
         requests.get().onAppRemoved(appId, wallet = null, endsSent = false)
         KeychainPaykitEnrollmentStateStore(keychain, json).update { saved ->
-            saved.takeIf { it.reference == app.reference }?.removed()?.withoutRingSession()
+            saved.takeIf { it.reference == app.reference }?.revoked()
         }
         app.ringSession?.let { ringSignIn.revoke(it) }
         return true
@@ -2407,8 +2407,12 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    /** Closes the open wallet where Ring has just approved [pubky], so the next start installs the app it approved. */
+    /**
+     * Closes the open wallet where Ring has just approved [pubky], so the next start installs the app it approved. Not
+     * while a payment has no answer from Paykit yet: that approval waits for the next try or start.
+     */
     suspend fun closeForApproval(pubky: String) {
+        if (requests.get().hasUnansweredPayment) return
         if (ringSignIn.isApprovedFor(pubky, installedEnrollment()?.appId)) stop { shutdownLocked(opensAgain = true) }
     }
 
@@ -2842,6 +2846,7 @@ class PaykitWalletService @Inject constructor(
         ringPubky()?.let { return PaykitRingManaged(it, isSessionRefused = false) }
         val pubky = runSuspendCatching { ownPubky() }.getOrElse {
             Logger.warn("Failed to read the identity's own key", it, context = TAG)
+            if (hasNoRingIdentities()) return null
             throw RingApprovalUnanswered
         } ?: return null
         val known = KeychainPaykitEnrollmentStateStore(keychain, json).knownOf(pubky)
@@ -2861,6 +2866,10 @@ class PaykitWalletService @Inject constructor(
         if (known.mayBeReadLater) throw RingApprovalUnanswered
         return PaykitRingManaged(pubky, known.isSessionRefused)
     }
+
+    // Not while Ring gives no answer.
+    private suspend fun hasNoRingIdentities(): Boolean =
+        sharedPubkyClient.listRingIdentities().fold({ it.isEmpty() }, { it is RingUnavailableError })
 
     private suspend fun findOwnInRing(): Result<String?> = runSuspendCatching {
         val pubky = ownPubky() ?: return@runSuspendCatching null

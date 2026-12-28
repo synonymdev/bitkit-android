@@ -2085,7 +2085,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         withHost(onLoad = { old }, enrolled = approved) { _, _ -> assertNull(service.tryStart(DISPATCH_ORIGIN)) }
         assertSame(old, service.nativeWallet)
         assertEquals("0102", savedEnrollment()?.appId)
-        service.shutdown()
+
+        // Nor does it cut off a payment that has no answer yet.
+        whenever(requests.hasUnansweredPayment).thenReturn(true)
+        service.closeForApproval(RING_PUBKY)
+        assertSame(old, service.nativeWallet)
+        whenever(requests.hasUnansweredPayment).thenReturn(false)
+        service.closeForApproval(RING_PUBKY)
+        assertNull(service.nativeWallet)
 
         whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(true)
         withHost(onLoad = { old }, enrolled = approved) { _, _ -> assertNull(service.tryStart(DISPATCH_ORIGIN)) }
@@ -2093,6 +2100,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertSame(approved, service.nativeWallet)
         assertEquals("0304", savedEnrollment()?.appId)
         assertEquals("0102", savedEnrollment()?.removedAppId)
+        assertEquals(true, savedEnrollment()?.isRemovalUnconfirmed, "What it sent can still be paid")
         verify(requests).onAppRemoved("0102", wallet = null, endsSent = false)
         verify(store, never()).delete()
     }
@@ -2771,6 +2779,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         doReturn(null).whenever(keychain).loadString(RING_NOTE)
         doReturn(DAMAGED).whenever(keychain).loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
         assertNull(service.knownRingManagedPubky(), "Nor does a damaged enrollment")
+    }
+
+    @Test
+    fun `an own key that can't be read holds nobody back without ring`() = feedTest {
+        val service = unenrolledPhone()
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name))
+            .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.PUBKY_SECRET_KEY.name) }
+
+        val answers = listOf(
+            Result.success(persistentListOf(RING_PUBKY)) to RingApprovalUnanswered,
+            Result.failure<ImmutableList<String>>(AppError("No cursor")) to RingApprovalUnanswered,
+            Result.failure<ImmutableList<String>>(RingUnavailableError()) to null,
+            Result.success(persistentListOf<String>()) to null,
+        )
+        for ((answer, expected) in answers) {
+            whenever(sharedPubkyClient.listRingIdentities()).thenReturn(answer)
+
+            val known = runCatching { service.knownRingManagedPubky() }
+
+            assertEquals(expected, known.exceptionOrNull(), "$answer")
+            assertNull(known.getOrNull(), "$answer")
+        }
     }
 
     @Test
