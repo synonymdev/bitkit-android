@@ -15,6 +15,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -61,6 +62,7 @@ import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletChangeStillRunning
 import to.bitkit.data.WalletResetRecovery
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
@@ -123,6 +125,7 @@ class WalletRepoTest : BaseUnitTest() {
 
     private val keychain = mock<Keychain>()
     private val onchainWallet = mock<OnchainWalletService>()
+    private val onchainStarter = idleOnchainStarter()
     private val sparkRepo = idleSparkRepo()
     private val coreService = mock<CoreService>()
     private val settingsStore = mock<SettingsStore>()
@@ -282,7 +285,7 @@ class WalletRepoTest : BaseUnitTest() {
         invoiceParser = { bolt11 -> "parsedHashOf$bolt11" },
         saveWalletSeed = SaveWalletSeedUseCase(keychain, onchainWallet, mock(), testDispatcher, cacheStore),
         onchainReadiness = onchainReadiness,
-        onchainStarter = { idleOnchainStarter() },
+        onchainStarter = { onchainStarter },
     )
 
     @Test
@@ -2100,8 +2103,18 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertEquals("", sut.walletState.value.onchainAddress)
         assertEquals(BalanceState(), sut.balanceState.value)
-        verify(onchainWallet).stop()
+        verify(onchainWallet).stopForSeed()
         verify(onchainWallet, never()).wipeForSeed(any(), any())
+    }
+
+    @Test
+    fun `a wallet is created although its first open does not end`() = test {
+        whenever(onchainService.generateMnemonic()).thenReturn("new mnemonic")
+        whenever(onchainStarter.ensureOpen()).doSuspendableAnswer { awaitCancellation() }
+
+        assertTrue(sut.createWallet(null).isSuccess)
+
+        verify(keychain).saveString(Keychain.Key.BIP39_MNEMONIC.name, "new mnemonic")
     }
 
     @Test
@@ -2144,6 +2157,23 @@ class WalletRepoTest : BaseUnitTest() {
         diesBefore = "nothing"
         assertTrue(sut.restoreWallet("words", null).isSuccess)
         assertEquals("words", seed)
+    }
+
+    @Test
+    fun `a wallet created after a restore that got no turn has native segwit only`() = test {
+        whenever(onchainService.generateMnemonic()).thenReturn("new mnemonic")
+        whenever(onchainWallet.wipeForSeed(0, isRestored = true)).thenAnswer { throw WalletChangeStillRunning() }
+        var settings = SettingsData()
+        whenever { settingsStore.update(any()) }.thenAnswer {
+            settings = it.getArgument<(SettingsData) -> SettingsData>(0)(settings)
+        }
+
+        assertIs<WalletChangeStillRunning>(sut.restoreWallet("words", null).exceptionOrNull())
+        verify(keychain, never()).saveString(any(), any())
+        assertTrue(sut.createWallet(null).isSuccess)
+
+        assertEquals(listOf("nativeSegwit"), settings.addressTypesToMonitor)
+        assertEquals("nativeSegwit", settings.selectedAddressType)
     }
 
     @Test

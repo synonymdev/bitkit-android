@@ -23,6 +23,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.mock
+import to.bitkit.data.WalletChangeStillRunning
 import to.bitkit.test.BaseUnitTest
 import java.io.File
 import java.io.IOException
@@ -850,6 +851,24 @@ class OnchainEventPumpTest : BaseUnitTest() {
         assertEquals(3 * read, draining.await().applied + other.await().applied)
         assertEquals(listOf("apply", "forgot", "looked", "apply", "apply"), order)
         assertEquals(emptyList(), store.pending)
+    }
+
+    @Test
+    fun `a pump whose turn does not come within the limit forgets nothing, also not later`() = pumpTest {
+        store.pending += evicted("tx", own = true)
+        val hold = Hold()
+        activities.before["apply"] = { hold.pass() }
+        val pump = pump()
+        val draining = async { pump.drain(store, 0) }
+        hold.reached.await()
+        val kept = OnchainEventFailures(failing = OnchainEventFailures.Failing(1uL, "tx", 1))
+        failureStore().save(0, kept)
+
+        assertFailsWith<WalletChangeStillRunning> { pump.forgetFailures(0, 30.seconds) }
+
+        assertEquals(kept, failureStore().load(0))
+        hold.release()
+        draining.await()
     }
 
     @Test

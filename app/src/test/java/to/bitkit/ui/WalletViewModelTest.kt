@@ -595,6 +595,27 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a create or restore that got no turn says so and can be tried again`() = test {
+        whenever(context.getString(R.string.security__wipe_gate_setup_running)).thenReturn("Try again.")
+        val failure = Result.failure<Unit>(WalletChangeStillRunning())
+        whenever(walletRepo.createWallet(anyOrNull())).thenReturn(failure, Result.success(Unit))
+        whenever(walletRepo.restoreWallet(any(), anyOrNull())).thenReturn(failure, Result.success(Unit))
+
+        listOf<suspend () -> Unit>({ sut.createWallet(null) }, { sut.restoreWallet("words", null) }).forEach { tap ->
+            ToastEventBus.events.test {
+                tap()
+                assertEquals("Try again.", awaitItem().description)
+                assertFalse(sut.isSettingUpWallet.value)
+                tap()
+                expectNoEvents()
+            }
+        }
+
+        verify(walletRepo, times(2)).createWallet(null)
+        verify(walletRepo, times(2)).restoreWallet("words", null)
+    }
+
+    @Test
     fun `createWallet should call setInitNodeLifecycleState`() = test {
         whenever(walletRepo.createWallet(anyOrNull())).thenReturn(Result.success(Unit))
 

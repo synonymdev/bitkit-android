@@ -18,15 +18,18 @@ import com.synonym.bitkitcore.OnchainWalletException
 import com.synonym.bitkitcore.OnchainWalletInterface
 import com.synonym.bitkitcore.OnchainWalletStatus
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Rule
@@ -49,6 +52,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletChangeStillRunning
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.WalletBackupRestorePendingError
@@ -72,6 +76,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.ExperimentalTime
 import com.synonym.bitkitcore.PreparedOnchainSend as CorePrepared
 
@@ -2872,7 +2877,100 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertTrue(draining.await().exceptionOrNull() is OnchainWalletNotOpen)
         assertEquals(1, eventReads)
         assertNull(floors())
-        verify(pump).forgetFailures(0)
+        verify(pump).forgetFailures(0, OnchainWalletService.TURN_LIMIT)
+    }
+
+    // A create, a restore and a wipe, while a drain keeps the store turn
+    private val seedSteps =
+        listOf<suspend () -> Unit>({ sut.stopForSeed() }, { sut.wipeForSeed(0, isRestored = true) }, { sut.wipe(0) })
+
+    private suspend fun TestScope.holdStoreTurn(): Pair<Hold, Deferred<Any>> {
+        stubOpen(wallet())
+        openImported()
+        val inRead = Hold()
+        stubReads(count = 1, inRead = { inRead.pass() })
+        val draining = async { runCatching { sut.drainEvents() } }
+        inRead.reached.await()
+        return inRead to draining
+    }
+
+    @Test
+    fun `a create, a restore and a wipe give up a turn that never comes, and do not run later`() = test {
+        val (hold, draining) = holdStoreTurn()
+        val floorsBefore = floors()
+
+        seedSteps.forEach { step ->
+            val trying = async { runCatching { step() } }
+            delay(OnchainWalletService.TURN_LIMIT - 1.milliseconds)
+            assertFalse(trying.isCompleted)
+            assertIs<WalletChangeStillRunning>(trying.await().exceptionOrNull())
+        }
+        hold.release()
+        draining.await()
+
+        // The wallet is still open, so neither ran behind its error
+        sut.facts()
+        assertTrue(STORE_PATH in stores)
+        assertEquals(floorsBefore, floors())
+        verify(pump, never()).forgetFailures(any(), anyOrNull())
+
+        // The second try has the turn
+        sut.wipeForSeed(0, isRestored = true)
+        assertFalse(STORE_PATH in stores)
+        assertEquals(OnchainWalletFloors(restored = true), floors())
+    }
+
+    @Test
+    fun `a restore whose turn comes just before the limit runs once`() = test {
+        val (hold, draining) = holdStoreTurn()
+        val restoring = async { sut.wipeForSeed(0, isRestored = true) }
+        delay(OnchainWalletService.TURN_LIMIT - 1.milliseconds)
+        hold.release()
+        restoring.await()
+        draining.await()
+
+        verify(core, times(1)).deleteStore(STORE_PATH)
+        assertEquals(OnchainWalletFloors(restored = true), floors())
+    }
+
+    @Test
+    fun `a restore that has its turn runs to its end however long it takes`() = test {
+        stubOpen(wallet())
+        openImported()
+        whenever(core.deleteStore(STORE_PATH)).doSuspendableAnswer {
+            delay(OnchainWalletService.TURN_LIMIT * 3)
+            stores -= STORE_PATH
+        }
+
+        sut.wipeForSeed(0, isRestored = true)
+
+        assertEquals(OnchainWalletFloors(restored = true), floors())
+    }
+
+    @Test
+    fun `a restore deletes nothing when the turn of the events does not come`() = test {
+        stubOpen(wallet())
+        openImported()
+        whenever(pump.forgetFailures(0, OnchainWalletService.TURN_LIMIT))
+            .doSuspendableAnswer { throw WalletChangeStillRunning() }
+
+        assertFailsWith<WalletChangeStillRunning> { sut.wipeForSeed(0, isRestored = true) }
+
+        sut.facts()
+        assertTrue(STORE_PATH in stores)
+    }
+
+    @Test
+    fun `the import of the old app waits for its turn without a limit`() = test {
+        val (hold, draining) = holdStoreTurn()
+        val importing = async { sut.wipeForSeed(0, isRestored = false) }
+        delay(OnchainWalletService.TURN_LIMIT * 3)
+        assertFalse(importing.isCompleted)
+        hold.release()
+        importing.await()
+        draining.await()
+
+        assertFalse(STORE_PATH in stores)
     }
 
     @Test
@@ -2899,21 +2997,22 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wipe forgets the event failures after the store is gone and before its record is`() = test {
+    fun `a wipe forgets the event failures before it deletes anything`() = test {
         val wallet = wallet()
         stubOpen(wallet, wallet)
         openImported()
         var isStoreThere: Boolean? = null
         var floorsAtForget: OnchainWalletFloors? = null
-        whenever(pump.forgetFailures(0)).doSuspendableAnswer {
+        whenever(pump.forgetFailures(0, OnchainWalletService.TURN_LIMIT)).doSuspendableAnswer {
             isStoreThere = STORE_PATH in stores
             floorsAtForget = floors()
         }
 
         sut.wipe(0)
 
-        assertEquals(false, isStoreThere)
+        assertEquals(true, isStoreThere)
         assertEquals(WIDEST_STOP_GAP, floorsAtForget?.requiredGap)
+        assertFalse(STORE_PATH in stores)
         assertNull(floors())
 
         // The wallet that is made after the wipe starts with its own events

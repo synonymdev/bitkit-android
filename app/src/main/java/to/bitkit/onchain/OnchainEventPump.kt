@@ -33,6 +33,7 @@ import javax.inject.Singleton
 import kotlin.math.abs
 import kotlin.time.AbstractLongTimeSource
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.DurationUnit
 import kotlin.time.ExperimentalTime
@@ -429,12 +430,12 @@ class OnchainEventPump internal constructor(
     }
 
     /**
-     * For a wallet whose store was deleted: a new store counts its events from the start again. Waits for a read of
+     * For a wallet whose store is deleted: a new store counts its events from the start again. Waits for a read of
      * events that is running, which could otherwise write the record back; the wallet's owner gives a drain of that
-     * store no further read.
+     * store no further read. With a [limit] it waits no longer, see [withTurn].
      */
-    suspend fun forgetFailures(walletIndex: Int) {
-        turn.withLock {
+    suspend fun forgetFailures(walletIndex: Int, limit: Duration? = null) {
+        turn.withTurn(limit) {
             failureStore.save(walletIndex, OnchainEventFailures())
             counted.keys.removeAll { it.walletIndex == walletIndex }
         }

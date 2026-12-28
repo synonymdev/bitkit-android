@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
@@ -68,6 +69,7 @@ import to.bitkit.onchain.OnchainAddressWait
 import to.bitkit.onchain.OnchainKeychain
 import to.bitkit.onchain.OnchainReadiness
 import to.bitkit.onchain.OnchainSyncReason
+import to.bitkit.onchain.OnchainWalletService.Companion.TURN_LIMIT
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.onchain.addressWait
 import to.bitkit.onchain.isOnchainScanOwed
@@ -1000,8 +1002,9 @@ class WalletRepo @Inject constructor(
                 }
                 saveWalletSeed.saveCreated(mnemonic, bip39Passphrase)
             }
-            // Before the screens know of the wallet: the receive address is there when they ask. It never fails.
-            onchainStarter.get().ensureOpen()
+            // Before the screens know of the wallet: the receive address is there when they ask. It never fails, and
+            // an open that takes longer goes on by itself: the wallet is stored.
+            withTimeoutOrNull(TURN_LIMIT) { onchainStarter.get().ensureOpen() }
             hasScreen.update { true }
             setWalletExistsState()
             lightningRepo.markLegacyRoutingDataCleared()
