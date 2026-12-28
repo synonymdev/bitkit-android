@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -14,13 +15,16 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -224,6 +228,42 @@ class PaymentRequestsScreenTest {
         ).assertIsDisplayed()
         composeTestRule.onNodeWithText("EARLIER").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestCreate").assertIsDisplayed()
+    }
+
+    @Test
+    fun rowsAddedAboveTheTopOfTheListShow() {
+        val older = List(20) { sent("old-$it", PaykitSentRequest.Status.DECLINED).copy(createdAtMs = 0L) }
+        val withNewer = older + sent("new", PaykitSentRequest.Status.DECLINED)
+        val uiState = mutableStateOf(loaded(sent = older))
+        setChangingContent(uiState)
+        composeTestRule.onNodeWithText("EARLIER").assertIsDisplayed()
+
+        composeTestRule.runOnIdle { uiState.value = loaded(sent = withNewer) }
+
+        composeTestRule.onNodeWithText("TODAY").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestRow-new").assertIsDisplayed()
+
+        composeTestRule.runOnIdle { uiState.value = loaded(incoming = listOf(incoming()), sent = withNewer) }
+
+        composeTestRule.onNodeWithText("PAYMENT REQUESTS").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Dinner").assertIsDisplayed()
+    }
+
+    @Test
+    fun rowsAddedAboveLeaveAScrolledListInItsPlace() {
+        val older = List(20) { sent("old-$it", PaykitSentRequest.Status.DECLINED).copy(createdAtMs = 0L) }
+        val uiState = mutableStateOf(loaded(sent = older))
+        setChangingContent(uiState)
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(5)
+        val row = composeTestRule.onNodeWithTag("PaymentRequestRow-old-5").assertIsDisplayed()
+        val top = row.getUnclippedBoundsInRoot().top
+
+        composeTestRule.runOnIdle {
+            uiState.value = loaded(sent = older + sent("new", PaykitSentRequest.Status.DECLINED))
+        }
+
+        row.assertIsDisplayed()
+        assertEquals(top, row.getUnclippedBoundsInRoot().top)
     }
 
     @Test
@@ -484,6 +524,20 @@ class PaymentRequestsScreenTest {
                 onRequestPayment = onRequestPayment,
                 onDetails = onDetails,
                 walletPausedCard = walletPausedCard,
+            )
+        }
+    }
+
+    private fun setChangingContent(uiState: State<PaymentRequestsUiState>) = composeTestRule.setContent {
+        PaymentRequestsTestSurface {
+            PaymentRequestsContent(
+                uiState = uiState.value,
+                contacts = persistentListOf(),
+                onBack = {},
+                onPay = {},
+                onDismiss = {},
+                onRequestPayment = {},
+                onDetails = {},
             )
         }
     }

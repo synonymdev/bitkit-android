@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -76,6 +77,7 @@ import to.bitkit.ui.screens.subscriptions.ListLoading
 import to.bitkit.ui.screens.subscriptions.walletPausedCard
 import to.bitkit.ui.screens.subscriptions.walletUnreached
 import to.bitkit.ui.screens.wallets.activity.components.CircularIcon
+import to.bitkit.ui.shared.effects.KeepListAtTop
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
@@ -255,43 +257,49 @@ internal fun PaymentRequestsContent(
                         .padding(top = topPadding, bottom = footerHeight)
                 )
 
-                else -> LazyColumn(
-                    contentPadding = PaddingValues(
-                        top = topPadding + 24.dp,
-                        bottom = footerHeight + 16.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 16.dp)
-                ) {
-                    walletPausedCard?.let { card -> item(key = "paused") { card() } }
-                    if (sections.active.isNotEmpty()) {
-                        item { SectionTitle(R.string.wallet__payment_requests_section) }
-                        items(sections.active, key = { it.key }) { request ->
-                            PaymentRequestCard(
-                                request = request,
-                                contact = contacts.contactFor(request.counterparty),
-                                onClick = { onDetails(request.key) },
-                                onPay = onPay,
-                                onDismiss = onDismiss,
-                            )
+                else -> {
+                    val listState = rememberLazyListState()
+                    KeepListAtTop(listState, rows = sections to (walletPausedCard != null))
+
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(
+                            top = topPadding + 24.dp,
+                            bottom = footerHeight + 16.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        walletPausedCard?.let { card -> item(key = "paused") { card() } }
+                        if (sections.active.isNotEmpty()) {
+                            item(key = "requests") { SectionTitle(R.string.wallet__payment_requests_section) }
+                            items(sections.active, key = { it.key }) { request ->
+                                PaymentRequestCard(
+                                    request = request,
+                                    contact = contacts.contactFor(request.counterparty),
+                                    onClick = { onDetails(request.key) },
+                                    onPay = onPay,
+                                    onDismiss = onDismiss,
+                                )
+                            }
                         }
-                    }
-                    sections.history.forEach { (period, requests) ->
-                        item(key = "history-${period.name}") { SectionTitle(period.titleRes) }
-                        items(requests, key = { it.key }) { request ->
-                            PaymentRequestCard(
-                                request = request,
-                                contact = contacts.contactFor(request.counterparty),
-                                subtitle = paymentRequestHistorySubtitle(request),
-                                onClick = { onDetails(request.key) },
-                                onPay = onPay,
-                                onDismiss = onDismiss,
-                            )
+                        sections.history.forEach { (period, requests) ->
+                            item(key = "history-${period.name}") { SectionTitle(period.titleRes) }
+                            items(requests, key = { it.key }) { request ->
+                                PaymentRequestCard(
+                                    request = request,
+                                    contact = contacts.contactFor(request.counterparty),
+                                    subtitle = paymentRequestHistorySubtitle(request),
+                                    onClick = { onDetails(request.key) },
+                                    onPay = onPay,
+                                    onDismiss = onDismiss,
+                                )
+                            }
                         }
+                        item { VerticalSpacer(8.dp) }
                     }
-                    item { VerticalSpacer(8.dp) }
                 }
             }
         }
