@@ -13,6 +13,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import org.junit.Before
@@ -945,6 +946,49 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a try again that comes just before the lock is free asks ring in place of the sign-in's question`() = test {
+        stubOwnSignIns()
+        val isAdopted = holdAdoption()
+        val mayLock = holdLock(of = 2)
+        val signIn = async { sut.signIn(PUBKY) }
+        val retry = async { sut.retryPaykitWallet() }
+        runCurrent()
+
+        isAdopted.complete()
+        runCurrent()
+        assertEquals(true, signIn.await().getOrThrow())
+        verify(sharedPubkyClient, never()).openRing(any())
+
+        mayLock.complete()
+        runCurrent()
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+
+        approval.complete(PaykitRingSignInResult.Cancelled)
+        runCurrent()
+        assertEquals(true, retry.await().getOrThrow())
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+    }
+
+    @Test
+    fun `a second sign-in that comes just before the lock is free doesn't wait for ring's answer either`() = test {
+        val signedIn = stubOwnSignIns()
+        val isAdopted = holdAdoption()
+        val mayLock = holdLock(of = 2)
+        val signIns = List(2) { async { sut.signIn(PUBKY) } }
+        runCurrent()
+
+        isAdopted.complete()
+        runCurrent()
+        signedIn.value = null
+        mayLock.complete()
+        runCurrent()
+
+        assertTrue(signIns.all { it.isCompleted })
+        signIns.forEach { assertEquals(true, it.await().getOrThrow()) }
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+    }
+
+    @Test
     fun `ring isn't asked after a sign-in for another pubky that signed in meanwhile`() = test {
         val signedIn = stubOwnSignIns()
         val mayOpen = Job()
@@ -1006,6 +1050,20 @@ class RingSignInRepoTest : BaseUnitTest() {
             }
         }
         return signedIn
+    }
+
+    // The caller that takes the sign-in lock as number [of] is held just before that until the returned job completes.
+    private fun holdLock(of: Int): CompletableJob = Job().also { job ->
+        val field = RingSignInRepo::class.java.getDeclaredField("signInMutex").apply { isAccessible = true }
+        val mutex = field.get(sut) as Mutex
+        var locks = 0
+        val held = object : Mutex by mutex {
+            override suspend fun lock(owner: Any?) {
+                if (++locks == of) job.join()
+                mutex.lock(owner)
+            }
+        }
+        field.set(sut, held)
     }
 
     // The next sign-ins stay in their last step until the returned job completes.

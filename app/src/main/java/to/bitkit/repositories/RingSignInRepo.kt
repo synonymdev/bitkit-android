@@ -59,14 +59,11 @@ class RingSignInRepo @Inject constructor(
     @Volatile
     private var resuming: Job? = null
 
-    // Asks Ring for the own pubky that [signIn] signed in. Nobody waits for it, and it holds [signInMutex] as long as
-    // Ring doesn't answer, so whoever needs that ends it first and goes on with the same request. Set only under that
-    // lock, where whoever waited for it ends one set meanwhile, too.
-    @Volatile
-    private var ownRetry: Job? = null
-
     // Held while a caller signs in, so a return from Ring goes on only with a sign-in nobody waits for.
     private val signInMutex = Mutex()
+
+    // How many callers have that lock or wait for it, [askRingAfterSignIn] not counted.
+    private val callers = MutableStateFlow(0)
 
     // How many callers of [openPaykitWallet] wait to ask Ring, or for its answer.
     private val urgentRequests = MutableStateFlow(0)
@@ -92,43 +89,58 @@ class RingSignInRepo @Inject constructor(
     ): Result<Boolean?> = withContext(ioDispatcher) {
         runSuspendCatching {
             requireNotNull(PubkyPublicKeyFormat.toBytes(pubky)) { "Invalid Pubky public key" }
-            ownRetry?.cancelAndJoin()
-            signInMutex.withLock {
+            var isOwn = false
+            val hasProfile = inTurn {
                 resuming?.cancelAndJoin()
                 val ringSignIn = paykitWalletService.ringSignIn
                 if (pubkyRepo.isSeedPubky(pubky)) {
                     if (!ringSignIn.isOpenFor(pubky)) ringSignIn.cancel()
-                    return@withLock pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow().also {
+                    return@inTurn pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow().also {
                         pubkyRepo.completeRingAdoption()
-                        ownRetry?.cancel()
-                        // It takes the lock once that is free. The screen goes on meanwhile.
-                        if (isShown()) {
-                            ownRetry = scope.launch { askRingAfterSignIn(pubky) }
-                        } else {
-                            paykitWalletService.startIfInUse()
-                        }
+                        isOwn = true
                     }
                 }
                 // Once Ring is known to have to approve Bitkit, only that signs in, never the key it shares.
                 if (!ringSignIn.isOpenFor(pubky) && !paykitWalletService.needsApproval(pubky)) {
                     ringSignIn.cancel()
                     val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
-                    val isLeftToRing = leaveToRing() ?: return@withLock null
+                    val isLeftToRing = leaveToRing() ?: return@inTurn null
                     if (!isLeftToRing) {
                         pubkyRepo.completeRingAdoption()
-                        return@withLock hasProfile
+                        return@inTurn hasProfile
                     }
                 }
                 if (askRing(pubky)) adoptApproved(pubky, knownProfile) else null
             }
+            // The screen goes on meanwhile.
+            when {
+                !isOwn -> Unit
+                isShown() -> scope.launch { askRingAfterSignIn(pubky) }
+                else -> paykitWalletService.startIfInUse()
+            }
+            hasProfile
         }
     }
 
+    private suspend fun <T> inTurn(block: suspend () -> T): T {
+        callers.update { it + 1 }
+        return try {
+            signInMutex.withLock { block() }
+        } finally {
+            callers.update { it - 1 }
+        }
+    }
+
+    // Nobody waits for it, and it has the lock as long as Ring doesn't answer. So it ends once there is a caller, who
+    // goes on with the same request.
     private suspend fun askRingAfterSignIn(pubky: String) {
         runSuspendCatching {
             // With payments off nothing would use Ring's approval.
-            if (!paykitWalletService.canOpen()) return@runSuspendCatching
-            signInMutex.withLock { requestWalletLocked(only = pubky) { paykitWalletService.startIfInUse() } }
+            if (!paykitWalletService.canOpen() || callers.value > 0) return@runSuspendCatching
+            val asking = flow {
+                emit(signInMutex.withLock { requestWalletLocked(only = pubky) { paykitWalletService.startIfInUse() } })
+            }
+            merge(asking, callers.filter { it > 0 }.map { false }).first()
         }.onFailure { Logger.warn("Failed to ask Ring after a sign-in", it, context = TAG) }
     }
 
@@ -220,13 +232,7 @@ class RingSignInRepo @Inject constructor(
     private suspend fun requestWallet(
         awaitRing: suspend () -> Boolean = ::awaitApprovalUnlessUrgent,
         open: suspend () -> Unit,
-    ): Boolean {
-        ownRetry?.cancelAndJoin()
-        return signInMutex.withLock {
-            ownRetry?.cancel()
-            requestWalletLocked(awaitRing, open = open)
-        }
-    }
+    ): Boolean = inTurn { requestWalletLocked(awaitRing, open = open) }
 
     // Under [signInMutex]. Another pubky than [only], if given, can have signed in since, which nobody asked Ring for.
     private suspend fun requestWalletLocked(
