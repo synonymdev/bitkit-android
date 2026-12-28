@@ -373,8 +373,10 @@ class KeychainPaykitEnrollmentStateStore(
             isSignedElsewhere = enrollment?.hasOtherSigner == true || note?.isSignedElsewhere == true,
             isSessionRefused = enrollment?.isSessionRefused == true || note?.isSessionRefused == true,
             isUnread = savedEnrollment.isFailure || savedNote.isFailure,
-            mayBeReadLater = savedEnrollment.isFailure ||
-                savedNote.exceptionOrNull().let { it != null && it !is SerializationException },
+            // Only what the keychain doesn't give out: what can't be decoded reads the same every time.
+            mayBeReadLater = listOf(savedEnrollment, savedNote).any {
+                it.exceptionOrNull().let { error -> error != null && error !is SerializationException }
+            },
         )
     }
 
