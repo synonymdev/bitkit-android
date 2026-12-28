@@ -78,8 +78,21 @@ class SharedPubkyClientTest : BaseUnitTest() {
 
     @Test
     fun `listRingIdentities fails without pubky ring`() = test {
-        assertTrue(sut.listRingIdentities().isFailure)
+        assertIs<RingUnavailableError>(sut.listRingIdentities().exceptionOrNull())
         verify(ringProvider, never()).query(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `a ring that doesn't answer isn't told as one that is gone`() = test {
+        installRing(TRUSTED_SIGNATURE)
+        for (query in listOf({ null }, { error("Ring is updated") })) {
+            whenever(ringProvider.query(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()))
+                .thenAnswer { query() }
+
+            val error = assertNotNull(sut.listRingIdentities().exceptionOrNull())
+
+            assertFalse(error is RingUnavailableError)
+        }
     }
 
     @Test

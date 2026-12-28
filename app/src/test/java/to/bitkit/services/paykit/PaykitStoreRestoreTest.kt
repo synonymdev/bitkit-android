@@ -240,6 +240,21 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `that the session was refused outlives a restored app that was removed`() = test {
+        sut.restore(IDENTITY)
+        steps.isRemoved = true
+        // It is found while the app is read.
+        steps.onRead = { stateStore.state = stateStore.state?.sessionRefused() }
+
+        assertFalse(sut.isStillInstalled("wallet"))
+
+        val left = checkNotNull(stateStore.state)
+        assertTrue(left.isFirst && left.isSessionRefused && left.isSignedElsewhere)
+        assertFalse(left.isRestoredUnread)
+        assertEquals(1, markersAtDeletion.size)
+    }
+
+    @Test
     fun `a first read that fails leaves the restored wallet open, and the next open makes it again`() = test {
         sut.restore(IDENTITY)
         steps.readError = WalletException.RetryLater(failure("offline"))
