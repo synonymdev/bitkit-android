@@ -1834,6 +1834,20 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request above the monthly limit is never given to paykit, and the user is told once`() = runTest {
+        val events = events()
+        startPaying()
+        entries.value = listOf(allowance().copy(monthlyLimitSats = 999uL))
+        val request = receive(1)
+
+        repeat(2) { sut.afterReceive() }
+
+        assertEquals(emptyList(), paid)
+        assertEquals(PaykitIncomingRequest.Status.PAYABLE, status(request))
+        assertEquals(listOf<PaykitAllowanceEvent>(PaykitAllowanceEvent.LimitReached(PAYEE, 1_000uL)), events)
+    }
+
+    @Test
     fun `a covered request the node can't pay yet is shown, and paid once it can`() = runTest {
         startPaying()
         payingWallet.isReady = false

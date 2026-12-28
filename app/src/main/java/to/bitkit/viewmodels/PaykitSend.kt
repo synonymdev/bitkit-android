@@ -223,6 +223,9 @@ internal enum class PaykitRefusal(
 ) {
     /** Paykit still reads or waits for something, and can pay once it has it. */
     WAITING(R.string.slashtags__error_pay_waiting_msg, "PaymentRequestWaitingForDetailsToast"),
+
+    /** As [WAITING], for what Paykit can't use while this phone's clock is behind, which is the user's to correct. */
+    CLOCK_BEHIND(R.string.wallet__contact_pay_clock_behind, "PaymentRequestWaitingForDetailsToast"),
     EXPIRED(R.string.wallet__payment_request_expired, "PaymentRequestExpiredToast"),
     CONTACT_UNCHECKED(R.string.wallet__payment_request_identity_unconfirmed, "PaymentRequestContactToast"),
     UNDER_WAY(R.string.wallet__payment_request_needs_check, "PaymentRequestPendingToast"),
@@ -253,11 +256,11 @@ internal enum class PaykitRefusal(
 
     /** Whether its words say nothing about a request, so a contact paid without one gets them too. */
     private val namesNoRequest: Boolean
-        get() = this in setOf(WAITING, CONTACT_UNCHECKED, UNDER_WAY, EARLIER_WAITS, PAUSED)
+        get() = this in setOf(WAITING, CLOCK_BEHIND, CONTACT_UNCHECKED, UNDER_WAY, EARLIER_WAITS, PAUSED)
 
     /** Whether the review stays open for another swipe. */
     val keepsReview: Boolean
-        get() = this in setOf(WAITING, CONTACT_UNCHECKED, EARLIER_WAITS)
+        get() = this in setOf(WAITING, CLOCK_BEHIND, CONTACT_UNCHECKED, EARLIER_WAITS)
 
     /** Whether a USDT review is over with it, as for the other ways to pay, or shows where the payment goes now. */
     fun endsUsdtReview(isRequest: Boolean): Boolean = when (this) {
@@ -276,9 +279,11 @@ internal enum class PaykitRefusal(
 
     companion object {
         fun of(code: String?, isRequest: Boolean = true): PaykitRefusal = when (code) {
-            "waiting_for_list", "waiting_for_list_clock_behind", "records_unlisted", "records_not_listed", "read_again",
-            "call_again", "client_not_now", "scope_keys_awaited", "value_awaits_key", "no_service_time",
+            "waiting_for_list", "records_unlisted", "records_not_listed", "read_again", "call_again", "client_not_now",
+            "scope_keys_awaited", "value_awaits_key", "no_service_time",
             -> WAITING
+
+            "waiting_for_list_clock_behind" -> CLOCK_BEHIND
 
             "deadline_passed", "payment_time_outside" -> EXPIRED
             "identity_unconfirmed", "identity_unavailable", "dispatch_unavailable", "transport_no_answer", "wait_ended",

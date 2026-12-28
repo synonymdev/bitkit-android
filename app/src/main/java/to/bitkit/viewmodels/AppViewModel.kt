@@ -3223,7 +3223,7 @@ class AppViewModel @Inject constructor(
                     PaykitRefusal.of(paykitRequests.refusalCode(it))
                 },
             )
-            val isWaiting = refusal == PaykitRefusal.WAITING
+            val isWaiting = refusal == PaykitRefusal.WAITING || refusal == PaykitRefusal.CLOCK_BEHIND
             if (!isWaiting || attempt >= PAYMENT_DETAILS_QUICK_RETRIES) {
                 // The wallet, which still waits for its server, would tell it only after that.
                 val current = request.takeIf { isAnswered }
@@ -3232,14 +3232,15 @@ class AppViewModel @Inject constructor(
                     hideSheet()
                     if (!toastPaidRequest(current)) {
                         // It is still open, and its details may come later.
-                        toastRequestRefusal(if (isWaiting) PaykitRefusal.REFUSED else refusal, request)
+                        val told = if (refusal == PaykitRefusal.WAITING) PaykitRefusal.REFUSED else refusal
+                        toastRequestRefusal(told, request)
                     }
                 }
                 // The lists may still show it as one to pay.
                 if (refusal == PaykitRefusal.ALREADY_PAID) paykitRequests.notifyChanged()
                 return null
             }
-            if (attempt == 0) toastWaitingForDetails()
+            if (attempt == 0) toastWaitingForDetails(refusal)
             attempt++
             withTimeoutOrNull(PAYMENT_DETAILS_QUICK_RETRY) { paykitRequests.changes.first() }
         }
@@ -3264,10 +3265,16 @@ class AppViewModel @Inject constructor(
         return true
     }
 
-    private fun toastWaitingForDetails() = toast(
+    private fun toastWaitingForDetails(refusal: PaykitRefusal) = toast(
         type = Toast.ToastType.INFO,
         title = context.getString(R.string.wallet__payment_request),
-        description = context.getString(R.string.wallet__payment_request_waiting_for_details),
+        description = context.getString(
+            if (refusal == PaykitRefusal.CLOCK_BEHIND) {
+                refusal.description(isRequest = true)
+            } else {
+                R.string.wallet__payment_request_waiting_for_details
+            }
+        ),
     )
 
     private fun toastPaykitRefusal(

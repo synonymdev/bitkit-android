@@ -9,11 +9,22 @@ import kotlin.test.assertTrue
 class PaykitRefusalTest {
     @Test
     fun `a payment paykit can't make yet waits instead of ending as refused`() {
-        val codes = listOf("waiting_for_list", "waiting_for_list_clock_behind", "client_not_now", "value_awaits_key")
+        val codes = listOf("waiting_for_list", "client_not_now", "value_awaits_key")
         for (code in codes) {
             for (isRequest in listOf(true, false)) {
                 assertEquals(PaykitRefusal.WAITING, PaykitRefusal.of(code, isRequest), code)
             }
+        }
+    }
+
+    @Test
+    fun `a payment refused as the device clock is behind says so and can be swiped again`() {
+        for (isRequest in listOf(true, false)) {
+            val refusal = PaykitRefusal.of("waiting_for_list_clock_behind", isRequest)
+
+            assertEquals(R.string.wallet__contact_pay_clock_behind, refusal.description(isRequest))
+            assertTrue(refusal.keepsReview)
+            assertFalse(refusal.endsUsdtReview(isRequest))
         }
     }
 

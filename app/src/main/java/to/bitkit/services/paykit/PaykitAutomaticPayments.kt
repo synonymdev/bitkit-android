@@ -655,7 +655,9 @@ class PaykitAutomaticPayments internal constructor(
     private fun PaykitAllowance.isFrom(request: PaykitIncomingRequest): Boolean =
         PubkyPublicKeyFormat.matches(counterparty, request.payee)
 
-    private fun PaykitAllowance.fits(sats: ULong): Boolean = perPaymentMaxSats != null && sats <= perPaymentMaxSats
+    // Paykit refuses one above the monthly limit for good, without a look at the other Allowances.
+    private fun PaykitAllowance.fits(sats: ULong): Boolean =
+        perPaymentMaxSats != null && sats <= minOf(perPaymentMaxSats, monthlyLimitSats ?: perPaymentMaxSats)
 
     private fun List<PaykitAllowance>.anyCovers(request: PaykitIncomingRequest, kept: PaykitAllowanceState): Boolean =
         request.sats?.let { sats -> any { kept.covers(it, request) && it.fits(sats) } } == true
