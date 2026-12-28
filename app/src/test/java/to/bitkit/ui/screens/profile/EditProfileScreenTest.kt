@@ -23,6 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.models.PubkyProfile
+import to.bitkit.repositories.ProfileDeletion
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
@@ -44,7 +45,7 @@ class EditProfileScreenTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private var check = CompletableDeferred<Boolean>()
-    private val deletion = CompletableDeferred<Result<Unit>>()
+    private val deletion = CompletableDeferred<Result<ProfileDeletion>>()
     private val pubkyRepo = mock<PubkyRepo> {
         on { publicKey } doReturn MutableStateFlow(PUBLIC_KEY)
         on { signIn } doReturn MutableStateFlow(SIGN_IN)

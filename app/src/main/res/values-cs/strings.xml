@@ -659,6 +659,7 @@
     <string name="profile__auth_error_other_pubky">Tento požadavek je určen pro %1$s, ne pro pubky této peněženky.</string>
     <string name="profile__create_nav_title">Vytvořit profil</string>
     <string name="profile__delete_active_subscription">Aktivní předplatná brání odstranění tohoto profilu.</string>
+    <string name="profile__delete_addresses_unconfirmed">Profil byl smazán. Vaše platební adresy mohou být stále veřejné.</string>
     <string name="profile__edit_nav_title">Upravit profil</string>
     <string name="profile__nav_title">Profil</string>
     <string name="profile__pay_contacts_description">Používejte Bitkit se svými kontakty a posílejte platby přímo, kdykoli a kdekoli.</string>

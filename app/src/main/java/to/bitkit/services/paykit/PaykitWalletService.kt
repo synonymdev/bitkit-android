@@ -2339,6 +2339,9 @@ class PaykitWalletService @Inject constructor(
         } ?: Logger.warn("Gave up withdrawing public endpoints", context = TAG)
     }
 
+    /** Opening a wallet resets this confirmation. Check it before the next sign-in can begin. */
+    internal val publicEndpointsWithdrawn: Boolean get() = publicEndpoints.get().isTakenDown
+
     /** A profile deletion that failed after withdrawing leaves the profile in place: its endpoints publish again. */
     fun resumePublicEndpoints() = publicEndpoints.get().resume()
 
