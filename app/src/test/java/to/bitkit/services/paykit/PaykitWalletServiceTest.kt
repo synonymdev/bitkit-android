@@ -4249,6 +4249,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             on { isWaitingForRing } doReturn MutableStateFlow(false)
             onBlocking { needsApproval() } doReturn false
             onBlocking { isSessionEnded() } doReturn false
+            onBlocking { isRemoved() } doReturn false
         }
         return WalletUnreachedViewModel(mock(), service, pubkyRepo, ringSignInRepo)
     }

@@ -84,7 +84,7 @@ internal fun walletUnreached(viewModel: WalletUnreachedViewModel = hiltViewModel
     return { WalletUnreached(isWorking = isWorking, onClickTryAgain = viewModel::onClickTryAgain) }
 }
 
-/** Whether an empty list shows [walletUnreached] too, as Ring ended the session of the open wallet. */
+/** Whether an empty list shows [walletUnreached] too, as Ring ended Bitkit's session or removed it. */
 @Composable
 internal fun isWalletCutOff(viewModel: WalletUnreachedViewModel = hiltViewModel()): Boolean {
     val isCutOff by viewModel.isCutOff.collectAsStateWithLifecycle()

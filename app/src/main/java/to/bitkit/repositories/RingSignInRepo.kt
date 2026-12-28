@@ -151,6 +151,13 @@ class RingSignInRepo @Inject constructor(
             .getOrDefault(false)
     }
 
+    /** Whether Ring removed Bitkit from the signed-in identity, one of its own, and hasn't approved it again. */
+    suspend fun isRemoved(): Boolean = withContext(ioDispatcher) {
+        runSuspendCatching { paykitWalletService.isRemovedByRing() }
+            .onFailure { Logger.warn("Failed to read whether Ring removed Bitkit", it, context = TAG) }
+            .getOrDefault(false)
+    }
+
     /** Asks Ring as [retryPaykitWallet] does when it removed Bitkit from the signed-in identity, else answers false. */
     suspend fun reconnectRemoved(): Result<Boolean> = withContext(ioDispatcher) {
         runSuspendCatching {
