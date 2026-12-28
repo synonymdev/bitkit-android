@@ -615,6 +615,14 @@ class PaykitWalletService @Inject constructor(
      */
     val mayOpenLater: StateFlow<Boolean> = _mayOpenLater.asStateFlow()
 
+    private val _isRefused = MutableStateFlow(false)
+
+    /**
+     * Whether the last start left the wallet closed in a way that another one would too, as where another installation
+     * signs for the identity. Not where another phone goes on with the wallet, see [isPaused].
+     */
+    val isRefused: StateFlow<Boolean> = _isRefused.asStateFlow()
+
     private val _isFirstReadUnreached = MutableStateFlow(false)
 
     /**
@@ -1099,6 +1107,7 @@ class PaykitWalletService @Inject constructor(
                 isOpenRefused = signer != null || failure != null && !isUnreached
                 // One that only took the answer of another start leaves what that one found.
                 if (signer == null || failure != null) isSignedElsewhere = failure is WalletException.NotSigner
+                _isRefused.update { isOpenRefused && failure !is PaykitOnOtherPhone && nativeWallet == null }
                 // Last, as it has the wallet opened again after that wait. Another start may have opened it meanwhile.
                 _mayOpenLater.update { isUnreached && (nativeWallet == null || awaitsSessionCheck) }
                 // The lists wait for a wallet that doesn't open.
@@ -1850,6 +1859,7 @@ class PaykitWalletService @Inject constructor(
     internal fun runWallet(wallet: NativeWallet) {
         nativeWallet = wallet
         _mayOpenLater.update { false }
+        _isRefused.update { false }
         _isFirstReadUnreached.update { false }
         val isBeforeSignIn = pubkyRepo.get().publicKey.value == null
         openSigningWallet?.app = wallet
@@ -2461,6 +2471,7 @@ class PaykitWalletService @Inject constructor(
         mayReadAt.set(null)
         _isPaused.update { false }
         _mayOpenLater.update { false }
+        _isRefused.update { false }
         _isFirstReadUnreached.update { false }
         allowances.get().reset()
         automaticPayments.get().reset()

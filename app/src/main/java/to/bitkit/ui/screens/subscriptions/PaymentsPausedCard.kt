@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.subscriptions
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,11 +71,15 @@ internal fun walletPausedCard(viewModel: WalletPausedViewModel = hiltViewModel()
     return { WalletPausedCard(isWorking = isWorking, onClickUseThisPhone = viewModel::onClickUseThisPhone) }
 }
 
-/** What takes the place of a list's spinner while the wallet couldn't open for lack of an answer, or null. */
+/** What takes the place of a list's spinner while the wallet couldn't open, or null. */
 @Composable
 internal fun walletUnreached(viewModel: WalletUnreachedViewModel = hiltViewModel()): (@Composable () -> Unit)? {
     val isUnreached by viewModel.isUnreached.collectAsStateWithLifecycle()
     val isWorking by viewModel.isWorking.collectAsStateWithLifecycle()
+    val activity = LocalActivity.current
+    DisposableEffect(viewModel) {
+        onDispose { if (activity?.isChangingConfigurations != true) viewModel.stopWalletRetry() }
+    }
     if (!isUnreached) return null
     return { WalletUnreached(isWorking = isWorking, onClickTryAgain = viewModel::onClickTryAgain) }
 }

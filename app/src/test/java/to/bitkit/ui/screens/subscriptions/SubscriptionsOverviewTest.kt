@@ -19,6 +19,7 @@ import org.robolectric.annotation.Config
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.SubscriptionFrequency
@@ -133,13 +134,16 @@ class SubscriptionsOverviewTest {
             on { openToken } doReturn open
             on { startsInProgress } doReturn MutableStateFlow(1)
             on { isFirstReadUnreached } doReturn MutableStateFlow(false)
+            on { isRefused } doReturn MutableStateFlow(false)
         }
         val pubky = mock<PubkyRepo> {
+            on { publicKey } doReturn MutableStateFlow(null)
             on { awaitsSession } doReturn MutableStateFlow(false)
             on { isRestoringSession } doReturn MutableStateFlow(false)
             on { areLegacyPaymentsUnreached } doReturn MutableStateFlow(false)
         }
-        val viewModel = WalletUnreachedViewModel(wallet, pubky)
+        val ringSignIn = mock<RingSignInRepo> { onBlocking { needsApproval() } doReturn false }
+        val viewModel = WalletUnreachedViewModel(mock(), wallet, pubky, ringSignIn)
         var uiState by mutableStateOf(SubscriptionsUiState())
         composeRule.setContent {
             AppThemeSurface {

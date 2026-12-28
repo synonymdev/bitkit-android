@@ -2331,6 +2331,42 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an open that was refused is told until the wallet opens or the sign-in ends`() = feedTest {
+        val service = unenrolledPhone()
+        val enrolled = openWallet()
+        withHost(onLoad = { error("Nothing to load") }, enrolled = enrolled) { host, enrollment ->
+            var answer: WalletException? = null
+            stubApproval(host, enrollment) {
+                answer?.let { throw it }
+                SelfEnrollmentApproval(ALICE_BYTES, byteArrayOf(2), "", NEW_SIGNER.signerId)
+            }
+            val answers = listOf(
+                WalletException.RetryLater(failure("dispatch_unavailable")) to false,
+                WalletException.NotSigner() to true,
+                WalletException.UpdateRequired() to true,
+            )
+            for ((error, isRefused) in answers) {
+                answer = error
+                service.start(DISPATCH_ORIGIN)
+                assertEquals(isRefused, service.isRefused.value, "$error")
+            }
+
+            answer = WalletException.NotSigner()
+            service.start(DISPATCH_ORIGIN)
+            assertTrue(service.isRefused.value)
+            service.signOut()
+            assertFalse(service.isRefused.value, "Signed out")
+
+            service.start(DISPATCH_ORIGIN)
+            assertTrue(service.isRefused.value)
+            answer = null
+            service.start(DISPATCH_ORIGIN)
+            assertSame(enrolled, service.nativeWallet)
+            assertFalse(service.isRefused.value, "Open")
+        }
+    }
+
+    @Test
     fun `a refused session is kept with the enrollment until there is a new one`() = feedTest {
         val service = unenrolledPhone()
         assertFalse(service.isSessionRefused())
@@ -3911,6 +3947,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         ).apply { onForeground() }
     }
 
+    private fun unreachedScreen(service: PaykitWalletService): WalletUnreachedViewModel {
+        val ringSignInRepo = mock<RingSignInRepo> { onBlocking { needsApproval() } doReturn false }
+        return WalletUnreachedViewModel(mock(), service, pubkyRepo, ringSignInRepo)
+    }
+
     @Test
     fun `an open the server asked to wait with is not tried again before that, by itself or by the user`() = test {
         val opens = mutableListOf<Long>()
@@ -3918,7 +3959,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             opens += testScheduler.currentTime
             60_000uL
         }
-        val screen = WalletUnreachedViewModel(service, pubkyRepo)
+        val screen = unreachedScreen(service)
         starter(service).start(backgroundScope)
         runCurrent()
         assertEquals(listOf(0L), opens)
@@ -3947,7 +3988,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             opens += testScheduler.currentTime
             wait
         }
-        val screen = WalletUnreachedViewModel(service, pubkyRepo)
+        val screen = unreachedScreen(service)
         starter(service).start(backgroundScope)
         // By itself after 1, 2, 4 and 8 seconds, and next after 16.
         advanceTimeBy(16.seconds)
@@ -3971,7 +4012,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             opens += testScheduler.currentTime
             60_000uL
         }
-        val screen = WalletUnreachedViewModel(service, pubkyRepo)
+        val screen = unreachedScreen(service)
         service.start()
         advanceTimeBy(5.seconds)
 
@@ -6208,6 +6249,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             assertNull(service.nativeWallet)
             assertTrue(service.isPaused.value)
+            assertFalse(service.isRefused.value, "The lists say which phone goes on")
             assertEquals(PaykitAccountLoss.State.None, accountLoss.offered.value)
             assertFalse(isExpected(), "The lists end their loading")
             assertFalse(service.mayOpenLater.value)

@@ -1,9 +1,11 @@
 package to.bitkit.ui.screens.subscriptions
 
+import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import org.junit.Test
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -13,10 +15,16 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.R
+import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyIdentityReadiness
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.RingSignInError
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.shared.toast.ToastEventBus
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -25,24 +33,37 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
     private val openToken = MutableStateFlow(0L)
     private val startsInProgress = MutableStateFlow(0)
     private val isFirstReadUnreached = MutableStateFlow(false)
+    private val isRefused = MutableStateFlow(false)
     private val walletService = mock<PaykitWalletService> {
         on { mayOpenLater } doReturn mayOpenLater
         on { openToken } doReturn openToken
         on { startsInProgress } doReturn startsInProgress
         on { isFirstReadUnreached } doReturn isFirstReadUnreached
+        on { isRefused } doReturn isRefused
     }
     private val awaitsSession = MutableStateFlow(false)
     private val isRestoringSession = MutableStateFlow(false)
     private val areLegacyPaymentsUnreached = MutableStateFlow(false)
+    private val publicKey = MutableStateFlow<String?>("pubky")
     private val pubkyRepo = mock<PubkyRepo> {
+        on { publicKey } doReturn publicKey
         on { areLegacyPaymentsUnreached } doReturn areLegacyPaymentsUnreached
         on { awaitsSession } doReturn awaitsSession
         on { isRestoringSession } doReturn isRestoringSession
     }
+    private val isWaitingForRing = MutableStateFlow(false)
+    private var needsApproval = false
+    private val ringSignInRepo = mock<RingSignInRepo> {
+        on { isWaitingForRing } doReturn isWaitingForRing
+        onBlocking { needsApproval() } doSuspendableAnswer { needsApproval }
+    }
+    private val context = mock<Context> {
+        on { getString(R.string.profile__auth_error_title) } doReturn "Authorization Failed"
+    }
 
     @Test
     fun `a wallet is unreached from its first failed start until it is open, also while it tries again`() = test {
-        val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
+        val sut = createSut()
         startsInProgress.value = 1
         assertFalse(sut.isUnreached.value, "Still opening for the first time")
 
@@ -68,7 +89,7 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
     fun `a wallet is unreached, too, while the session it needs can't be restored`() = test {
         awaitsSession.value = true
         isRestoringSession.value = true
-        val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
+        val sut = createSut()
         assertFalse(sut.isUnreached.value, "Restoring the session for the first time")
 
         isRestoringSession.value = false
@@ -88,7 +109,7 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
         awaitsSession.value = true
         isRestoringSession.value = true
         startsInProgress.value = 1
-        val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
+        val sut = createSut()
 
         isRestoringSession.value = false
         assertFalse(sut.isUnreached.value, "Opening from this phone")
@@ -105,7 +126,7 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
         startsInProgress.value = 1
         val read = CompletableDeferred<Unit>()
         whenever(walletService.readAgain()).doSuspendableAnswer { read.await() }
-        val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
+        val sut = createSut()
         assertFalse(sut.isUnreached.value)
 
         isFirstReadUnreached.value = true
@@ -128,7 +149,7 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
         openToken.value = 1L
         val imported = CompletableDeferred<Boolean>()
         whenever(pubkyRepo.importLegacyContacts()).doSuspendableAnswer { imported.await() }
-        val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
+        val sut = createSut()
         assertFalse(sut.isUnreached.value)
 
         areLegacyPaymentsUnreached.value = true
@@ -148,7 +169,7 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
         awaitsSession.value = true
         val restore = CompletableDeferred<PubkyIdentityReadiness>()
         whenever(pubkyRepo.awaitIdentityReady()).doSuspendableAnswer { restore.await() }
-        val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
+        val sut = createSut()
 
         repeat(2) { sut.onClickTryAgain() }
         verify(pubkyRepo).awaitIdentityReady()
@@ -171,7 +192,7 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
         }
         var read = CompletableDeferred<Unit>()
         whenever(walletService.readAgain()).doSuspendableAnswer { read.await() }
-        val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
+        val sut = createSut()
 
         sut.onClickTryAgain()
         assertTrue(sut.isWorking.value)
@@ -190,7 +211,7 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
         mayOpenLater.value = true
         val starts = List(2) { Job() }
         whenever(walletService.launchStart()).thenReturn(starts.first(), starts.last())
-        val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
+        val sut = createSut()
         assertFalse(sut.isWorking.value)
 
         repeat(2) { sut.onClickTryAgain() }
@@ -212,7 +233,7 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
             CompletableDeferred<Unit>().also { waits += it }.await()
         }
         whenever(walletService.launchStart()).thenReturn(Job())
-        val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
+        val sut = createSut()
         sut.onClickTryAgain()
         assertTrue(sut.isWorking.value)
 
@@ -232,7 +253,7 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
     fun `try again while the wallet tries by itself makes no other start and ends with that one`() = test {
         mayOpenLater.value = true
         startsInProgress.value = 1
-        val sut = WalletUnreachedViewModel(walletService, pubkyRepo)
+        val sut = createSut()
         assertFalse(sut.isWorking.value, "Nobody asked for it")
 
         sut.onClickTryAgain()
@@ -242,4 +263,98 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
         assertFalse(sut.isWorking.value)
         verify(walletService, never()).launchStart()
     }
+
+    @Test
+    fun `a wallet that something else keeps closed is unreached too, also while it tries again`() = test {
+        val sut = createSut()
+        startsInProgress.value = 1
+        assertFalse(sut.isUnreached.value, "Still opening for the first time")
+
+        isRefused.value = true
+        startsInProgress.value = 0
+        assertTrue(sut.isUnreached.value)
+        whenever(walletService.launchStart()).thenReturn(Job())
+        sut.onClickTryAgain()
+        verify(walletService).launchStart()
+        verifyBlocking(ringSignInRepo, never()) { retryPaykitWallet() }
+
+        startsInProgress.value = 1
+        assertTrue(sut.isUnreached.value, "Trying again")
+
+        openToken.value = 1L
+        assertFalse(sut.isUnreached.value, "Open")
+        isRefused.value = false
+        startsInProgress.value = 0
+        openToken.value = 0L
+        assertFalse(sut.isUnreached.value, "Closed, though nothing kept it from opening")
+    }
+
+    @Test
+    fun `a wallet that only ring's approval opens is unreached, as after ring removed bitkit meanwhile`() = test {
+        openToken.value = 1L
+        val sut = createSut()
+        assertFalse(sut.isUnreached.value)
+
+        needsApproval = true
+        openToken.value = 0L
+        assertTrue(sut.isUnreached.value)
+
+        needsApproval = false
+        startsInProgress.value = 1
+        assertFalse(sut.isUnreached.value, "Ring approved bitkit, and the wallet opens")
+
+        needsApproval = true
+        startsInProgress.value = 0
+        assertTrue(sut.isUnreached.value)
+        needsApproval = false
+        publicKey.value = null
+        assertFalse(sut.isUnreached.value, "Signed out")
+    }
+
+    @Test
+    fun `try again asks ring where only its approval opens the wallet, and again while that waits`() = test {
+        needsApproval = true
+        var asked = 0
+        whenever(ringSignInRepo.retryPaykitWallet()).doSuspendableAnswer {
+            asked++
+            try {
+                isWaitingForRing.value = true
+                awaitCancellation()
+            } finally {
+                isWaitingForRing.value = false
+            }
+        }
+        val sut = createSut()
+
+        repeat(2) {
+            sut.onClickTryAgain()
+            assertEquals(it + 1, asked)
+            assertTrue(isWaitingForRing.value)
+            assertFalse(sut.isWorking.value, "The button opens Ring again")
+            assertTrue(sut.isUnreached.value)
+        }
+        verify(walletService, never()).launchStart()
+
+        sut.stopWalletRetry()
+        assertFalse(isWaitingForRing.value, "The list was left")
+    }
+
+    @Test
+    fun `try again tells when ring refused`() = test {
+        needsApproval = true
+        val answer = CompletableDeferred<Result<Boolean>>()
+        whenever(ringSignInRepo.retryPaykitWallet()).doSuspendableAnswer { answer.await() }
+        val toasts = mutableListOf<Toast>()
+        backgroundScope.launch { ToastEventBus.events.collect { toasts += it } }
+        val sut = createSut()
+
+        sut.onClickTryAgain()
+        assertTrue(sut.isWorking.value, "Ring isn't open yet")
+        answer.complete(Result.failure(RingSignInError()))
+
+        assertFalse(sut.isWorking.value)
+        assertEquals("Authorization Failed", toasts.single().title)
+    }
+
+    private fun createSut() = WalletUnreachedViewModel(context, walletService, pubkyRepo, ringSignInRepo)
 }
