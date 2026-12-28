@@ -3874,6 +3874,7 @@ class PaykitWalletRequestsTest {
         requestPresenter = Lazy { mock() },
         reminders = Lazy { mock() },
         keepContactPaymentsOn = Lazy { mock() },
+        pushRegistration = Lazy { mock() },
         sharedPubkyClient = mock(),
         backedUpRecords = Lazy { mock() },
         leftRecords = Lazy { mock() },

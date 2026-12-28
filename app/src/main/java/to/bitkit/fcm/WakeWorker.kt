@@ -54,11 +54,14 @@ class WakeWorker @AssistedInject constructor(
         )
     }
 
-    override suspend fun getForegroundInfo(): ForegroundInfo = ForegroundInfo(
-        ID_NOTIFICATION_WAKE,
-        applicationContext.notificationBuilder(channelId = CHANNEL_ID_NODE)
-            .setContentTitle(applicationContext.getString(R.string.app_name))
-            .setContentText(applicationContext.getString(R.string.notification__service__body))
-            .build(),
-    )
+    override suspend fun getForegroundInfo(): ForegroundInfo = applicationContext.wakeForegroundInfo()
 }
+
+/** What Android before 12 shows while a push is handled, as it runs an expedited job as a foreground service. */
+internal fun Context.wakeForegroundInfo(id: Int = ID_NOTIFICATION_WAKE) = ForegroundInfo(
+    id,
+    notificationBuilder(channelId = CHANNEL_ID_NODE)
+        .setContentTitle(getString(R.string.app_name))
+        .setContentText(getString(R.string.notification__service__body))
+        .build(),
+)

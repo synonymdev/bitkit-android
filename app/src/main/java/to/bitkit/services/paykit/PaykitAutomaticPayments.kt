@@ -357,6 +357,19 @@ class PaykitAutomaticPayments internal constructor(
         return true
     }
 
+    /** A wake cannot promise the user needs to pay while an existing Allowance could cover the request. */
+    suspend fun coveredOnWake(wallet: NativeWallet, incoming: List<PaykitIncomingRequest>): Set<String> {
+        if (!isEnabled.first()) return emptySet()
+        val kept = journal.read()
+        val listed = allowances.listed(wallet)
+        check(listed.hasAll) { "Incomplete Allowance list" }
+        val paying = activeWhileEnabled(wallet, listed.entries).orEmpty().filter { kept.isPaying(it) }
+        val since = enabledAtMs.first()
+        return incoming.filter {
+            isUnanswered(it, emptySet(), kept, paying, since, emptyList()) && paying.anyCovers(it, kept)
+        }.keys
+    }
+
     /**
      * Counts a read of the feed as the wallet answers it. [onReceived] can come much later, and Paykit knows by the
      * answer all that the read brought: a payment it holds back after that needs another one.

@@ -471,6 +471,8 @@
     <string name="migration__title">MIGRANT\n&lt;accent&gt;CARTERA&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Canal de notificació per al servei en primer pla del node Lightning</string>
     <string name="notification__channel_node__name">Notificació del node Lightning</string>
+    <string name="notification__payment_request__body">%1$s sol·licita un pagament. Obre Bitkit per pagar-lo.</string>
+    <string name="notification__payment_request__title">Nova sol·licitud de pagament</string>
     <string name="notification__received__body_amount">Rebut %s</string>
     <string name="notification__received__title">Pagament rebut</string>
     <string name="notification__service__body">Bitkit s\'executa en segon pla perquè puguis rebre pagaments i sol·licituds</string>
@@ -655,6 +657,7 @@
     <string name="profile__auth_error_other_pubky">Aquesta sol·licitud és per a %1$s, no per al pubky d\'aquesta cartera.</string>
     <string name="profile__create_nav_title">Crear perfil</string>
     <string name="profile__delete_active_subscription">Les subscripcions actives impedeixen eliminar aquest perfil.</string>
+    <string name="profile__delete_addresses_unconfirmed">S’ha suprimit el perfil. Pot ser que les teves adreces de pagament encara siguin públiques.</string>
     <string name="profile__edit_nav_title">Editar perfil</string>
     <string name="profile__nav_title">Perfil</string>
     <string name="profile__pay_contacts_description">Utilitza Bitkit amb els teus contactes per enviar pagaments directament, en qualsevol moment i a qualsevol lloc.</string>

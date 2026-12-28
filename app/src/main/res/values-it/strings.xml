@@ -470,6 +470,8 @@
     <string name="migration__title">MIGRAZIONE\n&lt;accent&gt;WALLET&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Canale di notifica per il servizio in primo piano del nodo Lightning</string>
     <string name="notification__channel_node__name">Notifica nodo Lightning</string>
+    <string name="notification__payment_request__body">%1$s richiede un pagamento. Apri Bitkit per pagarlo.</string>
+    <string name="notification__payment_request__title">Nuova richiesta di pagamento</string>
     <string name="notification__received__body_amount">Ricevuto %s</string>
     <string name="notification__received__title">Pagamento Ricevuto</string>
     <string name="notification__service__body">Bitkit è in esecuzione in background per permetterti di ricevere pagamenti e richieste</string>
@@ -654,6 +656,7 @@
     <string name="profile__auth_error_other_pubky">Questa richiesta è per %1$s, non per il pubky di questo portafoglio.</string>
     <string name="profile__create_nav_title">Crea Profilo</string>
     <string name="profile__delete_active_subscription">Gli abbonamenti attivi impediscono la rimozione di questo profilo.</string>
+    <string name="profile__delete_addresses_unconfirmed">Profilo eliminato. I tuoi indirizzi di pagamento potrebbero essere ancora pubblici.</string>
     <string name="profile__edit_nav_title">Modifica Profilo</string>
     <string name="profile__nav_title">Profilo</string>
     <string name="profile__pay_contacts_description">Usa Bitkit con i tuoi contatti per inviare pagamenti direttamente, in qualsiasi momento, ovunque.</string>

@@ -606,6 +606,7 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - Use `SparkService` to wrap the Breez Spark SDK and `SparkRepo` for Spark's state and business logic; `LightningRepo` decides per payment whether Spark or the node pays or receives (`docs/spark.md`)
 - Use `SparkExitRepo` to run the Spark emergency exit, with `SparkExitDriver` as its state machine and `SparkExitStore` for its record (`docs/spark-exit.md`)
 - Use `WakeRepo` to register with the wake gateway, and `WakeWorker` with `WakeInbox` to handle the wakes received via cloud messages; add a topic's handler to `WakeHandlers`
+- Use `PaykitPushRegistration` to register with the Paykit push relay, and `PaykitRequestCheck` to handle its wakes, which carry no content
 - Use `*Services` to wrap rust library code exposed via bindings
 - Use CQRS pattern of Command + Handler like it's done in the `NotifyPaymentReceived` + `NotifyPaymentReceivedHandler` setup
 - Run background work that uses the network and must not stop when the user closes the app (loading the Paykit Server accounts after node start, a Spark exit) in a WorkManager `CoroutineWorker` (`@HiltWorker`), queued as unique work with a network constraint, never in a coroutine on a ViewModel, repository or app scope; see `WatchOnlyAccountsWorker` and `SparkExitWorker`

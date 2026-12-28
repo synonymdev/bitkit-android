@@ -28,6 +28,7 @@ import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitPaymentCheck
+import to.bitkit.services.paykit.PaykitRequestNotifications
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
@@ -50,6 +51,7 @@ import kotlin.time.Clock
  * trimmed to the requests the wallet still lists. The payment of a tapped reminder opens first, shown before or not. An
  * Allowance a contact asks this wallet to pay under and a subscription a contact proposes open the same way, before
  * the requests; the shown ones are kept in the wallet backup, so they also last across a restore.
+ * Each read also takes away the notifications of requests that no longer wait for the user.
  */
 @Singleton
 class PaymentRequestPresenter internal constructor(
@@ -60,6 +62,7 @@ class PaymentRequestPresenter internal constructor(
     private val ioDispatcher: CoroutineDispatcher,
     /** The payments that may have paid. */
     private val checks: suspend () -> List<PaykitPaymentCheck>,
+    private val notifications: PaykitRequestNotifications,
     private val clock: Clock = Clock.System,
     private val identity: () -> String?,
 ) {
@@ -70,6 +73,7 @@ class PaymentRequestPresenter internal constructor(
         shownRequests: PaykitShownRequests,
         walletBackup: PaykitWalletBackupStore,
         walletService: Lazy<PaykitWalletService>,
+        notifications: PaykitRequestNotifications,
         pubkyRepo: PubkyRepo,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
@@ -79,6 +83,7 @@ class PaymentRequestPresenter internal constructor(
         walletBackup,
         ioDispatcher,
         checks = { walletService.get().warnedPayments() },
+        notifications = notifications,
         identity = { pubkyRepo.publicKey.value },
     )
 
@@ -148,6 +153,7 @@ class PaymentRequestPresenter internal constructor(
             val identity = identity() ?: return
             // Before the read, so a read of the store from before the feed's never takes the first presentation.
             val isSynced = requests.isSynced
+            val notified = notifications.posted()
             val (incoming, unpaid) = runSuspendCatching { readIncoming() }.getOrElse {
                 // The wallet opens after the node; the next change notification checks again.
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load payment requests", it, context = TAG)
@@ -162,6 +168,9 @@ class PaymentRequestPresenter internal constructor(
                 incoming.filter { it.status == PaykitIncomingRequest.Status.EXPIRED && it.key in unopened }
             }
             if (expired.isNotEmpty()) _expired.tryEmit(expired)
+            if (isSynced && notified.isNotEmpty() && runSuspendCatching { requests.listedKeys() }.getOrNull() != null) {
+                notifications.removeSettled(notified, unpaid)
+            }
             if (presentRequested(unpaid, isSynced, started, canPresent, present)) return
             // Until the feed was read, the store may still hold requests paid or withdrawn since.
             if (!isSynced) return
@@ -378,6 +387,7 @@ class PaymentRequestPresenter internal constructor(
         shownFor = null
         requested = null
         payable.update { emptySet() }
+        notifications.clear()
     }
 
     /** Resets, then waits out a check or mark under way, so none saves the shown requests after a wipe. */
@@ -394,16 +404,27 @@ class PaymentRequestPresenter internal constructor(
  */
 @Singleton
 class PaykitShownRequests @Inject constructor(
-    private val keychain: Keychain,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
-) {
-    companion object {
-        private val KEY = Keychain.Key.PAYKIT_SHOWN_PAYMENT_REQUESTS.name
-    }
+    keychain: Keychain,
+    @IoDispatcher ioDispatcher: CoroutineDispatcher,
+) : PaykitRequestRecord(Keychain.Key.PAYKIT_SHOWN_PAYMENT_REQUESTS, keychain, ioDispatcher)
 
+/** The payment requests a notification told the user about, kept as the shown ones are. */
+@Singleton
+class PaykitNotifiedRequests @Inject constructor(
+    keychain: Keychain,
+    @IoDispatcher ioDispatcher: CoroutineDispatcher,
+) : PaykitRequestRecord(Keychain.Key.PAYKIT_NOTIFIED_PAYMENT_REQUESTS, keychain, ioDispatcher)
+
+/** Keys of payment requests by identity, in the keychain under [key]. */
+sealed class PaykitRequestRecord(
+    key: Keychain.Key,
+    private val keychain: Keychain,
+    private val ioDispatcher: CoroutineDispatcher,
+) {
+    private val keychainKey = key.name
     private val mutex = Mutex()
 
-    /** The requests shown to [identity]; throws when the stored set can't be read. */
+    /** The requests recorded for [identity]; throws when the stored set can't be read. */
     suspend fun load(identity: String): Set<String> = withContext(ioDispatcher) { read()[identity].orEmpty() }
 
     /** Saves [keys] for [identity]; a stored set that can't be read is never saved over. */
@@ -411,10 +432,10 @@ class PaykitShownRequests @Inject constructor(
         mutex.withLock {
             val all = read()
             val next = if (keys.isEmpty()) all - identity else all + (identity to keys)
-            keychain.upsertString(KEY, Json.encodeToString(next))
+            keychain.upsertString(keychainKey, Json.encodeToString(next))
         }
     }
 
     private fun read(): Map<String, Set<String>> =
-        keychain.loadString(KEY)?.let { Json.decodeFromString<Map<String, Set<String>>>(it) }.orEmpty()
+        keychain.loadString(keychainKey)?.let { Json.decodeFromString<Map<String, Set<String>>>(it) }.orEmpty()
 }

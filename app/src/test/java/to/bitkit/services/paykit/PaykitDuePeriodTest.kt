@@ -327,6 +327,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { mock() },
         locksReaders = Lazy { mock() },
+        pushRegistration = Lazy { mock() },
         sharedPubkyClient = mock(),
         backedUpRecords = Lazy { mock() },
         leftRecords = Lazy { mock() },

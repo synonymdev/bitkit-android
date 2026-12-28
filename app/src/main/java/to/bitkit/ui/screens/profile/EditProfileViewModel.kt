@@ -42,6 +42,7 @@ import to.bitkit.models.pubkyAppLinkError
 import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
+import to.bitkit.repositories.ProfileDeletion
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyProfileChangedError
@@ -451,11 +452,15 @@ class EditProfileViewModel @Inject constructor(
             )
         }
         try {
+            val removal = _uiState.value.removal
             val result = pubkyRepo.deleteProfileWithSessionRetry(signIn, _uiState.value.endsSubscriptions)
             if (result.isSuccess) {
+                val warn = removal == ProfileRemoval.DELETE &&
+                    result.getOrNull() == ProfileDeletion.ADDRESSES_UNCONFIRMED
+                val title = if (warn) R.string.profile__delete_addresses_unconfirmed else removal.successToast
                 ToastEventBus.send(
-                    type = Toast.ToastType.SUCCESS,
-                    title = context.getString(_uiState.value.removal.successToast),
+                    type = if (warn) Toast.ToastType.WARNING else Toast.ToastType.SUCCESS,
+                    title = context.getString(title),
                 )
                 _effects.emit(EditProfileEffect.DeleteSuccess)
             } else if (result.exceptionOrNull() == PubkyContactError.SignInChanged) {

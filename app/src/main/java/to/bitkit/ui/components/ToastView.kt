@@ -77,6 +77,7 @@ fun ToastView(
     modifier: Modifier = Modifier,
     hazeState: HazeState = rememberHazeState(blurEnabled = true),
     hazeStyle: HazeStyle = CupertinoMaterials.thin(containerColor = toast.tintColor()),
+    paymentLabel: String? = null,
     onDragStart: () -> Unit = {},
     onDragEnd: () -> Unit = {},
 ) {
@@ -197,6 +198,13 @@ fun ToastView(
                         color = tintColor,
                     )
                 }
+                paymentLabel?.let { label ->
+                    Caption(
+                        text = label,
+                        color = Colors.White,
+                        maxLines = 1,
+                    )
+                }
                 toast.description?.let { description ->
                     Caption(
                         text = description,
@@ -235,6 +243,7 @@ fun ToastView(
 @Composable
 private fun ToastHost(
     toast: Toast?,
+    paymentLabel: (Toast.EarlierPayment) -> String?,
     hazeState: HazeState,
     onDismiss: () -> Unit,
     onDragStart: () -> Unit = {},
@@ -253,6 +262,8 @@ private fun ToastHost(
         if (it != null) {
             ToastView(
                 toast = it,
+                // Recheck privacy inside the animation, including the message that is fading out.
+                paymentLabel = it.earlierPayment?.let(paymentLabel),
                 onDismiss = onDismiss,
                 hazeState = hazeState,
                 onDragStart = onDragStart,
@@ -267,6 +278,7 @@ fun ToastOverlay(
     toast: Toast?,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    paymentLabel: (Toast.EarlierPayment) -> String? = { null },
     hazeState: HazeState = rememberHazeState(blurEnabled = true),
     onDragStart: () -> Unit = {},
     onDragEnd: () -> Unit = {},
@@ -277,6 +289,7 @@ fun ToastOverlay(
     ) {
         ToastHost(
             toast = toast,
+            paymentLabel = paymentLabel,
             hazeState = hazeState,
             onDismiss = onDismiss,
             onDragStart = onDragStart,

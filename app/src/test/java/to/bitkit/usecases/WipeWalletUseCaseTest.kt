@@ -83,6 +83,7 @@ import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
+import to.bitkit.services.paykit.PaykitRequestCheck
 import to.bitkit.services.paykit.PaykitRingSignIn
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
@@ -145,6 +146,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val filesDir by lazy { folder.newFolder("files") }
     private val context = mock<Context>()
     private val paymentRequestPresenter = mock<PaymentRequestPresenter>()
+    private val paykitRequestCheck = mock<PaykitRequestCheck>()
     private val paykitLegacyImport = mock<PaykitLegacyImport>()
     private val quickPayRepo = mock<QuickPayRepo>()
 
@@ -221,6 +223,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         wakeRepo = wakeRepo,
         watchLinkRepo = Provider { watchLinkRepo },
         paymentRequestPresenter = Provider { paymentRequestPresenter },
+        paykitRequestCheck = Provider { paykitRequestCheck },
         paykitLegacyImport = Provider { paykitLegacyImport },
         quickPayRepo = quickPayRepo,
     )
@@ -510,6 +513,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             wakeRepo,
             watchLinkRepo,
             paymentRequestPresenter,
+            paykitRequestCheck,
             paykitLegacyImport,
             firebaseMessaging,
             firebaseInstallations,
@@ -531,6 +535,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(watchLinkRepo).forget()
         inOrder.verify(paykitWalletService).shutdown()
         inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
+        inOrder.verify(paykitRequestCheck).resetForWipe()
         inOrder.verify(paymentRequestPresenter).resetForWipe()
         inOrder.verify(paykitLegacyImport).resetForWipe()
         inOrder.verify(usdtRepo).wipe(any())
