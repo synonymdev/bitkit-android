@@ -468,8 +468,8 @@ class OnchainEventPumpTest : BaseUnitTest() {
         assertEquals(
             listOf(
                 OnchainEventNotice.Received(TX, SATS.toULong()),
-                OnchainEventNotice.Received(OTHER_TX, (SATS + 1).toULong()),
                 OnchainEventNotice.ReceivedReplaced(TX),
+                OnchainEventNotice.Received(OTHER_TX, (SATS + 1).toULong()),
             ),
             notices,
         )
@@ -1307,7 +1307,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
         )
         drain(confirmed(TX), confirmed(OTHER_TX, sats = 700))
 
-        assertEquals(listOf(TX to SATS.toULong(), OTHER_TX to 700uL), receivedNotices().map { it.txid to it.sats })
+        assertEquals(listOf(OTHER_TX to 700uL, TX to SATS.toULong()), receivedNotices().map { it.txid to it.sats })
         assertNull(stored(THIRD_TX).seenAt)
     }
 
@@ -1332,6 +1332,19 @@ class OnchainEventPumpTest : BaseUnitTest() {
         drainRestored(99u, received("unconfirmed"))
         drainRestored(99u, confirmed("unconfirmed"))
         assertEquals(listOf("new", "unconfirmed"), receivedNotices().map { it.txid })
+    }
+
+    @Test
+    fun `the payments of one drain are told oldest first, and the one to the shown address last`() = pumpTest {
+        shown.value = OnchainShown(savedAddress = "address-of-$SATS")
+
+        drain(
+            confirmed(TX, blockTime = NOW - 600),
+            confirmed(OTHER_TX, sats = 700, blockTime = NOW - 60),
+            confirmed(THIRD_TX, sats = 800, blockTime = NOW - 300),
+        )
+
+        assertEquals(listOf(THIRD_TX, OTHER_TX, TX), receivedNotices().map { it.txid })
     }
 
     @Test

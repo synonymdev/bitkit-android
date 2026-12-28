@@ -454,6 +454,9 @@ class OnchainEventPump internal constructor(
      * the wallet is still the open one: whatever waits for that turn waits for one read at most, and an error from
      * it ends the drain between two reads. A caller that is cancelled is noticed there too.
      *
+     * The received payments are told when the drain ends, in any way: the oldest first, and one to a shown address
+     * last, because each sheet replaces the one before it.
+     *
      * Throws when the wallet cannot be read or acknowledged, and when an event cannot be applied yet. What was
      * acknowledged before stays done, and the next drain goes on from there.
      */
@@ -471,6 +474,7 @@ class OnchainEventPump internal constructor(
             }
             return drain.result()
         } finally {
+            drain.receivedInOrder().forEach { notice -> tell { it.notice(notice) } }
             if (drain.hasIncoming) tell { it.incomingApplied() }
         }
     }
@@ -791,7 +795,7 @@ class OnchainEventPump internal constructor(
         batch.neverNews -= activity.id
         if (announces) {
             val notice = OnchainEventNotice.Received(txid, found.transaction.amountSats.toULong() - alreadyTold)
-            tell { it.notice(notice) }
+            drain.received += found to notice
         }
     }
 
@@ -858,6 +862,13 @@ private class Drain(val wallet: OnchainWalletInterface, val walletIndex: Int) {
     /** The addresses the receive screen told about. */
     var told: Set<String> = emptySet()
 
+    /** What is announced, with the payments, until the drain ends. */
+    val received = mutableListOf<Pair<Found, OnchainEventNotice.Received>>()
+
+    fun receivedInOrder(): List<OnchainEventNotice.Received> = received
+        .sortedWith(compareBy({ (found, _) -> found.pays(shown) }, { (found, _) -> found.time }))
+        .map { (_, notice) -> notice }
+
     fun result() = OnchainEventDrainResult(applied, skippedTxids.toList())
 }
 
@@ -869,6 +880,9 @@ private class Found(
     val blockHeight: UInt? = null,
 ) {
     val isIncoming get() = transaction.amountSats > 0 && !event.own
+
+    /** Its block's time, else when the wallet first saw it. */
+    val time: ULong get() = blockTime ?: transaction.firstSeen
 
     /** Passes the lines of the rule that need no activity. */
     fun isNews(drain: Drain) = isIncoming && !isBeforeRestore(drain) && (!event.history || pays(drain.shown))
