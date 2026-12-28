@@ -154,6 +154,7 @@ import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.repositories.PubkySignInEndedError
 import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.security.WipeCoordinator
@@ -228,11 +229,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val publicKey = MutableStateFlow<String?>(ALICE)
     private val awaitsSession = MutableStateFlow(false)
     private val isRestoringSession = MutableStateFlow(false)
-    private val pubkyRepo = mock<PubkyRepo> {
+    private val pubkyRepo: PubkyRepo = mock {
         on { publicKey } doReturn publicKey
         on { awaitsSession } doReturn awaitsSession
         on { isRestoringSession } doReturn isRestoringSession
         on { areLegacyPaymentsUnreached } doReturn MutableStateFlow(false)
+        // The same as without the user's tap, unless a test tells them apart.
+        onBlocking { ensureDispatchSessionToManage(any(), any()) } doSuspendableAnswer {
+            pubkyRepo.ensureDispatchSession(it.getArgument(0), it.getArgument(1))
+        }
     }
     private val publicEndpoints = mock<PublicPaykitRepo>()
     private val keepContactPaymentsOn = mock<KeepContactPaymentsOnUseCase>()
@@ -2459,6 +2464,94 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertFalse(service.isSessionRefused())
         assertEquals(RING_PUBKY, service.ringManagedPubky())
     }
+
+    @Test
+    fun `a start without a session waits for ring's approval and leaves everything as it is`() = feedTest {
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        val service = unenrolledPhone()
+        val state = PaykitEnrollmentState.fresh(ALICE).sessionRefused()
+        keepEnrollment(state)
+        stubSessionEnded()
+
+        withHost(onLoad = { error("Nothing to load") }) { _, enrollment ->
+            repeat(2) { assertEquals(OtherSigner.UNKNOWN, service.tryStart(DISPATCH_ORIGIN)) }
+            assertTrue(service.start(DISPATCH_ORIGIN))
+            verifyBlocking(enrollment, never()) { beginEnrollment(any(), any()) }
+        }
+
+        assertTrue(service.needsRingApproval())
+        assertTrue(service.canManageHere())
+        assertEquals(Json.encodeToString(state), Json.encodeToString(savedEnrollment()))
+        verify(store, never()).delete()
+        verify(requests, never()).forgetActions()
+        verify(requests, never()).onAppRemoved(any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `the wallet of an installed app opens without a session, and closes once its app was removed`() = feedTest {
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        installUnreadable(ownEnrollment().sessionRefused())
+        stubSessionEnded()
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val isRemoved = CompletableDeferred<Unit>()
+        val wallet = mock<NativeWallet>()
+        whenever(wallet.appId()).thenReturn(byteArrayOf(1, 2))
+        stubReads(wallet) {
+            isRemoved.await()
+            throw removal()
+        }
+        withHost(onLoad = { wallet }) { _, enrollment ->
+            assertNull(service.tryStart(DISPATCH_ORIGIN))
+            // What it holds stays on the screen.
+            assertSame(wallet, service.nativeWallet)
+
+            isRemoved.complete(Unit)
+            advanceTimeBy(1.minutes)
+
+            assertNull(service.nativeWallet)
+            assertEquals(OtherSigner.UNKNOWN, service.tryStart(DISPATCH_ORIGIN))
+            verifyBlocking(enrollment, never()) { beginEnrollment(any(), any()) }
+        }
+        assertEquals("0102", savedEnrollment()?.removedAppId)
+        assertTrue(service.isSessionRefused())
+        assertTrue(service.needsRingApproval())
+    }
+
+    @Test
+    fun `the user's tap to manage a pubky in bitkit doesn't wait for ring's approval`() = feedTest {
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        val service = unenrolledPhone()
+        keepEnrollment(PaykitEnrollmentState.fresh(ALICE).sessionRefused())
+        stubSessionEnded()
+        whenever(pubkyRepo.ensureDispatchSessionToManage(eq(SECRET_KEY), any())).doSuspendableAnswer {
+            service.forgetSessionRefused()
+            Result.success(Unit)
+        }
+        val enrolled = openWallet()
+        withHost(onLoad = { error("Nothing to load") }, enrolled = enrolled) { host, enrollment ->
+            var isSigner = false
+            stubApproval(host, enrollment) {
+                if (!isSigner) throw WalletException.NotSigner()
+                SelfEnrollmentApproval(ALICE_BYTES, byteArrayOf(2), "", NEW_SIGNER.signerId)
+            }
+            whenever(host.startAccountAgain(any(), anyOrNull(), any(), anyOrNull())).doSuspendableAnswer {
+                NEW_SIGNER.also { isSigner = true }
+            }
+            assertEquals(OtherSigner.UNKNOWN, service.tryStart(DISPATCH_ORIGIN))
+            verifyBlocking(pubkyRepo, never()) { ensureDispatchSessionToManage(any(), any()) }
+
+            service.manageHere(DISPATCH_ORIGIN)
+        }
+
+        assertSame(enrolled, service.nativeWallet)
+        assertNull(service.ringManagedPubky())
+        assertFalse(service.isSessionRefused())
+    }
+
+    // Only Ring's approval brings the signed-in identity a session.
+    private suspend fun stubSessionEnded() =
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any()))
+            .thenReturn(Result.failure(PubkySignInEndedError))
 
     @Test
     fun `ring manages a pubky made in bitkit too whose signer this wallet never knew`() = feedTest {

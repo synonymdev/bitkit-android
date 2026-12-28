@@ -94,6 +94,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignInEndedError
 import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.repositories.isTemporaryBackupFailure
 import to.bitkit.services.PubkyService
@@ -1141,11 +1142,10 @@ class PaykitWalletService @Inject constructor(
         // Not with an open wallet: another start opened it, and a sign-out that began since keeps it for a last backup.
         mutex.withLock { if (isCurrent() && nativeWallet == null) hasSignedOut = false }
         if (!isBeforeSignIn) {
-            ensureSession(key, isCurrent).onFailure {
-                Logger.warn("Failed to extend the Pubky session for Paykit", it, context = TAG)
-                onEnd(it, !isReplaced(key) && isCurrent() && (nativeWallet == null || awaitsSessionCheck))
-                // That can be how the user's end of Bitkit's sign-in was found.
-                return OtherSigner.RING.takeIf { isRemovedByRing(key.ringPubky) }
+            val failure = sessionFailure(ensureSession(key, isCurrent, isUsersChoice = takeOver != null), key)
+            if (failure != null) {
+                onEnd(failure, !isReplaced(key) && isCurrent() && (nativeWallet == null || awaitsSessionCheck))
+                return signerWithout(failure, key)
             }
         }
         var isAppDropped = false
@@ -1189,6 +1189,23 @@ class PaykitWalletService @Inject constructor(
         // Once more, as the identity's own session can't be ensured under the lock. A stop or sign-out since the first
         // run began still wins.
         return startLocked(dispatchOrigin, takeOver, startedAt, onEnd)
+    }
+
+    // What keeps the wallet of [key] closed without the [session], or null where it opens. A pubky made in Bitkit that
+    // waits for Ring's approval is signed for elsewhere. An app that is still installed opens with what it holds, and
+    // learns from its feed that it is over.
+    private suspend fun sessionFailure(session: Result<Unit>, key: IdentityKey): Throwable? {
+        val error = session.exceptionOrNull() ?: return null
+        Logger.warn("Failed to extend the Pubky session for Paykit", error, context = TAG)
+        if (key.ringPubky != null || error !is PubkySignInEndedError) return error
+        return if (enrollmentOf(key.secretKeyHex) == null) WalletException.NotSigner() else null
+    }
+
+    // Who signs for the identity of [key], as [failure] of its session says. That can be how the user's end of Bitkit's
+    // sign-in was found.
+    private fun signerWithout(failure: Throwable, key: IdentityKey): OtherSigner? = when (failure) {
+        is WalletException.NotSigner -> OtherSigner.UNKNOWN
+        else -> OtherSigner.RING.takeIf { isRemovedByRing(key.ringPubky) }
     }
 
     // Who signs for the identity of [key] instead of Bitkit, as the open that failed with [error] found. What a start
@@ -1276,10 +1293,18 @@ class PaykitWalletService @Inject constructor(
     }
 
     // An app Ring approved has the session Ring granted it until its identity signs out. From then on it writes through
-    // the identity's own session, as one approved with the identity's key does.
-    private suspend fun ensureSession(key: IdentityKey, isCurrent: () -> Boolean): Result<Unit> = runSuspendCatching {
+    // the identity's own session, as one approved with the identity's key does. [isUsersChoice] is for [manageHere].
+    private suspend fun ensureSession(
+        key: IdentityKey,
+        isCurrent: () -> Boolean,
+        isUsersChoice: Boolean = false,
+    ): Result<Unit> = runSuspendCatching {
         if (key.ringPubky != null && hasRingSession(key.ringPubky)) return@runSuspendCatching
-        pubkyRepo.get().ensureDispatchSession(key.secretKeyHex, isCurrent).getOrThrow()
+        val pubkyRepo = pubkyRepo.get()
+        when {
+            isUsersChoice -> pubkyRepo.ensureDispatchSessionToManage(key.secretKeyHex, isCurrent)
+            else -> pubkyRepo.ensureDispatchSession(key.secretKeyHex, isCurrent)
+        }.getOrThrow()
     }
 
     // Not that of an enrollment the next open drops, which ends its session.
@@ -1733,7 +1758,7 @@ class PaykitWalletService @Inject constructor(
         dispatchOrigin: String,
         takeOver: SigningTakeOver,
     ) {
-        useOwnSession(wallet.publicKey, takeOver.mayStart)
+        useOwnSession(wallet.publicKey, takeOver.mayStart, isUsersChoice = true)
         whileSignerInUse {
             wallet.run { host ->
                 withOwnKey(wallet.publicKey) { identity, identitySecret ->
@@ -1749,9 +1774,9 @@ class PaykitWalletService @Inject constructor(
     // The session Ring granted the app it approved lacks the signer's own files, and Paykit never asks again for what
     // the homeserver refuses. The identity's own has the app's files too, so it takes over for good before the call:
     // Paykit can finish one that failed, or was cut off, by itself.
-    private suspend fun useOwnSession(publicKey: String, mayStart: () -> Boolean) {
+    private suspend fun useOwnSession(publicKey: String, mayStart: () -> Boolean, isUsersChoice: Boolean = false) {
         val key = identityKey() ?: throw PaykitWalletClosedError()
-        ensureSession(key, mayStart).getOrThrow()
+        ensureSession(key, mayStart, isUsersChoice).getOrThrow()
         if (!mayStart()) throw PaykitWalletClosedError()
         val enrollment = KeychainPaykitEnrollmentStateStore(keychain, json).load() ?: return
         endedRingSession = enrollment.ringSessionOf(publicKey) ?: return
