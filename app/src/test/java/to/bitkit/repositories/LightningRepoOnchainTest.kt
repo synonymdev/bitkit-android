@@ -3,6 +3,7 @@ package to.bitkit.repositories
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.FeeRates
 import com.synonym.bitkitcore.OnchainWalletException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -66,6 +67,7 @@ import to.bitkit.test.idleSparkRepo
 import to.bitkit.test.readyOnchainReadiness
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -205,6 +207,60 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     private fun monitor(vararg types: String, selected: String = "nativeSegwit") {
         settings.value = SettingsData(selectedAddressType = selected, addressTypesToMonitor = types.toList())
     }
+
+    // region child fee rate
+
+    @Test
+    fun `a child takes the app's fast rate when the server has no estimate`() = test {
+        val blocktank = coreService.blocktank
+        whenever(blocktank.getFees()).thenReturn(Result.success(RATES))
+        doSuspendableAnswer { throw OnchainWalletException.FeeEstimateUnavailable() }
+            .whenever(backend).cpfpFeeRate("parent")
+        whenever(backend.cpfpFeeRateForTarget("parent", RATES.fast.toULong())).thenReturn(37uL)
+
+        assertEquals(37uL, sut.calculateCpfpFeeRate("parent").getOrThrow())
+    }
+
+    @Test
+    fun `without a rate of the app the missing estimate stays the error`() = test {
+        val blocktank = coreService.blocktank
+        doSuspendableAnswer { throw OnchainWalletException.FeeEstimateUnavailable() }
+            .whenever(backend).cpfpFeeRate("parent")
+        val noRates = listOf(Result.failure(AppError("no fees")), Result.success(RATES.copy(fast = 0u)))
+        for (fees in noRates) {
+            whenever(blocktank.getFees()).thenReturn(fees)
+
+            val error = sut.calculateCpfpFeeRate("parent").exceptionOrNull()
+
+            assertIs<OnchainWalletException.FeeEstimateUnavailable>(error)
+        }
+        verify(backend, never()).cpfpFeeRateForTarget(any(), any())
+    }
+
+    @Test
+    fun `any other failure of the child's rate is not answered with a rate of the app`() = test {
+        val blocktank = coreService.blocktank
+        whenever(blocktank.getFees()).thenReturn(Result.success(RATES))
+        doSuspendableAnswer { throw OnchainWalletException.TransactionFeeUnknown() }
+            .whenever(backend).cpfpFeeRate("parent")
+
+        val error = sut.calculateCpfpFeeRate("parent").exceptionOrNull()
+
+        assertIs<OnchainWalletException.TransactionFeeUnknown>(error)
+        verify(backend, never()).cpfpFeeRateForTarget(any(), any())
+    }
+
+    @Test
+    fun `a boost sheet that closes while the app's rate is read ends as cancelled`() = test {
+        val blocktank = coreService.blocktank
+        doSuspendableAnswer { throw CancellationException("closed") }.whenever(blocktank).getFees()
+        doSuspendableAnswer { throw OnchainWalletException.FeeEstimateUnavailable() }
+            .whenever(backend).cpfpFeeRate("parent")
+
+        assertFailsWith<CancellationException> { sut.calculateCpfpFeeRate("parent") }
+    }
+
+    // endregion
 
     // region address types
 
