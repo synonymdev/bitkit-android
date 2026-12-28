@@ -605,6 +605,11 @@ class WalletRepo @Inject constructor(
     private suspend fun requestTags(): RequestTags {
         val generation = tagGeneration.get()
         val cleared = clearedReceiveAddress.get()
+        // The row of a told address belongs to the payment it waits for, also when Receive was opened again since
+        if (isPaymentAwaited(getOnchainAddress())) {
+            val tagsById = listOfNotNull(cleared).associateWith { readTags(it) }
+            return RequestTags(tagsById, cleared, generation, shown = _walletState.value.selectedTags)
+        }
         val tagsById = listOfNotNull(paymentId(), cleared, unshownPaymentId()).distinct().associateWith { readTags(it) }
         return RequestTags(tagsById, cleared, generation)
     }
@@ -619,17 +624,21 @@ class WalletRepo @Inject constructor(
     private suspend fun readTags(paymentId: String): List<String>? =
         preActivityMetadataRepo.getPreActivityMetadata(paymentId, searchByAddress = false).getOrNull()?.tags
 
-    /** The current request's tags by payment id, read again when saved, so a tag edited meanwhile is kept. */
+    /**
+     * The current request's tags by payment id, read again when saved, so a tag edited meanwhile is kept, and those the
+     * screen shows where the rows do not tell them.
+     */
     private data class RequestTags(
         val tagsById: Map<String, List<String>?>,
         val cleared: String?,
         val generation: Long,
+        val shown: List<String> = emptyList(),
     )
 
     // A row the new request already replaced keeps the tags it had when first read
     private suspend fun RequestTags.read(): List<String> = tagsById.flatMap { (paymentId, tags) ->
         readTags(paymentId) ?: tags.orEmpty()
-    }.distinct()
+    }.plus(shown).distinct()
 
     private suspend fun persistPreActivityMetadata(paymentId: String, request: RequestTags, bip21Url: String) {
         val cleared = request.cleared
@@ -644,29 +653,54 @@ class WalletRepo @Inject constructor(
         }.getOrNull()
         // The request's tags join those this payment id's own row holds now, such as an earlier save of this request
         // or a tag added after a reset. Tags a reset ended since they were read stay ended.
-        val own = readTags(paymentId).orEmpty()
+        // An address has one row, so the row of a told address that is still shown goes on in this one.
+        val told = toldRow(onChainAddress)?.tags.orEmpty()
+        val own = readTags(paymentId).orEmpty() + told
         val tags = (own + carried.takeIf { request.generation == tagGeneration.get() }.orEmpty()).distinct()
 
-        val preActivityMetadata = PreActivityMetadata(
-            walletId = WalletScope.default,
-            paymentId = paymentId,
-            createdAt = nowTimestamp().toEpochMilli().toULong(),
-            tags = tags,
-            paymentHash = paymentHash,
-            txId = null,
-            address = onChainAddress,
-            isReceive = true,
-            feeRate = 0u,
-            isTransfer = false,
-            channelId = "",
-        )
-
+        // Under the invoice's hash a Lightning payment would take the tags of the told one
+        val rowId = if (told.isNotEmpty() && told.containsAll(tags)) onChainAddress else paymentId
+        val row = receiveMetadata(rowId, onChainAddress, tags, paymentHash)
         val isCurrent = walletCheck()
-        preActivityMetadataRepo.addPreActivityMetadata(preActivityMetadata, isCurrent).onSuccess {
+        preActivityMetadataRepo.addPreActivityMetadata(row, isCurrent).onSuccess {
             if (cleared != null) clearedReceiveAddress.compareAndSet(cleared, null)
         }
         if (!isCurrent()) throw ReceiveWalletReplaced()
     }
+
+    /** Whether the user was told about a payment to [address] that the wallet does not list yet. */
+    private suspend fun isPaymentAwaited(address: String): Boolean =
+        isToldPaid(address) && !checkAddressUsage(address).getOrDefault(false)
+
+    /** The tags row that an awaited payment to [address] will find, whatever its id. */
+    private suspend fun toldRow(address: String): PreActivityMetadata? = if (isPaymentAwaited(address)) {
+        preActivityMetadataRepo.getPreActivityMetadata(address, searchByAddress = true).getOrThrow()
+    } else {
+        null
+    }
+
+    /** The id of the row with the current request's tags. */
+    private suspend fun tagsRowId(): String? =
+        runSuspendCatching { toldRow(getOnchainAddress())?.paymentId }.getOrNull() ?: paymentId()
+
+    private fun receiveMetadata(
+        paymentId: String,
+        address: String,
+        tags: List<String>,
+        paymentHash: String? = null,
+    ) = PreActivityMetadata(
+        walletId = WalletScope.default,
+        paymentId = paymentId,
+        createdAt = nowTimestamp().toEpochMilli().toULong(),
+        tags = tags,
+        paymentHash = paymentHash,
+        txId = null,
+        address = address,
+        isReceive = true,
+        feeRate = 0u,
+        isTransfer = false,
+        channelId = "",
+    )
 
     suspend fun syncNodeAndWallet(source: SyncSource = SyncSource.AUTO): Result<Unit> = withContext(bgDispatcher) {
         if (!lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) {
@@ -944,12 +978,23 @@ class WalletRepo @Inject constructor(
         } else {
             invalidateSettledReceiveAddress(address)
         }
-        if (isShown) refreshReusableReceiveAddressLocked() else Result.success(Unit)
+        if (isShown) refreshShownReceiveAddress(address) else Result.success(Unit)
     }
 
     suspend fun refreshReusableReceiveAddress(): Result<Unit> = updateReceiveState(trackPending = false) {
-        refreshReusableReceiveAddressLocked()
+        refreshShownReceiveAddress(getOnchainAddress())
     }
+
+    /** Refreshes the address on the open screen, [address] until now. The tags it shows count for the next one too. */
+    private suspend fun refreshShownReceiveAddress(address: String): Result<Unit> = runSuspendCatching<Unit> {
+        // The wallet takes the row of a payment it lists, so the screen can be all that still has the tags
+        val shownTags = _walletState.value.selectedTags
+        val request = requestTags().copy(shown = shownTags)
+        refreshReusableReceiveAddressLocked().getOrThrow()
+        val state = _walletState.value
+        if (address.isEmpty() || state.onchainAddress == address || state.bip21.isEmpty()) return@runSuspendCatching
+        paymentId()?.let { persistPreActivityMetadata(it, request, state.bip21) }
+    }.onFailure { Logger.warn("Failed to refresh the shown receive address", it, context = TAG) }
 
     private suspend fun refreshReusableReceiveAddressLocked(): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
@@ -982,9 +1027,22 @@ class WalletRepo @Inject constructor(
 
     /** Moves on from an address the user knows is paid. It stays while no other one can be handed out. */
     private suspend fun replaceToldAddress() {
+        val told = getOnchainAddress()
+        // Read first, as an address that is taken and not shown is lost
+        val row = toldRow(told)
         val next = privatePaykitAddressReservationRepo.nextReusableReceiveAddress().getOrNull() ?: return
-        clearReusableOnchainAddress()
-        setOnchainAddress(next)
+        val isCurrent = walletCheck()
+        // The row of a request with an invoice has the payment hash as its id and moves on to the next address
+        if (row != null && row.paymentId != told && row.tags.isNotEmpty()) {
+            val own = receiveMetadata(told, told, row.tags)
+            preActivityMetadataRepo.addPreActivityMetadata(own, isCurrent).getOrThrow()
+        }
+        // In one write, so that at no time there is no address or the BIP21 of another one
+        cacheStore.update { if (isCurrent()) it.copy(onchainAddress = next, bip21 = "") else it }
+        _walletState.update {
+            if (isCurrent()) it.copy(onchainAddress = next, bip21 = "", hasOnchainAddressError = false) else it
+        }
+        if (!isCurrent()) throw ReceiveWalletReplaced()
     }
 
     private suspend fun updateBip21Url(): String {
@@ -1399,7 +1457,7 @@ class WalletRepo @Inject constructor(
 
     suspend fun addTagToSelected(newTag: String): Result<Unit> = withContext(bgDispatcher) {
         val isCurrent = walletCheck()
-        val paymentId = paymentId()
+        val paymentId = tagsRowId()
         if (paymentId == null || paymentId.isEmpty()) {
             val exception = IllegalStateException("Cannot add tag: payment ID not available")
             Logger.warn(exception.message, context = TAG)
@@ -1420,7 +1478,7 @@ class WalletRepo @Inject constructor(
     }
 
     suspend fun removeTag(tag: String): Result<Unit> = withContext(bgDispatcher) {
-        val paymentId = paymentId()
+        val paymentId = tagsRowId()
         if (paymentId == null || paymentId.isEmpty()) {
             val exception = IllegalStateException("Cannot remove tag: payment ID not available")
             Logger.warn(exception.message, context = TAG)
@@ -1441,9 +1499,17 @@ class WalletRepo @Inject constructor(
 
     suspend fun resetPreActivityMetadataTagsForCurrentInvoice() = withContext(bgDispatcher) {
         resetRequestTags()
+        // Before the payment id, as a refresh can replace a told address in between
+        val isTold = isPaymentAwaited(getOnchainAddress())
         val paymentId = paymentId()
         if (paymentId == null || paymentId.isEmpty()) {
             _walletState.update { it.copy(selectedTags = persistentListOf()) }
+            return@withContext
+        }
+        if (isTold) {
+            // The tags go with the payment the user was told about. The new request starts with none.
+            _walletState.update { it.copy(selectedTags = persistentListOf()) }
+            resetRequestTags()
             return@withContext
         }
 
