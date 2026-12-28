@@ -3927,7 +3927,7 @@ class PubkyRepoTest : BaseUnitTest() {
         var isSignedIn = false
         whenever(pubkyService.signIn("own_secret")).thenAnswer { isSignedIn = true }
         whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any())).thenAnswer {
-            if (!isSignedIn) throw PubkyProfileIdentityChangedError()
+            if (!isSignedIn) throw AppError(PubkyProfileIdentityChangedError())
             createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "New"))
         }
         val pubky = VALID_SELF_KEY.removePrefix("pubky")
@@ -3936,7 +3936,7 @@ class PubkyRepoTest : BaseUnitTest() {
             isRefused.value = wasRefused
             whenever(paykitWalletService.checkApproval(pubky)).thenReturn(approval)
 
-            assertIs<PubkyProfileIdentityChangedError>(saveNewProfile().exceptionOrNull())
+            assertIs<PubkyProfileIdentityChangedError>(saveNewProfile().exceptionOrNull()?.cause)
             assertEquals(VALID_SELF_KEY, sut.publicKey.value)
             assertEquals("Test", sut.profile.value?.name)
         }

@@ -1,6 +1,7 @@
 package to.bitkit.ext
 
 import com.synonym.bitkitcore.PubkyException
+import to.bitkit.services.PubkyProfileIdentityChangedError
 import to.bitkit.services.PubkySessionIdentityError
 
 /** bitkit-core's error for a social v1 profile link that is not an http(s) URL (`pubky/profile_json.rs`). */
@@ -21,6 +22,9 @@ fun Throwable.isPubkyIdentityError(): Boolean = anyCause { it is PubkyException.
  */
 fun Throwable.isPubkySessionUnauthorized(): Boolean =
     anyCause { it is PubkyException.Identity && it.reason.endsWith(UNAUTHORIZED_REASON_SUFFIX) }
+
+/** There was no session of the identity that the profile was to be written for. */
+fun Throwable.isPubkyProfileIdentityChanged(): Boolean = anyCause { it is PubkyProfileIdentityChangedError }
 
 /** The homeserver answered that the session is none, or can't do what was asked, unlike when it gave no answer. */
 fun Throwable.isPubkySessionRefused(): Boolean = anyCause {

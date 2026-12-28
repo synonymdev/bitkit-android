@@ -79,6 +79,7 @@ import to.bitkit.ext.awaitWipeDrain
 import to.bitkit.ext.isPubkyConcurrentUpdate
 import to.bitkit.ext.isPubkyConnectionFailure
 import to.bitkit.ext.isPubkyIdentityError
+import to.bitkit.ext.isPubkyProfileIdentityChanged
 import to.bitkit.ext.isPubkySessionUnauthorized
 import to.bitkit.ext.isPubkyTemporarilyUnavailable
 import to.bitkit.ext.nowMs
@@ -107,7 +108,6 @@ import to.bitkit.models.mergedWith
 import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
-import to.bitkit.services.PubkyProfileIdentityChangedError
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitRequestsError
@@ -2737,7 +2737,7 @@ class PubkyRepo @Inject constructor(
         block: suspend () -> T,
     ): T = runSuspendCatching { block() }.getOrElse {
         // After a refusal the identity can be signed in without any session, see [resolveSignedInSession].
-        val lacksSession = it is PubkyProfileIdentityChangedError && paykitWalletService.isSessionRefused()
+        val lacksSession = it.isPubkyProfileIdentityChanged() && paykitWalletService.isSessionRefused()
         if (!it.isPubkyIdentityError() && !lacksSession) throw it
         currentCoroutineContext()[NoSessionRefresh]?.let { noRefresh ->
             noRefresh.isRefused = true

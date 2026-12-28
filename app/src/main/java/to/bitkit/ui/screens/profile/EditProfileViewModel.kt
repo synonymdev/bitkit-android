@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import to.bitkit.R
 import to.bitkit.ext.isPubkyNonWebProfileLinkRejected
+import to.bitkit.ext.isPubkyProfileIdentityChanged
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PROFILE_NAME_MAX_LENGTH
 import to.bitkit.models.PubkyAppLinkError
@@ -47,7 +48,6 @@ import to.bitkit.repositories.PubkyProfileChangedError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
-import to.bitkit.services.PubkyProfileIdentityChangedError
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.components.ProfileEditLink
@@ -585,10 +585,10 @@ private fun Throwable.rejectedLink(links: List<ProfileEditLink>): ProfileEditLin
     return links.firstOrNull { !(it.url.toPubkyAppLinkUrl() ?: it.url).isSocialV1WebUri() }
 }
 
-internal fun Throwable.profileSaveErrorText(context: Context): String? = when (this) {
-    is PubkyProfileChangedError -> context.getString(R.string.profile__edit_changed_error)
-    is PubkyProfileTagsNotSavedError -> context.getString(R.string.profile__edit_tags_error)
+internal fun Throwable.profileSaveErrorText(context: Context): String? = when {
+    this is PubkyProfileChangedError -> context.getString(R.string.profile__edit_changed_error)
+    this is PubkyProfileTagsNotSavedError -> context.getString(R.string.profile__edit_tags_error)
     // Their messages are internal; the error's title says enough.
-    PubkyContactError.SignInChanged, is PubkyProfileIdentityChangedError -> null
+    this == PubkyContactError.SignInChanged || isPubkyProfileIdentityChanged() -> null
     else -> toastDescription(context)
 }

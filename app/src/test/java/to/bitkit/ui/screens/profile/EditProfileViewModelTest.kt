@@ -636,7 +636,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
     @Test
     fun `a save without a session of the identity says only that it failed`() = test {
         whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
-            .thenReturn(Result.failure(PubkyProfileIdentityChangedError()))
+            .thenReturn(Result.failure(AppError(PubkyProfileIdentityChangedError())))
         val sut = createSut()
         whenever(context.getString(R.string.profile__edit_save_error)).thenReturn("Failed to save profile")
         advanceUntilIdle()
