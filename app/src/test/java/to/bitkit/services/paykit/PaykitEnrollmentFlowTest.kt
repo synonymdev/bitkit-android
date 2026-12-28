@@ -700,6 +700,8 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             { stateStore.state = null },
             { saveSignerId() },
             { restoreApp() },
+            // Ring approved the app, whose session ended since.
+            { stateStore.state = PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID).ringApproved() },
         )
         for (phone in phones) {
             walletBackup.update { PaykitWalletBackup() }
@@ -711,6 +713,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             assertContentEquals(NEW_SIGNER_ID, walletBackup.load().signerId(IDENTITY_BYTES))
             assertEquals(state?.reference, stateStore.state?.reference)
             assertNull(stateStore.state?.missingSignerId)
+            assertEquals(false, stateStore.state?.isRingApproved ?: false)
         }
         assertEquals(phones.size, steps.accountStarts.size)
         for (start in steps.accountStarts) {
@@ -839,6 +842,8 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     private fun restoreApp(signerId: ByteArray? = SAVED_SIGNER_ID) {
         stateStore.state = PaykitEnrollmentState.fresh(IDENTITY).restored(APP_ID, signerId)
     }
+
+    private fun PaykitEnrollmentState.ringApproved() = withRingSession("ring_session").withoutRingSession()
 
     private suspend fun saveSignerId() = walletBackup.update { it.withSignerId(IDENTITY_BYTES, SAVED_SIGNER_ID) }
 

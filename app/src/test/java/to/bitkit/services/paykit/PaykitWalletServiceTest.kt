@@ -2440,6 +2440,102 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an app ring approved writes with the pubky's own session once the user has bitkit manage it`() = feedTest {
+        whenever(pubkyService.dispatchSessionSecret(ALICE)).thenReturn("own_session")
+        for (failure in listOf(null, WalletException.OutcomeUnknown(failure("transport_no_answer")))) {
+            keepEnrollment(ringEnrollment())
+            val host = mock<WalletHost>()
+            val (service, _) = losingWallet(host) { awaitCancellation() }
+            val session = suspend { service.restoredSession(ALICE, ringEnrollment()) }
+            assertEquals("ring_session", session())
+            var signedWith: String? = null
+            whenever(host.startAccountAgain(any(), anyOrNull(), any(), anyOrNull())).doSuspendableAnswer {
+                signedWith = session()
+                failure?.let { throw it } ?: NEW_SIGNER
+            }
+
+            mockConstruction(PaykitSdkRingRelay::class.java).use { relays ->
+                enrolling {
+                    val tap = runCatching { service.manageHere(DISPATCH_ORIGIN) }
+                    assertEquals(failure == null, tap.isSuccess)
+                }
+                runCurrent()
+                verifyBlocking(relays.constructed().single()) { revoke("ring_session", PubkyService.clientId) }
+            }
+
+            assertEquals("own_session", signedWith)
+            // Also after a failure, as Paykit can still finish a takeover that stopped part way.
+            assertEquals("own_session", session())
+            val saved = assertNotNull(savedEnrollment())
+            assertEquals("0102", saved.appId)
+            assertNull(saved.ringSession)
+            assertEquals(failure != null, saved.isRingApproved)
+            service.shutdown()
+        }
+    }
+
+    @Test
+    fun `without the pubky's own session nothing is taken over, and ring's app goes on with its own`() = feedTest {
+        whenever(pubkyService.dispatchSessionSecret(ALICE)).thenReturn("own_session")
+        val host = mock<WalletHost>()
+        whenever(host.startAccountAgain(any(), anyOrNull(), any(), anyOrNull())).thenReturn(NEW_SIGNER)
+        for (endsSignIn in listOf(false, true)) {
+            keepEnrollment(ringEnrollment())
+            val (service, _) = losingWallet(host) { awaitCancellation() }
+            whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer {
+                if (!endsSignIn) return@doSuspendableAnswer Result.failure(AppError("offline"))
+                service.signOut()
+                Result.success(Unit)
+            }
+
+            enrolling { assertFailsWith<AppError> { service.manageHere(DISPATCH_ORIGIN) } }
+
+            // The sign-out ends that one.
+            if (endsSignIn) continue
+            assertEquals("ring_session", savedEnrollment()?.ringSession)
+            assertEquals("ring_session", service.restoredSession(ALICE, ringEnrollment()))
+        }
+        verifyBlocking(host, never()) { startAccountAgain(any(), anyOrNull(), any(), anyOrNull()) }
+    }
+
+    @Test
+    fun `an account ring's app lost starts again here with the pubky's own session too`() = feedTest {
+        whenever(pubkyService.dispatchSessionSecret(ALICE)).thenReturn("own_session")
+        keepEnrollment(ringEnrollment())
+        val host = mock<WalletHost>()
+        val (service, _) = losingWallet(host) { report(stopped = accountLoss.version == 0) }
+        runCurrent()
+        var signedWith: String? = null
+        whenever(host.startAccountAgain(any(), anyOrNull(), any(), anyOrNull())).doSuspendableAnswer {
+            signedWith = service.restoredSession(ALICE, ringEnrollment())
+            NEW_SIGNER
+        }
+
+        mockConstruction(PaykitSdkRingRelay::class.java).use {
+            enrolling { assertTrue(service.startAccountAgain()) }
+        }
+
+        assertEquals("own_session", signedWith)
+        assertNull(savedEnrollment()?.ringSession)
+    }
+
+    @Test
+    fun `an app ring approved is bitkit's own again once the signer here answers`() = feedTest {
+        keepEnrollment(ringEnrollment().withoutRingSession())
+        val host = mock<WalletHost>()
+        val (service, _) = losingWallet(host) { awaitCancellation() }
+
+        for ((periodicWork, isRingApproved) in listOf(WalletException.NotSigner() to true, null to false)) {
+            whenever(host.resumeAppApprovals(any(), any()))
+                .thenReturn(ResumedAppApprovals(ByteArray(16), emptyList(), periodicWork))
+            service.withSigner { it.resumeAppApprovals() }
+
+            assertEquals("0102", savedEnrollment()?.appId)
+            assertEquals(isRingApproved, savedEnrollment()?.isRingApproved)
+        }
+    }
+
+    @Test
     fun `a pubky that couldn't be managed here stays as it was, and no start tries it again`() = feedTest {
         whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
         walletBackup.update { it.withSignerId(ALICE_BYTES, byteArrayOf(5)) }

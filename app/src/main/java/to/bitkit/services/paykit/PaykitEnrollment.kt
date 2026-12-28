@@ -101,7 +101,8 @@ class PaykitEnrollmentState(
 
     fun withMissingSigner(signerId: ByteArray?) = changed(missingSignerId = signerId?.toHex())
 
-    fun withSigner() = changed(missingSignerId = null)
+    /** This installation signs for the identity by now, so the app is its own, whoever approved it. */
+    fun withSigner() = changed(missingSignerId = null, isRingApproved = false)
 
     fun withRingSession(sessionSecret: String) = changed(ringSession = sessionSecret, isRingApproved = true)
 
@@ -600,8 +601,9 @@ class PaykitEnrollmentFlow<W>(
         val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         if (!mayStart()) throw PaykitWalletClosedError()
         keep(steps.startAccountAgain(identitySecret, signerId = null, dispatchOrigin, loss = null), publicKey)
-        // It signs here now, so nothing is left to bring back for a restored app.
-        stateStore.load()?.takeIf { it.isFor(identity) && it.missingSignerId != null }?.let { endSignerRestore(it) }
+        // It signs here now, so nothing is left to bring back for a restored app, and one Ring approved is its own.
+        stateStore.load()?.takeIf { it.isFor(identity) && (it.missingSignerId != null || it.isRingApproved) }
+            ?.let { endSignerRestore(it) }
     }
 
     private suspend fun keep(signer: LocalSigner, publicKey: ByteArray) {

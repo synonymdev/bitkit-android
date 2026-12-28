@@ -477,7 +477,7 @@ class PaykitWalletService @Inject constructor(
     private class UncheckedOpen(val wallet: NativeWallet, val secretKeyHex: String)
 
     /** The user's tap that has this phone sign for their pubky, which takes signing over once, while [mayStart]. */
-    private class SigningTakeOver(private val mayStart: () -> Boolean) {
+    private class SigningTakeOver(val mayStart: () -> Boolean) {
         var isDone = false
             private set
 
@@ -1004,6 +1004,16 @@ class PaykitWalletService @Inject constructor(
         }.onFailure { Logger.warn("Failed to keep that Pubky Ring manages the identity", it, context = TAG) }
     }
 
+    // This installation signs for [pubky], as after a takeover that ended before the marker said so.
+    private suspend fun noteSignedHere(pubky: String) {
+        runSuspendCatching {
+            val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+            stateStore.load()?.takeIf { it.isFor(pubky) && it.isRingApproved && it.ringSession == null }
+                ?.takeIf { ringPubky() == null }
+                ?.let { stateStore.save(it.withSigner()) }
+        }.onFailure { Logger.warn("Failed to keep that this phone signs for the identity", it, context = TAG) }
+    }
+
     private val startsUnderway = MutableStateFlow(0)
 
     /** How many starts are opening the wallet; while any is, its contacts are not read yet. */
@@ -1490,6 +1500,7 @@ class PaykitWalletService @Inject constructor(
                 error == null -> {
                     signedElsewherePubky = null
                     accountLoss.signerFound(State.None, lossVersion)
+                    noteSignedHere(publicKey)
                 }
 
                 error is WalletException.NotSigner -> {
@@ -1598,6 +1609,7 @@ class PaykitWalletService @Inject constructor(
         mayStart: () -> Boolean,
     ) {
         val dispatchOrigin = Env.paykitDispatchOrigin ?: throw PaykitWalletClosedError()
+        if (ringPubky() == null) useOwnSession(wallet.publicKey, mayStart)
         whileSignerInUse {
             wallet.run { host ->
                 withOwnKey(wallet.publicKey) { identity, identitySecret ->
@@ -1648,14 +1660,29 @@ class PaykitWalletService @Inject constructor(
         wallet: PaykitSigningWallet,
         dispatchOrigin: String,
         takeOver: SigningTakeOver,
-    ) = whileSignerInUse {
-        wallet.run { host ->
-            withOwnKey(wallet.publicKey) { identity, identitySecret ->
-                takeOver.once { mayStart ->
-                    enrollmentFlow(host, store).takeOverSigning(identity, identitySecret, dispatchOrigin, mayStart)
-                }
-            } ?: throw PaykitWalletClosedError()
+    ) {
+        useOwnSession(wallet.publicKey, takeOver.mayStart)
+        whileSignerInUse {
+            wallet.run { host ->
+                withOwnKey(wallet.publicKey) { identity, identitySecret ->
+                    takeOver.once { mayStart ->
+                        enrollmentFlow(host, store).takeOverSigning(identity, identitySecret, dispatchOrigin, mayStart)
+                    }
+                } ?: throw PaykitWalletClosedError()
+            }
         }
+    }
+
+    // The session Ring granted the app it approved lacks the signer's own files, and Paykit never asks again for what
+    // the homeserver refuses. The identity's own has the app's files too, so it takes over for good before the call:
+    // Paykit can finish one that failed, or was cut off, by itself.
+    private suspend fun useOwnSession(publicKey: String, mayStart: () -> Boolean) {
+        val key = identityKey() ?: throw PaykitWalletClosedError()
+        ensureSession(key, mayStart).getOrThrow()
+        if (!mayStart()) throw PaykitWalletClosedError()
+        val enrollment = KeychainPaykitEnrollmentStateStore(keychain, json).load()
+        endedRingSession = enrollment?.ringSessionOf(publicKey) ?: return
+        ringSignIn.endSession()
     }
 
     // Paykit runs one signer call at a time. One that found the signer busy did nothing, so it is made again for as
@@ -2666,15 +2693,22 @@ class PaykitWalletService @Inject constructor(
         )
     }
 
+    // The session Ring granted the app of the open wallet, once the identity's own took its place.
+    @Volatile
+    private var endedRingSession: String? = null
+
+    private fun ringSession(publicKey: String, enrollment: PaykitEnrollmentState?): String? =
+        enrollment?.ringSessionOf(publicKey)?.takeIf { it != endedRingSession }
+
     // An app Ring approved writes with the session Ring granted it, any other with the identity's own.
     private fun homeserverSession(publicKey: String, enrollment: PaykitEnrollmentState?): String? =
-        enrollment?.ringSessionOf(publicKey) ?: pubkyService.sessionSecret(publicKey)
+        ringSession(publicKey, enrollment) ?: pubkyService.sessionSecret(publicKey)
 
     // As [homeserverSession], but none as long as the identity's own lacks some of Paykit's folders, as after a sign-in
     // that [checkSession] still has to extend: Paykit never asks again for what the homeserver refuses. What the user
     // didn't approve in Ring stays refused.
     private fun approvedSession(publicKey: String, enrollment: PaykitEnrollmentState?): String? =
-        enrollment?.ringSessionOf(publicKey) ?: pubkyService.dispatchSessionSecret(publicKey)
+        ringSession(publicKey, enrollment) ?: pubkyService.dispatchSessionSecret(publicKey)
 
     // As [approvedSession], once the restore at launch ended, which the wallet can open before. Waits only while the
     // wallet may be open, as a close waits for its calls.
