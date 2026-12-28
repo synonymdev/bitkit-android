@@ -136,14 +136,8 @@ class WalletUnreachedViewModel @Inject constructor(
 
     private suspend fun askRing() {
         ringSignInRepo.retryPaykitWallet().onSuccess { isOpening ->
-            if (isOpening) return@onSuccess
-            Logger.warn("Failed to open the wallet after Ring's approval", context = TAG)
-            ToastEventBus.send(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.contacts__error_loading),
-                description = context.getString(R.string.contacts__error_unavailable),
-                waitsForUnlock = true,
-            )
+            // The list itself says to check the connection and try again.
+            if (!isOpening) Logger.warn("Failed to open the wallet after Ring's approval", context = TAG)
         }.onFailure {
             Logger.error("Failed to open the wallet with Ring's approval", it, context = TAG)
             ToastEventBus.send(
