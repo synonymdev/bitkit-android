@@ -127,6 +127,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             Unit
         }
         whenever { walletService.appId() }.thenReturn("01")
+        whenever { walletService.isSessionRefused() }.thenReturn(false)
         whenever { walletService.signerError(any()) }.thenAnswer { it.getArgument(0) }
         whenever(clock.now()).thenReturn(start)
         openWallet()
@@ -1596,6 +1597,25 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
         assertEquals(listOf("revoke 05", "revoke 06"), signer.disconnects.filter { it.startsWith("revoke") })
         assertEquals(finished("05", "06"), stored.value.disconnectedApps)
+    }
+
+    @Test
+    fun `nothing goes on by itself with the pubky's own key while bitkit waits for ring's approval`() = test {
+        resume(AppApprovalOutcome.COMPLETED)
+        assertFalse(sut.isResumeDue())
+        whenever(walletService.isSessionRefused()).thenReturn(true)
+        signer.listed = listOf(app("05", AppStandingView.Revoking(atDispatch = false)))
+
+        resume(AppApprovalOutcome.PENDING)
+
+        assertEquals(1, signer.resumes)
+        assertTrue(signer.disconnects.isEmpty())
+        assertTrue(sut.isResumeDue())
+
+        whenever(walletService.isSessionRefused()).thenReturn(false)
+        resume(AppApprovalOutcome.COMPLETED)
+        assertEquals(2, signer.resumes)
+        assertEquals(finished("05"), stored.value.disconnectedApps)
     }
 
     @Test

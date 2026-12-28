@@ -482,6 +482,9 @@ class PaykitAppsRepo @Inject constructor(
     internal suspend fun resumeOnce() {
         val signInId = walletService.signInId.value
         val leftOpenBefore = updateApprovals(signInId) { it.copy(resumedAt = null) }.leftOpen
+        // The pubky's own key ends or publishes nothing by itself while Pubky Ring has to approve Bitkit first. Another
+        // installation may sign by now, and what is left here is due again after that.
+        if (walletService.isSessionRefused()) return
         val startedAt = clock.nowMs()
         val areApprovalsFinished = attempt("resume app approvals") { finishApprovals() }
         val areDisconnectsFinished = attempt("finish disconnecting apps") { finishDisconnects() }
