@@ -2147,7 +2147,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         withHost(onLoad = { error("Nothing to load") }) { host, enrollment ->
             var answer: Exception = WalletException.NotSigner()
             stubApproval(host, enrollment) { throw answer }
+            // The signer this wallet saved can come back.
+            whenever(host.restoreOwnSigner(any(), any())).doSuspendableAnswer {
+                throw WalletException.SignerRestoreRequired()
+            }
             for (unsaid in listOf(AppError("offline"), WalletException.SignerRestoreRequired())) {
+                walletBackup.update { it.withSignerId(ALICE_BYTES, byteArrayOf(5)) }
                 answer = unsaid
                 assertFalse(service.start(DISPATCH_ORIGIN), "$unsaid")
                 assertNull(service.ringManagedPubky(), "$unsaid")
@@ -2175,6 +2180,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertNull(service.ringPubky())
         service.signOut()
         assertNull(service.ringManagedPubky(), "Of the sign-in that ended")
+    }
+
+    @Test
+    fun `ring manages a pubky made in bitkit too whose signer this wallet never knew`() = feedTest {
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        val service = unenrolledPhone()
+        withHost(onLoad = { error("Nothing to load") }) { host, enrollment ->
+            // Ring took it over from a version of Bitkit that saved no signer ID.
+            stubApproval(host, enrollment) { throw WalletException.SignerRestoreRequired() }
+
+            assertTrue(service.start(DISPATCH_ORIGIN))
+
+            verifyBlocking(host, never()) { restoreOwnSigner(any(), any()) }
+        }
+        assertEquals(RING_PUBKY, service.ringManagedPubky())
+        assertTrue(service.needsRingApproval())
+        assertTrue(service.canManageHere())
     }
 
     @Test

@@ -1173,8 +1173,9 @@ class PaykitWalletService @Inject constructor(
             key.ringPubky != null -> OtherSigner.RING
             else -> OtherSigner.UNKNOWN
         }
-        if (error is WalletException.NotSigner && tells) {
-            signedElsewherePubky = runSuspendCatching { signedInPubky() }.getOrNull()
+        if (isManagedElsewhere(error) && tells) {
+            val pubky = runSuspendCatching { signedInPubky() }.getOrNull()
+            if (error is WalletException.NotSigner || lacksSignerId(error, pubky)) signedElsewherePubky = pubky
         }
         if (signer == OtherSigner.RING && tells) {
             ringManagedAnswer = RingManagedAnswer(key.ringPubky)
@@ -1522,7 +1523,8 @@ class PaykitWalletService @Inject constructor(
         return try {
             call(note)
         } catch (error: WalletException) {
-            note(error)
+            // Not so of periodic work that fails with it, as the answer then has the ID that this device signs by.
+            note(if (lacksSignerId(error, publicKey)) WalletException.NotSigner() else error)
             throw error
         }
     }
@@ -1629,6 +1631,15 @@ class PaykitWalletService @Inject constructor(
      * Bitkit, which has its key. Not while another phone goes on with the wallet, see [useThisPhone].
      */
     suspend fun canManageHere(): Boolean = !isPaused.value && ownPubky() != null
+
+    // Whether [error] says that the account of [pubky], made in Bitkit, is there and this wallet never knew who signs
+    // for it, as where Pubky Ring took it over from an older version of Bitkit. Paykit then asks for a restore, which
+    // needs that ID, and doesn't say that another installation signs. While the wallet is paused it tells nothing.
+    private suspend fun lacksSignerId(error: Throwable, pubky: String?): Boolean {
+        if (error !is WalletException.SignerRestoreRequired || isPaused.value || ringPubky() != null) return false
+        val identity = pubky?.let(PubkyPublicKeyFormat::toBytes) ?: return false
+        return walletBackup.load().signerId(identity) == null
+    }
 
     /**
      * Has this phone sign for the signed-in pubky, which was made in Bitkit, in place of the installation that does, be
