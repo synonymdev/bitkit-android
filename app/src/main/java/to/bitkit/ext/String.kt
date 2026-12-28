@@ -56,6 +56,27 @@ fun String.sanitizeNote(maxLength: Int): String {
     return line.substring(0, end)
 }
 
+/** A payment request's note as the text of its invoice: Spark refuses one that holds an unprintable character. */
+fun String.toInvoiceText(): String = buildString {
+    this@toInvoiceText.codePoints().forEach {
+        when (Character.getType(it).toByte()) {
+            Character.CONTROL,
+            Character.SPACE_SEPARATOR,
+            Character.LINE_SEPARATOR,
+            Character.PARAGRAPH_SEPARATOR,
+            -> append(' ')
+
+            Character.FORMAT,
+            Character.PRIVATE_USE,
+            Character.SURROGATE,
+            Character.UNASSIGNED,
+            -> Unit
+
+            else -> appendCodePoint(it)
+        }
+    }
+}
+
 private fun String.splitsEmoji(index: Int): Boolean {
     if (this[index].isLowSurrogate() && this[index - 1].isHighSurrogate()) return true
     val next = codePointAt(index)

@@ -67,6 +67,44 @@ class PaymentRequestEndpointsTest {
     }
 
     @Test
+    fun `the invoice's text holds only what is printable of the note`() = runTest {
+        val cases = listOf(
+            "Dinner for two" to "Dinner for two",
+            "Dinner\nfor two" to "Dinner for two",
+            // A family joined from three emoji.
+            "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67" to "\uD83D\uDC68\uD83D\uDC69\uD83D\uDC67",
+            // The spaces of a Japanese keyboard and the one that doesn't break.
+            "Dinner\u3000for\u00A0two" to "Dinner for two",
+            "Pizza \uD83C\uDF55" to "Pizza \uD83C\uDF55",
+            // Private use and unassigned.
+            "a\uE000b\u0378c" to "abc",
+        )
+
+        for ((note, text) in cases) assertEquals(text, invoiceText(note), note)
+    }
+
+    @Test
+    fun `a note that fits only once cleaned is the invoice's text`() = runTest {
+        val text = "x".repeat(PaymentRequestEndpoints.MAX_INVOICE_DESCRIPTION_BYTES)
+
+        assertEquals(text, invoiceText(text + "\u200D"))
+    }
+
+    private suspend fun invoiceText(note: String): String {
+        var text: String? = null
+        PaymentRequestEndpoints.build(
+            sats = 1_000uL,
+            note = note,
+            lifetime = 1.hours,
+            methods = listOf(LIGHTNING),
+            invoice = { _, description, _ -> INVOICE.also { text = description } },
+            address = { error("not asked") },
+            usdt = { error("not asked") },
+        )
+        return checkNotNull(text)
+    }
+
+    @Test
     fun `a request paid only in USDT asks for no invoice and no address`() = runTest {
         val usdt = ListEndpoint(USDT, "0xabc")
 
