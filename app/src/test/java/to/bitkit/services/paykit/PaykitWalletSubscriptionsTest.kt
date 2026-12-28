@@ -791,6 +791,47 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `one the user is subscribing to counts as active until that is over`() = runTest {
+        assertEquals(emptySet(), sut.activeSubscriptions())
+        val subject: Subject = Subject.Subscription(REQUEST_KEY)
+
+        val accepting = underWay.run(Action.ACCEPT, subject) { sut.activeSubscriptions() }
+
+        assertEquals(setOf(PAYER), accepting?.getOrThrow())
+        assertEquals(emptySet(), sut.activeSubscriptions())
+        val declining = underWay.run(Action.DECLINE, subject) { sut.activeSubscriptions() }
+        assertEquals(emptySet(), declining?.getOrThrow())
+    }
+
+    @Test
+    fun `an acceptance Paykit keeps for later counts for its contact and the profile until it was sent`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        withDays {
+            val open = subscription(acceptedAtMs = null).copy(status = RecurringRequestStatus.OPEN)
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open))
+            whenever(wallet.acceptSubscription(any(), anyOrNull()))
+                .thenReturn(SentMessage("message", MessageDelivery.Kept(ByteArray(1))))
+            underWay.run(
+                action = Action.ACCEPT,
+                on = Subject.Subscription(REQUEST_KEY),
+                isListed = { it != PaykitSubscriptionAcceptance.Kept },
+            ) { sut.subscribe(proposal(day(0))) }
+            val accepting = PaykitRunningSubscription(REQUEST_KEY, mayBePaid = true)
+
+            // Nor does a read end that which couldn't send it.
+            for (reads in 0..1) {
+                assertEquals(setOf(PAYER), sut.activeSubscriptions(), "$reads")
+                assertEquals(listOf(accepting), sut.runningSubscriptions().subscriptions, "$reads")
+                read(report(keptBatches()))
+            }
+
+            read()
+            assertEquals(emptySet(), sut.activeSubscriptions(), "It was refused for good")
+            assertEquals(emptyList(), sut.runningSubscriptions().subscriptions)
+        }
+    }
+
+    @Test
     fun `a record without a subscription to show or end here isn't active`() = runTest {
         whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
         sut.followOrders(wallet)

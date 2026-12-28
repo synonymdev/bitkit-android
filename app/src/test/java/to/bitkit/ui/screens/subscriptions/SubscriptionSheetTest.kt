@@ -97,7 +97,10 @@ class SubscriptionSheetTest {
         onBlocking { endSubscription(any()) } doReturn false
     }
     private val actions = PaykitActionsUnderWay()
-    private val pubkyRepo = mock<PubkyRepo> { on { namedContacts } doReturn MutableStateFlow(emptyList()) }
+    private val pubkyRepo = mock<PubkyRepo> {
+        on { namedContacts } doReturn MutableStateFlow(emptyList())
+        onBlocking { isDeletingContact(any()) } doReturn false
+    }
 
     private var isClosing by mutableStateOf(false)
     private val opened = mutableListOf<PaykitFirstPayment>()

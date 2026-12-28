@@ -6186,6 +6186,17 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact is being deleted while the wallet service says so, however its key is written`() = test {
+        whenever(paykitWalletService.isLeaving(any())).thenReturn(false)
+        whenever(paykitWalletService.isLeaving(VALID_CONTACT_KEY_A)).thenReturn(true)
+
+        assertTrue(sut.isDeletingContact(VALID_CONTACT_KEY_A))
+        assertTrue(sut.isDeletingContact(VALID_CONTACT_KEY_A.removePrefix("pubky")))
+        assertFalse(sut.isDeletingContact(VALID_CONTACT_KEY_B))
+        assertFalse(sut.isDeletingContact("no key"))
+    }
+
+    @Test
     fun `a deletion is under way while an import has it wait, until it ends without its turn`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         stubContacts(VALID_CONTACT_KEY_A)

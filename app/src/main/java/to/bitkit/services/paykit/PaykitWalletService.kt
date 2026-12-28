@@ -1994,6 +1994,10 @@ class PaykitWalletService @Inject constructor(
     /** The deletion of [contacts] ended, however it did. */
     fun onDeletionEnded(contacts: List<String>) = contactLists.get().onDeletionEnded(contacts)
 
+    /** Whether [contact] is being deleted here from [onDeletionBegins] on, or its removal may still have to arrive. */
+    suspend fun isLeaving(contact: String): Boolean =
+        withContext(ioDispatcher) { contactLists.get().isLeaving(openWallet(), contact) }
+
     /**
      * Deletes every contact, as deleting the profile does. It goes on for as long as the server answers, and once that
      * stays silent it ends with [PaykitRequestsError.DeletionTimeout]. Whatever ends it, it fails with

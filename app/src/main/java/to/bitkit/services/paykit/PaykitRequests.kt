@@ -167,6 +167,9 @@ data class PaykitIncomingRequest(
         /** When the Billing Period that [key] names starts, null for a request's key. */
         fun periodStartsAt(key: String): ULong? = key.substringAfter(PERIOD_SEPARATOR, "").toULongOrNull()
 
+        /** Who made the request that [key] names. */
+        fun payee(key: String): String? = PubkyPublicKeyFormat.fromBytes(key.substringBefore(':').fromHex())
+
         /** The hash of the request that [key] names. */
         fun requestHash(key: String): ByteArray = key.substringAfter(':').substringBefore(PERIOD_SEPARATOR).fromHex()
 

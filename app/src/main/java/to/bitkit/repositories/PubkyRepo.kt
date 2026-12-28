@@ -3203,6 +3203,13 @@ class PubkyRepo @Inject constructor(
         throw it
     }
 
+    /**
+     * Whether the contact [publicKey] is being deleted, also while that still waits for its turn, or was while Paykit
+     * may still keep the removal to send it later.
+     */
+    suspend fun isDeletingContact(publicKey: String): Boolean =
+        PubkyPublicKeyFormat.canonicalized(publicKey)?.let { paykitWalletService.isLeaving(it) } == true
+
     /** Deletes a contact for the sign-in current when it starts; once it ends, fails with `SignInChanged`. */
     suspend fun removeContact(publicKey: String): Result<Unit> = removeContact(publicKey, currentSignIn())
 

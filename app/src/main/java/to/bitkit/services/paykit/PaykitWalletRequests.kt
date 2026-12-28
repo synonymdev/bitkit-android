@@ -1005,9 +1005,14 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The other side of each subscription still running, whichever side pays it. Only one the Subscriptions screen
-     * shows counts, as the user can end no other: not one of a blocked contact, nor one without an order here.
+     * shows counts, as the user can end no other: not one of a blocked contact, nor one without an order here. One the
+     * user is just subscribing to counts as well.
      */
-    suspend fun activeSubscriptions(): Set<String> = shownActive().map { it.counterparty }.toSet()
+    suspend fun activeSubscriptions(): Set<String> {
+        // Before the lists, which show one whose acceptance is over by then.
+        val accepting = underWay.accepting().mapNotNull(PaykitIncomingRequest::payee)
+        return (shownActive().map { it.counterparty } + accepting).toSet()
+    }
 
     private suspend fun shownActive(): List<PaykitSubscription> {
         val shown = recurringRequests().mapNotNull { it.toSubscription() } +
