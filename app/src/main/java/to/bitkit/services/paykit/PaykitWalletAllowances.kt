@@ -695,7 +695,7 @@ class PaykitWalletAllowances internal constructor(
             it.copy(endingAllowances = it.endingAllowances + id)
         }
         onEnding(id)
-        val msgId = runSuspendCatching {
+        runSuspendCatching {
             sendingForUser(wallet) { wallet.endAllowance(id.fromHex()) }
         }.onFailure { error ->
             if (!mayGoOut(error)) {
@@ -705,20 +705,31 @@ class PaykitWalletAllowances internal constructor(
                 }
             } else if (isKept && !allowance.isPaidByOtherApp) {
                 Logger.warn("Failed to end an allowance: '${PaykitWalletService.describe(error)}'", context = TAG)
+                if (isEndRecorded(id, wallet)) onAnswered(id)
                 return@act
             }
         }.getOrThrow()
-        if (!mayBeKept(msgId, wallet)) onAnswered(id)
+        val isOwnOffer = allowance.isProposedByMe && allowance.acceptedAtMs == null
+        if (isEndRecorded(id, wallet, goesOnceOver = isOwnOffer)) onAnswered(id)
         // Paykit can have kept it, and sends it with the next read of the feed.
         onMessageLeft(true)
     }
 
-    // Whether Paykit still has the message to send, also while that can't be read.
-    private suspend fun mayBeKept(msgId: String, wallet: NativeWallet): Boolean =
-        runSuspendCatching { wallet.messageDelivery(msgId) is MessageDelivery.Kept }.getOrElse {
-            Logger.warn("Failed to look up an end: '${PaykitWalletService.describe(it)}'", context = TAG)
-            true
-        }
+    // Only the list says so: Paykit also answers once it kept an end, and one it gave no answer to can be recorded. An
+    // Allowance that [goesOnceOver], as an own offer that was taken back, isn't listed any more then.
+    private suspend fun isEndRecorded(
+        id: String,
+        wallet: NativeWallet,
+        goesOnceOver: Boolean = false,
+    ): Boolean = runSuspendCatching {
+        val list = wallet.allowances()
+        val view = list.entries.firstOrNull { it.record.toHex() == id }
+        if (view != null) return@runSuspendCatching view.status == AllowanceStatus.ENDED && !view.endNotRecorded
+        goesOnceOver && list.complete && list.leftOut == 0uL
+    }.getOrElse {
+        Logger.warn("Failed to look up an end: '${PaykitWalletService.describe(it)}'", context = TAG)
+        false
+    }
 
     /** Whether it is kept. */
     private fun keepEnding(wallet: NativeWallet, change: (PaykitAllowanceState) -> PaykitAllowanceState): Boolean =
