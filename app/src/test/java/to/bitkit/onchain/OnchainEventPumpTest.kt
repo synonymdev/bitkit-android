@@ -873,6 +873,27 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment is told before the drain waits for its next turn, and nothing after a wipe took that turn`() =
+        pumpTest {
+            store.pending += received()
+            var turns = 0
+            var toldBefore = 0
+
+            assertFailsWith<OnchainWalletNotOpen> {
+                pump().drain(store, 0) { next ->
+                    if (++turns == 2) {
+                        toldBefore = notices.size
+                        throw OnchainWalletNotOpen()
+                    }
+                    next(null)
+                }
+            }
+
+            assertEquals(1, toldBefore)
+            assertEquals(1, notices.size)
+        }
+
+    @Test
     fun `a drain ends before its next read when its turn is refused, and keeps what it applied`() = pumpTest {
         val read = OnchainEventPump.BATCH_SIZE.toInt()
         store.pending += (1..2 * read).map { received("tx$it", history = true) }
@@ -1335,7 +1356,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the payments of one drain are told oldest first, and the one to the shown address last`() = pumpTest {
+    fun `the payments of one read are told oldest first, and the one to the shown address last`() = pumpTest {
         shown.value = OnchainShown(savedAddress = "address-of-$SATS")
 
         drain(

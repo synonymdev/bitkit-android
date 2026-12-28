@@ -346,6 +346,7 @@ class CoreOnchainEventActivities @Inject constructor(
  *
  * Dying anywhere repeats the events that were not acknowledged. Applying them again changes nothing, a payment that
  * was announced has `seenAt` and is not announced again, and the other notices are given after the acknowledgement.
+ * Its own notice is given when the read of events ends, so dying before that loses it.
  * A batch is not given up half way when its caller is cancelled, which happens far more often than dying.
  *
  * Its turn waits for no network and for nothing on the main thread: it reads the wallet's store and the activity
@@ -454,8 +455,8 @@ class OnchainEventPump internal constructor(
      * the wallet is still the open one: whatever waits for that turn waits for one read at most, and an error from
      * it ends the drain between two reads. A caller that is cancelled is noticed there too.
      *
-     * The received payments are told when the drain ends, in any way: the oldest first, and one to a shown address
-     * last, because each sheet replaces the one before it.
+     * The received payments of a read are told when it ends, in any way and still in its turn, so while the wallet is
+     * the open one: the oldest first, and one to a shown address last, because each sheet replaces the one before it.
      *
      * Throws when the wallet cannot be read or acknowledged, and when an event cannot be applied yet. What was
      * acknowledged before stays done, and the next drain goes on from there.
@@ -474,7 +475,6 @@ class OnchainEventPump internal constructor(
             }
             return drain.result()
         } finally {
-            drain.receivedInOrder().forEach { notice -> tell { it.notice(notice) } }
             if (drain.hasIncoming) tell { it.incomingApplied() }
         }
     }
@@ -486,7 +486,13 @@ class OnchainEventPump internal constructor(
         if (events.isEmpty()) return false
         // Local work with an end, so it is finished also when the caller stops waiting: a read cut off between the
         // record of an announcement and its notice would lose the notice
-        withContext(NonCancellable) { applyBatch(drain, events) }
+        withContext(NonCancellable) {
+            try {
+                applyBatch(drain, events)
+            } finally {
+                drain.takeReceived().forEach { notice -> tell { it.notice(notice) } }
+            }
+        }
         return true
     }
 
@@ -785,8 +791,8 @@ class OnchainEventPump internal constructor(
             if (canBeMarked && found.blockTime != null) batch.neverNews[activity.id] = activity
             return
         }
-        // First the record, then the notice: dying between the two loses the notice and never gives it twice. The
-        // user was told about a replacement of the same value under its first txid.
+        // First the record, then the notice, at the end of the read: dying between the two loses the notice and never
+        // gives it twice. The user was told about a replacement of the same value under its first txid.
         val marked = runSuspendCatching { activities.markSeen(listOf(activity)) }
             .onFailure { Logger.error("Failed to mark a payment as seen: ${redacted(it)}", context = TAG) }
             .getOrDefault(emptySet())
@@ -795,7 +801,7 @@ class OnchainEventPump internal constructor(
         batch.neverNews -= activity.id
         if (announces) {
             val notice = OnchainEventNotice.Received(txid, found.transaction.amountSats.toULong() - alreadyTold)
-            drain.received += found to notice
+            drain.announce(found, notice)
         }
     }
 
@@ -862,12 +868,17 @@ private class Drain(val wallet: OnchainWalletInterface, val walletIndex: Int) {
     /** The addresses the receive screen told about. */
     var told: Set<String> = emptySet()
 
-    /** What is announced, with the payments, until the drain ends. */
-    val received = mutableListOf<Pair<Found, OnchainEventNotice.Received>>()
+    /** What is announced, with the payments, until the read ends. */
+    private val received = mutableListOf<Pair<Found, OnchainEventNotice.Received>>()
 
-    fun receivedInOrder(): List<OnchainEventNotice.Received> = received
+    fun announce(found: Found, notice: OnchainEventNotice.Received) {
+        received += found to notice
+    }
+
+    fun takeReceived(): List<OnchainEventNotice.Received> = received
         .sortedWith(compareBy({ (found, _) -> found.pays(shown) }, { (found, _) -> found.time }))
         .map { (_, notice) -> notice }
+        .also { received.clear() }
 
     fun result() = OnchainEventDrainResult(applied, skippedTxids.toList())
 }
