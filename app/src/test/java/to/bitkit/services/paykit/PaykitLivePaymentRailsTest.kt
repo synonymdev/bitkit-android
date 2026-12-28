@@ -18,6 +18,7 @@ import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
@@ -86,6 +87,7 @@ import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRail
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.LnurlInvoiceTimeoutError
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendEvidence
@@ -197,6 +199,29 @@ class PaykitLivePaymentRailsTest {
         val refused = assertFailsWith<PaykitRailNotSent> { rails.invoice("lnurl1pay", 1_000uL) }
 
         assertEquals(PaykitPaymentFailure.BELOW_MINIMUM to 5uL, refused.failure to refused.minimumSats)
+        verify(repo, never()).fetchLnurlInvoice(any(), any(), anyOrNull())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an lnurl that tells its limits only after nine seconds is asked for no invoice`() = runTest {
+        val repo = mock<LightningRepo>()
+        val core = mock<CoreService>()
+        val limits = CompletableDeferred<Unit>()
+        // As the real call, which goes on without its caller.
+        whenever { core.decode("lnurl1pay") }.doSuspendableAnswer {
+            withContext(NonCancellable) { limits.await() }
+            Scanner.LnurlPay(lnurl(1_000uL, 2_000_000uL))
+        }
+        val rails = rails(repo, core = core)
+
+        val asking = backgroundScope.async { runCatching { rails.invoice("lnurl1pay", 1_000uL) } }
+        advanceTimeBy(9.1.seconds)
+        val isOver = asking.isCompleted
+        limits.complete(Unit)
+
+        assertIs<LnurlInvoiceTimeoutError>(asking.await().exceptionOrNull())
+        assertTrue(isOver)
         verify(repo, never()).fetchLnurlInvoice(any(), any(), anyOrNull())
     }
 

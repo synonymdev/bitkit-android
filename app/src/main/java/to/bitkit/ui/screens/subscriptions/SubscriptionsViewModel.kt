@@ -40,6 +40,7 @@ import to.bitkit.services.paykit.isListIncomplete
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendDescribed
+import to.bitkit.ui.utils.sendUnconfirmed
 import to.bitkit.utils.Logger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -50,7 +51,7 @@ class SubscriptionsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val requests: PaykitWalletRequests,
     private val actions: PaykitActionsUnderWay,
-    pubkyRepo: PubkyRepo,
+    private val pubkyRepo: PubkyRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "SubscriptionsViewModel"
@@ -152,20 +153,43 @@ class SubscriptionsViewModel @Inject constructor(
         _uiState.update { it.copy(subscriptions = persistentListOf(), hasLoaded = hasLoaded) }
     }
 
-    /** Subscribes to [subscription], proposed by a contact. Null while another action on it is under way. */
-    suspend fun subscribe(subscription: PaykitSubscription): Result<PaykitSubscriptionAcceptance>? =
-        finish(Action.ACCEPT, subscription) { requests.subscribe(received(subscription)) }
+    /**
+     * Subscribes to [subscription], proposed by a contact. Null while another action on it is under way. The user is
+     * told that Paykit kept it for later only while its sheet [isShown]. It fails while the profile is being deleted.
+     */
+    suspend fun subscribe(
+        subscription: PaykitSubscription,
+        isShown: () -> Boolean = { true },
+    ): Result<PaykitSubscriptionAcceptance>? = finish(Action.ACCEPT, subscription) {
+        // Under way already, so a deletion that begins now sees it: see [PaykitWalletRequests.runningSubscriptions].
+        if (pubkyRepo.isDeletingProfile()) throw PaykitWalletClosedError()
+        requests.subscribe(received(subscription)).also {
+            if (it == PaykitSubscriptionAcceptance.Kept) tellUnconfirmed(subscription, isShown)
+        }
+    }
 
     /**
      * Ends a subscription the user pays, or withdraws one they created: no later period is due. Null while another
-     * action on it is under way.
+     * action on it is under way. The user is told as by [subscribe].
      */
-    suspend fun cancel(subscription: PaykitSubscription): Result<Unit>? = finish(Action.END, subscription) {
-        if (subscription.isPayer) {
+    suspend fun cancel(
+        subscription: PaykitSubscription,
+        isShown: () -> Boolean = { true },
+    ): Result<Unit>? = finish(Action.END, subscription) {
+        val isKept = if (subscription.isPayer) {
             requests.endSubscription(received(subscription).id)
         } else {
             requests.cancelSubscription(subscription.id)
         }
+        if (isKept) tellUnconfirmed(subscription, isShown)
+    }
+
+    private suspend fun tellUnconfirmed(subscription: PaykitSubscription, isShown: () -> Boolean) =
+        tellUnconfirmed(Subject.Subscription(subscription.id), isShown)
+
+    /** Tells the user once, while its sheet [isShown], that Paykit hasn't confirmed what is under way on [subject]. */
+    suspend fun tellUnconfirmed(subject: Subject, isShown: () -> Boolean = { true }) {
+        if (isShown() && actions.tellsUnconfirmed(subject)) ToastEventBus.sendUnconfirmed(context)
     }
 
     private fun received(subscription: PaykitSubscription) =

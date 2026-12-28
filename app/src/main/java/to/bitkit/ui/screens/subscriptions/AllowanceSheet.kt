@@ -25,6 +25,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -82,9 +83,13 @@ import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.rememberSubscriptionNotificationsRequest
 import to.bitkit.ui.utils.withAccent
 import to.bitkit.viewmodels.AppViewModel
+import kotlin.time.Duration.Companion.seconds
 
 private const val DEFAULT_PER_PAYMENT_INDEX = 1
 private const val DEFAULT_MONTHLY_INDEX = 2
+
+/** Paykit is stopped from waiting for its server before, so its own answer normally still shows in the sheet. */
+internal val UNANSWERED_CLOSE = 8.seconds
 
 @Composable
 fun AllowanceSheet(
@@ -97,6 +102,7 @@ fun AllowanceSheet(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.refresh() }
 
+    val scope = rememberCoroutineScope()
     val visibility = rememberSheetVisibility(isClosing)
     // The Allowance the contact had already takes the place of the new one.
     var earlierId by rememberSaveable(route) { mutableStateOf<String?>(null) }
@@ -147,7 +153,11 @@ fun AllowanceSheet(
         // A new one is in no list yet that would show it.
         awaited = subject?.takeIf { shown !is AllowanceRoute.Set && action != null },
         isUnderWay = viewModel::isUnderWay,
-        onClose = leave,
+        onClose = {
+            if (!isClosing()) viewModel.tellUnconfirmed(it)
+            leave()
+        },
+        after = UNANSWERED_CLOSE,
     )
 
     // A new one needs none of those there are, so it keeps what the user entered while the wallet opens again.
@@ -219,7 +229,7 @@ fun AllowanceSheet(
                         AllowanceDetailContent(
                             allowance = allowance,
                             isWorking = isWorking,
-                            onEnd = { viewModel.end(allowance.id) },
+                            onEnd = { viewModel.end(allowance.id) { isShown(scope, isLeaving, isClosing()) } },
                             modifier = Modifier.sheetHeight()
                         )
                     }

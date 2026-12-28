@@ -1175,6 +1175,7 @@
     <string name="subscriptions__swipe_to_delete">Wischen zum Löschen</string>
     <string name="subscriptions__swipe_to_subscribe">Wischen zum Abonnieren</string>
     <string name="subscriptions__title">Abonnements</string>
+    <string name="subscriptions__unanswered_description">Das ist noch nicht bestätigt. Es kann noch durchgehen. Sieh in der Liste nach, bevor du es erneut versuchst.</string>
     <string name="subscriptions__unavailable">Dieses Abonnement ist nicht mehr verfügbar.</string>
     <string name="subscriptions__unsupported_description">Dieses Abonnement verwendet eine Zahlungshäufigkeit, die Bitkit noch nicht unterstützt.</string>
     <string name="subscriptions__unsupported_frequency">Nicht unterstützte Häufigkeit</string>

@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.AllowanceHold
+import com.synonym.paykit.AllowanceList
 import com.synonym.paykit.AllowanceResume
 import com.synonym.paykit.AllowanceResumeOffer
 import com.synonym.paykit.AllowanceResumeToken
@@ -120,6 +121,9 @@ class PaykitWalletAllowancesTest {
 
     /** The Allowances whose payments under way were told to stop. */
     private val ending = mutableListOf<String>()
+
+    /** The Allowances about which Paykit answered what the user did. */
+    private val answered = mutableListOf<String>()
     private var isSettingUnread = false
     private var isWalletExpected = false
     private var onReceive: suspend () -> Unit = {}
@@ -148,6 +152,7 @@ class PaykitWalletAllowancesTest {
         onMessageLeft = { messagesLeft += it },
         isWalletExpected = { isWalletExpected },
         onEnding = { ending += it },
+        onAnswered = { answered += it },
     )
 
     @Test
@@ -336,6 +341,87 @@ class PaykitWalletAllowancesTest {
         whenever(wallet.allowances()).thenReturn(allowanceList(accepted.copy(status = AllowanceStatus.ENDED)))
         repeat(2) { sut.afterReceive(wallet) }
         verify(wallet, times(2)).endAllowance(RECORD)
+    }
+
+    @Test
+    fun `an answer to the user counts before the Allowances are read again, and none counts without one`() = runTest {
+        val id = RECORD.toHex()
+        whenever(wallet.acceptAllowance(any())).thenReturn("message")
+        whenever(wallet.rejectAllowance(any())).thenReturn("message")
+        for (call in listOf<suspend () -> Result<Unit>>({ sut.accept(id) }, { sut.reject(id) })) {
+            answered.clear()
+            var known = emptyList<String>()
+            whenever(wallet.allowances()).thenAnswer {
+                known = answered.toList()
+                allowanceList(offer())
+            }
+            assertTrue(call().isSuccess)
+            assertEquals(listOf(id), known)
+        }
+
+        val noAnswer = noAnswer()
+        whenever(wallet.allowances()).thenReturn(allowanceList(offer()))
+        whenever(wallet.rejectAllowance(any())).thenAnswer { throw noAnswer }
+        answered.clear()
+        assertEquals<Throwable?>(noAnswer, sut.reject(id).exceptionOrNull())
+        assertEquals(emptyList(), answered)
+    }
+
+    @Test
+    fun `an end counts as answered only once Paykit lists it as recorded, whatever its call said`() = runTest {
+        val accepted = allowance(AllowanceStatus.ACCEPTED)
+        val ended = allowance(AllowanceStatus.ENDED).copy(acceptanceCreatedAtMs = 1uL)
+        val lists = mapOf<String, Pair<() -> AllowanceList, Boolean>>(
+            "recorded" to ({ allowanceList(ended) } to true),
+            "not recorded" to ({ allowanceList(ended.copy(endNotRecorded = true)) } to false),
+            "still open" to ({ allowanceList(accepted) } to false),
+            "not listed" to ({ allowanceList() } to false),
+            "not read" to ({ error("The store can't be read") } to false),
+        )
+        for ((name, case) in lists) {
+            for (error in listOf(null, noAnswer())) {
+                assertEquals(case.second, isAnsweredByEnd(accepted, error, case.first), "$name: $error")
+            }
+        }
+    }
+
+    @Test
+    fun `an own offer taken back counts as answered once it is gone from a whole list, unless its call failed`() =
+        runTest {
+            val offered = allowance(AllowanceStatus.PROPOSED).copy(proposedHere = true)
+            val lists = mapOf(
+                "gone" to (allowanceList() to true),
+                "ended" to (allowanceList(offered.copy(status = AllowanceStatus.ENDED)) to true),
+                "only kept" to (allowanceList(offered) to false),
+                "not whole yet" to (allowanceList(complete = false) to false),
+                "one left out" to (allowanceList(leftOut = 1uL) to false),
+            )
+            for ((name, case) in lists) {
+                assertEquals(case.second, isAnsweredByEnd(offered, error = null) { case.first }, name)
+            }
+
+            assertFalse(isAnsweredByEnd(offered, noAnswer()) { allowanceList() })
+        }
+
+    /** Whether the end of [view] counts as answered with what is [listed] after its call, which fails with [error]. */
+    private suspend fun isAnsweredByEnd(
+        view: AllowanceView,
+        error: Throwable?,
+        listed: () -> AllowanceList,
+    ): Boolean {
+        journal.update({ true }) { PaykitAllowanceState() }
+        answered.clear()
+        var isAsked = false
+        // Not with `whenever`, which would ask what was set before.
+        doAnswer { if (isAsked) listed() else allowanceList(view) }.whenever(wallet).allowances()
+        doAnswer {
+            isAsked = true
+            error?.let { throw it }
+            "message"
+        }.whenever(wallet).endAllowance(any())
+
+        assertTrue(sut.end(RECORD.toHex()).isSuccess)
+        return answered == listOf(RECORD.toHex())
     }
 
     @Test

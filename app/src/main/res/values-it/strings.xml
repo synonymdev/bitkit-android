@@ -1171,6 +1171,7 @@
     <string name="subscriptions__swipe_to_delete">Scorri Per Eliminare</string>
     <string name="subscriptions__swipe_to_subscribe">Scorri Per Abbonarti</string>
     <string name="subscriptions__title">Abbonamenti</string>
+    <string name="subscriptions__unanswered_description">Non abbiamo ancora la conferma. Potrebbe ancora andare a buon fine. Controlla l\'elenco prima di riprovare.</string>
     <string name="subscriptions__unavailable">Questo abbonamento non è più disponibile.</string>
     <string name="subscriptions__unsupported_description">Questo abbonamento usa una frequenza di pagamento che Bitkit non supporta ancora.</string>
     <string name="subscriptions__unsupported_frequency">Frequenza Non Supportata</string>

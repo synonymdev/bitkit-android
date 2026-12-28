@@ -1176,6 +1176,7 @@
     <string name="subscriptions__swipe_to_delete">Przesuń, aby usunąć</string>
     <string name="subscriptions__swipe_to_subscribe">Przesuń, aby subskrybować</string>
     <string name="subscriptions__title">Subskrypcje</string>
+    <string name="subscriptions__unanswered_description">Nie mamy jeszcze potwierdzenia. Operacja może jeszcze się powieść. Sprawdź listę, zanim spróbujesz ponownie.</string>
     <string name="subscriptions__unavailable">Ta subskrypcja nie jest już dostępna.</string>
     <string name="subscriptions__unsupported_description">Ta subskrypcja używa częstotliwości płatności, której Bitkit jeszcze nie obsługuje.</string>
     <string name="subscriptions__unsupported_frequency">Nieobsługiwana częstotliwość</string>

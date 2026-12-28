@@ -322,4 +322,8 @@ class PaykitRunningPays {
     @Synchronized
     fun isMoving(attemptId: String, since: Long, ownCalls: Int): Boolean =
         (counts[attemptId] ?: 0) > ownCalls || (lastEvent[attemptId] ?: 0L) > since
+
+    /** Whether any attempt is paid now, or one started or ended after [since]. */
+    @Synchronized
+    fun isAnyMoving(since: Long): Boolean = counts.isNotEmpty() || events > since
 }

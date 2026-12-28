@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -4446,6 +4447,29 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(invoice, result.getOrThrow())
         verify(coreService).getLnurlInvoiceForPayData(data, 42_000uL, "thanks")
         verify(coreService).decode("lnbc1")
+    }
+
+    @Test
+    fun `fetchLnurlInvoice gives up on a silent service after 15 seconds and drops its late invoice`() = test {
+        val data = lnurlPayData()
+        val late = CompletableDeferred<String>()
+        // As the real call, which goes on without its caller.
+        whenever(coreService.getLnurlInvoiceForPayData(data, 42_000uL, null)).doSuspendableAnswer {
+            withContext(NonCancellable) { late.await() }
+        }
+
+        val fetching = async { sut.fetchLnurlInvoice(data, 42_000uL) }
+        advanceTimeBy(14.9.seconds)
+        assertFalse(fetching.isCompleted)
+        advanceTimeBy(0.2.seconds)
+        val isOver = fetching.isCompleted
+        late.complete("lnbc1")
+        advanceUntilIdle()
+
+        assertTrue(isOver)
+        // Not a cancellation, which a caller would take for its own.
+        assertIs<LnurlInvoiceTimeoutError>(fetching.await().exceptionOrNull())
+        verify(coreService, never()).decode(any())
     }
 
     @Test

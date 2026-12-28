@@ -59,6 +59,11 @@ import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SubscriptionsViewModelTest : BaseUnitTest() {
+    companion object {
+        /** The title and text of what isn't confirmed yet. */
+        private val UNCONFIRMED = "Pending" to "Not confirmed yet"
+    }
+
     private val context = mock<Context> { on { getString(any()) } doReturn "" }
     private val requestChanges = MutableSharedFlow<Unit>()
     private val storeVersion = MutableStateFlow(0L)
@@ -73,6 +78,8 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         on { changes } doReturn requestChanges
         on { storeVersion } doReturn storeVersion
         onBlocking { isWalletExpected() } doReturn false
+        onBlocking { endSubscription(any()) } doReturn false
+        onBlocking { cancelSubscription(any()) } doReturn false
         onBlocking { recurringSoFar() } doReturn PaykitRecurringRead(emptyList(), atMs = 0L)
         stubRecurringForLists(clock)
         stubSentForLists(clock)
@@ -80,6 +87,11 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     private val actions = PaykitActionsUnderWay()
     private val pubkyRepo = mock<PubkyRepo> {
         on { namedContacts } doReturn MutableStateFlow(emptyList())
+    }
+
+    private fun stubUnconfirmed() {
+        whenever(context.getString(R.string.subscriptions__pending)).thenReturn(UNCONFIRMED.first)
+        whenever(context.getString(R.string.subscriptions__unanswered_description)).thenReturn(UNCONFIRMED.second)
     }
 
     private fun incoming(id: Byte, status: PaykitIncomingRequest.Status, isSubscribed: Boolean) =
@@ -432,23 +444,113 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an acceptance kept for later waits for no list and says nothing`() = test {
+    fun `nothing is accepted while the profile is being deleted, which is asked once the acceptance is under way`() =
+        test {
+            whenever(context.getString(R.string.common__error)).thenReturn("Oops")
+            whenever(context.getString(R.string.other__try_again)).thenReturn("Try again")
+            stubLoaded()
+            whenever(requests.subscribe(proposal)).thenReturn(PaykitSubscriptionAcceptance.Sent(null))
+            val sut = createSut()
+            advanceUntilIdle()
+            var isDeleting = true
+            val seen = mutableListOf<Set<String>>()
+            whenever(pubkyRepo.isDeletingProfile()).thenAnswer {
+                seen += actions.accepting()
+                isDeleting
+            }
+
+            ToastEventBus.events.test {
+                assertTrue(sut.subscribe(sut.subscription(proposal.key))?.isFailure == true)
+                assertEquals("Oops" to "Try again", awaitItem().let { it.title to it.description })
+            }
+            assertEquals(listOf(setOf(proposal.key)), seen)
+            verify(requests, never()).subscribe(any())
+            assertEquals(emptySet(), actions.accepting())
+
+            isDeleting = false
+            assertTrue(sut.subscribe(sut.subscription(proposal.key))?.isSuccess == true)
+        }
+
+    @Test
+    fun `ending a subscription goes on while the profile is being deleted`() = test {
         stubLoaded()
-        whenever(requests.subscribe(proposal)).thenReturn(PaykitSubscriptionAcceptance.Kept)
+        whenever(pubkyRepo.isDeletingProfile()).thenReturn(true)
         val sut = createSut()
         advanceUntilIdle()
-        val shown = sut.uiState.value
-        whenever(requests.recurringRequests()).doSuspendableAnswer { awaitCancellation() }
 
-        ToastEventBus.events.test {
-            val subscribing = backgroundScope.async { sut.subscribe(sut.subscription(proposal.key)) }
+        assertTrue(sut.cancel(sut.subscription(running.key))?.isSuccess == true)
+    }
+
+    @Test
+    fun `an acceptance kept for later waits for no list, and says that it isn't confirmed unless its sheet closed`() =
+        test {
+            stubUnconfirmed()
+            stubLoaded()
+            whenever(requests.subscribe(proposal)).thenReturn(PaykitSubscriptionAcceptance.Kept)
+            val sut = createSut()
             advanceUntilIdle()
+            val shown = sut.uiState.value
+            whenever(requests.recurringRequests()).doSuspendableAnswer { awaitCancellation() }
 
-            assertTrue(subscribing.isCompleted)
-            assertEquals(PaykitSubscriptionAcceptance.Kept, subscribing.await()?.getOrThrow())
+            for (isShown in listOf(true, false)) {
+                ToastEventBus.events.test {
+                    val subscribing = backgroundScope.async {
+                        sut.subscribe(sut.subscription(proposal.key)) { isShown }
+                    }
+                    advanceUntilIdle()
+
+                    assertTrue(subscribing.isCompleted)
+                    assertEquals(PaykitSubscriptionAcceptance.Kept, subscribing.await()?.getOrThrow())
+                    if (isShown) assertEquals(UNCONFIRMED, awaitItem().let { it.title to it.description })
+                    expectNoEvents()
+                }
+                assertEquals(shown, sut.uiState.value)
+                actions.reset()
+            }
+        }
+
+    @Test
+    fun `a cancel kept for later is told once, for a subscription the user pays and one they created`() = test {
+        stubUnconfirmed()
+        stubLoaded()
+        whenever(requests.endSubscription(running.id)).thenReturn(true)
+        whenever(requests.cancelSubscription(sentSubscription.id)).thenReturn(true)
+        val sut = createSut()
+        advanceUntilIdle()
+
+        for (id in listOf(running.key, sentSubscription.id)) {
+            ToastEventBus.events.test {
+                assertTrue(sut.cancel(sut.subscription(id))?.isSuccess == true)
+                val told = awaitItem()
+                assertEquals(UNCONFIRMED, told.title to told.description)
+                assertEquals("PaymentRequestUnconfirmedToast", told.testTag)
+                sut.tellUnconfirmed(Subject.Subscription(id))
+                expectNoEvents()
+            }
+        }
+    }
+
+    @Test
+    fun `an acceptance that is told as unconfirmed and then fails says so once more`() = test {
+        stubUnconfirmed()
+        whenever(context.getString(R.string.common__error)).thenReturn("Oops")
+        stubLoaded()
+        val answer = CompletableDeferred<PaykitSubscriptionAcceptance>()
+        whenever(requests.subscribe(proposal)).doSuspendableAnswer { answer.await() }
+        val sut = createSut()
+        advanceUntilIdle()
+        ToastEventBus.events.test {
+            backgroundScope.launch { sut.subscribe(sut.subscription(proposal.key)) }
+            advanceUntilIdle()
+            repeat(2) { sut.tellUnconfirmed(Subject.Subscription(proposal.key)) }
+            assertEquals(UNCONFIRMED, awaitItem().let { it.title to it.description })
+            expectNoEvents()
+
+            answer.completeExceptionally(AppError("Refused"))
+            advanceUntilIdle()
+            assertEquals("Oops", awaitItem().title)
             expectNoEvents()
         }
-        assertEquals(shown, sut.uiState.value)
     }
 
     @Test
@@ -584,6 +686,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         whenever(requests.endSubscription(running.id)).doSuspendableAnswer {
             gate.await()
             isCanceled = true
+            false
         }
         val sut = createSut()
         advanceUntilIdle()
@@ -603,7 +706,10 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     fun `a cancel that fails once its identity signed out tells the next one nothing`() = test {
         stubLoaded()
         val answer = CompletableDeferred<Unit>()
-        whenever(requests.endSubscription(running.id)).doSuspendableAnswer { answer.await() }
+        whenever(requests.endSubscription(running.id)).doSuspendableAnswer {
+            answer.await()
+            false
+        }
         val sut = createSut()
         advanceUntilIdle()
         val canceling = backgroundScope.async { sut.cancel(sut.subscription(running.key)) }

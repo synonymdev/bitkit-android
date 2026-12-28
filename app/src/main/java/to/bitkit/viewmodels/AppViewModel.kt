@@ -285,6 +285,7 @@ import to.bitkit.ui.sheets.hardware.HardwareRoute
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.PAUSED_TOAST
 import to.bitkit.ui.utils.ScreenDeepLinks
+import to.bitkit.ui.utils.UNCONFIRMED_TOAST
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
 import to.bitkit.ui.utils.pausedToast
 import to.bitkit.ui.utils.removeAccentTags
@@ -917,6 +918,10 @@ class AppViewModel @Inject constructor(
             ToastEventBus.events.filterNot { it.waitsForUnlock }.collect {
                 toast(it)
             }
+        }
+        viewModelScope.launch {
+            // It would tell the next identity.
+            paykitAppsRepo.signInEnds.collect { toastManager.dismissTagged(UNCONFIRMED_TOAST) }
         }
         viewModelScope.launch {
             // Only the latest one is kept until the unlock.
@@ -3009,6 +3014,10 @@ class AppViewModel @Inject constructor(
         val sheet = currentSheet.value
         val payment = ContactPaymentContext(publicKey, destinations = reachable)
         val route = readPaykitRoute(payment)
+        if (route.isUnanswered) {
+            if (currentSheet.value === sheet) toastContactFailure(R.string.wallet__payment_request_identity_unconfirmed)
+            return
+        }
         // Before the send state changes, so a contact left during this wait leaves the current review as it was.
         awaitRouteBalances(route, walletGeneration)
         if (currentSheet.value !== sheet) return
@@ -3044,6 +3053,7 @@ class AppViewModel @Inject constructor(
         val state = _sendUiState.value
         if (payment.request != null || !again && payment.isPreviewed(state)) return payment
         val amount = state.enteredAmount ?: return null
+        val resets = amountResets
         _sendUiState.update { it.copy(isLoading = true) }
         val asked = runSuspendCatching {
             contactWays(payment, amount)
@@ -3053,16 +3063,21 @@ class AppViewModel @Inject constructor(
         if (session != sendSession) return null
         _sendUiState.update { it.copy(isLoading = false) }
         if (activeContactPayment !== payment) return null
+        // An amount left or changed meanwhile is told nothing, neither where it goes nor that this isn't known.
+        if (resets != amountResets || _sendUiState.value.enteredAmount != amount) return null
         val ways = asked.getOrElse {
             Logger.warn("Failed to read where a contact is paid now", it, context = TAG)
             toastContactFailure(paykitRequests.failureMessage(payment.publicKey, it))
             return null
         }
-        if (_sendUiState.value.enteredAmount != amount) return null
         val previewed = payment.previewed(ways, state)
         if (!previewed.hasSameEndpoints(payment)) {
             val route = readPaykitRoute(previewed)
             if (session != sendSession || activeContactPayment !== payment) return null
+            if (route.isUnanswered) {
+                toastContactFailure(R.string.wallet__payment_request_identity_unconfirmed)
+                return null
+            }
             applyPaykitEndpoints(previewed, route)
             payFromSpendingWithoutOnchain(route)
         }
@@ -3076,8 +3091,11 @@ class AppViewModel @Inject constructor(
         val ask: suspend (Boolean) -> List<PaykitDestination> = { isPublic ->
             paykitRequests.contactDestinations(key, amount, isPublic, isEntered = true)
         }
-        if (payment.isPublic && !paykitRequests.isContact(key)) return ask(true)
-        return PaykitContactPayment.privateWhileSent(paykitRequests, ask)
+        val session = sendSession
+        return PaykitContactPayment.stoppingWaits(paykitRequests, isShown = { session == sendSession }) {
+            if (payment.isPublic && !paykitRequests.isContact(key)) return@stoppingWaits ask(true)
+            PaykitContactPayment.privateWhileSent(paykitRequests, ask)
+        }
     }
 
     /** Savings and hardware wallets pay on-chain only, so without that Spending pays what is left. */
@@ -3253,6 +3271,7 @@ class AppViewModel @Inject constructor(
         val payment = activeContactPayment ?: return
         val route = readPaykitRoute(payment)
         requireCurrentPaymentPreparation(walletGeneration)
+        if (route.isUnanswered) return closeUnanswered(sheet, payment)
         val takesUsdtOnly = route.usdtUnits != null && route.lightningSats == null && route.onchainSats == null
         if (takesUsdtOnly && !isUsdtEnabled.value) {
             requestUsdtEnable(onCancel = { if (currentSheet.value === sheet) hideSheet() }) {
@@ -3350,10 +3369,24 @@ class AppViewModel @Inject constructor(
         _currentSheet.update { if (it === sheet) sheet.copy(route = route, isPreparing = false) else it }
     }
 
+    /** Closes the [sheet] of a request whose only way to be paid gave no answer. It is still open. */
+    private fun closeUnanswered(sheet: Sheet.Send, payment: ContactPaymentContext) {
+        if (currentSheet.value !== sheet) return
+        hideSheet()
+        toastRequestRefusal(PaykitRefusal.CONTACT_UNCHECKED, payment.request)
+    }
+
+    /**
+     * What the ways of [payment] ask. An LNURL is asked for its limits, for up to [LNURL_LIMITS_WAIT]: without an
+     * answer the payment goes without it.
+     */
     private suspend fun readPaykitRoute(payment: ContactPaymentContext): PaykitRouteUi {
         fun destination(rail: PaykitMethodAttempt.Rail) = payment.destinations.firstOrNull { it.rail == rail }
         val lightning = destination(PaykitMethodAttempt.Rail.LIGHTNING)
-        val decoded = lightning?.let { runSuspendCatching { coreService.decode(it.payload) }.getOrNull() }
+        // On a job of its own, as the call itself doesn't end with its caller.
+        val decoding = lightning?.let { viewModelScope.async { runSuspendCatching { coreService.decode(it.payload) } } }
+        val answer = decoding?.let { withTimeoutOrNull(LNURL_LIMITS_WAIT) { it.await() } }
+        val decoded = answer?.getOrNull()
         val invoice = (decoded as? Scanner.Lightning)?.invoice
         val lnurl = (decoded as? Scanner.LnurlPay)?.let { LnurlParams.LnurlPay(it.data) }
         // A contact's invoice for one amount is paid that amount, and its LNURL at least its minimum.
@@ -3365,6 +3398,7 @@ class AppViewModel @Inject constructor(
             usdtUnits = destination(PaykitMethodAttempt.Rail.USDT)?.usdtUnits,
             invoice = invoice,
             lnurl = lnurl,
+            isUnanswered = decoding != null && answer == null && payment.destinations.all { it.rail == lightning.rail },
         )
     }
 
@@ -4162,7 +4196,9 @@ class AppViewModel @Inject constructor(
         val payment = activeContactPayment ?: return
         val paidUsdt = _sendUiState.value.paykitUsesUsdt
         val step = if (payment.request != null) {
-            applyPaykitRoute(payment, readPaykitRoute(payment))
+            val route = readPaykitRoute(payment)
+            if (route.isUnanswered) return closeUnanswered(sheet, payment)
+            applyPaykitRoute(payment, route)
             if (currentSheet.value !== sheet) return
             contactPaymentStep(payment, sheet, connectionRecovery.currentGeneration()) ?: return
         } else {
@@ -7128,7 +7164,7 @@ class AppViewModel @Inject constructor(
     }
 
     private fun getLnurlInvoiceFetchErrorMessage(error: Throwable): String = when (error) {
-        is LnurlPayInvoiceMismatchError -> context.getString(R.string.lightning__order_state__payment_canceled)
+        is LnurlPayInvoiceMismatchError -> context.getString(R.string.wallet__payment_request_mismatch)
         else -> context.getString(R.string.wallet__error_lnurl_invoice_fetch)
     }
 
@@ -9210,6 +9246,9 @@ class AppViewModel @Inject constructor(
         /** How often a request the user opened asks again for its payment details before it gives up. */
         private const val PAYMENT_DETAILS_QUICK_RETRIES = 14
         private val PAYMENT_DETAILS_QUICK_RETRY = 2.seconds
+
+        /** How long the review waits for the limits of an LNURL. */
+        private val LNURL_LIMITS_WAIT = 9.seconds
 
         /** Why Spending may have to pay another way, or at another fee, than the user reviewed. */
         private val SPENDING_CHANGES = setOf(

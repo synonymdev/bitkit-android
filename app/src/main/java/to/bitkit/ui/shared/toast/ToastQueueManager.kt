@@ -76,6 +76,14 @@ class ToastQueueManager(private val scope: CoroutineScope) {
     }
 
     /**
+     * Hide the toasts with the given test tag, shown or still queued, and leave any other toast in place.
+     */
+    fun dismissTagged(testTag: String) {
+        _queue.update { queue -> queue.filterNot { it.testTag == testTag } }
+        if (_currentToast.value?.testTag == testTag) dismissCurrentToast()
+    }
+
+    /**
      * Pause current toast timer (called on drag start).
      */
     fun pauseCurrentToast() {
