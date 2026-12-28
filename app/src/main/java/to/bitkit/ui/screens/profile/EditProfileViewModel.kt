@@ -47,6 +47,7 @@ import to.bitkit.repositories.PubkyProfileChangedError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.PubkyProfileIdentityChangedError
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.components.ProfileEditLink
@@ -587,7 +588,7 @@ private fun Throwable.rejectedLink(links: List<ProfileEditLink>): ProfileEditLin
 internal fun Throwable.profileSaveErrorText(context: Context): String? = when (this) {
     is PubkyProfileChangedError -> context.getString(R.string.profile__edit_changed_error)
     is PubkyProfileTagsNotSavedError -> context.getString(R.string.profile__edit_tags_error)
-    // Its message is internal; the error's title says enough.
-    PubkyContactError.SignInChanged -> null
+    // Their messages are internal; the error's title says enough.
+    PubkyContactError.SignInChanged, is PubkyProfileIdentityChangedError -> null
     else -> toastDescription(context)
 }
