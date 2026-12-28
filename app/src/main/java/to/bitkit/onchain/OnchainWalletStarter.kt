@@ -9,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -118,6 +119,9 @@ class OnchainWalletStarter @Inject constructor(
 
         /** How long [watchAddress] waits for one answer. bitkit-core sets no limit for the connection. */
         val ADDRESS_POLL_LIMIT = 10.seconds
+
+        /** From here on a sync counts as slow, see [OnchainReadinessState.isSyncSlow]. */
+        val SLOW_SYNC = 5.seconds
 
         /** Each request that stalled keeps a thread and a connection of bitkit-core until it ends. */
         const val MAX_OPEN_ADDRESS_POLLS = 3
@@ -654,7 +658,9 @@ class OnchainWalletStarter @Inject constructor(
         // Every sync of the app comes through here, so none runs against a server the settings do not name. The change
         // syncs by itself, and goes back when it fails.
         val server = owedServer()
-        val result = runSuspendCatching { if (server == null) wallet.sync() else wallet.setElectrumServer(server) }
+        val result = runSuspendCatching {
+            tellingWhenSlow { if (server == null) wallet.sync() else wallet.setElectrumServer(server) }
+        }
         if (current != session) return result
         lastEndedAt = timeSource.markNow()
         val error = result.exceptionOrNull()
@@ -694,6 +700,20 @@ class OnchainWalletStarter @Inject constructor(
         if (error == null) _rounds.tryEmit(Unit)
         wake()
         return result
+    }
+
+    // What arrives during a long sync is listed late, so the receive screen has to know of it
+    private suspend fun tellingWhenSlow(sync: suspend () -> Unit) = coroutineScope {
+        val telling = launch {
+            delay(SLOW_SYNC)
+            readiness.update { it.copy(isSyncSlow = true) }
+        }
+        try {
+            sync()
+        } finally {
+            telling.cancel()
+            readiness.update { it.copy(isSyncSlow = false) }
+        }
     }
 
     private fun OnchainReadinessState.nextSyncIn(): Duration? {

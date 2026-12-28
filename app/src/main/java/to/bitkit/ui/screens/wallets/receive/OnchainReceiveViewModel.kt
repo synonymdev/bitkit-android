@@ -112,7 +112,8 @@ class OnchainReceiveViewModel @Inject constructor(
             .onFailure { Logger.error("Failed to store the shown address", it, context = TAG) }
         val wallet = starter.get()
         wallet.holdScan(OnchainScanHold.RECEIVE_ADDRESS).use {
-            val isListingLate = readiness.state.map { it.isScanRunning || !it.syncedOnce }.distinctUntilChanged()
+            val isListingLate = readiness.state.map { it.isScanRunning || it.isSyncSlow || !it.syncedOnce }
+                .distinctUntilChanged()
             combine(wallet.watchAddress(shown), isListingLate, ::Pair).collect { (sats, isLate) ->
                 if (!isLate || sats == 0uL) return@collect
                 // Once it is stored as told, the wallet's event says nothing any more

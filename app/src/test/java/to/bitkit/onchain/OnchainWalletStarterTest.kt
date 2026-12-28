@@ -1262,6 +1262,28 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     // region own transactions and what is loaded late
 
     @Test
+    fun `a sync counts as slow after 5 seconds and until it ends, also when it fails`() = starterTest {
+        givenStarted()
+        val hold = Hold()
+        whenever { wallet.sync() }.doSuspendableAnswer {
+            hold.pass()
+            error("no server")
+        }
+        val syncing = async { sut.sync(OnchainSyncReason.PULL_TO_REFRESH) }
+        advance(4.seconds)
+        assertFalse(state().isSyncSlow)
+        advance(1.seconds)
+        assertTrue(state().isSyncSlow)
+
+        hold.release()
+        settle()
+        assertTrue(syncing.await().isFailure)
+        assertFalse(state().isSyncSlow)
+        advance(5.seconds)
+        assertFalse(state().isSyncSlow)
+    }
+
+    @Test
     fun `after an own transaction its events are applied and a sync is asked for, also when they fail`() = starterTest {
         givenStarted()
         val syncs = count("sync")

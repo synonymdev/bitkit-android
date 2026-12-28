@@ -191,6 +191,18 @@ class OnchainReceiveViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `money at the address is told at once while a sync takes long`() = test {
+        whenever { pump.tellShown(ADDRESS, 700uL) }.thenReturn(700uL)
+        backgroundScope.launch { sut.showAddress(ADDRESS, received::add) }
+        atAddress.emit(700uL)
+        assertEquals(emptyList(), received)
+
+        readiness.update { it.copy(isSyncSlow = true) }
+
+        assertEquals(listOf(700uL), received)
+    }
+
+    @Test
     fun `money at the address is told before the first sync ended`() = test {
         whenever { pump.tellShown(ADDRESS, 700uL) }.thenReturn(700uL)
         readiness.update { it.copy(syncedOnce = false) }

@@ -37,6 +37,7 @@ enum class OnchainUnavailableCause { UPDATE_REQUIRED, OTHER_WALLET, STORAGE, OTH
  * unless [handsOutBeforeScan].
  * @property handsOutBeforeScan The primary account owes a scan and may hand out an address all the same.
  * @property isRestored The user restored the wallet on this phone.
+ * @property isSyncSlow A sync has been running for [OnchainWalletStarter.SLOW_SYNC] or longer.
  * @property isLastSyncFailed The last sync failed. Not set by one that a running scan refused.
  * @property isLastScanFailed The last scan failed. It is tried again.
  * @property isOffline The phone has no network, so nothing syncs or scans until it is back.
@@ -52,6 +53,7 @@ data class OnchainReadinessState(
     val isRestored: Boolean = false,
     val syncedOnce: Boolean = true,
     val lastSyncAt: Instant? = null,
+    val isSyncSlow: Boolean = false,
     val isLastSyncFailed: Boolean = false,
     val isLastScanFailed: Boolean = false,
     val isOffline: Boolean = false,

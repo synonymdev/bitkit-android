@@ -1440,6 +1440,17 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment told during a long sync is not announced when that sync lists it`() = pumpTest {
+        assertEquals(SATS.toULong(), pump().tellShown("address-of-$SATS", SATS.toULong()))
+
+        drain(received())
+        drain(confirmed())
+
+        assertEquals(emptyList(), notices)
+        assertNotNull(stored().seenAt)
+    }
+
+    @Test
     fun `a payment the pump announced first is not told by the screen`() = pumpTest {
         shown.value = OnchainShown(savedAddress = "address-of-$SATS")
         drain(received(history = true))
