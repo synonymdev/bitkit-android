@@ -180,6 +180,7 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         whenever(it.exportOnchainWalletAccountXpub(OnchainAddressType.NATIVE_SEGWIT, 0u)).thenReturn(SEED_XPUB)
         whenever(it.fullScan(anyOrNull()))
             .thenReturn(fullScanResult(types.map { type -> OnchainWalletAccount(type, 0u) } + accounts))
+        whenever(it.sync()).thenReturn(fullScanResult(kind = OnchainSyncKind.INCREMENTAL))
     }
 
     /** What bitkit-core returns for a full scan that covered [accounts]. */
@@ -2971,6 +2972,24 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         draining.await()
 
         assertFalse(STORE_PATH in stores)
+    }
+
+    @Test
+    fun `the events of the first sync of a restored wallet are read with the height it reached`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        whenever(wallet.sync()).thenReturn(fullScanResult().copy(tipHeight = 100u))
+        val heights = mutableListOf<UInt?>()
+        whenever(pump.drain(any(), any(), any())).doSuspendableAnswer { call ->
+            call.getArgument<OnchainEventTurn>(2).take { heights.add(it) }
+            OnchainEventDrainResult()
+        }
+        sut.wipeForSeed(0, isRestored = true)
+
+        sut.open(0)
+        sut.sync()
+
+        assertEquals(listOf<UInt?>(UInt.MAX_VALUE, 100u), heights)
     }
 
     @Test

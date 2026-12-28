@@ -650,12 +650,13 @@ class OnchainWalletService @Inject constructor(
                 val asked = open.stillAtFloor(before.atFloor)
                 val floors = record(open)
                 open.moved = moved
-                val known = floors.synced(asked).moved(moved)
+                val known = floors.synced(asked).moved(moved).reached(result.tipHeight)
                     .copy(syncedOnce = true, completeOnce = floors.completeOnce || isComplete)
                 // Most syncs learn nothing new and write nothing
                 if (known == floors) return@withLock
                 updateRecord(open) {
-                    it.synced(asked).moved(moved).copy(syncedOnce = true, completeOnce = known.completeOnce)
+                    it.synced(asked).moved(moved).reached(result.tipHeight)
+                        .copy(syncedOnce = true, completeOnce = known.completeOnce)
                 }
                 // Told now and not when the repeats are over: a screen that is refused an address meanwhile asks again
                 // once the account owes no sync, and has to see that it owed one
@@ -1711,7 +1712,9 @@ class OnchainWalletService @Inject constructor(
                     .filter { open.changes[it] == before.changes[it] && it !in before.belowFloor }
                 val loaded = open.wallet.loadedAccounts()
                 val asked = open.stillAtFloor(before.atFloor)
-                updateRecord(open) { it.scanned(stopGap, covered).synced(asked).completeWhenScanned(loaded) }
+                updateRecord(open) {
+                    it.scanned(stopGap, covered).synced(asked).completeWhenScanned(loaded).reached(result.tipHeight)
+                }
                 Logger.info("Ran full scan with stop gap '$stopGap' of '${covered.size}' accounts", context = TAG)
             }
         }
@@ -1727,7 +1730,7 @@ class OnchainWalletService @Inject constructor(
         val inTurn = OnchainEventTurn { read ->
             storeTurn.withLock {
                 if (opened !== open) throw OnchainWalletNotOpen()
-                read()
+                read(record(open).historyUpTo())
             }
         }
         return runSuspendCatching { pump.drain(open.wallet, open.walletIndex, inTurn) }

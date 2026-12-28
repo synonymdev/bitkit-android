@@ -73,6 +73,8 @@ object OnchainEventRules {
      * @property amountSats Received minus sent, as the event has it.
      * @property blockTime The block's time in seconds, for a `Confirmed` event.
      * @property activity The activity as it is after the events were applied. Null when there is none.
+     * @property isBeforeRestore The payment was in a block before the wallet was restored, so it is no news whatever
+     * found it and whatever address it pays.
      * @property replacesAnnounced The payment replaces one of the same value that was announced.
      * @property paysShownAddress The payment is to an address the user was shown, so it is news although a full scan
      * found it: it came during that scan.
@@ -82,6 +84,7 @@ object OnchainEventRules {
         val amountSats: Long,
         val own: Boolean,
         val history: Boolean,
+        val isBeforeRestore: Boolean = false,
         val blockTime: ULong? = null,
         val activity: ActivityFacts? = ActivityFacts(),
         val replacesAnnounced: Boolean = false,
@@ -105,7 +108,7 @@ object OnchainEventRules {
     fun announces(receive: Receive, nowSecs: Long): Boolean {
         val activity = receive.activity ?: return false
         if (receive.amountSats <= receive.alreadyTold.toLong() || receive.own || receive.replacesAnnounced) return false
-        if (receive.history && !receive.paysShownAddress) return false
+        if (receive.isBeforeRestore || (receive.history && !receive.paysShownAddress)) return false
         if (!activity.isReceived || !activity.doesExist || activity.isSeen) return false
         if (activity.isTransfer || activity.hasChannel) return false
         val blockTime = receive.blockTime ?: return true
@@ -201,9 +204,12 @@ class OnchainEventFailureStore internal constructor(
         }
 }
 
-/** Runs one read of a drain, see [OnchainEventPump.drain]. Returns what the read returns. */
+/**
+ * Runs one read of a drain, see [OnchainEventPump.drain]. Returns what the read returns. The read takes the height up
+ * to which a payment in a block is one from before a restore, see [OnchainWalletFloors.historyUpTo].
+ */
 fun interface OnchainEventTurn {
-    suspend fun take(read: suspend () -> Boolean): Boolean
+    suspend fun take(read: suspend (historyUpTo: UInt?) -> Boolean): Boolean
 }
 
 /**
@@ -454,13 +460,13 @@ class OnchainEventPump internal constructor(
     suspend fun drain(
         wallet: OnchainWalletInterface,
         walletIndex: Int,
-        inTurn: OnchainEventTurn = OnchainEventTurn { it() },
+        inTurn: OnchainEventTurn = OnchainEventTurn { it(null) },
     ): OnchainEventDrainResult {
         val drain = Drain(wallet, walletIndex)
         try {
             repeat(MAX_BATCHES) {
                 currentCoroutineContext().ensureActive()
-                val hasMore = inTurn.take { turn.withLock { read(drain) } }
+                val hasMore = inTurn.take { turn.withLock { read(drain, historyUpTo = it) } }
                 if (!hasMore) return drain.result()
             }
             return drain.result()
@@ -470,7 +476,8 @@ class OnchainEventPump internal constructor(
     }
 
     // One read of events with all that follows from it. False when nothing is pending.
-    private suspend fun read(drain: Drain): Boolean {
+    private suspend fun read(drain: Drain, historyUpTo: UInt?): Boolean {
+        drain.historyUpTo = historyUpTo
         val events = drain.wallet.listPendingEvents(BATCH_SIZE)
         if (events.isEmpty()) return false
         // Local work with an end, so it is finished also when the caller stops waiting: a read cut off between the
@@ -759,6 +766,7 @@ class OnchainEventPump internal constructor(
             amountSats = found.transaction.amountSats,
             own = found.event.own,
             history = found.event.history,
+            isBeforeRestore = found.isBeforeRestore(drain),
             blockTime = found.blockTime,
             activity = facts,
             replacesAnnounced = replacesAnnounced,
@@ -841,6 +849,9 @@ private class Drain(val wallet: OnchainWalletInterface, val walletIndex: Int) {
     var hasIncoming = false
     val skippedTxids = mutableListOf<String>()
 
+    /** See [OnchainEventTurn]. */
+    var historyUpTo: UInt? = null
+
     /** The addresses the user was shown, at any read of this drain. */
     val shown = mutableSetOf<String>()
 
@@ -851,11 +862,21 @@ private class Drain(val wallet: OnchainWalletInterface, val walletIndex: Int) {
 }
 
 /** A `Received` or `Confirmed` event with its transaction. */
-private class Found(val event: OnchainWalletEvent, val transaction: OnchainEventTransaction, val blockTime: ULong?) {
+private class Found(
+    val event: OnchainWalletEvent,
+    val transaction: OnchainEventTransaction,
+    val blockTime: ULong? = null,
+    val blockHeight: UInt? = null,
+) {
     val isIncoming get() = transaction.amountSats > 0 && !event.own
 
     /** Passes the lines of the rule that need no activity. */
-    fun isNews(drain: Drain) = isIncoming && (!event.history || pays(drain.shown))
+    fun isNews(drain: Drain) = isIncoming && !isBeforeRestore(drain) && (!event.history || pays(drain.shown))
+
+    fun isBeforeRestore(drain: Drain): Boolean {
+        val upTo = drain.historyUpTo ?: return false
+        return blockHeight != null && blockHeight <= upTo
+    }
 
     fun pays(addresses: Set<String>) = transaction.outputs.any { it.scriptpubkeyAddress in addresses }
 
@@ -890,8 +911,8 @@ private class Batch(
 }
 
 private fun OnchainWalletEvent.found(): Found? = when (val kind = kind) {
-    is OnchainWalletEventKind.Received -> Found(this, kind.transaction, blockTime = null)
-    is OnchainWalletEventKind.Confirmed -> Found(this, kind.transaction, blockTime = kind.blockTime)
+    is OnchainWalletEventKind.Received -> Found(this, kind.transaction)
+    is OnchainWalletEventKind.Confirmed -> Found(this, kind.transaction, kind.blockTime, kind.blockHeight)
     is OnchainWalletEventKind.Replaced, OnchainWalletEventKind.Reorged, OnchainWalletEventKind.Evicted -> null
 }
 

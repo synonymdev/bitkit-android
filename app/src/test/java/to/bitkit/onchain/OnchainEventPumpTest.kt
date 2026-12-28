@@ -171,6 +171,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
             "payment" to base.copy(amountSats = -SATS),
             "own" to base.copy(own = true),
             "history" to base.copy(history = true),
+            "before the restore" to base.copy(isBeforeRestore = true),
             "no activity" to base.copy(activity = null),
             "sent activity" to base.copy(activity = facts.copy(isReceived = false)),
             "removed" to base.copy(activity = facts.copy(doesExist = false)),
@@ -880,7 +881,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
         assertFailsWith<OnchainWalletNotOpen> {
             pump().drain(store, 0) { next ->
                 if (++turns == 2) throw OnchainWalletNotOpen()
-                next()
+                next(null)
             }
         }
 
@@ -1308,6 +1309,29 @@ class OnchainEventPumpTest : BaseUnitTest() {
 
         assertEquals(listOf(TX to SATS.toULong(), OTHER_TX to 700uL), receivedNotices().map { it.txid to it.sats })
         assertNull(stored(THIRD_TX).seenAt)
+    }
+
+    @Test
+    fun `a payment from before a restore is silent whatever finds it, and a later one is announced once`() = pumpTest {
+        shown.value = OnchainShown(savedAddress = "address-of-$SATS", lastShownAddress = "")
+        suspend fun drainRestored(historyUpTo: UInt, vararg events: OnchainWalletEvent) {
+            store.pending += events
+            pump().drain(store, 0) { read -> read(historyUpTo) }
+        }
+
+        // `confirmed` is in block 100
+        listOf(false, true).forEach { drainRestored(100u, confirmed("old-$it", history = it)) }
+        assertEquals(emptyList(), receivedNotices())
+        listOf(false, true).forEach { assertNotNull(stored("old-$it").seenAt, "$it") }
+
+        // Its next event finds it seen, also once the height is not known any more
+        drain(confirmed("old-false"))
+        assertEquals(emptyList(), receivedNotices())
+
+        drainRestored(99u, confirmed("new"))
+        drainRestored(99u, received("unconfirmed"))
+        drainRestored(99u, confirmed("unconfirmed"))
+        assertEquals(listOf("new", "unconfirmed"), receivedNotices().map { it.txid })
     }
 
     @Test

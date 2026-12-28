@@ -1963,6 +1963,58 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a restored wallet keeps the tip of its first sync as the end of its history`() = importTest {
+        ldkReadError = IOException("down")
+        var wallet = openRestored()
+        assertEquals(UInt.MAX_VALUE, record().historyUpTo())
+        wallet.syncError = IOException("half way")
+        assertFailsWith<IOException> { sut.sync() }
+        assertEquals(UInt.MAX_VALUE, record().historyUpTo())
+
+        wallet.syncError = null
+        wallet.tip = 100u
+        sut.sync()
+        assertEquals(100u, record().historyUpTo())
+
+        // Neither a restart, nor a late import, nor the scan moves it
+        sut = service()
+        wallet = willOpen()
+        wallet.tip = 105u
+        sut.open(0)
+        ldkReadError = null
+        ldkIndexes = listOf(index("native_segwit", 30u))
+        sut.importLdkIndexes()
+        sut.sync()
+        assertTrue(sut.runOwedScan())
+        assertEquals(100u, record().historyUpTo())
+    }
+
+    @Test
+    fun `a record of a restored wallet without the tip gets it at the next sync`() = importTest {
+        val wallet = openRestored()
+        sut.sync()
+        sut.runOwedScan()
+        floorStore.update(0) { it?.copy(restoredTip = null) }
+
+        wallet.tip = 100u
+        sut.sync()
+
+        assertEquals(100u, record().historyUpTo())
+    }
+
+    @Test
+    fun `a wallet that was not restored has no history by height`() = importTest {
+        listOf(false, true).forEach { isInPlace ->
+            ldkNodeRan = isInPlace
+            openUsedSeed()
+            sut.sync()
+            sut.runOwedScan()
+            assertNull(record().historyUpTo(), "in place: $isInPlace")
+            sut.wipe(0)
+        }
+    }
+
+    @Test
     fun `a restored wallet without a good index waits for its scan`() = importTest {
         val answers = mapOf<String, () -> Unit>(
             "empty" to { ldkIndexes = emptyList() },
@@ -2876,6 +2928,7 @@ internal class FakeWallet private constructor(private val types: MutableList<Onc
     var asked = mapOf<OnchainAccount, UInt>()
     var syncError: Throwable? = null
     var syncHold: Hold? = null
+    var tip = 1u
 
     /** The highest index of account 0 that was paid. A full scan reveals up to it. */
     var paid: UInt? = null
@@ -2928,7 +2981,7 @@ internal class FakeWallet private constructor(private val types: MutableList<Onc
     private fun loaded() = types.map { OnchainWalletAccount(it, 0u) } + accounts
 
     private fun result(kind: OnchainSyncKind) =
-        OnchainSyncResult(loaded().map { OnchainAccountSyncResult(it, kind) }, tipHeight = 1u, joined = false)
+        OnchainSyncResult(loaded().map { OnchainAccountSyncResult(it, kind) }, tipHeight = tip, joined = false)
 
     @Suppress("LongMethod")
     private suspend fun stub() {

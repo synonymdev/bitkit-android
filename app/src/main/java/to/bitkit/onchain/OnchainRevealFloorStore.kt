@@ -138,6 +138,8 @@ const val ONCHAIN_EARLY_ADDRESSES = 20u
  * @property restored The user restored this wallet here from its words. A lost store ends it.
  * @property nodeStarted ldk-node started here since the wallet was [restored]. Until it does, an index in VSS is one
  * that ldk-node stored elsewhere: afterwards it can be one this phone's node wrote over an empty store.
+ * @property restoredTip The chain tip after the first sync of a [restored] wallet, see [historyUpTo]. A lost store ends
+ * it.
  * @property syncedOnce One sync of the store succeeded, or the wallet owed nothing when it opened. A lost store ends
  * it.
  * @property completeOnce The store listed every coin of the wallet once: it owed nothing when it opened, or a sync that
@@ -169,6 +171,7 @@ data class OnchainWalletFloors(
     val nodeIndexCurrent: Boolean = false,
     val restored: Boolean = false,
     val nodeStarted: Boolean = false,
+    val restoredTip: UInt? = null,
     val syncedOnce: Boolean = false,
     val completeOnce: Boolean = false,
     val indexed: Set<String> = emptySet(),
@@ -186,6 +189,7 @@ data class OnchainWalletFloors(
         nodeIndexCurrent = false,
         restored = false,
         nodeStarted = false,
+        restoredTip = null,
         syncedOnce = false,
         completeOnce = false,
         indexed = emptySet(),
@@ -309,6 +313,16 @@ data class OnchainWalletFloors(
         } else {
             this
         }
+
+    /** A sync or a full scan ended at the chain tip [height]. Only the first one of a restored wallet counts. */
+    fun reached(height: UInt): OnchainWalletFloors =
+        if (restored && restoredTip == null) copy(restoredTip = height) else this
+
+    /**
+     * The block height up to which a confirmed payment was there before the wallet was restored, whatever finds it.
+     * Every height until the first sync ended, null for a wallet that was not restored.
+     */
+    fun historyUpTo(): UInt? = if (restored) restoredTip ?: UInt.MAX_VALUE else null
 
     /** An index that is read from here on says nothing about what a restored wallet handed out before. */
     fun withNodeStarted(): OnchainWalletFloors = if (restored) copy(nodeStarted = true) else this
