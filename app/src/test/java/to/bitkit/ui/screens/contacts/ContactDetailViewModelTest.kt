@@ -208,7 +208,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         whenever(context.getString(R.string.contacts__delete_active_subscription)).thenReturn("End it first")
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
         whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn))
-            .thenReturn(Result.failure(PubkyContactError.ActiveSubscription))
+            .thenReturn(Result.failure(PubkyContactError.ActiveSubscription()))
         val sut = createSut()
         advanceUntilIdle()
         val toasts = mutableListOf<Toast>()

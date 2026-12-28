@@ -6147,8 +6147,8 @@ class PubkyRepoTest : BaseUnitTest() {
         fun step(name: String) {
             steps += name to store().deletedContacts[VALID_SELF_KEY].orEmpty()
         }
-        doAnswer { step("begins") }.whenever(paykitWalletService).onDeletionBegins()
-        doAnswer { step("ended") }.whenever(paykitWalletService).onDeletionEnded()
+        doAnswer { step("begins") }.whenever(paykitWalletService).onDeletionBegins(listOf(VALID_CONTACT_KEY_A))
+        doAnswer { step("ended") }.whenever(paykitWalletService).onDeletionEnded(listOf(VALID_CONTACT_KEY_A))
         var error: Throwable? = TestAppError("Wallet busy")
         whenever(paykitWalletService.deleteContact(any())).thenAnswer {
             step("removes")
@@ -6171,8 +6171,11 @@ class PubkyRepoTest : BaseUnitTest() {
                 "begins" to none,
                 "removes" to noted,
                 "ended" to none,
+                // Whom the list shows, and then whom the wallet has.
+                "begins" to none,
                 "begins" to none,
                 "removes all" to noted,
+                "ended" to none,
                 "ended" to none,
                 "begins" to none,
                 "removes" to noted,
@@ -6180,6 +6183,49 @@ class PubkyRepoTest : BaseUnitTest() {
             ),
             steps,
         )
+    }
+
+    @Test
+    fun `a deletion is under way while an import has it wait, until it ends without its turn`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        val underWay = mutableListOf<String>()
+        doAnswer {
+            underWay += it.getArgument<List<String>>(0)
+            Unit
+        }.whenever(paykitWalletService).onDeletionBegins(any())
+        doAnswer { it.getArgument<List<String>>(0).forEach { contact -> underWay -= contact } }
+            .whenever(paykitWalletService).onDeletionEnded(any())
+        val finishSave = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.keepContacts(listOf(VALID_CONTACT_KEY_B)))
+            .doSuspendableAnswer { finishSave.await() }
+        val import = async { sut.importContacts(listOf(PubkyProfile.placeholder(VALID_CONTACT_KEY_B))) }
+        runCurrent()
+
+        val deletions = mapOf<String, suspend () -> Result<Unit>>(
+            "a contact" to { sut.removeContact(VALID_CONTACT_KEY_A) },
+            "the profile" to { sut.deleteProfile() },
+        )
+        for ((name, delete) in deletions) {
+            val deletion = launch { delete() }
+            runCurrent()
+            assertEquals(listOf(VALID_CONTACT_KEY_A), underWay, name)
+            deletion.cancelAndJoin()
+            assertEquals(emptyList(), underWay, "$name, cancelled")
+        }
+
+        val deletion = async { sut.removeContact(VALID_CONTACT_KEY_A) }
+        runCurrent()
+        assertEquals(listOf(VALID_CONTACT_KEY_A), underWay)
+        sut.wipeLocalState()
+        finishSave.complete(Unit)
+        assertEquals(PubkyContactError.SignInChanged, deletion.await().exceptionOrNull())
+        assertEquals(emptyList(), underWay, "The sign-in ended")
+
+        assertTrue(import.await().isFailure)
+        verify(paykitWalletService, never()).deleteContact(any())
+        verify(paykitWalletService, never()).deleteAllContacts()
     }
 
     @Test
@@ -6586,14 +6632,18 @@ class PubkyRepoTest : BaseUnitTest() {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         openWallet()
         whenever(paykitWalletService.canOpen()).thenReturn(true)
-        whenever(paykitWalletService.requireDeletableProfile())
-            .thenAnswer { throw PubkyContactError.ActiveSubscription }
+        val refusals = listOf(PubkyContactError.ActiveSubscription(), PubkyContactError.SubscriptionsToEnd)
+        var refusal = refusals.first()
+        whenever(paykitWalletService.requireDeletableProfile()).thenAnswer { throw refusal }
 
-        val result = sut.deleteProfileWithSessionRetry()
+        for (expected in refusals) {
+            refusal = expected
 
-        assertEquals(PubkyContactError.ActiveSubscription, result.exceptionOrNull())
+            assertEquals(expected, sut.deleteProfileWithSessionRetry().exceptionOrNull())
+        }
+
         // Asked once: a fresh session ends no subscription.
-        verify(paykitWalletService, times(1)).requireDeletableProfile()
+        verify(paykitWalletService, times(refusals.size)).requireDeletableProfile()
         verifyNothingDeleted()
     }
 
@@ -10653,6 +10703,23 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         verifyBlocking(pubkyService, times(2)) { deletePubkyProfile(any(), eq(VALID_SELF_KEY)) }
+    }
+
+    @Test
+    fun `a profile deletion ends the subscriptions as the user was told, also with a fresh session`() = test {
+        val secretKey = "local_secret"
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(secretKey)
+        whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)))
+            .thenAnswer { throw TestAppError("Expired") }.thenReturn(Unit)
+        whenever(pubkyService.signIn(secretKey)).thenReturn(Unit)
+        whenever(pubkyService.publicKeyFromSecret(secretKey)).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        openWallet()
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+
+        assertTrue(sut.deleteProfileWithSessionRetry(endsSubscriptions = true).isSuccess)
+
+        verify(paykitWalletService, times(2)).requireDeletableProfile(endsSubscriptions = true)
     }
 
     @Test

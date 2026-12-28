@@ -1896,6 +1896,7 @@
     <string name="profile__delete_error_description">Nous n\'avons pas pu supprimer les données de votre profil. Réessayez ou déconnectez ce pubky de Bitkit.</string>
     <string name="profile__delete_error_title">Impossible de supprimer le profil</string>
     <string name="profile__delete_profile">Supprimer le profil</string>
+    <string name="profile__delete_subscriptions_description">Cette action annulera tous vos abonnements actifs et supprimera votre profil.</string>
     <string name="profile__delete_success">Profil supprimé</string>
     <string name="profile__deriving_keys">Dérivation de vos clés…</string>
     <string name="profile__disconnect_error">Échec de la déconnexion du profil</string>
@@ -1918,6 +1919,7 @@
     <string name="profile__link_error_label_stored">Le libellé de ce lien ne peut pas être enregistré. Supprimez le lien et ajoutez-le à nouveau.</string>
     <string name="profile__link_error_url_invalid">Saisissez un lien web valide, par exemple example.com.</string>
     <string name="profile__link_error_url_length">Le lien doit contenir 300 caractères au maximum.</string>
+    <string name="profile__manage_subscriptions">Gérer les abonnements</string>
     <string name="profile__pubky_copied">pubky copié dans le presse-papiers</string>
     <string name="profile__public_key">Clé publique</string>
     <string name="profile__restore_nav_title">Restaurer le profil</string>
