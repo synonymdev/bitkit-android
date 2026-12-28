@@ -23,6 +23,7 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
+import to.bitkit.ext.withWipeLock
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -194,6 +195,18 @@ interface PaykitEnrollmentStateStore {
     fun load(): PaykitEnrollmentState?
     suspend fun save(state: PaykitEnrollmentState)
     suspend fun delete()
+
+    /** How many wipes of the wallet began until now, see [update]. */
+    val wipes: Int get() = 0
+
+    /**
+     * Saves what [change] makes of the enrollment as it is by now, and returns it. Saves nothing and returns null
+     * without an enrollment, where [change] returns null, and once a wipe began after the caller read [wipesBefore].
+     */
+    suspend fun update(
+        wipesBefore: Int = wipes,
+        change: (PaykitEnrollmentState) -> PaykitEnrollmentState?,
+    ): PaykitEnrollmentState? = load()?.let(change)?.also { save(it) }
 }
 
 /**
@@ -214,7 +227,15 @@ class KeychainPaykitEnrollmentStateStore(
     companion object {
         // One for all, as every caller makes its own store.
         private val saving = Mutex()
+
+        @Volatile
+        private var wipesBegun = 0
+
+        /** Waits for a change under way. What began before this one changes nothing by [update] from here on. */
+        suspend fun beginWipe() = saving.withWipeLock { wipesBegun += 1 }
     }
+
+    override val wipes: Int get() = wipesBegun
 
     override fun load(): PaykitEnrollmentState? = keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
         ?.let { json.decodeFromString<PaykitEnrollmentState>(it) }
@@ -226,8 +247,18 @@ class KeychainPaykitEnrollmentStateStore(
     override suspend fun save(state: PaykitEnrollmentState) = saving.withLock {
         val removed = load()?.takeIf { it.isRemoved && it.reference == state.reference }
         check(removed == null || state.isRemoved) { "The Paykit app was removed meanwhile" }
-        keychain.upsertString(Keychain.Key.PAYKIT_ENROLLMENT.name, json.encodeToString(state))
+        write(state)
     }
+
+    override suspend fun update(
+        wipesBefore: Int,
+        change: (PaykitEnrollmentState) -> PaykitEnrollmentState?,
+    ): PaykitEnrollmentState? = saving.withLock {
+        if (wipes != wipesBefore) null else load()?.let(change)?.also { write(it) }
+    }
+
+    private suspend fun write(state: PaykitEnrollmentState) =
+        keychain.upsertString(Keychain.Key.PAYKIT_ENROLLMENT.name, json.encodeToString(state))
 
     override suspend fun delete() = keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
 }
@@ -388,6 +419,7 @@ class PaykitEnrollmentFlow<W>(
     }
 
     private val wipesBefore = walletBackup.wipes
+    private val enrollmentWipesBefore = stateStore.wipes
 
     /**
      * Enrolls [identity], whose key is [identitySecret]. When this device no longer holds its signer, as after a
@@ -481,11 +513,13 @@ class PaykitEnrollmentFlow<W>(
         endSignerRestore(state, signsHere)
     }
 
-    // Read again: the marker of a wallet closed meanwhile may be gone, or a newer enrollment's. Where another installation
-    // signs, an app Ring approved stays one.
+    // The marker of a wallet closed meanwhile may be gone, or a newer enrollment's. Where another installation signs,
+    // an app Ring approved stays one.
     private suspend fun endSignerRestore(state: PaykitEnrollmentState, signsHere: Boolean = true) {
-        val current = stateStore.load()?.takeIf { it.reference == state.reference } ?: return
-        stateStore.save(if (signsHere) current.withSigner() else current.withMissingSigner(null))
+        stateStore.update(enrollmentWipesBefore) { current ->
+            current.takeIf { it.reference == state.reference }
+                ?.let { if (signsHere) it.withSigner() else it.withMissingSigner(null) }
+        }
     }
 
     /**
@@ -605,8 +639,9 @@ class PaykitEnrollmentFlow<W>(
         if (!mayStart()) throw PaykitWalletClosedError()
         keep(steps.startAccountAgain(identitySecret, signerId = null, dispatchOrigin, loss = null), publicKey)
         // It signs here now, so nothing is left to bring back for a restored app, and one Ring approved is its own.
-        stateStore.load()?.takeIf { it.isFor(identity) && (it.missingSignerId != null || it.isRingApproved) }
-            ?.let { endSignerRestore(it) }
+        stateStore.update(enrollmentWipesBefore) { state ->
+            state.takeIf { it.isFor(identity) && (it.missingSignerId != null || it.isRingApproved) }?.withSigner()
+        }
     }
 
     private suspend fun keep(signer: LocalSigner, publicKey: ByteArray) {

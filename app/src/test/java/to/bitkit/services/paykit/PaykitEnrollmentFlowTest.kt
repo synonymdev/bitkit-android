@@ -13,11 +13,16 @@ import com.synonym.paykit.WalletFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import org.junit.Test
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.di.json
 import to.bitkit.ext.toHex
@@ -34,6 +39,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class PaykitEnrollmentFlowTest : BaseUnitTest() {
     companion object {
@@ -121,6 +127,54 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             store.save(next)
             assertEquals(next.reference to false, store.load()?.let { it.reference to it.isRemoved })
         }
+    }
+
+    @Test
+    fun `changes of an enrollment at the same time are all kept`() = test {
+        val values = mutableMapOf<String, String>()
+        val keychain = memoryKeychain(values)
+        whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
+            delay(1.seconds)
+            values[it.getArgument(0)] = it.getArgument(1)
+        }
+        val store = KeychainPaykitEnrollmentStateStore(keychain, json)
+        store.save(PaykitEnrollmentState.fresh(IDENTITY).withRingSession("ring_session").installed(APP_ID))
+        val changes = listOf<(PaykitEnrollmentState) -> PaykitEnrollmentState>(
+            { it.withoutRingSession() },
+            { it.read() },
+            { it.reconciled() },
+        )
+
+        // Each caller makes its own store.
+        changes.map { launch { KeychainPaykitEnrollmentStateStore(keychain, json).update(change = it) } }.joinAll()
+
+        val kept = assertNotNull(store.load())
+        assertNull(kept.ringSession)
+        assertFalse(kept.isEnrolledUnread)
+        assertFalse(kept.isUnreconciled)
+    }
+
+    @Test
+    fun `a change begun before a wipe is waited for, and one that comes later changes nothing`() = test {
+        val values = mutableMapOf<String, String>()
+        val keychain = memoryKeychain(values)
+        val store = KeychainPaykitEnrollmentStateStore(keychain, json)
+        store.save(PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID))
+        whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
+            delay(1.seconds)
+            values[it.getArgument(0)] = it.getArgument(1)
+        }
+        val wipesBefore = store.wipes
+        launch { store.update(wipesBefore) { it.read() } }
+        yield()
+
+        KeychainPaykitEnrollmentStateStore.beginWipe()
+
+        assertEquals(false, store.load()?.isEnrolledUnread)
+        assertNull(store.update(wipesBefore) { it.reconciled() })
+        assertEquals(true, store.load()?.isUnreconciled)
+        // The wipe's own do, as those of a wallet it left as it was.
+        assertEquals(false, store.update { it.reconciled() }?.isUnreconciled)
     }
 
     @Test

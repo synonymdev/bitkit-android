@@ -2585,6 +2585,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a signer that answers once a wipe began changes nothing of the enrollment`() = feedTest {
+        val enrollment = ringEnrollment().withoutRingSession()
+        keepEnrollment(enrollment)
+        val answer = CompletableDeferred<ResumedAppApprovals>()
+        val host = mock<WalletHost>()
+        whenever(host.resumeAppApprovals(any(), any())).doSuspendableAnswer { answer.await() }
+        val (service, _) = losingWallet(host) { awaitCancellation() }
+        val work = async(StandardTestDispatcher(testScheduler)) { service.withSigner { it.resumeAppApprovals() } }
+        runCurrent()
+
+        service.tearingDown {
+            answer.complete(ResumedAppApprovals(ByteArray(16), emptyList(), null))
+            work.await()
+        }
+
+        assertEquals(Json.encodeToString(enrollment), keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name))
+    }
+
+    @Test
     fun `a takeover answered after a wipe brings nothing of the wallet back`() = feedTest {
         val (service, answer) = answersLate { awaitCancellation() }
 
@@ -8131,6 +8150,33 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         list.complete(allowList())
         advanceTimeBy(5.seconds)
         assertEquals(false, savedEnrollment()?.isEnrolledUnread)
+    }
+
+    @Test
+    fun `what a new app read or reconciled as a wipe began is noted nowhere`() = feedTest {
+        val list = CompletableDeferred<AllowList>()
+        val answer = CompletableDeferred<WalletReconciliation>()
+        for (isRead in listOf(false, true)) {
+            val installed = PaykitEnrollmentState.fresh(ALICE).installed(byteArrayOf(1, 2))
+            val enrollment = if (isRead) installed.read() else installed
+            keepEnrollment(enrollment)
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet, ArrayDeque(listOf(report())))
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            whenever(wallet.allowList()).doSuspendableAnswer { list.await() }
+            whenever(wallet.reconcile()).doSuspendableAnswer { answer.await() }
+            service.runWallet(wallet)
+            advanceTimeBy(5.seconds)
+
+            service.tearingDown {
+                if (isRead) answer.complete(reconciliation()) else list.complete(allowList())
+                advanceTimeBy(5.seconds)
+            }
+
+            assertEquals(Json.encodeToString(enrollment), keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name))
+            service.shutdown()
+        }
     }
 
     @Test

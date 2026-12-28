@@ -1009,12 +1009,13 @@ class PaykitWalletService @Inject constructor(
     }
 
     // This installation signs for [pubky], as after a takeover that ended before the marker said so.
-    private suspend fun noteSignedHere(pubky: String) {
+    private suspend fun noteSignedHere(pubky: String, wipesBefore: Int) {
         runSuspendCatching {
-            val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
-            stateStore.load()?.takeIf { it.isFor(pubky) && it.isRingApproved && it.ringSession == null }
-                ?.takeIf { ringPubky() == null }
-                ?.let { stateStore.save(it.withSigner()) }
+            KeychainPaykitEnrollmentStateStore(keychain, json).update(wipesBefore) { state ->
+                state.takeIf { it.isFor(pubky) && it.isRingApproved && it.ringSession == null }
+                    ?.takeIf { ringPubky() == null }
+                    ?.withSigner()
+            }
         }.onFailure { Logger.warn("Failed to keep that this phone signs for the identity", it, context = TAG) }
     }
 
@@ -1502,12 +1503,13 @@ class PaykitWalletService @Inject constructor(
         call: suspend (note: suspend (WalletException?) -> Unit) -> T,
     ): T {
         val lossVersion = accountLoss.version
+        val wipesBefore = KeychainPaykitEnrollmentStateStore(keychain, json).wipes
         val note: suspend (WalletException?) -> Unit = { error ->
             when {
                 error == null -> {
                     signedElsewherePubky = null
                     accountLoss.signerFound(State.None, lossVersion)
-                    noteSignedHere(publicKey)
+                    noteSignedHere(publicKey, wipesBefore)
                 }
 
                 error is WalletException.NotSigner -> {
@@ -2485,6 +2487,7 @@ class PaykitWalletService @Inject constructor(
             // Waits for an open already under way, which then shuts its wallet down instead of running it.
             mutex.withWipeLock {}
             walletBackup.beginWipe()
+            KeychainPaykitEnrollmentStateStore.beginWipe()
             block()
         } finally {
             isTearingDown = false
@@ -3257,6 +3260,7 @@ class PaykitWalletService @Inject constructor(
         var isOwed = true
         reads.takeWhile { isOwed }.collect { read ->
             besideFeed(wallet, "note the first read of a new Paykit app") {
+                val wipesBefore = stateStore.wipes
                 val unread = stateStore.load()
                     ?.takeIf { it.isEnrolledUnread && it.appId == wallet.appId().toHex() }
                 isOwed = unread != null
@@ -3265,7 +3269,7 @@ class PaykitWalletService @Inject constructor(
                 awaitMayRead()
                 runSuspendCatching { allowList(wallet) }.onFailure(::noteUnreachedRead).getOrThrow()
                 // Anew, as the app can be removed or reconciled meanwhile.
-                stateStore.load()?.takeIf { it.appId == unread.appId }?.let { stateStore.save(it.read()) }
+                stateStore.update(wipesBefore) { state -> state.takeIf { it.appId == unread.appId }?.read() }
                 _isFirstReadUnreached.update { false }
                 requests.get().notifyChanged()
             }
@@ -3342,12 +3346,17 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun reconcile(wallet: NativeWallet, read: FeedRead) {
         val current = reconciled?.takeIf { it.wallet === wallet && it.generation == read.generation }
+        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+        val wipesBefore = stateStore.wipes
         try {
             val reconciliation = settling { wallet.reconcile() }
             requests.get().onReconciled()
             requests.get().handleOutcomes(reconciliation.resolved, wallet)
-            unreconciledEnrollment(wallet)
-                ?.let { KeychainPaykitEnrollmentStateStore(keychain, json).save(it.reconciled()) }
+            unreconciledEnrollment(wallet)?.let { unreconciled ->
+                stateStore.update(wipesBefore) { state ->
+                    state.takeIf { it.appId == unreconciled.appId }?.reconciled()
+                }
+            }
             // The account can have started again meanwhile, which takes another one.
             if (current != null && reconciled === current) {
                 // At once, as it can also start again while that is kept, for the generation it names alone.
