@@ -1,6 +1,7 @@
 package to.bitkit.test
 
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -11,7 +12,7 @@ import to.bitkit.onchain.OnchainEventPump
 fun idleOnchainEventPump(): OnchainEventPump = mock {
     onBlocking { drain(any(), any(), any()) } doReturn OnchainEventDrainResult()
     onBlocking { hideUnlisted(any()) } doReturn emptyList()
-    onBlocking { forgetFailures(any()) } doReturn Unit
+    onBlocking { forgetFailures(any(), anyOrNull()) } doReturn Unit
     onBlocking { markSparkWithdrawals(any()) } doReturn Unit
     onBlocking { markChannelCloses() } doReturn Unit
     onBlocking { whileNothingIsApplied<Any?>(any()) } doSuspendableAnswer {

@@ -44,7 +44,7 @@ class SaveWalletSeedUseCase @Inject constructor(
      */
     suspend fun saveCreated(mnemonic: String, passphrase: String?) {
         requireNoSeed()
-        onchainWallet.stop()
+        onchainWallet.stopForSeed()
         withContext(ioDispatcher) {
             runSuspendCatching { createdMark.write(walletIndex = 0, mnemonic, passphrase) }
                 .onFailure { Logger.warn("Failed to mark the wallet as created here", it, context = TAG) }

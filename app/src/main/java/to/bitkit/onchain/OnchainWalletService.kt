@@ -69,6 +69,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
@@ -286,6 +287,12 @@ class OnchainWalletService @Inject constructor(
         private const val MAX_REVEAL_INDEX = 100_000u
         private const val SEED_MARK_SALT_BYTES = 16
 
+        /**
+         * How long a create, a restore and a wipe wait for a turn, as long as a wipe waits for the other two. Who holds
+         * one opens, reveals, stops or applies one batch of events: syncs, scans and imports use the network outside.
+         */
+        val TURN_LIMIT = 30.seconds
+
         /** How long the import waits for the VSS server. */
         val LDK_IMPORT_TIMEOUT = 30.seconds
 
@@ -390,16 +397,26 @@ class OnchainWalletService @Inject constructor(
         storeTurn.withLock { stopLocked() }.getOrThrow()
     }
 
-    /** Stops the wallet of [walletIndex] if it is open, then deletes its created mark, its stores and its floors. */
-    suspend fun wipe(walletIndex: Int) = wipe(walletIndex, recordAfter = null)
+    /** [stop] before the seed of a new wallet is stored. Throws when the turn does not come in [TURN_LIMIT]. */
+    suspend fun stopForSeed() = storeTurn.withTurn(TURN_LIMIT) { stopLocked().getOrThrow() }
+
+    /**
+     * Stops the wallet of [walletIndex] if it is open, then deletes its created mark, its stores and its floors. Each
+     * turn is waited for no longer than [TURN_LIMIT], and nothing is deleted when one does not come.
+     */
+    suspend fun wipe(walletIndex: Int) = wipe(walletIndex, recordAfter = null, limit = TURN_LIMIT)
 
     /**
      * [wipe] before the seed of a wallet the user had elsewhere is stored. The empty record it leaves keeps that wallet
      * from passing for one of this app that was only updated. [isRestored] says that the user entered its words, see
-     * [OnchainWalletFloors.restored].
+     * [OnchainWalletFloors.restored]. Without it they come from the React Native app, and the turns are waited for
+     * without a limit: that import is not tried again after an error.
      */
-    suspend fun wipeForSeed(walletIndex: Int, isRestored: Boolean) =
-        wipe(walletIndex, recordAfter = OnchainWalletFloors(restored = isRestored))
+    suspend fun wipeForSeed(walletIndex: Int, isRestored: Boolean) = wipe(
+        walletIndex = walletIndex,
+        recordAfter = OnchainWalletFloors(restored = isRestored),
+        limit = TURN_LIMIT.takeIf { isRestored },
+    )
 
     /**
      * To be called before ldk-node starts: from then on it stores indexes of its own, which say nothing about what a
@@ -418,10 +435,14 @@ class OnchainWalletService @Inject constructor(
     private fun OnchainWalletFloors.withNodeOf(open: OpenedWallet): OnchainWalletFloors =
         if (open.walletIndex in nodesStarted) withNodeStarted() else this
 
-    private suspend fun wipe(walletIndex: Int, recordAfter: OnchainWalletFloors?) = withContext(NonCancellable) {
-        storeTurn.withLock {
+    private suspend fun wipe(walletIndex: Int, recordAfter: OnchainWalletFloors?, limit: Duration?) {
+        storeTurn.withTurn(limit) {
             // Before anything is deleted: with floors that cannot be read now, the store would go and its record stay
             floorStore.load(walletIndex)
+            // A new store numbers its events from the start, so a failure counted for the old one could be taken for
+            // an event of the new one. Also before anything is deleted, as it waits for the pump's turn. The old store
+            // counts no further one: that takes the store turn.
+            pump.forgetFailures(walletIndex, limit)
             if (opened?.walletIndex == walletIndex) stopLocked().getOrThrow()
             // A wallet whose stop failed may still hold the store, which then could never be deleted
             stopUnstopped()
@@ -429,9 +450,6 @@ class OnchainWalletService @Inject constructor(
             core.deleteStore(core.storagePath(walletIndex))
             // It has the public keys and the history of another wallet the user had here
             withContext(ioDispatcher) { core.deleteMovedStore(core.storagePath(walletIndex)) }
-            // A new store numbers its events from the start, so a failure counted for the old one could be taken for
-            // an event of the new one. Before the record goes: a wipe that dies here is run again in full.
-            pump.forgetFailures(walletIndex)
             nodesStarted -= walletIndex
             floorStore.update(walletIndex) { recordAfter }
         }
@@ -632,12 +650,13 @@ class OnchainWalletService @Inject constructor(
                 val asked = open.stillAtFloor(before.atFloor)
                 val floors = record(open)
                 open.moved = moved
-                val known = floors.synced(asked).moved(moved)
+                val known = floors.synced(asked).moved(moved).reached(result.tipHeight)
                     .copy(syncedOnce = true, completeOnce = floors.completeOnce || isComplete)
                 // Most syncs learn nothing new and write nothing
                 if (known == floors) return@withLock
                 updateRecord(open) {
-                    it.synced(asked).moved(moved).copy(syncedOnce = true, completeOnce = known.completeOnce)
+                    it.synced(asked).moved(moved).reached(result.tipHeight)
+                        .copy(syncedOnce = true, completeOnce = known.completeOnce)
                 }
                 // Told now and not when the repeats are over: a screen that is refused an address meanwhile asks again
                 // once the account owes no sync, and has to see that it owed one
@@ -1690,7 +1709,9 @@ class OnchainWalletService @Inject constructor(
                     .filter { open.changes[it] == before.changes[it] && it !in before.belowFloor }
                 val loaded = open.wallet.loadedAccounts()
                 val asked = open.stillAtFloor(before.atFloor)
-                updateRecord(open) { it.scanned(stopGap, covered).synced(asked).completeWhenScanned(loaded) }
+                updateRecord(open) {
+                    it.scanned(stopGap, covered).synced(asked).completeWhenScanned(loaded).reached(result.tipHeight)
+                }
                 Logger.info("Ran full scan with stop gap '$stopGap' of '${covered.size}' accounts", context = TAG)
             }
         }
@@ -1706,7 +1727,7 @@ class OnchainWalletService @Inject constructor(
         val inTurn = OnchainEventTurn { read ->
             storeTurn.withLock {
                 if (opened !== open) throw OnchainWalletNotOpen()
-                read()
+                read(record(open).historyUpTo())
             }
         }
         return runSuspendCatching { pump.drain(open.wallet, open.walletIndex, inTurn) }

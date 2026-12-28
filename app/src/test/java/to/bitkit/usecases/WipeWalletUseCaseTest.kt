@@ -687,7 +687,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
     @Test
     fun `a wipe whose on-chain wallet cannot be deleted deletes nothing else and can be run again`() = runTest {
-        doSuspendableAnswer { throw IOException("busy") }.whenever(onchainWallet).wipe(0)
+        doSuspendableAnswer { throw WalletChangeStillRunning() }.whenever(onchainWallet).wipe(0)
 
         val result = sut.invoke(resetWalletState = {}, onSuccess = {})
 
@@ -700,6 +700,11 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
         reset(onchainWallet)
         assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+        // The remote clean-up is done, so the second run goes on without it
+        verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
+        verify(wakeRepo).unregister()
+        verify(keychain).wipe(any())
+        verify(keychain).deleteWipePending()
     }
 
     @Test

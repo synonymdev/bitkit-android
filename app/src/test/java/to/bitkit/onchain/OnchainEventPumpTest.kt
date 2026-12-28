@@ -23,6 +23,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.mock
+import to.bitkit.data.WalletChangeStillRunning
 import to.bitkit.test.BaseUnitTest
 import java.io.File
 import java.io.IOException
@@ -170,6 +171,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
             "payment" to base.copy(amountSats = -SATS),
             "own" to base.copy(own = true),
             "history" to base.copy(history = true),
+            "before the restore" to base.copy(isBeforeRestore = true),
             "no activity" to base.copy(activity = null),
             "sent activity" to base.copy(activity = facts.copy(isReceived = false)),
             "removed" to base.copy(activity = facts.copy(doesExist = false)),
@@ -466,8 +468,8 @@ class OnchainEventPumpTest : BaseUnitTest() {
         assertEquals(
             listOf(
                 OnchainEventNotice.Received(TX, SATS.toULong()),
-                OnchainEventNotice.Received(OTHER_TX, (SATS + 1).toULong()),
                 OnchainEventNotice.ReceivedReplaced(TX),
+                OnchainEventNotice.Received(OTHER_TX, (SATS + 1).toULong()),
             ),
             notices,
         )
@@ -853,6 +855,24 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a pump whose turn does not come within the limit forgets nothing, also not later`() = pumpTest {
+        store.pending += evicted("tx", own = true)
+        val hold = Hold()
+        activities.before["apply"] = { hold.pass() }
+        val pump = pump()
+        val draining = async { pump.drain(store, 0) }
+        hold.reached.await()
+        val kept = OnchainEventFailures(failing = OnchainEventFailures.Failing(1uL, "tx", 1))
+        failureStore().save(0, kept)
+
+        assertFailsWith<WalletChangeStillRunning> { pump.forgetFailures(0, 30.seconds) }
+
+        assertEquals(kept, failureStore().load(0))
+        hold.release()
+        draining.await()
+    }
+
+    @Test
     fun `a drain ends before its next read when its turn is refused, and keeps what it applied`() = pumpTest {
         val read = OnchainEventPump.BATCH_SIZE.toInt()
         store.pending += (1..2 * read).map { received("tx$it", history = true) }
@@ -861,7 +881,7 @@ class OnchainEventPumpTest : BaseUnitTest() {
         assertFailsWith<OnchainWalletNotOpen> {
             pump().drain(store, 0) { next ->
                 if (++turns == 2) throw OnchainWalletNotOpen()
-                next()
+                next(null)
             }
         }
 
@@ -1287,8 +1307,44 @@ class OnchainEventPumpTest : BaseUnitTest() {
         )
         drain(confirmed(TX), confirmed(OTHER_TX, sats = 700))
 
-        assertEquals(listOf(TX to SATS.toULong(), OTHER_TX to 700uL), receivedNotices().map { it.txid to it.sats })
+        assertEquals(listOf(OTHER_TX to 700uL, TX to SATS.toULong()), receivedNotices().map { it.txid to it.sats })
         assertNull(stored(THIRD_TX).seenAt)
+    }
+
+    @Test
+    fun `a payment from before a restore is silent whatever finds it, and a later one is announced once`() = pumpTest {
+        shown.value = OnchainShown(savedAddress = "address-of-$SATS", lastShownAddress = "")
+        suspend fun drainRestored(historyUpTo: UInt, vararg events: OnchainWalletEvent) {
+            store.pending += events
+            pump().drain(store, 0) { read -> read(historyUpTo) }
+        }
+
+        // `confirmed` is in block 100
+        listOf(false, true).forEach { drainRestored(100u, confirmed("old-$it", history = it)) }
+        assertEquals(emptyList(), receivedNotices())
+        listOf(false, true).forEach { assertNotNull(stored("old-$it").seenAt, "$it") }
+
+        // Its next event finds it seen, also once the height is not known any more
+        drain(confirmed("old-false"))
+        assertEquals(emptyList(), receivedNotices())
+
+        drainRestored(99u, confirmed("new"))
+        drainRestored(99u, received("unconfirmed"))
+        drainRestored(99u, confirmed("unconfirmed"))
+        assertEquals(listOf("new", "unconfirmed"), receivedNotices().map { it.txid })
+    }
+
+    @Test
+    fun `the payments of one drain are told oldest first, and the one to the shown address last`() = pumpTest {
+        shown.value = OnchainShown(savedAddress = "address-of-$SATS")
+
+        drain(
+            confirmed(TX, blockTime = NOW - 600),
+            confirmed(OTHER_TX, sats = 700, blockTime = NOW - 60),
+            confirmed(THIRD_TX, sats = 800, blockTime = NOW - 300),
+        )
+
+        assertEquals(listOf(THIRD_TX, OTHER_TX, TX), receivedNotices().map { it.txid })
     }
 
     @Test
@@ -1394,6 +1450,17 @@ class OnchainEventPumpTest : BaseUnitTest() {
         // The second payment to the address is told in full, by whoever hears of it first
         drain(received(OTHER_TX))
         assertEquals(listOf(OTHER_TX to SATS.toULong()), receivedNotices().map { it.txid to it.sats })
+    }
+
+    @Test
+    fun `a payment told during a long sync is not announced when that sync lists it`() = pumpTest {
+        assertEquals(SATS.toULong(), pump().tellShown("address-of-$SATS", SATS.toULong()))
+
+        drain(received())
+        drain(confirmed())
+
+        assertEquals(emptyList(), notices)
+        assertNotNull(stored().seenAt)
     }
 
     @Test

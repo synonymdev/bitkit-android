@@ -138,6 +138,8 @@ const val ONCHAIN_EARLY_ADDRESSES = 20u
  * @property restored The user restored this wallet here from its words. A lost store ends it.
  * @property nodeStarted ldk-node started here since the wallet was [restored]. Until it does, an index in VSS is one
  * that ldk-node stored elsewhere: afterwards it can be one this phone's node wrote over an empty store.
+ * @property restoredTip The chain tip after the first sync of a [restored] wallet, see [historyUpTo]. A lost store ends
+ * it.
  * @property syncedOnce One sync of the store succeeded, or the wallet owed nothing when it opened. A lost store ends
  * it.
  * @property completeOnce The store listed every coin of the wallet once: it owed nothing when it opened, or a sync that
@@ -146,8 +148,8 @@ const val ONCHAIN_EARLY_ADDRESSES = 20u
  * @property indexed The accounts whose floor is the last index ldk-node handed out: any on a wallet with
  * [nodeIndexCurrent], and the main ones of a [restored] wallet whose index was read before [nodeStarted]. They hand
  * out the next one before their scan, see [mayHandOut]. A lost store ends it.
- * @property earlyAddresses How many addresses each account of a restored wallet handed out before its scan. A lost
- * store ends it.
+ * @property earlyAddresses How many addresses each account handed out before its scan. It limits those of a restored
+ * wallet only, see [mayHandOut]. A lost store ends it.
  * @property syncOwed The main accounts whose floor rose to a known index that no sync has asked for since: one another
  * device reserved, ldk-node revealed or a caller asked for. They hand out no address until a sync or a full scan that
  * began at that floor succeeded. One is enough: it asks every revealed address, also behind a long unpaid stretch,
@@ -169,6 +171,7 @@ data class OnchainWalletFloors(
     val nodeIndexCurrent: Boolean = false,
     val restored: Boolean = false,
     val nodeStarted: Boolean = false,
+    val restoredTip: UInt? = null,
     val syncedOnce: Boolean = false,
     val completeOnce: Boolean = false,
     val indexed: Set<String> = emptySet(),
@@ -186,6 +189,7 @@ data class OnchainWalletFloors(
         nodeIndexCurrent = false,
         restored = false,
         nodeStarted = false,
+        restoredTip = null,
         syncedOnce = false,
         completeOnce = false,
         indexed = emptySet(),
@@ -288,9 +292,9 @@ data class OnchainWalletFloors(
         else -> completeOnce && count <= ONCHAIN_EARLY_ADDRESSES - earlyAddressesOf(account)
     }
 
-    /** [count] addresses of [account] are handed out. Only those before the scan of a restored wallet are counted. */
+    /** [count] addresses of [account] are handed out. Only those before its scan are counted, see [mayHandOut]. */
     fun handedOut(account: OnchainAccount, count: UInt): OnchainWalletFloors =
-        if (nodeIndexCurrent || !isScanOwed(account)) {
+        if (!isScanOwed(account)) {
             this
         } else {
             copy(earlyAddresses = earlyAddresses + (account.floorKey() to earlyAddressesOf(account) + count))
@@ -309,6 +313,16 @@ data class OnchainWalletFloors(
         } else {
             this
         }
+
+    /** A sync or a full scan ended at the chain tip [height]. Only the first one of a restored wallet counts. */
+    fun reached(height: UInt): OnchainWalletFloors =
+        if (restored && restoredTip == null) copy(restoredTip = height) else this
+
+    /**
+     * The block height up to which a confirmed payment was there before the wallet was restored, whatever finds it.
+     * Every height until the first sync ended, null for a wallet that was not restored.
+     */
+    fun historyUpTo(): UInt? = if (restored) restoredTip ?: UInt.MAX_VALUE else null
 
     /** An index that is read from here on says nothing about what a restored wallet handed out before. */
     fun withNodeStarted(): OnchainWalletFloors = if (restored) copy(nodeStarted = true) else this

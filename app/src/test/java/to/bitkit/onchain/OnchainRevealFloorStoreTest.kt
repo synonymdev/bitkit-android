@@ -160,6 +160,7 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
         val restored = OnchainWalletFloors(restored = true, completeOnce = true, requiredGap = 1_000u)
             .indexed(SEGWIT)
             .handedOut(SEGWIT, 3u)
+            .reached(100u)
         assertEquals(OnchainWalletFloors().withLostStore(), restored.withLostStore())
     }
 
@@ -282,6 +283,18 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
         // Records from before the import existed: with a gap they owe it
         assertEquals(OnchainWalletFloors(requiredGap = 1_000u, requestedGap = 1u, importOwed = true), store.load(0))
         assertEquals(OnchainWalletFloors(requiredGap = 200u, importOwed = true), store.load(1))
+    }
+
+    @Test
+    fun `a record of a restored wallet from before its tip was kept can be read`() = test {
+        val stored = """{"wallets":{"0":{"restored":true,"syncedOnce":true},"1":{"syncedOnce":true}}}"""
+
+        val wallets = OnchainRevealFloorSerializer.readFrom(stored.byteInputStream()).wallets
+
+        assertEquals(UInt.MAX_VALUE, wallets["0"]?.historyUpTo())
+        assertEquals(100u, wallets["0"]?.reached(100u)?.reached(105u)?.historyUpTo())
+        assertEquals(wallets["1"], wallets["1"]?.reached(100u))
+        assertNull(wallets["1"]?.historyUpTo())
     }
 
     @Test

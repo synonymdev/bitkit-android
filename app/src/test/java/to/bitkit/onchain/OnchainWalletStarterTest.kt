@@ -3,6 +3,7 @@ package to.bitkit.onchain
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.OnchainWalletException
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -715,6 +716,53 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         again.cancelAndJoin()
     }
 
+    @Test
+    fun `a stalled request for the watched address holds up no later one, and its late answer is not used`() =
+        starterTest {
+            givenStarted()
+            val stalled = CompletableDeferred<ULong>()
+            var asked = 0
+            whenever { wallet.addressBalanceSats(any()) }.doSuspendableAnswer {
+                if (++asked == 1) stalled.await() else 500uL
+            }
+            val seen = mutableListOf<ULong>()
+            val watching = launch { sut.watchAddress("bcrt1q").collect { seen += it } }
+            advance(14.seconds)
+            assertEquals(1, asked)
+            val syncs = count("sync")
+
+            advance(1.seconds)
+            assertEquals(listOf(500uL), seen)
+            assertEquals(syncs + 1, count("sync"))
+
+            stalled.complete(0uL)
+            advance(5.seconds)
+            assertEquals(listOf(500uL), seen)
+            assertEquals(syncs + 1, count("sync"))
+            watching.cancelAndJoin()
+        }
+
+    @Test
+    fun `no request for the watched address is made while three stalled ones are open`() = starterTest {
+        givenStarted()
+        val stalled = mutableListOf<CompletableDeferred<ULong>>()
+        whenever { wallet.addressBalanceSats(any()) }.doSuspendableAnswer {
+            CompletableDeferred<ULong>().also { stalled += it }.await()
+        }
+        // Also those a screen left behind
+        val left = launch { sut.watchAddress("bcrt1q").collect {} }
+        settle()
+        left.cancelAndJoin()
+        val watching = launch { sut.watchAddress("bcrt1q").collect {} }
+        advance(2.minutes)
+        assertEquals(3, stalled.size)
+
+        stalled.first().complete(0uL)
+        advance(5.seconds)
+        assertEquals(4, stalled.size)
+        watching.cancelAndJoin()
+    }
+
     // endregion
 
     // region scan
@@ -1212,6 +1260,28 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     // endregion
 
     // region own transactions and what is loaded late
+
+    @Test
+    fun `a sync counts as slow after 5 seconds and until it ends, also when it fails`() = starterTest {
+        givenStarted()
+        val hold = Hold()
+        whenever { wallet.sync() }.doSuspendableAnswer {
+            hold.pass()
+            error("no server")
+        }
+        val syncing = async { sut.sync(OnchainSyncReason.PULL_TO_REFRESH) }
+        advance(4.seconds)
+        assertFalse(state().isSyncSlow)
+        advance(1.seconds)
+        assertTrue(state().isSyncSlow)
+
+        hold.release()
+        settle()
+        assertTrue(syncing.await().isFailure)
+        assertFalse(state().isSyncSlow)
+        advance(5.seconds)
+        assertFalse(state().isSyncSlow)
+    }
 
     @Test
     fun `after an own transaction its events are applied and a sync is asked for, also when they fail`() = starterTest {

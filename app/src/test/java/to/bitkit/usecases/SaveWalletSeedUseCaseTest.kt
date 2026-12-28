@@ -73,7 +73,7 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
             stored.remove(it.getArgument<String>(0))
             Unit
         }
-        whenever { onchainWallet.stop() }.doSuspendableAnswer { step("stop") }
+        whenever { onchainWallet.stopForSeed() }.doSuspendableAnswer { step("stop") }
         whenever(createdMark.write(any(), any(), anyOrNull())).thenAnswer {
             step("mark")
             markError?.let { error -> throw error }

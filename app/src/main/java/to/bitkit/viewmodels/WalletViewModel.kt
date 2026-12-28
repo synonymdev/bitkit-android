@@ -1257,6 +1257,8 @@ class WalletViewModel @Inject constructor(
     }
 
     private fun releaseRestoreHolds() {
+        // No wallet came of it: one that is created next has no backup to restore
+        _restoreState.update { RestoreState.Initial }
         // Nothing reaches restoreFromBackup when the wallet was never created, so release here.
         backupRepo.setRestorePending(false)
     }

@@ -595,6 +595,48 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a create or restore that got no turn says so and can be tried again`() = test {
+        whenever(context.getString(R.string.security__wipe_gate_setup_running)).thenReturn("Try again.")
+        val failure = Result.failure<Unit>(WalletChangeStillRunning())
+        whenever(walletRepo.createWallet(anyOrNull())).thenReturn(failure, Result.success(Unit))
+        whenever(walletRepo.restoreWallet(any(), anyOrNull())).thenReturn(failure, Result.success(Unit))
+
+        listOf<suspend () -> Unit>({ sut.createWallet(null) }, { sut.restoreWallet("words", null) }).forEach { tap ->
+            ToastEventBus.events.test {
+                tap()
+                assertEquals("Try again.", awaitItem().description)
+                assertFalse(sut.isSettingUpWallet.value)
+                tap()
+                expectNoEvents()
+            }
+        }
+
+        verify(walletRepo, times(2)).createWallet(null)
+        verify(walletRepo, times(2)).restoreWallet("words", null)
+    }
+
+    @Test
+    fun `a wallet created after a failed restore restores no backup`() = test {
+        listOf(WalletChangeStillRunning(), AppError("disk full")).forEach { error ->
+            whenever(walletRepo.restoreWallet(any(), anyOrNull())).thenReturn(Result.failure(error))
+            sut.restoreWallet("words", null)
+            assertEquals(RestoreState.Initial, sut.restoreState.value)
+        }
+        // The wallet is there before the create returns
+        whenever(walletRepo.createWallet(anyOrNull())).doSuspendableAnswer {
+            walletState.value = walletState.value.copy(walletExists = true)
+            runCurrent()
+            Result.success(Unit)
+        }
+
+        sut.createWallet(null)
+        advanceUntilIdle()
+
+        verify(backupRepo, never()).performFullRestoreFromLatestBackup(any(), anyOrNull())
+        assertEquals(RestoreState.Initial, sut.restoreState.value)
+    }
+
+    @Test
     fun `createWallet should call setInitNodeLifecycleState`() = test {
         whenever(walletRepo.createWallet(anyOrNull())).thenReturn(Result.success(Unit))
 
