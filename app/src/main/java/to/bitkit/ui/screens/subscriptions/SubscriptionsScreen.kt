@@ -957,7 +957,7 @@ fun SubscriptionSheet(
 }
 
 /** Whether the user still sees the sheet that [scope] is of. */
-private fun isShown(scope: CoroutineScope, isLeaving: Boolean, isClosing: Boolean) =
+internal fun isShown(scope: CoroutineScope, isLeaving: Boolean, isClosing: Boolean) =
     scope.isActive && !isLeaving && !isClosing
 
 /**

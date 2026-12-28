@@ -7,11 +7,13 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -291,6 +293,39 @@ class AllowanceSheetTest {
         pass(UNANSWERED_CLOSE)
 
         assertEquals(emptyList(), toasts)
+    }
+
+    @Test
+    fun `an end that Paykit didn't confirm says so as its sheet closes, and nothing once the user closed it`() {
+        val accepted = offer.copy(lifecycle = AllowanceStatus.ACCEPTED)
+        show(route = null)
+        for (isClosedByUser in listOf(false, true)) {
+            entries.value = listOf(accepted)
+            val answer = CompletableDeferred<Unit>()
+            walletAllowances.stub {
+                onBlocking { end(any()) } doSuspendableAnswer {
+                    answer.await()
+                    Result.success(Unit)
+                }
+            }
+            open(AllowanceRoute.Details(accepted.id))
+            composeRule.onNodeWithTag("GRAB").performTouchInput {
+                down(center)
+                repeat(20) { moveBy(Offset(x = width * 0.25f, y = 0f)) }
+                up()
+            }
+            composeRule.waitForIdle()
+            assertEquals(Action.END, actions.actions.value[Subject.Allowance(accepted.id)])
+
+            isClosing = isClosedByUser
+            answer.complete(Unit)
+            composeRule.waitForIdle()
+
+            assertEquals(1, closed)
+            if (isClosedByUser) assertEquals(emptyList(), toasts) else assertUnconfirmed()
+            toasts.clear()
+            actions.reset()
+        }
     }
 
     @Test

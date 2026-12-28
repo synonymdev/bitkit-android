@@ -25,6 +25,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -101,6 +102,7 @@ fun AllowanceSheet(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.refresh() }
 
+    val scope = rememberCoroutineScope()
     val visibility = rememberSheetVisibility(isClosing)
     // The Allowance the contact had already takes the place of the new one.
     var earlierId by rememberSaveable(route) { mutableStateOf<String?>(null) }
@@ -227,7 +229,7 @@ fun AllowanceSheet(
                         AllowanceDetailContent(
                             allowance = allowance,
                             isWorking = isWorking,
-                            onEnd = { viewModel.end(allowance.id) },
+                            onEnd = { viewModel.end(allowance.id) { isShown(scope, isLeaving, isClosing()) } },
                             modifier = Modifier.sheetHeight()
                         )
                     }

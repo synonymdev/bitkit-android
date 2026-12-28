@@ -230,12 +230,13 @@ class AllowancesViewModel @Inject constructor(
             walletAllowances.reject(entryId)
         }
 
-    fun end(entryId: String) {
+    /** Ends it, and says while the sheet [isShown] when Paykit hasn't confirmed that yet. */
+    fun end(entryId: String, isShown: () -> Boolean = { true }) {
         val subject = Subject.Allowance(entryId)
         authorizeThen(isGated = isAllower(entryId), isBusy = { isUnderWay(subject) }) {
             // While another app pays, the Allowance stays until its end is recorded, and can be ended again.
             runAction(Action.END, subject, isListed = { isGone(entryId) { it.canEnd && !it.isPaidByOtherApp } }) {
-                walletAllowances.end(entryId)
+                walletAllowances.end(entryId).onSuccess { if (isShown()) tellUnconfirmed(subject) }
             }
         }
     }
