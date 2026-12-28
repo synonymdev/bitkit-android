@@ -74,6 +74,7 @@ import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.subscriptions.ListLoading
+import to.bitkit.ui.screens.subscriptions.isWalletCutOff
 import to.bitkit.ui.screens.subscriptions.walletPausedCard
 import to.bitkit.ui.screens.subscriptions.walletUnreached
 import to.bitkit.ui.screens.wallets.activity.components.CircularIcon
@@ -204,6 +205,7 @@ fun PaymentRequestsScreen(
         topPadding = topPadding,
         walletPausedCard = walletPausedCard(),
         walletUnreached = walletUnreached(),
+        isWalletCutOff = isWalletCutOff(),
     )
 }
 
@@ -221,6 +223,7 @@ internal fun PaymentRequestsContent(
     topPadding: Dp = 0.dp,
     walletPausedCard: (@Composable () -> Unit)? = null,
     walletUnreached: (@Composable () -> Unit)? = null,
+    isWalletCutOff: Boolean = false,
 ) {
     val items = uiState.listed
     val sections = remember(items, uiState.loadedAtMs) { PaymentRequestSections.from(items, uiState.loadedAtMs) }
@@ -242,7 +245,7 @@ internal fun PaymentRequestsContent(
                 )
             }
             when {
-                uiState.isLoadingScreen -> ListLoading(
+                uiState.isLoadingScreen || isWalletCutOff && items.isEmpty() -> ListLoading(
                     testTag = "PaymentRequestsLoading",
                     topPadding = topPadding + 24.dp,
                     walletPausedCard = walletPausedCard,

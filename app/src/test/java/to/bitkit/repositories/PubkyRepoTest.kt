@@ -122,6 +122,7 @@ import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitPeers
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitRingGrant
+import to.bitkit.services.paykit.PaykitRingManaged
 import to.bitkit.services.paykit.PaykitRingShopAnswer
 import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitRingShopEnding
@@ -4273,7 +4274,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val isRefused = MutableStateFlow(false)
         whenever(paykitWalletService.signedInPubky()).thenReturn(pubky)
         whenever(paykitWalletService.ringManagedPubky()).thenReturn(pubky)
-        whenever(paykitWalletService.knownRingManagedPubky()).thenReturn(pubky)
+        whenever(paykitWalletService.knownRingManagedPubky()).thenAnswer { PaykitRingManaged(pubky, isRefused.value) }
         whenever(paykitWalletService.isSessionRefused()).thenAnswer { isRefused.value }
         whenever(paykitWalletService.noteSessionRefused(eq(pubky), any())).thenAnswer {
             isRefused.value = true

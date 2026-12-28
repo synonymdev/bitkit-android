@@ -19,6 +19,9 @@ data class PaykitRingNote(
     fun isFor(publicKey: String): Boolean = PubkyPublicKeyFormat.matches(identity, publicKey)
 }
 
+/** A pubky Pubky Ring manages, with whether the homeserver refused Bitkit's session of it. */
+data class PaykitRingManaged(val pubky: String, val isSessionRefused: Boolean)
+
 /** What the enrollment of an identity and its [PaykitRingNote] say together. */
 data class PaykitRingKnowledge(
     /** Pubky Ring, or another installation, signs for the identity rather than this one. */
@@ -27,4 +30,6 @@ data class PaykitRingKnowledge(
     val isSessionRefused: Boolean,
     /** One of the two can't be read, so it may say either. */
     val isUnread: Boolean = false,
+    /** As [isUnread], and a later read may tell. One that is damaged never does. */
+    val mayBeReadLater: Boolean = false,
 )

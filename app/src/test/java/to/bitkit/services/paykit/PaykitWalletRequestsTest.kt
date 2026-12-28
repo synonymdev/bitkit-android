@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -141,6 +142,7 @@ import to.bitkit.ui.screens.paymentrequests.PaymentRequestsViewModel
 import to.bitkit.utils.AppError
 import java.io.File
 import java.io.IOException
+import kotlin.concurrent.thread
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
@@ -148,6 +150,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
@@ -567,6 +570,7 @@ class PaykitWalletRequestsTest {
         val contact = async { sut.payContact(OTHER_PAYEE, byHand) }
         runCurrent()
         val whileBoth = sut.hasUnansweredPayment
+        assertFalse(sut.closeUnlessPaying { fail("A payment has no answer yet") })
         requestAnswer.complete(pending)
         request.await()
         val whileOne = sut.hasUnansweredPayment
@@ -575,6 +579,36 @@ class PaykitWalletRequestsTest {
 
         assertEquals(listOf(true, true), listOf(whileBoth, whileOne))
         assertFalse(sut.hasUnansweredPayment)
+        var closes = 0
+        assertTrue(sut.closeUnlessPaying { closes++ })
+        assertEquals(1, closes)
+    }
+
+    @Test
+    fun `a payment that starts as its wallet begins to close counts only once the close has begun`() {
+        var hasBegun = false
+        val seen = mutableListOf<Boolean>()
+        val sut = createSut(
+            // Asked right after the payment counts.
+            isDeletingProfile = {
+                seen += hasBegun
+                true
+            },
+        )
+        val payer = thread(start = false) {
+            runBlocking { sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true } }
+        }
+
+        val isClosing = sut.closeUnlessPaying {
+            payer.start()
+            // It waits here, or went on and has ended.
+            while (payer.isAlive && payer.state != Thread.State.BLOCKED) Thread.sleep(1)
+            hasBegun = true
+        }
+        payer.join()
+
+        assertTrue(isClosing)
+        assertEquals(listOf(true), seen)
     }
 
     @Test

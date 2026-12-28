@@ -199,7 +199,7 @@ class PaykitStoreRestore<W>(
                 runSuspendCatching { steps.close(wallet) }
                 // The marker last: it names whose store it was, and without a store it opens nothing.
                 deleteStore(state)
-                stateStore.delete()
+                state.identity?.let { stateStore.drop(it) } ?: stateStore.delete()
             }
             return false
         }

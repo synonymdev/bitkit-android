@@ -1127,8 +1127,8 @@ class PubkyRepo @Inject constructor(
     // For an identity made in Bitkit that Ring manages by now. Its key counts where Ring doesn't, but not while Ring
     // doesn't say whether it has the identity.
     private suspend fun requireStandingOwnSignIn(refusal: Throwable?) {
-        val pubky = paykitWalletService.knownRingManagedPubky() ?: return
-        val isRefused = paykitWalletService.isSessionRefused() || isOwnSessionRefused(pubky, refusal)
+        val (pubky, wasRefused) = paykitWalletService.knownRingManagedPubky() ?: return
+        val isRefused = wasRefused || isOwnSessionRefused(pubky, refusal)
         if (isRefused && !isApprovedSince(pubky)) throw PubkySignInEndedError
     }
 
