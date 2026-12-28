@@ -621,6 +621,7 @@
     <string name="profile__auth_error_other_pubky">To żądanie jest przeznaczone dla %1$s, a nie dla pubky tego portfela.</string>
     <string name="profile__create_nav_title">Utwórz profil</string>
     <string name="profile__delete_active_subscription">Aktywne subskrypcje uniemożliwiają usunięcie tego profilu.</string>
+    <string name="profile__delete_addresses_unconfirmed">Profil usunięty. Twoje adresy płatności mogą być nadal publiczne.</string>
     <string name="profile__edit_nav_title">Edytuj profil</string>
     <string name="profile__nav_title">Profil</string>
     <string name="profile__pay_contacts_description">Używaj Bitkit ze swoimi kontaktami, aby wysyłać płatności bezpośrednio, zawsze i wszędzie.</string>

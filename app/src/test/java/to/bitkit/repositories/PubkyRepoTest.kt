@@ -1921,7 +1921,7 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `loadProfile drops a result that a profile save or deletion overtook`() = test {
         listOf(
             ProfileOvertake("save", profileName = "New", owner = VALID_SELF_KEY) { saveNewProfile() },
-            ProfileOvertake("deletion", profileName = null, owner = null) { sut.deleteProfile() },
+            ProfileOvertake("deletion", profileName = null, owner = null) { sut.deleteProfile().map { Unit } },
         ).forEachCase({ it.name }) { case ->
             resetForCase()
             val store = stubGatedPubkyStore()
@@ -6717,7 +6717,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         val deletions = mapOf<String, suspend () -> Result<Unit>>(
             "a contact" to { sut.removeContact(VALID_CONTACT_KEY_A) },
-            "the profile" to { sut.deleteProfile() },
+            "the profile" to { sut.deleteProfile().map { Unit } },
         )
         for ((name, delete) in deletions) {
             val deletion = launch { delete() }
@@ -7061,7 +7061,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val merged = mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_A))
         val deletions = mapOf<String, suspend () -> Result<Unit>>(
             "a contact" to { sut.removeContact(VALID_CONTACT_KEY_A) },
-            "the profile" to { sut.deleteProfile() },
+            "the profile" to { sut.deleteProfile().map { Unit } },
         )
         val fail: suspend (Any) -> Unit = {
             pubkyStore.update { it.copy(deletedContacts = merged) }
@@ -7515,7 +7515,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         val result = sut.deleteProfile()
 
-        assertTrue(result.isSuccess)
+        assertEquals(ProfileDeletion.COMPLETE, result.getOrThrow())
         verify(paykitWalletService, never()).launchStart()
     }
 
@@ -7531,7 +7531,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         val result = sut.deleteProfile()
 
-        assertTrue(result.isSuccess)
+        assertEquals(ProfileDeletion.COMPLETE, result.getOrThrow())
         assertNull(sut.publicKey.value)
         assertEquals(mapOf(otherIdentity), store().ringContacts)
     }
@@ -7658,6 +7658,27 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `deleting checks withdrawal after opening the wallet and leaving`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        closeWallet()
+        walletStart = {
+            openWallet()
+            Job().apply { complete() }
+        }
+        whenever(paykitWalletService.canOpen()).thenReturn(true)
+        whenever(paykitWalletService.publicEndpointsWithdrawn).thenReturn(false)
+
+        assertEquals(ProfileDeletion.ADDRESSES_UNCONFIRMED, sut.deleteProfileWithSessionRetry().getOrThrow())
+
+        val order = inOrder(paykitWalletService)
+        order.verify(paykitWalletService).launchStart()
+        order.verify(paykitWalletService).requireDeletableProfile()
+        order.verify(paykitWalletService).withdrawPublicEndpoints()
+        order.verify(paykitWalletService).leave(VALID_SELF_KEY)
+        order.verify(paykitWalletService).publicEndpointsWithdrawn
+    }
+
+    @Test
     fun `once the wallet goes on here a profile is deleted as before, after the wallet was asked`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         openWallet()
@@ -7665,8 +7686,9 @@ class PubkyRepoTest : BaseUnitTest() {
         isWalletPaused.value = true
         assertTrue(sut.deleteProfile().isFailure)
         isWalletPaused.value = false
+        whenever(paykitWalletService.publicEndpointsWithdrawn).thenReturn(true)
 
-        assertTrue(sut.deleteProfile().isSuccess)
+        assertEquals(ProfileDeletion.COMPLETE, sut.deleteProfile().getOrThrow())
 
         val order = inOrder(paykitWalletService, pubkyService)
         order.verify(paykitWalletService).requireDeletableProfile()
@@ -7980,7 +8002,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.deleteAllContacts(any())).doSuspendableAnswer { fail(it, VALID_CONTACT_KEY_A) }
         whenever(paykitWalletService.deleteContact(any(), any())).doSuspendableAnswer { fail(it, VALID_CONTACT_KEY_B) }
         val deletions = mapOf<String, suspend () -> Result<Unit>>(
-            VALID_CONTACT_KEY_A to { sut.deleteProfileWithSessionRetry() },
+            VALID_CONTACT_KEY_A to { sut.deleteProfileWithSessionRetry().map { Unit } },
             VALID_CONTACT_KEY_B to { sut.removeContact(VALID_CONTACT_KEY_B) },
         )
         for ((contact, delete) in deletions) {

@@ -655,6 +655,7 @@
     <string name="profile__auth_error_other_pubky">Aquesta sol·licitud és per a %1$s, no per al pubky d\'aquesta cartera.</string>
     <string name="profile__create_nav_title">Crear perfil</string>
     <string name="profile__delete_active_subscription">Les subscripcions actives impedeixen eliminar aquest perfil.</string>
+    <string name="profile__delete_addresses_unconfirmed">S’ha suprimit el perfil. Pot ser que les teves adreces de pagament encara siguin públiques.</string>
     <string name="profile__edit_nav_title">Editar perfil</string>
     <string name="profile__nav_title">Perfil</string>
     <string name="profile__pay_contacts_description">Utilitza Bitkit amb els teus contactes per enviar pagaments directament, en qualsevol moment i a qualsevol lloc.</string>

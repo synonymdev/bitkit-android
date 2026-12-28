@@ -659,6 +659,7 @@
     <string name="profile__auth_error_other_pubky">Esta solicitação é para %1$s, não para o pubky desta carteira.</string>
     <string name="profile__create_nav_title">Criar Perfil</string>
     <string name="profile__delete_active_subscription">As assinaturas ativas impedem a remoção deste perfil.</string>
+    <string name="profile__delete_addresses_unconfirmed">Perfil excluído. Seus endereços de pagamento ainda podem estar públicos.</string>
     <string name="profile__edit_nav_title">Editar perfil</string>
     <string name="profile__nav_title">Perfil</string>
     <string name="profile__pay_contacts_description">Use a Bitkit com seus contatos para enviar pagamentos diretamente, a qualquer hora, em qualquer lugar.</string>

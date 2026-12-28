@@ -653,6 +653,7 @@
     <string name="profile__auth_error_other_pubky">هذا الطلب موجّه إلى %1$s، وليس إلى pubky هذه المحفظة.</string>
     <string name="profile__create_nav_title">إنشاء ملف شخصي</string>
     <string name="profile__delete_active_subscription">تمنع الاشتراكات النشطة إزالة هذا الملف الشخصي.</string>
+    <string name="profile__delete_addresses_unconfirmed">تم حذف الملف الشخصي. قد تظل عناوين الدفع الخاصة بك متاحة للعامة.</string>
     <string name="profile__nav_title">الملف الشخصي</string>
     <string name="profile__pay_contacts_description">استخدم Bitkit مع جهات اتصالك لإرسال المدفوعات مباشرةً، في أي وقت وفي أي مكان.</string>
     <string name="profile__pay_contacts_headline">دع\nجهات اتصالك\n&lt;accent&gt;تدفع لك&lt;/accent&gt;</string>

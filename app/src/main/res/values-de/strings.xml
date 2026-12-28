@@ -623,6 +623,7 @@
     <string name="profile__auth_error_other_pubky">Diese Anfrage ist für %1$s bestimmt, nicht für den Pubky dieses Wallets.</string>
     <string name="profile__create_nav_title">Profil erstellen</string>
     <string name="profile__delete_active_subscription">Aktive Abonnements verhindern das Entfernen dieses Profils.</string>
+    <string name="profile__delete_addresses_unconfirmed">Profil gelöscht. Deine Zahlungsadressen sind möglicherweise weiterhin öffentlich.</string>
     <string name="profile__edit_nav_title">Profil bearbeiten</string>
     <string name="profile__nav_title">Profil</string>
     <string name="profile__pay_contacts_description">Nutze Bitkit mit deinen Kontakten, um Zahlungen direkt zu senden, jederzeit und überall.</string>
