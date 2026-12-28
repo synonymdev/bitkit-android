@@ -168,7 +168,7 @@ class RingSignInRepo @Inject constructor(
         // Also with an approval that is here already: Ring isn't opened for that one, see [askRing].
         val isOpen = paykitWalletService.ringSignIn.isOpenFor(pubky)
         // What is known already comes first: a start that can't reach anybody doesn't tell that Ring manages it.
-        val mustAsk = isOpen || paykitWalletService.needsRingApproval() || isManagedByRing()
+        val mustAsk = isOpen || paykitWalletService.needsRingApproval() || isManagedByRing() || isOwn && lacksSession()
         // The identity may have signed out, or another signed in, before the wallet answered.
         if (!mustAsk || paykitWalletService.signedInPubky() != pubky) return@withLock true
         askRing(pubky, isOwn, awaitRing).also { if (it) openApproved(open) }
@@ -227,6 +227,13 @@ class RingSignInRepo @Inject constructor(
         val signIn = pubkyRepo.currentSignIn() ?: return@withContext null
         if (!isManagedByRing()) return@withContext false
         pubkyRepo.abandonRingIdentity(signIn).getOrThrow().takeIf { it }
+    }
+
+    // Once that start failed for any reason: whether the homeserver refuses the session of the pubky made in Bitkit.
+    private suspend fun lacksSession(): Boolean {
+        if (paykitWalletService.nativeWallet != null) return false
+        pubkyRepo.askAgainForRevocation()
+        return withTimeoutOrNull(START_TIMEOUT) { pubkyRepo.needsRingForSession() } == true
     }
 
     // Opens the wallet to find out. No answer in time, or a wallet that can't open now, counts as no: it opens later.

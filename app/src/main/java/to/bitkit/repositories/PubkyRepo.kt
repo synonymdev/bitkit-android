@@ -106,6 +106,7 @@ import to.bitkit.models.mergedWith
 import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
+import to.bitkit.services.PubkyProfileIdentityChangedError
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitRequestsError
@@ -114,6 +115,7 @@ import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.RingApproval
+import to.bitkit.services.paykit.RingApprovalUnanswered
 import to.bitkit.services.paykit.leavesMessage
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -708,16 +710,63 @@ class PubkyRepo @Inject constructor(
     suspend fun ensureDispatchSession(
         secretKeyHex: String,
         isCurrent: () -> Boolean,
+    ): Result<Unit> = ensureDispatchSession(secretKeyHex, isUsersChoice = false, isCurrent)
+
+    /**
+     * As [ensureDispatchSession], on the user's tap to have Bitkit manage the identity. That tap is the consent to sign
+     * in with its key, whatever Pubky Ring did before. It holds for this call only.
+     */
+    suspend fun ensureDispatchSessionToManage(
+        secretKeyHex: String,
+        isCurrent: () -> Boolean,
+    ): Result<Unit> = ensureDispatchSession(secretKeyHex, isUsersChoice = true, isCurrent)
+
+    private suspend fun ensureDispatchSession(
+        secretKeyHex: String,
+        isUsersChoice: Boolean,
+        isCurrent: () -> Boolean,
     ): Result<Unit> = identityChange {
         withContext(ioDispatcher) {
             withInitializedLock {
                 if (!isCurrent()) return@withInitializedLock
-                if (pubkyService.lacksDispatchAccess()) requireStandingSignIn()
                 // The session is in the backup, so a replaced one is backed up again.
-                if (pubkyService.ensureDispatchSession(secretKeyHex)) notifyBackupStateChanged()
+                if (lacksOwnSession(asks = isUsersChoice)) {
+                    signingInWithSavedKey(isUsersChoice = isUsersChoice) {
+                        pubkyService.signInForDispatch(secretKeyHex)
+                    }
+                    return@withInitializedLock notifyBackupStateChanged()
+                }
+                val extend = suspend {
+                    if (pubkyService.ensureDispatchSession(secretKeyHex)) notifyBackupStateChanged()
+                }
+                if (!pubkyService.lacksDispatchAccess()) return@withInitializedLock extend()
+                signingInWithSavedKey(isUsersChoice = isUsersChoice) { extend() }
             }
         }
     }
+
+    // Whether the identity was made in Bitkit and stays signed in without a session that the homeserver takes, see
+    // [resolveSignedInSession]. While the restore of a saved session is put off it isn't signed in yet, and that
+    // session is waited for. Only with [asks] it is asked about one that nobody found refused yet.
+    private suspend fun lacksOwnSession(asks: Boolean): Boolean {
+        if (paykitWalletService.ringPubky() != null) return false
+        val isWithoutSession = _publicKey.value != null && pubkyService.currentPublicKey() == null
+        if (isWithoutSession || paykitWalletService.isSessionRefused()) return true
+        return asks && paykitWalletService.ringManagedPubky()?.let { isOwnSessionRefused(it, refusal = null) } == true
+    }
+
+    /**
+     * Whether only Pubky Ring's approval brings the signed-in identity, which was made in Bitkit, a session. Asks the
+     * homeserver, for the user's tap. False without an answer.
+     */
+    suspend fun needsRingForSession(): Boolean = identityChange {
+        withContext(ioDispatcher) {
+            withInitializedLock {
+                _publicKey.value != null && paykitWalletService.ringPubky() == null &&
+                    runSuspendCatching { requireStandingSignIn() }.exceptionOrNull() is PubkySignInEndedError
+            }
+        }
+    }.getOrDefault(false)
 
     suspend fun republishIdentityIfNeeded(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
@@ -1026,11 +1075,29 @@ class PubkyRepo @Inject constructor(
         paykitWalletService.ringPubky()?.takeIf { paykitWalletService.isManagedByRing(it) }
 
     /**
+     * The one way Bitkit signs in with a key it keeps, or that Ring shares, for an identity that was signed in before.
+     * [refusal] is what the homeserver just answered to its saved session, if anything. Only the user's tap to have
+     * Bitkit manage the identity comes with [isUsersChoice].
+     */
+    private suspend fun <T> signingInWithSavedKey(
+        refusal: Throwable? = null,
+        isUsersChoice: Boolean = false,
+        signIn: suspend () -> T,
+    ): T {
+        if (!isUsersChoice) requireStandingSignIn(refusal)
+        return signIn().also { paykitWalletService.forgetSessionRefused() }
+    }
+
+    /**
      * Before Bitkit signs the identity in again by itself. When Pubky Ring manages it, the session Bitkit has must
      * still stand, or Ring have approved Bitkit since, so that a sign-in the user ended in Ring stays ended. Fails with
-     * what refused it, and signs out when Ring ended it.
+     * what refused it, and signs out when Ring ended it, unless the identity was made in Bitkit. For that one it fails
+     * with [RingApprovalUnanswered] while the homeserver doesn't say whether an approval stands.
      */
-    private suspend fun requireStandingSignIn() {
+    private suspend fun requireStandingSignIn(refusal: Throwable? = null) {
+        if (paykitWalletService.ringPubky() == null) return requireStandingOwnSignIn(refusal)
+        // The restore that was refused looked into it already.
+        if (refusal != null) return
         val pubky = managedRingPubky() ?: return
         val sessionSecret = keychain.loadString(Keychain.Key.PAYKIT_SESSION.name).takeUnless { isRemovedByRing() }
         if (sessionSecret.isNullOrEmpty()) throw PubkySignInEndedError
@@ -1040,6 +1107,43 @@ class PubkyRepo @Inject constructor(
                 if (it.isPubkyTemporarilyUnavailable()) throw it
                 if (checkRefusedSignIn(pubky, sessionSecret, it) != RefusedSignIn.ApprovedSince) throw it
             }
+    }
+
+    // For an identity made in Bitkit that Ring manages by now. Its key counts where Ring doesn't, or nobody can tell.
+    private suspend fun requireStandingOwnSignIn(refusal: Throwable?) {
+        val pubky = paykitWalletService.ringManagedPubky() ?: return
+        val isRefused = paykitWalletService.isSessionRefused() || isOwnSessionRefused(pubky, refusal)
+        if (isRefused && !isApprovedSince(pubky)) throw PubkySignInEndedError
+    }
+
+    // Keeps that the homeserver refused the session only once it says that this one is over: the refusal can also come
+    // from this phone's clock.
+    private suspend fun isOwnSessionRefused(pubky: String, refusal: Throwable?): Boolean {
+        val wipesBefore = paykitWalletService.wipes
+        val sessionSecret = keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)
+        if (sessionSecret.isNullOrEmpty()) return false
+        val error = refusal ?: runSuspendCatching { pubkyService.importSession(sessionSecret) }.exceptionOrNull()
+        if (error == null) {
+            askAgainForRevocation()
+            return false
+        }
+        if (error.isPubkyTemporarilyUnavailable()) throw error
+        // Only this one comes with a removal: to wait for Ring after any other would leave the user no way back.
+        if (!error.isPubkySessionUnauthorized()) return false
+        if (!hasAskedForRevocation.getAndSet(true) && pubkyService.isGrantOver(sessionSecret)) {
+            paykitWalletService.noteSessionRefused(pubky, wipesBefore)
+        }
+        return true
+    }
+
+    private suspend fun isApprovedSince(pubky: String): Boolean = when (paykitWalletService.checkApproval(pubky)) {
+        RingApproval.STANDING -> true
+        RingApproval.ENDED -> false
+        RingApproval.UNKNOWN -> throw RingApprovalUnanswered
+        // The one the installed app came with ends with the session when Ring removes Bitkit.
+        null -> paykitWalletService.ringGrant(pubky)?.let {
+            pubkyService.isAppGrantStanding(it.sessionSecret, it.appId) ?: throw RingApprovalUnanswered
+        } == true
     }
 
     /**
@@ -1136,9 +1240,11 @@ class PubkyRepo @Inject constructor(
                 } else {
                     pubkyService.importSession(savedSessionSecret)
                 }
+                // As after a sign-in that the app didn't live to note.
+                paykitWalletService.forgetSessionRefused()
                 InitResult.Restored(publicKey.ensurePubkyPrefix())
             }.getOrElse {
-                if (it.isPubkyTemporarilyUnavailable()) {
+                if (it.isPubkyTemporarilyUnavailable() && !paykitWalletService.isSessionRefused()) {
                     Logger.warn("Deferred session restoration, keeping saved session", it, context = TAG)
                     return@getOrElse InitResult.RestorationDeferred
                 }
@@ -1151,7 +1257,7 @@ class PubkyRepo @Inject constructor(
                     }
                 }
                 Logger.warn("Failed to restore Pubky session, attempting re-sign-in", it, context = TAG)
-                resolveSignedInSession(savedSessionSecret, storedSecretKeyHex ?: adoptedSecretKeyHex())
+                resolveSignedInSession(savedSessionSecret, storedSecretKeyHex ?: adoptedSecretKeyHex(), refusal = it)
             }
         } else {
             resolveSignedInSession(savedSessionSecret, storedSecretKeyHex)
@@ -1161,6 +1267,7 @@ class PubkyRepo @Inject constructor(
     private suspend fun resolveSignedInSession(
         savedSessionSecret: String?,
         storedSecretKeyHex: String?,
+        refusal: Throwable? = null,
     ): InitResult = withContext(ioDispatcher) {
         if (storedSecretKeyHex.isNullOrEmpty()) {
             if (!savedSessionSecret.isNullOrEmpty()) {
@@ -1171,12 +1278,20 @@ class PubkyRepo @Inject constructor(
             }
         } else {
             runSuspendCatching {
-                pubkyService.signIn(storedSecretKeyHex)
+                signingInWithSavedKey(refusal) { pubkyService.signIn(storedSecretKeyHex) }
                 notifyBackupStateChanged()
                 val publicKey = pubkyService.publicKeyFromSecret(storedSecretKeyHex).ensurePubkyPrefix()
                 Logger.info("Re-signed in and restored session for '${redacted(publicKey)}'", context = TAG)
                 InitResult.Restored(publicKey)
             }.getOrElse {
+                val awaitsRing = it is PubkySignInEndedError || it is RingApprovalUnanswered
+                if (awaitsRing || paykitWalletService.isSessionRefused()) {
+                    // Made in Bitkit: it stays signed in with what Bitkit remembers until there is a new session, which
+                    // the wallet's start or a save brings once Ring approved Bitkit. The user's tap asks Ring.
+                    Logger.warn("Kept a pubky signed in without a session", it, context = TAG)
+                    val publicKey = pubkyService.publicKeyFromSecret(storedSecretKeyHex).ensurePubkyPrefix()
+                    return@getOrElse InitResult.Restored(publicKey)
+                }
                 Logger.error("Failed re-sign-in recovery", it, context = TAG)
                 it.toFailedInitResult()
             }
@@ -1727,7 +1842,7 @@ class PubkyRepo @Inject constructor(
         keychain.delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
         val storedSecretKeyHex = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
         if (!storedSecretKeyHex.isNullOrEmpty()) {
-            pubkyService.signIn(storedSecretKeyHex)
+            signingInWithSavedKey { pubkyService.signIn(storedSecretKeyHex) }
             return pubkyService.publicKeyFromSecret(storedSecretKeyHex).ensurePubkyPrefix()
         }
 
@@ -2596,7 +2711,9 @@ class PubkyRepo @Inject constructor(
         signIn: PubkySignIn?,
         block: suspend () -> T,
     ): T = runSuspendCatching { block() }.getOrElse {
-        if (!it.isPubkyIdentityError()) throw it
+        // After a refusal the identity can be signed in without any session, see [resolveSignedInSession].
+        val lacksSession = it is PubkyProfileIdentityChangedError && paykitWalletService.isSessionRefused()
+        if (!it.isPubkyIdentityError() && !lacksSession) throw it
         currentCoroutineContext()[NoSessionRefresh]?.let { noRefresh ->
             noRefresh.isRefused = true
             throw it
@@ -3880,8 +3997,7 @@ class PubkyRepo @Inject constructor(
     private suspend fun refreshSession(continuesSignIn: Boolean): Boolean {
         val storedSecretKeyHex = activeSecretKeyHex() ?: return false
 
-        requireStandingSignIn()
-        pubkyService.signIn(storedSecretKeyHex)
+        signingInWithSavedKey { pubkyService.signIn(storedSecretKeyHex) }
         val publicKey = pubkyService.publicKeyFromSecret(storedSecretKeyHex).ensurePubkyPrefix()
 
         notifyBackupStateChanged()

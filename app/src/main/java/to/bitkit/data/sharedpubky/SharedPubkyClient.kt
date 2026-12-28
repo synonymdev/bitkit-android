@@ -32,9 +32,10 @@ class SharedPubkyClient @Inject constructor(
         private const val TAG = "SharedPubkyClient"
     }
 
+    /** The pubkys in Pubky Ring. Fails with [RingUnavailableError] only where Ring is gone, not while it is updated. */
     suspend fun listRingIdentities(): Result<ImmutableList<String>> = withContext(ioDispatcher) {
         runSuspendCatching {
-            check(isRingProviderTrusted()) { "Ring provider unavailable" }
+            if (!isRingProviderTrusted()) throw RingUnavailableError()
 
             val uri = "content://$RING_AUTHORITY/$PATH_IDENTITIES".toUri()
             val cursor = requireNotNull(context.contentResolver.query(uri, null, null, null, null)) {

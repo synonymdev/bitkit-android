@@ -77,6 +77,7 @@ import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.data.keychain.requireWalletRestoreComplete
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.data.paykit.PaykitWalletStoreHandle
+import to.bitkit.data.sharedpubky.RingUnavailableError
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.data.sharedpubky.SharedPubkyContract
 import to.bitkit.di.IoDispatcher
@@ -93,6 +94,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignInEndedError
 import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.repositories.isTemporaryBackupFailure
 import to.bitkit.services.PubkyService
@@ -1000,12 +1002,43 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // Paykit answered that Bitkit isn't the signer of [pubky], whose key Ring shares.
-    private suspend fun noteSignedElsewhere(pubky: String) {
+    /**
+     * Whether the homeserver refused the session of the signed-in identity, which was made in Bitkit, and there is no
+     * new one yet. What that means while Pubky Ring manages the identity is for [PubkyRepo] to say.
+     */
+    suspend fun isSessionRefused(): Boolean = runSuspendCatching {
+        val state = KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeIf { it.isSessionRefused }
+        state != null && ownPubky()?.let(state::isFor) == true
+    }.onFailure { Logger.warn("Failed to read whether a session was refused", it, context = TAG) }.getOrDefault(false)
+
+    /** How many wipes began, for [noteSessionRefused]. */
+    val wipes: Int get() = KeychainPaykitEnrollmentStateStore(keychain, json).wipes
+
+    /**
+     * The homeserver refused the session of [pubky], which was made in Bitkit and which Pubky Ring manages. Keeps
+     * nothing during a wipe, or after one that began since the homeserver was asked: [wipesBefore] is [wipes] then.
+     */
+    suspend fun noteSessionRefused(pubky: String, wipesBefore: Int) {
+        if (isTearingDown) return
+        runSuspendCatching { KeychainPaykitEnrollmentStateStore(keychain, json).saveSessionRefused(pubky, wipesBefore) }
+            .onFailure { Logger.warn("Failed to keep that a session was refused", it, context = TAG) }
+    }
+
+    /** The identity has a session again, or signed out. */
+    suspend fun forgetSessionRefused() {
         runSuspendCatching {
-            val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
-            stateStore.load()?.takeIf { it.isFor(pubky) && !it.isManagedByRing }
-                ?.let { stateStore.save(it.signedElsewhere()) }
+            KeychainPaykitEnrollmentStateStore(keychain, json).update { state ->
+                state.takeIf { it.isSessionRefused }?.withSession()
+            }
+        }.onFailure { Logger.warn("Failed to forget that a session was refused", it, context = TAG) }
+    }
+
+    // Paykit answered that Bitkit isn't the signer of [pubky].
+    private suspend fun noteSignedElsewhere(pubky: String, wipesBefore: Int) {
+        runSuspendCatching {
+            KeychainPaykitEnrollmentStateStore(keychain, json).update(wipesBefore) { state ->
+                state.takeIf { it.isFor(pubky) && !it.hasOtherSigner }?.signedElsewhere()
+            }
         }.onFailure { Logger.warn("Failed to keep that Pubky Ring manages the identity", it, context = TAG) }
     }
 
@@ -1013,7 +1046,7 @@ class PaykitWalletService @Inject constructor(
     private suspend fun noteSignedHere(pubky: String, wipesBefore: Int) {
         runSuspendCatching {
             KeychainPaykitEnrollmentStateStore(keychain, json).update(wipesBefore) { state ->
-                state.takeIf { it.isFor(pubky) && it.isRingApproved && it.ringSession == null }
+                state.takeIf { it.isFor(pubky) && it.hasOtherSigner && it.ringSession == null }
                     ?.takeIf { ringPubky() == null }
                     ?.withSigner()
             }
@@ -1116,11 +1149,10 @@ class PaykitWalletService @Inject constructor(
         // Not with an open wallet: another start opened it, and a sign-out that began since keeps it for a last backup.
         mutex.withLock { if (isCurrent() && nativeWallet == null) hasSignedOut = false }
         if (!isBeforeSignIn) {
-            ensureSession(key, isCurrent).onFailure {
-                Logger.warn("Failed to extend the Pubky session for Paykit", it, context = TAG)
-                onEnd(it, !isReplaced(key) && isCurrent() && (nativeWallet == null || awaitsSessionCheck))
-                // That can be how the user's end of Bitkit's sign-in was found.
-                return OtherSigner.RING.takeIf { isRemovedByRing(key.ringPubky) }
+            val failure = sessionFailure(ensureSession(key, isCurrent, isUsersChoice = takeOver != null), key)
+            if (failure != null) {
+                onEnd(failure, !isReplaced(key) && isCurrent() && (nativeWallet == null || awaitsSessionCheck))
+                return signerWithout(failure, key)
             }
         }
         var isAppDropped = false
@@ -1143,6 +1175,7 @@ class PaykitWalletService @Inject constructor(
                 onEnd(PaykitStartTooEarly(serverWait.until), true)
                 return@withLock null
             }
+            val wipesBefore = wipes
             val wallet = runSuspendCatching { open(key, dispatchOrigin, takeOver, isCurrent) }.getOrElse {
                 // First, as this start can be cancelled at the next step, and still under the lock another waits for.
                 it.retryAfter()?.let { wait ->
@@ -1153,7 +1186,7 @@ class PaykitWalletService @Inject constructor(
                 Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG)
                 val tells = !isReplaced(key) && isCurrent()
                 onEnd(it, tells)
-                return@withLock otherSignerOf(it, key, tells)
+                return@withLock otherSignerOf(it, key, tells, wipesBefore)
             }
             isAppDropped = wallet == null
             // A reset that began during the open finds the wallet closed, never running.
@@ -1166,9 +1199,33 @@ class PaykitWalletService @Inject constructor(
         return startLocked(dispatchOrigin, takeOver, startedAt, onEnd)
     }
 
+    // What keeps the wallet of [key] closed without the [session], or null where it opens. A pubky made in Bitkit that
+    // waits for Ring's approval is signed for elsewhere, and is tried again while nobody says whether Ring's stands. An
+    // app that is still installed opens with what it holds, and learns from its feed that it is over.
+    private suspend fun sessionFailure(session: Result<Unit>, key: IdentityKey): Throwable? {
+        val error = session.exceptionOrNull() ?: return null
+        Logger.warn("Failed to extend the Pubky session for Paykit", error, context = TAG)
+        val isEnded = error is PubkySignInEndedError
+        if (key.ringPubky != null || !isEnded && error !is RingApprovalUnanswered) return error
+        if (enrollmentOf(key.secretKeyHex) != null) return null
+        return if (isEnded) WalletException.NotSigner() else error
+    }
+
+    // Who signs for the identity of [key], as [failure] of its session says. That can be how the user's end of Bitkit's
+    // sign-in was found.
+    private fun signerWithout(failure: Throwable, key: IdentityKey): OtherSigner? = when (failure) {
+        is WalletException.NotSigner -> OtherSigner.UNKNOWN
+        else -> OtherSigner.RING.takeIf { isRemovedByRing(key.ringPubky) }
+    }
+
     // Who signs for the identity of [key] instead of Bitkit, as the open that failed with [error] found. What a start
     // that [tells] nothing found isn't kept.
-    private suspend fun otherSignerOf(error: Throwable, key: IdentityKey, tells: Boolean): OtherSigner? {
+    private suspend fun otherSignerOf(
+        error: Throwable,
+        key: IdentityKey,
+        tells: Boolean,
+        wipesBefore: Int,
+    ): OtherSigner? {
         val signer = when {
             error is WalletException.UpdateRequired -> OtherSigner.NEWER
             // Without a saved signer ID only the user's tap finishes that start, see [manageHere].
@@ -1179,11 +1236,14 @@ class PaykitWalletService @Inject constructor(
         }
         if (isManagedElsewhere(error) && tells) {
             val pubky = runSuspendCatching { signedInPubky() }.getOrNull()
-            if (error is WalletException.NotSigner || lacksSignerId(error, pubky)) signedElsewherePubky = pubky
+            if (error is WalletException.NotSigner || lacksSignerId(error, pubky)) {
+                signedElsewherePubky = pubky
+                if (key.ringPubky == null && pubky != null) noteSignedElsewhere(pubky, wipesBefore)
+            }
         }
         if (signer == OtherSigner.RING && tells) {
             ringManagedAnswer = RingManagedAnswer(key.ringPubky)
-            key.ringPubky?.let { noteSignedElsewhere(it) }
+            key.ringPubky?.let { noteSignedElsewhere(it, wipesBefore) }
         }
         return signer
     }
@@ -1247,10 +1307,18 @@ class PaykitWalletService @Inject constructor(
     }
 
     // An app Ring approved has the session Ring granted it until its identity signs out. From then on it writes through
-    // the identity's own session, as one approved with the identity's key does.
-    private suspend fun ensureSession(key: IdentityKey, isCurrent: () -> Boolean): Result<Unit> = runSuspendCatching {
+    // the identity's own session, as one approved with the identity's key does. [isUsersChoice] is for [manageHere].
+    private suspend fun ensureSession(
+        key: IdentityKey,
+        isCurrent: () -> Boolean,
+        isUsersChoice: Boolean = false,
+    ): Result<Unit> = runSuspendCatching {
         if (key.ringPubky != null && hasRingSession(key.ringPubky)) return@runSuspendCatching
-        pubkyRepo.get().ensureDispatchSession(key.secretKeyHex, isCurrent).getOrThrow()
+        val pubkyRepo = pubkyRepo.get()
+        when {
+            isUsersChoice -> pubkyRepo.ensureDispatchSessionToManage(key.secretKeyHex, isCurrent)
+            else -> pubkyRepo.ensureDispatchSession(key.secretKeyHex, isCurrent)
+        }.getOrThrow()
     }
 
     // Not that of an enrollment the next open drops, which ends its session.
@@ -1469,6 +1537,7 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun <T> withSigner(wallet: PaykitSigningWallet, block: suspend (PaykitSigner) -> T): T = scope.async {
         wallet.run { host ->
+            val wipesBefore = KeychainPaykitEnrollmentStateStore(keychain, json).wipes
             val key = identityKey() ?: throw PaykitWalletClosedError()
             val secretKeyHex = key.secretKeyHex
             // After a switch the key is another identity's, which never signs in this wallet.
@@ -1487,7 +1556,7 @@ class PaykitWalletService @Inject constructor(
                     )
                 }
             } catch (error: WalletException.NotSigner) {
-                key.ringPubky?.let { noteSignedElsewhere(it) }
+                key.ringPubky?.let { noteSignedElsewhere(it, wipesBefore) }
                 throw error
             } finally {
                 identitySecret.fill(0)
@@ -1515,8 +1584,10 @@ class PaykitWalletService @Inject constructor(
 
                 error is WalletException.NotSigner -> {
                     signedElsewherePubky = publicKey
+                    val isOwn = ringPubky() == null
+                    if (isOwn) noteSignedElsewhere(publicKey, wipesBefore)
                     // Where Ring has the key, its state says nothing of a refusal.
-                    accountLoss.signedElsewhere(lossVersion, keepsRefused = ringPubky() == null)
+                    accountLoss.signedElsewhere(lossVersion, keepsRefused = isOwn)
                 }
 
                 isSignerStopped(error) || isStartUnfinished(error) ->
@@ -1701,7 +1772,7 @@ class PaykitWalletService @Inject constructor(
         dispatchOrigin: String,
         takeOver: SigningTakeOver,
     ) {
-        useOwnSession(wallet.publicKey, takeOver.mayStart)
+        useOwnSession(wallet.publicKey, takeOver.mayStart, isUsersChoice = true)
         whileSignerInUse {
             wallet.run { host ->
                 withOwnKey(wallet.publicKey) { identity, identitySecret ->
@@ -1717,9 +1788,9 @@ class PaykitWalletService @Inject constructor(
     // The session Ring granted the app it approved lacks the signer's own files, and Paykit never asks again for what
     // the homeserver refuses. The identity's own has the app's files too, so it takes over for good before the call:
     // Paykit can finish one that failed, or was cut off, by itself.
-    private suspend fun useOwnSession(publicKey: String, mayStart: () -> Boolean) {
+    private suspend fun useOwnSession(publicKey: String, mayStart: () -> Boolean, isUsersChoice: Boolean = false) {
         val key = identityKey() ?: throw PaykitWalletClosedError()
-        ensureSession(key, mayStart).getOrThrow()
+        ensureSession(key, mayStart, isUsersChoice).getOrThrow()
         if (!mayStart()) throw PaykitWalletClosedError()
         val enrollment = KeychainPaykitEnrollmentStateStore(keychain, json).load() ?: return
         endedRingSession = enrollment.ringSessionOf(publicKey) ?: return
@@ -2300,6 +2371,7 @@ class PaykitWalletService @Inject constructor(
         allowSignerRestore()
         runSuspendCatching { ringSignIn.endSession() }
             .onFailure { Logger.warn("Failed to forget the session Ring granted", it, context = TAG) }
+        forgetSessionRefused()
     }
 
     /**
@@ -2704,10 +2776,19 @@ class PaykitWalletService @Inject constructor(
      * else of that one stays Bitkit's own, as its key does.
      */
     suspend fun ringManagedPubky(): String? = ringPubky() ?: runSuspendCatching {
-        val pubky = signedElsewherePubky?.takeIf { PubkyPublicKeyFormat.matches(it, ownPubky()) }
+        // The enrollment says it after a restart.
+        val enrollment = KeychainPaykitEnrollmentStateStore(keychain, json).load()?.takeIf { it.hasOtherSigner }
+        if (signedElsewherePubky == null && enrollment == null) return@runSuspendCatching null
+        val pubky = ownPubky()
+            ?.takeIf { PubkyPublicKeyFormat.matches(signedElsewherePubky, it) || enrollment?.isFor(it) == true }
             ?: return@runSuspendCatching null
         // That another installation signs isn't enough, as that can be another phone's.
-        sharedPubkyClient.listRingIdentities().getOrThrow().find { PubkyPublicKeyFormat.matches(it, pubky) }
+        sharedPubkyClient.listRingIdentities().getOrElse {
+            // Ring gives no answer while it is updated, so after a refusal only one that is gone gives the pubky back.
+            val isRefused = enrollment?.isSessionRefused == true && enrollment.isFor(pubky)
+            if (!isRefused || it is RingUnavailableError) throw it
+            listOf(pubky)
+        }.find { PubkyPublicKeyFormat.matches(it, pubky) }
     }.onFailure { Logger.warn("Failed to read whether Pubky Ring manages the identity", it, context = TAG) }.getOrNull()
 
     /**
@@ -2735,7 +2816,7 @@ class PaykitWalletService @Inject constructor(
             // A payment still open in an app Ring removed can only be looked up in its store, so that goes aside, and
             // before the marker that names the app.
             saved.removedAppId?.let { appId -> if (store.exists) removeStore { store.setAside(appId) } }
-            stateStore.drop(saved)
+            stateStore.drop(saved, identity)
         }
         // No marker for this identity on this device: the store was copied or restored, or belongs to the identity
         // signed in before, so it never goes live; enroll anew. Unless Ring approved the app in it, which gets its
@@ -2744,15 +2825,15 @@ class PaykitWalletService @Inject constructor(
         // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew. One whose
         // store was set aside gets another.
         if (state?.appId != null && state.refusedStore == null && !store.exists) {
-            stateStore.drop(state)
+            stateStore.drop(state, identity)
             return null
         }
         return state
     }
 
     // The app of [state] never opens again, so nothing writes with the session Ring granted it.
-    private suspend fun PaykitEnrollmentStateStore.drop(state: PaykitEnrollmentState) {
-        delete()
+    private suspend fun PaykitEnrollmentStateStore.drop(state: PaykitEnrollmentState, identity: String) {
+        end(identity)
         state.ringSession?.let { ringSignIn.revoke(it) }
     }
 
@@ -2964,10 +3045,12 @@ class PaykitWalletService @Inject constructor(
 
     // Another phone signs for [identity], and its copy of the wallet can be stored later. Without a marker the next
     // start looks for that copy again, and first deletes what this enrollment left in the store.
+    // One that says that the homeserver refused the session stays until there is a new one.
     private suspend fun endRefused(identity: String) = withContext(NonCancellable) {
         runSuspendCatching {
-            val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
-            if (stateStore.load()?.let { it.isFor(identity) && it.isFirst } == true) stateStore.delete()
+            KeychainPaykitEnrollmentStateStore(keychain, json).deleteUnless { state ->
+                state.takeIf { !it.isFor(identity) || !it.isFirst || it.isSessionRefused }
+            }
         }.onFailure { Logger.warn("Failed to end a refused Paykit enrollment: '${describe(it)}'", context = TAG) }
     }
 

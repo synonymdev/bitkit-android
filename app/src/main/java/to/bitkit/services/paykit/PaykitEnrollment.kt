@@ -72,6 +72,12 @@ class PaykitEnrollmentState(
     val isSignInRevoked: Boolean = false,
     /** Pubky Ring ended the sign-in of [removedAppId], which the identity may still list: what it sent can be paid. */
     val isRemovalUnconfirmed: Boolean = false,
+    /**
+     * The homeserver refused Bitkit's session of an identity made in Bitkit that Pubky Ring manages. Until Bitkit has a
+     * new one, only Ring's approval lets the identity's own key sign in, for as long as Ring manages it. The store
+     * keeps it whatever else of the enrollment is saved, see [withSessionOf].
+     */
+    val isSessionRefused: Boolean = false,
 ) {
     companion object {
         /** The scopes [bitkitWalletScopes] asks for; a marker naming others or none is from an older enrollment. */
@@ -103,7 +109,7 @@ class PaykitEnrollmentState(
     fun withMissingSigner(signerId: ByteArray?) = changed(missingSignerId = signerId?.toHex())
 
     /** This installation signs for the identity by now, so the app is its own, whoever approved it. */
-    fun withSigner() = changed(missingSignerId = null, isRingApproved = false)
+    fun withSigner() = changed(missingSignerId = null, isRingApproved = false, isSignedElsewhere = false)
 
     fun withRingSession(sessionSecret: String) = changed(ringSession = sessionSecret, isRingApproved = true)
 
@@ -121,6 +127,20 @@ class PaykitEnrollmentState(
     }.withoutRingSession()
 
     fun signedElsewhere() = changed(isSignedElsewhere = true)
+
+    /** With who signs, as the refusal counts only while Ring manages the identity. */
+    fun sessionRefused() = changed(isSignedElsewhere = true, isSessionRefused = true)
+
+    fun withSession() = changed(isSessionRefused = false)
+
+    /** This enrollment with what [current], the one that is saved by now, says of the session of their identity. */
+    fun withSessionOf(current: PaykitEnrollmentState?): PaykitEnrollmentState {
+        val refused = current?.takeIf { it.isSessionRefused && identity?.let(it::isFor) == true }
+        return changed(
+            isSignedElsewhere = isSignedElsewhere || refused?.isSignedElsewhere == true,
+            isSessionRefused = refused != null,
+        )
+    }
 
     fun refused(storeName: String) = changed(refusedStore = storeName)
 
@@ -156,6 +176,7 @@ class PaykitEnrollmentState(
         isSignedElsewhere: Boolean = this.isSignedElsewhere,
         isSignInRevoked: Boolean = this.isSignInRevoked,
         isRemovalUnconfirmed: Boolean = this.isRemovalUnconfirmed,
+        isSessionRefused: Boolean = this.isSessionRefused,
     ) = PaykitEnrollmentState(
         reference,
         clientKey,
@@ -175,6 +196,7 @@ class PaykitEnrollmentState(
         isSignedElsewhere,
         isSignInRevoked,
         isRemovalUnconfirmed,
+        isSessionRefused,
     )
 
     val isRemoved: Boolean get() = isSignInRevoked || appId != null && removedAppId == appId
@@ -183,7 +205,10 @@ class PaykitEnrollmentState(
     val isFirst: Boolean get() = appId == null && removedAppId == null && !isReplacement
 
     /** Whether Pubky Ring, or another installation, signs for the identity rather than this one. */
-    val isManagedByRing: Boolean get() = isRemoved || isRingApproved || isSignedElsewhere
+    val isManagedByRing: Boolean get() = isRemoved || hasOtherSigner
+
+    /** As [isManagedByRing], but not for a removed app alone: Bitkit enrolls another one where it signs itself. */
+    val hasOtherSigner: Boolean get() = isRingApproved || isSignedElsewhere
 
     fun isFor(publicKey: String): Boolean = identity != null && PubkyPublicKeyFormat.matches(identity, publicKey)
 
@@ -207,6 +232,20 @@ interface PaykitEnrollmentStateStore {
         wipesBefore: Int = wipes,
         change: (PaykitEnrollmentState) -> PaykitEnrollmentState?,
     ): PaykitEnrollmentState? = load()?.let(change)?.also { save(it) }
+
+    /** Saves what [keep] makes of the enrollment read now, or deletes it for null. */
+    suspend fun deleteUnless(keep: (PaykitEnrollmentState) -> PaykitEnrollmentState?) {
+        load()?.let(keep)?.let { save(it) } ?: delete()
+    }
+}
+
+/**
+ * Deletes the enrollment. While the session of [identity] is refused, one without an app takes its place, as only the
+ * enrollment says that Ring has to approve Bitkit first.
+ */
+suspend fun PaykitEnrollmentStateStore.end(identity: String) = deleteUnless { state ->
+    state.takeIf { it.isSessionRefused && it.isFor(identity) }
+        ?.let { PaykitEnrollmentState.fresh(identity).withSessionOf(it) }
 }
 
 /**
@@ -242,12 +281,14 @@ class KeychainPaykitEnrollmentStateStore(
 
     /**
      * Fails for a [state] read before its app was removed, or before Ring ended its sign-in, which can come while the
-     * caller waits for something: saved, it would bring that app back. The next app has an enrollment of its own.
+     * caller waits for something: saved, it would bring that app back. The next app has an enrollment of its own. For
+     * the same reason whether the homeserver refused the session is never taken from [state].
      */
     override suspend fun save(state: PaykitEnrollmentState) = saving.withLock {
-        val removed = load()?.takeIf { it.isRemoved && it.reference == state.reference }
+        val current = load()
+        val removed = current?.takeIf { it.isRemoved && it.reference == state.reference }
         check(removed == null || state.isRemoved) { "The Paykit app was removed meanwhile" }
-        write(state)
+        write(state.withSessionOf(current))
     }
 
     override suspend fun update(
@@ -255,6 +296,20 @@ class KeychainPaykitEnrollmentStateStore(
         change: (PaykitEnrollmentState) -> PaykitEnrollmentState?,
     ): PaykitEnrollmentState? = saving.withLock {
         if (wipes != wipesBefore) null else load()?.let(change)?.also { write(it) }
+    }
+
+    override suspend fun deleteUnless(keep: (PaykitEnrollmentState) -> PaykitEnrollmentState?) = saving.withLock {
+        load()?.let(keep)?.let { write(it) } ?: delete()
+    }
+
+    /**
+     * Keeps that the homeserver refused the session of [identity], also where nothing is enrolled for it. Saves nothing
+     * once more wipes began than the [wipesBefore] of when it was asked, as [update].
+     */
+    suspend fun saveSessionRefused(identity: String, wipesBefore: Int) = saving.withLock {
+        if (wipes != wipesBefore) return@withLock
+        val state = load() ?: PaykitEnrollmentState.fresh(identity)
+        if (state.isFor(identity)) write(state.sessionRefused())
     }
 
     private suspend fun write(state: PaykitEnrollmentState) =
@@ -640,7 +695,7 @@ class PaykitEnrollmentFlow<W>(
         keep(steps.startAccountAgain(identitySecret, signerId = null, dispatchOrigin, loss = null), publicKey)
         // It signs here now, so nothing is left to bring back for a restored app, and one Ring approved is its own.
         stateStore.update(enrollmentWipesBefore) { state ->
-            state.takeIf { it.isFor(identity) && (it.missingSignerId != null || it.isRingApproved) }?.withSigner()
+            state.takeIf { it.isFor(identity) && (it.missingSignerId != null || it.hasOtherSigner) }?.withSigner()
         }
     }
 

@@ -160,12 +160,7 @@ class PubkyService @Inject constructor(
             throw PubkySessionIdentityError()
         }
         if (!lacksDispatchAccess()) return@pubkyCall false
-        val signedIn = pubkyGrantSignIn(
-            secretKeyHex = secretKeyHex,
-            clientId = clientId,
-            capabilities = dispatchSessionCapabilities(),
-        )
-        replaceSession(signedIn, secretKeyHex)
+        signIn(secretKeyHex, dispatchSessionCapabilities())
         true
     }
 
@@ -320,11 +315,16 @@ class PubkyService @Inject constructor(
         val keepsDispatch = current != null &&
             current.capabilities.split(',').containsAll(DISPATCH_CAPABILITIES) &&
             PubkyPublicKeyFormat.matches(current.publicKey, pubkyPublicKeyFromSecret(secretKeyHex))
-        val signedIn = pubkyGrantSignIn(
-            secretKeyHex = secretKeyHex,
-            clientId = clientId,
-            capabilities = if (keepsDispatch) dispatchSessionCapabilities() else sessionCapabilities(),
-        )
+        signIn(secretKeyHex, if (keepsDispatch) dispatchSessionCapabilities() else sessionCapabilities())
+    }
+
+    /** Signs in with the Dispatch paths, whether or not the identity still has a session to extend. */
+    suspend fun signInForDispatch(secretKeyHex: String): Unit = pubkyCall {
+        signIn(secretKeyHex, dispatchSessionCapabilities())
+    }
+
+    private suspend fun signIn(secretKeyHex: String, capabilities: String) {
+        val signedIn = pubkyGrantSignIn(secretKeyHex, clientId = clientId, capabilities = capabilities)
         replaceSession(signedIn, secretKeyHex)
     }
 
