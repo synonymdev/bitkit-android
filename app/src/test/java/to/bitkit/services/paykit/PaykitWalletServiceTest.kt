@@ -2708,6 +2708,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an unreadable note holds the own key back while ring has the pubky, and nobody without ring`() = feedTest {
+        val service = unenrolledPhone()
+        keepEnrollment(ownEnrollment())
+        whenever(keychain.loadString(RING_NOTE)).thenAnswer { throw KeychainError.FailedToLoad(RING_NOTE) }
+
+        val answers = listOf(
+            Result.success(persistentListOf(RING_PUBKY)) to false,
+            Result.failure<ImmutableList<String>>(AppError("No cursor")) to false,
+            Result.failure<ImmutableList<String>>(RingUnavailableError()) to true,
+            Result.success(persistentListOf<String>()) to true,
+        )
+        for ((answer, signsIn) in answers) {
+            whenever(sharedPubkyClient.listRingIdentities()).thenReturn(answer)
+
+            val known = runCatching { service.knownRingManagedPubky() }
+
+            if (signsIn) {
+                assertNull(known.getOrThrow(), "$answer")
+            } else {
+                assertEquals(RingApprovalUnanswered, known.exceptionOrNull(), "$answer")
+            }
+        }
+
+        // Read again, it goes the normal way.
+        doReturn(null).whenever(keychain).loadString(RING_NOTE)
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        assertNull(service.knownRingManagedPubky())
+    }
+
+    @Test
     fun `a pubky with a refused session is ring's until ring is gone, also while ring doesn't answer`() = feedTest {
         val service = unenrolledPhone()
         // Also once Ring approved the app, until there is a session.

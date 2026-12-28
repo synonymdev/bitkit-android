@@ -2814,10 +2814,28 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * As [ringManagedPubky], for a sign-in with the key Bitkit has. Fails with [RingApprovalUnanswered] while Ring
-     * doesn't say whether it has the pubky that another installation signs for, as while it is updated.
+     * doesn't say whether it has the pubky that another installation signs for, as while it is updated, and while what
+     * says who manages the pubky can't be read and Ring may have it.
      */
-    suspend fun knownRingManagedPubky(): String? =
-        ringPubky() ?: findOwnInRing().getOrElse { if (it is RingApprovalUnanswered) throw it else null }
+    suspend fun knownRingManagedPubky(): String? {
+        ringPubky()?.let { return it }
+        requireReadWhileRingHasOwn()
+        return findOwnInRing().getOrElse { if (it is RingApprovalUnanswered) throw it else null }
+    }
+
+    // While the enrollment or the note can't be read, either may say that Ring manages the pubky. Ring having it is then
+    // enough to wait, and nobody without Ring does.
+    private suspend fun requireReadWhileRingHasOwn() {
+        val pubky = runSuspendCatching { ownPubky() }
+            .onFailure { Logger.warn("Failed to read the identity's own key", it, context = TAG) }
+            .getOrNull() ?: return
+        if (!KeychainPaykitEnrollmentStateStore(keychain, json).knownOf(pubky).isUnread) return
+        val listed = sharedPubkyClient.listRingIdentities().getOrElse {
+            if (it is RingUnavailableError) return
+            throw RingApprovalUnanswered
+        }
+        if (listed.any { PubkyPublicKeyFormat.matches(it, pubky) }) throw RingApprovalUnanswered
+    }
 
     private suspend fun findOwnInRing(): Result<String?> = runSuspendCatching {
         val pubky = ownPubky() ?: return@runSuspendCatching null
