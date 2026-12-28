@@ -147,7 +147,7 @@ private fun AllowancesContent(
                 testTag = "AllowancesLoading",
                 topPadding = topPadding + 32.dp,
                 walletPausedCard = walletPausedCard,
-                walletUnreached = walletUnreached,
+                walletUnreached = walletUnreached.takeUnless { isWalletCutOff && !uiState.isLoaded },
                 modifier = Modifier.fillMaxSize()
             )
             uiState.allowances.isEmpty() -> AllowancesEmptyState(
