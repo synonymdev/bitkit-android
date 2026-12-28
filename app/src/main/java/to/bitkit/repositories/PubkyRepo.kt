@@ -757,7 +757,11 @@ class PubkyRepo @Inject constructor(
         if (paykitWalletService.ringPubky() != null) return false
         val isWithoutSession = _publicKey.value != null && pubkyService.currentPublicKey() == null
         if (isWithoutSession || paykitWalletService.isSessionRefused()) return true
-        return asks && paykitWalletService.ringManagedPubky()?.let { isOwnSessionRefused(it, refusal = null) } == true
+        if (!asks) return false
+        // Also once Ring is gone, as a session it ended stays saved here. Without an answer that one stays in use.
+        val pubky = paykitWalletService.signedInPubky() ?: return false
+        return runSuspendCatching { isOwnSessionRefused(pubky, refusal = null) }
+            .getOrElse { if (it.isPubkyTemporarilyUnavailable()) false else throw it }
     }
 
     /**

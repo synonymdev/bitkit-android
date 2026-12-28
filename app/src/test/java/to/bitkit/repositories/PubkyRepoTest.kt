@@ -4065,6 +4065,28 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the user's tap replaces a session that is over also once ring is gone, and keeps one without an answer`() =
+        test {
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            stubRefusedOwnSession(session = "test_secret", refusal = AppError(PubkyException.Transport("offline")))
+            whenever(paykitWalletService.ringManagedPubky()).thenReturn(null)
+            whenever(paykitWalletService.knownRingManagedPubky()).thenReturn(null)
+
+            assertTrue(sut.ensureDispatchSessionToManage("own_secret") { true }.isSuccess)
+            verifyBlocking(pubkyService, never()) { signInForDispatch(any()) }
+
+            doAnswer { throw unauthorized() }.whenever(pubkyService).importSession("test_secret")
+            assertTrue(sut.ensureDispatchSessionToManage("own_secret") { true }.isSuccess)
+            verifyBlocking(pubkyService) { signInForDispatch("own_secret") }
+
+            // The homeserver takes this one.
+            doReturn(VALID_SELF_KEY).whenever(pubkyService).importSession("test_secret")
+            assertTrue(sut.ensureDispatchSessionToManage("own_secret") { true }.isSuccess)
+            verifyBlocking(pubkyService, times(1)) { signInForDispatch(any()) }
+            verifyBlocking(pubkyService, never()) { signIn(any()) }
+        }
+
+    @Test
     fun `while ring doesn't say whether it has the pubky nothing but the user's tap signs it in`() = test {
         stubRefusedOwnSession()
         whenever(paykitWalletService.ringManagedPubky()).thenReturn(null)
