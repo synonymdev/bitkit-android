@@ -1,7 +1,9 @@
 package to.bitkit.repositories
 
 import com.synonym.paykit.NativeWallet
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -10,6 +12,8 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import org.junit.Before
@@ -36,6 +40,7 @@ import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.RingApproval
 import to.bitkit.services.paykit.RingApprovalUnanswered
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.screens.profile.PubkyChoiceViewModel
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -47,6 +52,7 @@ import kotlin.test.assertTrue
 class RingSignInRepoTest : BaseUnitTest() {
     companion object {
         private const val PUBKY = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        private const val OTHER_PUBKY = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
         private const val LINK = "pubkyauth://signin_grant?secret=s"
     }
 
@@ -752,6 +758,18 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a step that needs the wallet doesn't take the open one while nothing says whether ring ended it`() = test {
+        signInWithOwnPubky(isManagedByRing = false)
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        assertEquals(true, sut.openPaykitWallet().getOrThrow())
+
+        whenever(paykitWalletService.mayBeSessionRefused()).thenReturn(true)
+
+        assertIs<PaykitWalletClosedError>(sut.openPaykitWallet().exceptionOrNull())
+        verify(sharedPubkyClient, never()).openRing(any())
+    }
+
+    @Test
     fun `a retry goes on after a restart with the identity signed in`() = test {
         identityExists.value = true
         whenever(ringSignIn.identity()).thenReturn(PUBKY)
@@ -867,16 +885,214 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `another sign-in doesn't wait for ring's answer after the one before`() = test {
-        whenever(pubkyRepo.isSeedPubky(PUBKY)).thenReturn(true)
-        signInWithOwnPubky()
+    fun `a sign-in after a sign-out doesn't wait for ring's answer after the one before`() = test {
+        val signedIn = stubOwnSignIns()
         repeat(2) {
+            // The sign-out couldn't end the request, as when the keychain fails, so its answer is still waited for.
+            signedIn.value = null
             val result = async { sut.signIn(PUBKY) }
             runCurrent()
 
             assertTrue(result.isCompleted)
             assertEquals(true, result.await().getOrThrow())
             verify(sharedPubkyClient, times(it + 1)).openRing(LINK)
+        }
+    }
+
+    @Test
+    fun `a try again that waited for the sign-in asks ring in its place`() = test {
+        stubOwnSignIns()
+        val isAdopted = holdAdoption()
+        val signIn = async { sut.signIn(PUBKY) }
+        runCurrent()
+        val retry = async { sut.retryPaykitWallet() }
+        runCurrent()
+        assertFalse(signIn.isCompleted)
+
+        isAdopted.complete()
+        runCurrent()
+
+        assertEquals(true, signIn.await().getOrThrow())
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+        assertFalse(retry.isCompleted)
+
+        approval.complete(PaykitRingSignInResult.Cancelled)
+        runCurrent()
+
+        assertEquals(true, retry.await().getOrThrow())
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+        assertFalse(sut.isWaitingForRing.value)
+    }
+
+    @Test
+    fun `a try again opens ring once more after two sign-ins of which one waited for the other`() = test {
+        val signedIn = stubOwnSignIns()
+        val isAdopted = holdAdoption()
+        val signIns = List(2) { async { sut.signIn(PUBKY) } }
+        runCurrent()
+        // The user signs out before the second one has its turn.
+        signedIn.value = null
+        isAdopted.complete()
+        runCurrent()
+        signIns.forEach { assertEquals(true, it.await().getOrThrow()) }
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+
+        val retry = async { sut.retryPaykitWallet() }
+        runCurrent()
+
+        verify(sharedPubkyClient, times(2)).openRing(LINK)
+        assertFalse(retry.isCompleted)
+        retry.cancel()
+    }
+
+    @Test
+    fun `a try again that comes just before the lock is free asks ring in place of the sign-in's question`() = test {
+        stubOwnSignIns()
+        val isAdopted = holdAdoption()
+        val mayLock = holdLock(of = 2)
+        val signIn = async { sut.signIn(PUBKY) }
+        val retry = async { sut.retryPaykitWallet() }
+        runCurrent()
+
+        isAdopted.complete()
+        runCurrent()
+        assertEquals(true, signIn.await().getOrThrow())
+        verify(sharedPubkyClient, never()).openRing(any())
+
+        mayLock.complete()
+        runCurrent()
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+
+        approval.complete(PaykitRingSignInResult.Cancelled)
+        runCurrent()
+        assertEquals(true, retry.await().getOrThrow())
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+    }
+
+    @Test
+    fun `ring isn't asked again when a try again came and went before the sign-in's own question`() = test {
+        stubOwnSignIns()
+        val mayOpen = Job()
+        whenever(paykitWalletService.canOpen()).doSuspendableAnswer {
+            mayOpen.join()
+            true
+        }
+        assertEquals(true, sut.signIn(PUBKY).getOrThrow())
+        val retry = async { sut.retryPaykitWallet() }
+        runCurrent()
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+        approval.complete(PaykitRingSignInResult.Cancelled)
+        assertEquals(true, retry.await().getOrThrow())
+
+        mayOpen.complete()
+        runCurrent()
+
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+        assertFalse(sut.isWaitingForRing.value)
+    }
+
+    @Test
+    fun `a second sign-in that comes just before the lock is free doesn't wait for ring's answer either`() = test {
+        val signedIn = stubOwnSignIns()
+        val isAdopted = holdAdoption()
+        val mayLock = holdLock(of = 2)
+        val signIns = List(2) { async { sut.signIn(PUBKY) } }
+        runCurrent()
+
+        isAdopted.complete()
+        runCurrent()
+        signedIn.value = null
+        mayLock.complete()
+        runCurrent()
+
+        assertTrue(signIns.all { it.isCompleted })
+        signIns.forEach { assertEquals(true, it.await().getOrThrow()) }
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+    }
+
+    @Test
+    fun `ring isn't asked after a sign-in for another pubky that signed in meanwhile`() = test {
+        val signedIn = stubOwnSignIns()
+        val mayOpen = Job()
+        whenever(paykitWalletService.canOpen()).doSuspendableAnswer {
+            mayOpen.join()
+            true
+        }
+        assertEquals(true, sut.signIn(PUBKY).getOrThrow())
+        runCurrent()
+
+        signedIn.value = OTHER_PUBKY
+        mayOpen.complete()
+        runCurrent()
+
+        verify(pubkyRepo, never()).ringSignInLink(any(), any())
+        verify(sharedPubkyClient, never()).openRing(any())
+        assertFalse(sut.isWaitingForRing.value)
+    }
+
+    @Test
+    fun `ring opens after the own pubky's sign-in only when the user stayed on the screen for it`() = test {
+        val signedIn = stubOwnSignIns()
+        whenever(pubkyRepo.signIn).thenReturn(MutableStateFlow(null))
+        whenever(pubkyRepo.ringIdentities()).thenReturn(Result.success(persistentListOf()))
+        whenever(pubkyRepo.prepareImport()).thenReturn(Result.success(Unit))
+        whenever(pubkyRepo.pendingImportContacts).thenReturn(MutableStateFlow(emptyList()))
+        for (isLeft in listOf(true, false)) {
+            signedIn.value = null
+            val isAdopted = holdAdoption()
+            val choice = PubkyChoiceViewModel(mock(), pubkyRepo, sut)
+            val screen = launch { choice.effects.collect {} }
+            choice.onIdentityClick(PUBKY)
+            runCurrent()
+
+            if (isLeft) screen.cancel()
+            isAdopted.complete()
+            runCurrent()
+
+            assertEquals(PUBKY, signedIn.value)
+            verify(sharedPubkyClient, times(if (isLeft) 0 else 1)).openRing(LINK)
+            // It opens all the same where Ring needn't be asked.
+            if (isLeft) verify(paykitWalletService).startIfInUse()
+            screen.cancel()
+        }
+    }
+
+    // Signs in with the wallet's own pubky, which Ring manages. As in [PubkyRepo], it takes no other one signed in.
+    private suspend fun stubOwnSignIns(): MutableStateFlow<String?> {
+        val signedIn = MutableStateFlow<String?>(null)
+        whenever(pubkyRepo.isSeedPubky(PUBKY)).thenReturn(true)
+        signInWithOwnPubky()
+        doSuspendableAnswer { signedIn.value }.whenever(paykitWalletService).signedInPubky()
+        whenever(pubkyRepo.ringSignInLink(OTHER_PUBKY, isOwn = true)).thenReturn(Result.success(LINK))
+        whenever(pubkyRepo.adoptRingIdentity(eq(PUBKY), any())).doSuspendableAnswer {
+            runCatching {
+                check(signedIn.value == null) { "Sign out first" }
+                signedIn.value = PUBKY
+                true
+            }
+        }
+        return signedIn
+    }
+
+    // The caller that takes the sign-in lock as number [of] is held just before that until the returned job completes.
+    private fun holdLock(of: Int): CompletableJob = Job().also { job ->
+        val field = RingSignInRepo::class.java.getDeclaredField("signInMutex").apply { isAccessible = true }
+        val mutex = field.get(sut) as Mutex
+        var locks = 0
+        val held = object : Mutex by mutex {
+            override suspend fun lock(owner: Any?) {
+                if (++locks == of) job.join()
+                mutex.lock(owner)
+            }
+        }
+        field.set(sut, held)
+    }
+
+    // The next sign-ins stay in their last step until the returned job completes.
+    private suspend fun holdAdoption(): CompletableJob = Job().also { job ->
+        whenever(pubkyRepo.completeRingAdoption()).doSuspendableAnswer {
+            job.join()
+            Result.success(Unit)
         }
     }
 
