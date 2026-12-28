@@ -19,6 +19,7 @@ import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -205,6 +206,12 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
         whenever(wallet.payments()).thenReturn(emptyList())
         whenever(wallet.requests()).thenReturn(requestList())
+        val notFound = mock<WalletFailure> { on { code() } doReturn "not_found" }
+        whenever(wallet.request(any())).doSuspendableAnswer {
+            val key = PaykitIncomingRequest.key(it.getArgument(0))
+            wallet.requests().entries.firstOrNull { request -> PaykitIncomingRequest.key(request.id) == key }
+                ?: throw WalletException.Permanent(notFound)
+        }
         whenever(wallet.recurringRequests()).thenReturn(recurringRequestList())
         whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
         whenever(wallet.keptPeer(any())).thenReturn(KeptPeer.KEPT)

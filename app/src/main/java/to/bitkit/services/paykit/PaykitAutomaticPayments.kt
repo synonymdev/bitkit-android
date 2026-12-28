@@ -728,8 +728,7 @@ class PaykitAutomaticPayments internal constructor(
      * whose payment sheet is open is theirs.
      */
     private suspend fun isStillUnanswered(request: PaykitIncomingRequest, paying: List<PaykitAllowance>): Boolean {
-        val received = requests().receivedRequests(isShared = false)
-        val current = received.firstOrNull { it.key == request.key } ?: return false
+        val current = requests().receivedRequest(request.id) ?: return false
         // The payment that asks this holds the request, so it reads as being paid.
         val isHeld = current.status == PaykitIncomingRequest.Status.BEING_PAID &&
             requests().isPayingAutomatically(current.key)
