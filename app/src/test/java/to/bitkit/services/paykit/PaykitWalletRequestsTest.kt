@@ -3832,7 +3832,7 @@ class PaykitWalletRequestsTest {
         try {
             service.runWallet(wallet)
 
-            service.deleteContact(PAYER)
+            service.deleteContact(PAYER) {}
 
             assertEquals(emptyList(), service.contacts())
             val listed = sut.incomingRequests().single()

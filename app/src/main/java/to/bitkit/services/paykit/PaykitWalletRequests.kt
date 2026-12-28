@@ -4012,10 +4012,6 @@ sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : Ap
     class PreparationTimeout : PaykitRequestsError("The request wasn't prepared in time, so nothing was sent")
     class DeletionTimeout(cause: Throwable? = null) :
         PaykitRequestsError("Paykit's server gave no answer, so contacts may still be there", cause)
-
-    /** Deleting all contacts ended with [cause], as the removal of those in [begun] was sent: no other can arrive. */
-    class PartlyDeleted(val begun: Set<String>, override val cause: Throwable) :
-        PaykitRequestsError("Not all contacts were deleted", cause)
     class PaymentUnderWay : PaykitRequestsError("A payment made here has no answer yet")
     class NotUpToDate(cause: Throwable? = null) : PaykitRequestsError("The wallet couldn't read all that waits", cause)
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")

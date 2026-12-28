@@ -2184,27 +2184,24 @@ class PaykitWalletService @Inject constructor(
     /**
      * Deletes a contact: its payment list is withdrawn and both reasons it was admitted go, so it can't write first
      * until the user adds it back. It is not blocked, so a request it sent before can still be paid by hand. Refused
-     * while a subscription runs with it. Whatever else ends it, it fails with [PaykitRequestsError.PartlyDeleted], as
-     * [deleteAllContacts] does.
+     * while a subscription runs with it. [onRemoving] comes right before the call that may remove it, which isn't made
+     * once that fails: without it, the contact surely stays.
      */
-    suspend fun deleteContact(publicKey: String) = withContext(ioDispatcher) {
-        val begun = mutableSetOf<String>()
-        runSuspendCatching {
-            whileOpen {
-                val wallet = openWallet()
-                requireNoActiveSubscription(publicKey)
-                val peers = listOf(peer(publicKey))
-                markRequestsShown(peers)
-                removePeers(peers) { peer -> removePeer(wallet, peer) { begun += it } }
-            }
-        }.getOrElse { throw it as? PubkyContactError ?: PaykitRequestsError.PartlyDeleted(begun, it) }
+    suspend fun deleteContact(publicKey: String, onRemoving: suspend (String) -> Unit) = withContext(ioDispatcher) {
+        whileOpen {
+            val wallet = openWallet()
+            requireNoActiveSubscription(publicKey)
+            val peers = listOf(peer(publicKey))
+            markRequestsShown(peers)
+            removePeers(peers) { removePeer(wallet, it, onRemoving) }
+        }
     }
 
     /** What [ask] gives, or null once Paykit's server gives no sign of an answer, see [PaykitWalletRequests]. */
     suspend fun <T : Any> untilSilent(ask: suspend () -> T): T? = requests.get().untilSilent(ask)
 
     /**
-     * To be called before [contacts] are noted as deleted: until [onDeletionEnded], which has to follow, no Allowance
+     * To be called before the deletion of [contacts] starts: until [onDeletionEnded], which has to follow, no Allowance
      * pays one of them, or another deleted contact the wallet still has.
      */
     fun onDeletionBegins(contacts: List<String>) = contactLists.get().onDeletionBegins(contacts)
@@ -2218,20 +2215,17 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Deletes every contact, as deleting the profile does. It goes on for as long as the server answers, and once that
-     * stays silent it ends with [PaykitRequestsError.DeletionTimeout]. Whatever ends it, it fails with
-     * [PaykitRequestsError.PartlyDeleted], which has that as its cause.
+     * stays silent it ends with [PaykitRequestsError.DeletionTimeout]. [onRemoving] comes for each as in
+     * [deleteContact].
      */
-    suspend fun deleteAllContacts() = withContext(ioDispatcher) {
-        val begun = mutableSetOf<String>()
-        runSuspendCatching {
-            whileOpen {
-                val wallet = openWallet()
-                val peers = deleting { allowList(wallet) }.peers.filter { it.kept }.map { it.pubky }
-                withTimeoutOrNull(MARKING_LIMIT) { markRequestsShown(peers) }
-                    ?: Logger.warn("Gave up marking the requests of deleted contacts as shown", context = TAG)
-                removePeers(peers) { peer -> deleting { removePeer(wallet, peer) { begun += it } } }
-            }
-        }.getOrElse { throw PaykitRequestsError.PartlyDeleted(begun, it) }
+    suspend fun deleteAllContacts(onRemoving: suspend (String) -> Unit) = withContext(ioDispatcher) {
+        whileOpen {
+            val wallet = openWallet()
+            val peers = deleting { allowList(wallet) }.peers.filter { it.kept }.map { it.pubky }
+            withTimeoutOrNull(MARKING_LIMIT) { markRequestsShown(peers) }
+                ?: Logger.warn("Gave up marking the requests of deleted contacts as shown", context = TAG)
+            removePeers(peers) { deleting { removePeer(wallet, it, onRemoving) } }
+        }
     }
 
     private suspend fun <T : Any> deleting(step: suspend () -> T): T =
@@ -2251,28 +2245,31 @@ class PaykitWalletService @Inject constructor(
     }
 
     // Calls only what the peer holds: removing a reason it lacks isn't documented as a no-op. [onRemoving] comes right
-    // before the call after which the peer may be no contact any more, or first when it is none already.
+    // before the call after which the peer may be no contact any more, or first when it is none already. Once it fails,
+    // no call follows.
     private suspend fun removePeer(
         wallet: NativeWallet,
         peer: ByteArray,
-        onRemoving: (String) -> Unit = {},
+        onRemoving: suspend (String) -> Unit,
     ) = contactsMutex.withLock {
         val publicKey = checkNotNull(PubkyPublicKeyFormat.fromBytes(peer))
         contactLists.get().removing(wallet, publicKey) {
             requireStillOpen(wallet)
             val allowed = allowList(wallet).peers.firstOrNull { it.pubky.contentEquals(peer) }
             requireStillOpen(wallet)
-            if (allowed?.kept != true) onRemoving(publicKey)
+            if (allowed?.kept != true) {
+                onRemoving(publicKey)
+                requireStillOpen(wallet)
+            }
             // Noted by itself, as what comes after it can fail.
             if (allowed?.reply != null) noting(wallet, peer) { wallet.removeReply(it) }
             requireStillOpen(wallet)
-            // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
-            noting(wallet, peer) {
-                if (allowed?.kept == true) {
-                    onRemoving(publicKey)
-                    wallet.removeKeptPeer(it)
-                }
+            if (allowed?.kept == true) {
+                onRemoving(publicKey)
+                requireStillOpen(wallet)
             }
+            // Last, so a deletion cut short leaves the peer kept, and deleting all contacts again finishes it.
+            noting(wallet, peer) { if (allowed?.kept == true) wallet.removeKeptPeer(it) }
         }
     }
 
