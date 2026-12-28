@@ -16,6 +16,7 @@
     <string name="authorized_apps__expired">Vypršelo</string>
     <string name="authorized_apps__expires">Platí do</string>
     <string name="authorized_apps__load_error_title">Aplikace se nepodařilo načíst</string>
+    <string name="authorized_apps__manage_here">Spravovat tento pubky v Bitkitu</string>
     <string name="authorized_apps__other_signer">Tento pubky spravuje jiná aplikace nebo zařízení. Jeho aplikace jsou uvedeny tam.</string>
     <string name="authorized_apps__permissions">Oprávnění</string>
     <string name="authorized_apps__permissions_unavailable">Oprávnění nejsou k dispozici</string>

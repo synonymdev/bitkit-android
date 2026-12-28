@@ -49,6 +49,7 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
     private val paykitAppsRepo = mock<PaykitAppsRepo> {
         on { listChanges } doReturn listChanges
         onBlocking { isManagedByRing() } doReturn false
+        onBlocking { canManageHere() } doReturn false
     }
     private val sharedPubkyClient = mock<SharedPubkyClient>()
 
@@ -118,13 +119,84 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `no other failure offers ring`() = test {
+    fun `no other failure offers ring, or to manage the pubky in bitkit`() = test {
         whenever { paykitAppsRepo.isManagedByRing() }.thenReturn(true)
+        whenever { paykitAppsRepo.canManageHere() }.thenReturn(true)
         for (error in listOf(WalletException.RuntimeUnavailable(), WalletException.UpdateRequired())) {
             whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(error))
 
-            assertFalse(createSut().uiState.value.canOpenRing, "$error")
+            val sut = createSut()
+            assertFalse(sut.uiState.value.canOpenRing, "$error")
+            assertFalse(sut.uiState.value.canManageHere, "$error")
+            sut.onClickManageHere()
+            assertFalse(sut.uiState.value.isAuthShown, "$error")
         }
+    }
+
+    @Test
+    fun `bitkit manages the pubky again only after a tap and the app's own check, and then lists its apps`() = test {
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.NotSigner()))
+        whenever { paykitAppsRepo.canManageHere() }.thenReturn(true)
+        val isManaged = CompletableDeferred<Unit>()
+        whenever { paykitAppsRepo.manageHere() }.doSuspendableAnswer {
+            isManaged.await()
+            doReturn(Result.success(listOf(OWN, SHOP))).whenever(paykitAppsRepo).loadApps()
+            Result.success(Unit)
+        }
+        val sut = createSut()
+        assertTrue(sut.uiState.value.canManageHere)
+        assertFalse(sut.uiState.value.isAuthShown)
+
+        sut.onResume()
+        sut.onAuthSuccess()
+        sut.onClickManageHere()
+        assertTrue(sut.uiState.value.isAuthShown)
+        sut.onAuthCancel()
+        sut.onAuthSuccess()
+        assertFalse(sut.uiState.value.isAuthShown)
+        verifyBlocking(paykitAppsRepo, never()) { manageHere() }
+
+        sut.onClickManageHere()
+        repeat(2) { sut.onAuthSuccess() }
+        sut.onClickManageHere()
+        assertTrue(sut.uiState.value.isManaging)
+        assertFalse(sut.uiState.value.isAuthShown)
+        isManaged.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf(OWN, SHOP), sut.uiState.value.apps)
+        assertEquals(AuthorizedAppsLoadState.LOADED, sut.uiState.value.loadState)
+        assertFalse(sut.uiState.value.isManaging)
+        verifyBlocking(paykitAppsRepo, times(1)) { manageHere() }
+    }
+
+    @Test
+    fun `a pubky that couldn't be managed in bitkit is told, and only the next tap tries again`() = test {
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.NotSigner()))
+        whenever { paykitAppsRepo.canManageHere() }.thenReturn(true)
+        whenever(context.getString(R.string.common__error)).thenReturn("error")
+        val texts = mapOf(
+            WalletException.RuntimeUnavailable() to R.string.other__try_again,
+            WalletException.UpdateRequired() to R.string.profile__update_required,
+        )
+        texts.values.forEach { whenever(context.getString(it)).thenReturn("$it") }
+        val sut = createSut()
+
+        for ((error, text) in texts) {
+            whenever { paykitAppsRepo.manageHere() }.thenReturn(Result.failure(error))
+            ToastEventBus.events.test {
+                sut.onClickManageHere()
+                sut.onAuthSuccess()
+                assertEquals("$text", awaitItem().description)
+                advanceUntilIdle()
+                expectNoEvents()
+            }
+            sut.onResume()
+            assertEquals(AuthorizedAppsLoadState.OTHER_SIGNER, sut.uiState.value.loadState)
+            assertTrue(sut.uiState.value.canManageHere)
+            assertFalse(sut.uiState.value.isManaging)
+        }
+        verifyBlocking(paykitAppsRepo, times(texts.size)) { manageHere() }
     }
 
     @Test

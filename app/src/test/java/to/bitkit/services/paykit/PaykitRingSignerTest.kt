@@ -115,6 +115,9 @@ class PaykitRingSignerTest : BaseUnitTest() {
         assertNull(sut.load(), "Approved by Ring, which signs")
         assertEquals("0102", sut.loadApp()?.appId, "Approved by Ring")
 
+        enrollments.save(installed.withRingSession("session").withoutRingSession().withSigner())
+        assertEquals("0a".repeat(16), sut.load()?.signerId, "Approved by Ring, and Bitkit signs again")
+
         enrollments.save(asked.restored(byteArrayOf(1, 2), missingSignerId = ByteArray(16) { 10 }))
         assertNull(sut.load(), "The signer of a restored app isn't back yet")
         assertEquals("0102", sut.loadApp()?.appId, "Restored")

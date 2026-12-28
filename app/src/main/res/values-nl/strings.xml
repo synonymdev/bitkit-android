@@ -16,6 +16,7 @@
     <string name="authorized_apps__expired">Verlopen</string>
     <string name="authorized_apps__expires">Verloopt</string>
     <string name="authorized_apps__load_error_title">Apps konden niet worden geladen</string>
+    <string name="authorized_apps__manage_here">Deze pubky in Bitkit beheren</string>
     <string name="authorized_apps__other_signer">Een andere app of een ander apparaat beheert deze pubky. De apps staan daar vermeld.</string>
     <string name="authorized_apps__permissions">Machtigingen</string>
     <string name="authorized_apps__permissions_unavailable">Machtigingen niet beschikbaar</string>

@@ -16,6 +16,7 @@ import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
@@ -70,6 +71,36 @@ class AuthorizedAppsViewModel @Inject constructor(
         }
     }
 
+    /** The user's tap to have Bitkit manage the pubky again, which the app's own check comes before. */
+    fun onClickManageHere() = _uiState.update { it.copy(isAuthShown = it.canManageHere && !it.isManaging) }
+
+    fun onAuthCancel() = _uiState.update { it.copy(isAuthShown = false) }
+
+    fun onAuthSuccess() {
+        val state = _uiState.getAndUpdate {
+            if (it.isAuthShown) it.copy(isAuthShown = false, isManaging = true) else it
+        }
+        if (!state.isAuthShown) return
+        viewModelScope.launch {
+            paykitAppsRepo.manageHere().onFailure { showManageFailed(it) }
+            // Also after a failure, as signing can have come here before it.
+            reload()
+            loadJob?.join()
+            _uiState.update { it.copy(isManaging = false) }
+        }
+    }
+
+    private suspend fun showManageFailed(error: Throwable) = ToastEventBus.send(
+        type = Toast.ToastType.ERROR,
+        title = context.getString(R.string.common__error),
+        description = context.getString(
+            when (error) {
+                is WalletException.UpdateRequired -> R.string.profile__update_required
+                else -> R.string.other__try_again
+            }
+        ),
+    )
+
     // A list that is shown stays until the next one is there, also when that can't be loaded.
     private fun reload() {
         loadJob?.cancel()
@@ -78,10 +109,10 @@ class AuthorizedAppsViewModel @Inject constructor(
                 .onSuccess { apps -> _uiState.update { it.withApps(apps) } }
                 .onFailure { error ->
                     val refused = error.refusedState()
-                    val canOpenRing = canOpenRing(refused)
+                    val offered = offered(refused)
                     _uiState.update {
                         when {
-                            refused != null -> it.withoutSigner(refused, canOpenRing)
+                            refused != null -> it.withoutSigner(refused, offered)
                             it.loadState == AuthorizedAppsLoadState.LOADED -> it
                             else -> it.copy(loadState = AuthorizedAppsLoadState.FAILED)
                         }
@@ -117,8 +148,8 @@ class AuthorizedAppsViewModel @Inject constructor(
                 }
                 .onFailure { error ->
                     error.refusedState()?.let { refused ->
-                        val canOpenRing = canOpenRing(refused)
-                        _uiState.update { it.withoutSigner(refused, canOpenRing) }
+                        val offered = offered(refused)
+                        _uiState.update { it.withoutSigner(refused, offered) }
                     }
                     showDisconnectFailed(error)
                 }
@@ -154,13 +185,22 @@ class AuthorizedAppsViewModel @Inject constructor(
         else -> null
     }
 
-    private suspend fun canOpenRing(refused: AuthorizedAppsLoadState?): Boolean =
-        refused == AuthorizedAppsLoadState.OTHER_SIGNER && paykitAppsRepo.isManagedByRing()
+    private class Offered(val canOpenRing: Boolean, val canManageHere: Boolean)
+
+    // Only where another installation signs is there somebody else to turn to, or to take over from.
+    private suspend fun offered(refused: AuthorizedAppsLoadState?): Offered {
+        val isOtherSigner = refused == AuthorizedAppsLoadState.OTHER_SIGNER
+        return Offered(
+            canOpenRing = isOtherSigner && paykitAppsRepo.isManagedByRing(),
+            canManageHere = isOtherSigner && paykitAppsRepo.canManageHere(),
+        )
+    }
 
     // Another device or a newer version signs for the pubky now, so nothing here can be disconnected.
-    private fun AuthorizedAppsUiState.withoutSigner(loadState: AuthorizedAppsLoadState, canOpenRing: Boolean) = copy(
+    private fun AuthorizedAppsUiState.withoutSigner(loadState: AuthorizedAppsLoadState, offered: Offered) = copy(
         loadState = loadState,
-        canOpenRing = canOpenRing,
+        canOpenRing = offered.canOpenRing,
+        canManageHere = offered.canManageHere,
         selectedAppId = null,
         isConfirmingDisconnect = false,
     )
@@ -186,6 +226,10 @@ data class AuthorizedAppsUiState(
     val loadState: AuthorizedAppsLoadState = AuthorizedAppsLoadState.LOADING,
     /** Whether the other signer is the Pubky Ring on this phone, which lists the apps then. */
     val canOpenRing: Boolean = false,
+    /** Whether Bitkit can manage the pubky instead of the other signer, once the user asks for it. */
+    val canManageHere: Boolean = false,
+    val isAuthShown: Boolean = false,
+    val isManaging: Boolean = false,
     val selectedAppId: String? = null,
     val isConfirmingDisconnect: Boolean = false,
     val disconnectingAppIds: ImmutableSet<String> = persistentSetOf(),

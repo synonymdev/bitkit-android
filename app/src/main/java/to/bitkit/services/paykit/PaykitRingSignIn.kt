@@ -339,9 +339,16 @@ class PaykitRingSignIn<W>(
      * stays approved, so the identity signs in again without asking Ring.
      */
     suspend fun endSession() {
-        val session = mutex.withLock {
-            val state = enrollmentStore.load()
-            state?.ringSession?.also { enrollmentStore.save(state.withoutRingSession()) }
+        enrollmentStore.load()?.let { endSession(it) }
+    }
+
+    /** Ends it only for the app of [enrollment]. One installed since keeps the session it has. */
+    suspend fun endSession(enrollment: PaykitEnrollmentState) {
+        val session = enrollment.ringSession ?: return
+        mutex.withLock {
+            enrollmentStore.update { state ->
+                state.takeIf { it.reference == enrollment.reference && it.ringSession == session }?.withoutRingSession()
+            }
         } ?: return
         revoke(session)
     }

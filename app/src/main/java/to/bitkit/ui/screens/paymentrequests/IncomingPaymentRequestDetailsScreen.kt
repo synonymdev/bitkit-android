@@ -259,8 +259,8 @@ private fun Counterparty(request: PaymentRequestItem, contact: PubkyProfile) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
-            .background(Colors.Gray6, RoundedCornerShape(16.dp))
-            .padding(16.dp)
+            .background(Colors.Gray6, RoundedCornerShape(8.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         PubkyContactAvatar(profile = contact, size = 40.dp)
         BodyMSB(text = contact.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
