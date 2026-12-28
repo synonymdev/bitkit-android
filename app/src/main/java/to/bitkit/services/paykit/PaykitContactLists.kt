@@ -37,7 +37,6 @@ import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.utils.Logger
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -204,8 +203,8 @@ class PaykitContactLists internal constructor(
     // Whom each removal kept since the app started was for, with its count: nothing else notes whom an import blocks.
     private val removedLater = ConcurrentHashMap<String, Long>()
 
-    // The deletions under way here, each from before its contacts are noted as deleted.
-    private val deletions = AtomicInteger(0)
+    // How many deletions under way here each contact is in, from before they are noted as deleted.
+    private val deletions = ConcurrentHashMap<String, Int>()
 
     /** A contact being added in [wallet], and whether the save ended. */
     private class AddedContact(val wallet: NativeWallet, val isSaved: Boolean)
@@ -459,18 +458,19 @@ class PaykitContactLists internal constructor(
     // A restore brings the addresses given before back late, and a wipe withdraws the lists.
     private fun isHalted() = backupRepo.get().run { isWiping.value || isRestoreInProgress() }
 
-    /** Contacts are to be noted as deleted, and removed after that. Once it ended, [onDeletionEnded] has to follow. */
-    fun onDeletionBegins() {
-        deletions.incrementAndGet()
+    /** [contacts] are to be noted as deleted, and removed then. Once that ended, [onDeletionEnded] has to follow. */
+    fun onDeletionBegins(contacts: List<String>) = contacts.forEach { deletions.merge(it, 1, Int::plus) }
+
+    /** A deletion of [contacts] that [onDeletionBegins] was called for ended, also when it failed. */
+    fun onDeletionEnded(contacts: List<String>) = contacts.forEach { contact ->
+        deletions.computeIfPresent(contact) { _, underWay -> (underWay - 1).takeIf { it > 0 } }
     }
 
-    /** A deletion [onDeletionBegins] was called for ended, also when it failed. */
-    fun onDeletionEnded() {
-        deletions.decrementAndGet()
-    }
+    /** Whether [contact] is being deleted here now. */
+    fun isBeingDeleted(contact: String): Boolean = deletions.containsKey(contact)
 
     /** Whether a contact is being deleted, or Paykit may still keep a removal, which can arrive with any call then. */
-    fun hasPendingRemoval(): Boolean = deletions.get() > 0 || hasKeptRemoval()
+    fun hasPendingRemoval(): Boolean = deletions.isNotEmpty() || hasKeptRemoval()
 
     private fun hasKeptRemoval(): Boolean = sentRemovals.get() < keptRemovals.get()
 

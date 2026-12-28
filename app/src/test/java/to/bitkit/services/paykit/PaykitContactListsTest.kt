@@ -1770,14 +1770,19 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             sut.onRead(sut.onReading(), hasSentAll = true)
             assertFalse(sut.hasPendingRemoval())
 
-            repeat(2) { sut.onDeletionBegins() }
+            sut.onDeletionBegins(listOf(ALICE))
+            sut.onDeletionBegins(listOf(ALICE, BOB))
             sut.removing(wallet, ALICE) { peers.clear() }
             sut.onRead(sut.onReading(), hasSentAll = true)
             assertTrue(sut.hasPendingRemoval())
-            sut.onDeletionEnded()
+            assertTrue(sut.isBeingDeleted(BOB))
+            sut.onDeletionEnded(listOf(ALICE, BOB))
             assertTrue(sut.hasPendingRemoval())
-            sut.onDeletionEnded()
+            assertTrue(sut.isBeingDeleted(ALICE))
+            assertFalse(sut.isBeingDeleted(BOB))
+            sut.onDeletionEnded(listOf(ALICE))
             assertFalse(sut.hasPendingRemoval())
+            assertFalse(sut.isBeingDeleted(ALICE))
 
             assertNull(withTimeoutOrNull(3.seconds) { sut.removing(wallet, ALICE) { awaitCancellation() } })
             assertTrue(sut.hasPendingRemoval())

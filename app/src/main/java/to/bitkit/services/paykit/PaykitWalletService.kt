@@ -1986,13 +1986,13 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
-     * To be called before contacts are noted as deleted: until [onDeletionEnded], which has to follow, no Allowance
-     * pays a deleted contact the wallet still has.
+     * To be called before [contacts] are noted as deleted: until [onDeletionEnded], which has to follow, no Allowance
+     * pays one of them, or another deleted contact the wallet still has.
      */
-    fun onDeletionBegins() = contactLists.get().onDeletionBegins()
+    fun onDeletionBegins(contacts: List<String>) = contactLists.get().onDeletionBegins(contacts)
 
-    /** The deletion of contacts ended, however it did. */
-    fun onDeletionEnded() = contactLists.get().onDeletionEnded()
+    /** The deletion of [contacts] ended, however it did. */
+    fun onDeletionEnded(contacts: List<String>) = contactLists.get().onDeletionEnded(contacts)
 
     /**
      * Deletes every contact, as deleting the profile does. It goes on for as long as the server answers, and once that

@@ -153,6 +153,9 @@ class PaykitAutomaticPaymentsTest {
     private var deleted = emptySet<String>()
     private var readContacts: () -> List<String> = { listOf(PAYEE, OTHER_PAYEE) }
     private var isRemovalPending = false
+
+    /** The contact the user is deleting now. */
+    private var leaving: String? = null
     private var checks: () -> List<PaykitPaymentCheck> = { emptyList() }
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
     private var onReceive: suspend () -> WalletReceiveReport = { report() }
@@ -435,10 +438,12 @@ class PaykitAutomaticPaymentsTest {
             val (kept, report) = answer
             val isAtEnd = !report.more && !report.stopped
             val case = "$kept, more ${report.more}, stopped ${report.stopped}"
-            keptPeer = kept
             val request = receive(index + 1)
             val started = journal.read().startedAtMs
-            onReceive = { report }
+            onReceive = {
+                keptPeer = kept
+                report
+            }
             repeat(2) {
                 requests.onRead(nativeWallet, requests.receive(nativeWallet))
                 sut.onReceived(isAtEnd = isAtEnd, mayStart = isAtEnd)
@@ -559,6 +564,7 @@ class PaykitAutomaticPaymentsTest {
         }
         sut.afterReceive()
 
+        nowMs += MINUTE
         keptPeer = KeptPeer.KEPT
         onReceive = { report() }
         sut.afterReceive()
@@ -681,6 +687,7 @@ class PaykitAutomaticPaymentsTest {
             assertEquals(request, paid.last().first, "$index")
             pay = { paidResult(it) }
 
+            nowMs += MINUTE
             setBlocked(false)
             sut.afterReceive()
             assertEquals(request, paid.last().first, "$index")
@@ -1048,6 +1055,199 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(listOf(request), paid.map { it.first })
     }
 
+    // As when the feed was read for a payment by hand, which nothing but the next look follows.
+    @Test
+    fun `an allowance starts over when only the look before a read saw its contact gone`() = runTest {
+        assertStartsOverAfterLook(AllowanceStatus.ACCEPTED)
+    }
+
+    @Test
+    fun `an allowance whose acceptance Paykit checks as its contact is gone starts over too`() = runTest {
+        assertStartsOverAfterLook(AllowanceStatus.AWAITING_CONFLICT_CHECK)
+    }
+
+    @Test
+    fun `an allowance starts over also when the look that saw its contact gone failed for another one`() = runTest {
+        nowMs = 60 * MINUTE
+        val accepted = allowance(acceptedAtMs = nowMs)
+        entries.value = listOf(accepted.copy(id = "0404", counterparty = OTHER_PAYEE), accepted)
+        startPaying()
+        read()
+        nowMs += MINUTE
+        keptPeer = KeptPeer.NOT_KEPT
+        val error = WalletException.RetryLater(failure("storage"))
+        doAnswer { throw error }.whenever(nativeWallet).keptPeer(OTHER_PAYEE_BYTES)
+        val meanwhile = receiveAsTheyAreBack(accepted)
+
+        assertPaysOnlyLater(meanwhile, later = 2)
+    }
+
+    @Test
+    fun `an allowance the list lacks while its contact is gone starts over too`() = runTest {
+        nowMs = 60 * MINUTE
+        val lacking = allowance(acceptedAtMs = nowMs).copy(id = "0404")
+        val listed = allowance(acceptedAtMs = nowMs)
+        val gone = { keptPeer = KeptPeer.NOT_KEPT }
+        val ways = listOf<Pair<String, suspend () -> Unit>>(
+            "a look before a read" to {
+                gone()
+                requests.receive(nativeWallet)
+            },
+            "a review" to {
+                gone()
+                sut.onReceived(isAtEnd = true, mayStart = true)
+            },
+            "a payment" to {
+                receive(1)
+                pay = { id ->
+                    pay = { paidResult(it) }
+                    entries.value = listOf(listed)
+                    gone()
+                    paidResult(id)
+                }
+                sut.afterReceive()
+            },
+        )
+        requests.onSynced()
+        for ((index, way) in ways.withIndex()) {
+            val (name, seeGone) = way
+            entries.value = listOf(listed, lacking)
+            keptPeer = KeptPeer.KEPT
+            repeat(2) { sut.afterReceive() }
+            read()
+            nowMs += MINUTE
+            if (name != "a payment") entries.value = listOf(listed)
+            seeGone()
+            val earlier = paid.map { it.first }
+            nowMs += MINUTE
+            val meanwhile = receive(2 * index + 2)
+
+            entries.value = listOf(lacking)
+            keptPeer = KeptPeer.KEPT
+            sut.afterReceive()
+            assertEquals(earlier, paid.map { it.first }, name)
+            assertLeftToUser(meanwhile)
+
+            nowMs += MINUTE
+            val later = receive(2 * index + 3)
+            sut.afterReceive()
+            assertEquals(earlier + later, paid.map { it.first }, name)
+        }
+    }
+
+    @Test
+    fun `an allowance the list lacks starts over also when no other one with its contact pays here`() = runTest {
+        nowMs = 60 * MINUTE
+        val lacking = allowance(acceptedAtMs = nowMs).copy(id = "0404")
+        val others = mapOf(
+            "paused" to allowance(isPaused = true),
+            "of another app" to allowance().copy(canPayHere = false, isPaidByOtherApp = true),
+            "proposed" to allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED),
+        )
+        requests.onSynced()
+        others.entries.forEachIndexed { index, (name, other) ->
+            entries.value = listOf(other, lacking)
+            keptPeer = KeptPeer.KEPT
+            repeat(2) { sut.afterReceive() }
+            read()
+            nowMs += MINUTE
+            entries.value = listOf(other)
+            keptPeer = KeptPeer.NOT_KEPT
+            requests.receive(nativeWallet)
+            nowMs += MINUTE
+            val meanwhile = receive(2 * index + 1)
+
+            entries.value = listOf(other, lacking)
+            keptPeer = KeptPeer.KEPT
+            sut.afterReceive()
+            assertEquals(index, paid.size, name)
+            assertLeftToUser(meanwhile)
+
+            nowMs += MINUTE
+            val later = receive(2 * index + 2)
+            sut.afterReceive()
+            assertEquals(later, paid.lastOrNull()?.first, name)
+        }
+    }
+
+    @Test
+    fun `a contact is noted as gone once, until the wallet keeps them again`() = runTest {
+        startPaying()
+        read()
+        nowMs = 60 * MINUTE
+        keptPeer = KeptPeer.NOT_KEPT
+        read()
+        val noted = journal.read()
+        assertEquals(mapOf(PAYEE to nowMs), noted.goneAtMs)
+
+        // Each file is first written beside itself.
+        val inTheWay = File(folder.root, "allowances.json.tmp").also { it.mkdir() }
+        repeat(2) {
+            nowMs += MINUTE
+            read()
+            sut.pay()
+        }
+        inTheWay.delete()
+        assertEquals(noted, journal.read())
+
+        keptPeer = KeptPeer.KEPT
+        read()
+        nowMs += MINUTE
+        keptPeer = KeptPeer.NOT_KEPT
+        read()
+        assertEquals(mapOf(PAYEE to nowMs), journal.read().goneAtMs, "Gone again")
+    }
+
+    @Test
+    fun `what a contact accepts while they are gone starts only once they are back`() = runTest {
+        nowMs = 60 * MINUTE
+        entries.value = listOf(allowance(acceptedAtMs = null).copy(lifecycle = AllowanceStatus.PROPOSED))
+        startPaying()
+        read()
+        keptPeer = KeptPeer.NOT_KEPT
+        read()
+        // Longer than a clock may be ahead.
+        nowMs += 10 * MINUTE
+        val accepted = allowance(acceptedAtMs = nowMs)
+        entries.value = listOf(accepted.copy(lifecycle = AllowanceStatus.AWAITING_CONFLICT_CHECK))
+        requests.receive(nativeWallet)
+        // Each file is first written beside itself, and nothing new is written.
+        val inTheWay = File(folder.root, "allowances.json.tmp").also { it.mkdir() }
+        requests.receive(nativeWallet)
+        inTheWay.delete()
+
+        val meanwhile = receiveAsTheyAreBack(accepted)
+
+        assertPaysOnlyLater(meanwhile, later = 2)
+    }
+
+    // The read can have them back, and nothing would tell after a restart that they were gone.
+    @Test
+    fun `no read is made while it can't be kept that a contact is gone`() = runTest {
+        startPaying()
+        for (hasMissed in listOf(false, true)) {
+            // A look misses something while Paykit can't read every Allowance.
+            isListWhole = !hasMissed
+            keptPeer = KeptPeer.KEPT
+            read()
+            assertEquals(hasMissed, journal.read().hasMissedLook)
+            nowMs += MINUTE
+            clearInvocations(nativeWallet)
+            // Each file is first written beside itself.
+            val inTheWay = File(folder.root, "allowances.json.tmp").also { it.mkdir() }
+
+            for (answer in listOf(KeptPeer.NOT_KEPT, KeptPeer.NOT_KEPT, KeptPeer.KEPT)) {
+                keptPeer = answer
+                assertFailsWith<IOException>("$answer, missed $hasMissed") { requests.receive(nativeWallet) }
+            }
+            verify(nativeWallet, never()).receive()
+
+            inTheWay.delete()
+            requests.receive(nativeWallet)
+            assertEquals(mapOf(PAYEE to nowMs), journal.read().goneAtMs, "missed $hasMissed")
+        }
+    }
+
     @Test
     fun `an allowance that can't be read as its contact is saved again starts over`() = runTest {
         startPaying()
@@ -1277,6 +1477,58 @@ class PaykitAutomaticPaymentsTest {
 
         whenever(nativeWallet.keptPeer(PAYEE_BYTES)).thenReturn(KeptPeer.KEPT)
         isAppOnScreen.value = true
+        sut.afterReceive()
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    // The screen is what a payment asks for last.
+    @Test
+    fun `a payment doesn't go out once its contact is gone or the user began to delete them, however late`() = runTest {
+        // Each file is first written beside itself.
+        val inTheWay = File(folder.root, "allowances.json.tmp")
+        val removals = mapOf(
+            "noted" to { sut.noteGone(listOf(PAYEE)) { true } },
+            "couldn't be noted" to {
+                inTheWay.mkdir()
+                assertFailsWith<IOException> { sut.noteGone(listOf(PAYEE)) { true } }
+                inTheWay.delete()
+            },
+            "begun" to { leaving = PAYEE },
+        )
+        var onLastLook: (() -> Unit)? = null
+        val screen = flow {
+            if (plans.current != null) onLastLook?.also { onLastLook = null }?.invoke()
+            emit(true)
+        }
+        running = Running { createSut(isAppOnScreen = screen) }
+        startPaying()
+        var seed = 0
+        for ((name, remove) in removals) {
+            nowMs += MINUTE
+            val earlier = paid.toList()
+            receive(++seed)
+            onLastLook = { remove() }
+
+            sut.afterReceive()
+
+            assertNull(onLastLook, name)
+            assertEquals(earlier, paid, name)
+            leaving = null
+            nowMs += MINUTE
+            repeat(2) { sut.afterReceive() }
+        }
+    }
+
+    @Test
+    fun `a contact whose deletion failed is paid once that ended`() = runTest {
+        startPaying()
+        leaving = PAYEE
+        val request = receive(1)
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertPaidByAllowance(request)
+
+        leaving = null
         sut.afterReceive()
         assertEquals(listOf(request), paid.map { it.first })
     }
@@ -4577,6 +4829,35 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(listOf(later), paid.map { it.first })
     }
 
+    /** The contact is gone at the look before a read, which has them back. The Allowance is at [lifecycle] by then. */
+    private suspend fun assertStartsOverAfterLook(lifecycle: AllowanceStatus) {
+        nowMs = 60 * MINUTE
+        val accepted = allowance(acceptedAtMs = nowMs)
+        entries.value = listOf(accepted.copy(lifecycle = lifecycle))
+        startPaying()
+        read()
+        nowMs += MINUTE
+        keptPeer = KeptPeer.NOT_KEPT
+        val meanwhile = receiveAsTheyAreBack(accepted)
+
+        assertPaysOnlyLater(meanwhile, later = 2)
+    }
+
+    /** Reads the feed, which has the contact back with [accepted] and brings what they asked for meanwhile. */
+    private suspend fun receiveAsTheyAreBack(accepted: PaykitAllowance): String {
+        var meanwhile: String? = null
+        onReceive = {
+            nowMs += MINUTE
+            meanwhile = receive(1)
+            entries.value = listOf(accepted)
+            keptPeer = KeptPeer.KEPT
+            report()
+        }
+        requests.receive(nativeWallet)
+        onReceive = { report() }
+        return checkNotNull(meanwhile)
+    }
+
     /** The Allowance leaves the [earlier] request to the user, and pays the next one, which has the seed [later]. */
     private suspend fun assertPaysOnlyLater(earlier: String, later: Int) {
         sut.afterReceive()
@@ -4764,6 +5045,7 @@ class PaykitAutomaticPaymentsTest {
 
     private fun createSut(
         isEnabled: Flow<Boolean> = this.isEnabled,
+        isAppOnScreen: Flow<Boolean> = this.isAppOnScreen,
         contactsNow: suspend (NativeWallet) -> List<String> = { readContacts() },
     ) = PaykitAutomaticPayments(
         wallet = { openWallet() },
@@ -4783,6 +5065,7 @@ class PaykitAutomaticPaymentsTest {
         deletedContacts = { deleted },
         contactsNow = contactsNow,
         hasPendingRemoval = { isRemovalPending },
+        isBeingDeleted = { it == leaving },
         checks = { checks() },
         isOpenHere = { isOpenAside || it === openWallet() },
         clock = clock,
