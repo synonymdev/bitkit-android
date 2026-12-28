@@ -1710,9 +1710,9 @@ class PaykitWalletService @Inject constructor(
         val key = identityKey() ?: throw PaykitWalletClosedError()
         ensureSession(key, mayStart).getOrThrow()
         if (!mayStart()) throw PaykitWalletClosedError()
-        val enrollment = KeychainPaykitEnrollmentStateStore(keychain, json).load()
-        endedRingSession = enrollment?.ringSessionOf(publicKey) ?: return
-        ringSignIn.endSession()
+        val enrollment = KeychainPaykitEnrollmentStateStore(keychain, json).load() ?: return
+        endedRingSession = enrollment.ringSessionOf(publicKey) ?: return
+        ringSignIn.endSession(enrollment)
     }
 
     // Paykit runs one signer call at a time. One that found the signer busy did nothing, so it is made again for as
@@ -2633,7 +2633,7 @@ class PaykitWalletService @Inject constructor(
         if (saved?.removedAppId != null && state == null && ringSignIn.isApprovedFor(identity)) {
             // The app Ring approved is in the store too, which stays. The marker does until that app's own takes over
             // which app was removed, as it can turn out that the approval ended.
-            ringSignIn.endSession()
+            ringSignIn.endSession(saved)
         } else if (saved != null && state == null) {
             // A payment still open in an app Ring removed can only be looked up in its store, so that goes aside, and
             // before the marker that names the app.

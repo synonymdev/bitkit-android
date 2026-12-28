@@ -40,6 +40,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
@@ -819,6 +820,29 @@ class PaykitRingSignInTest : BaseUnitTest() {
         assertTrue(relay.revoked.isEmpty())
 
         delay(2.minutes)
+        assertEquals(listOf("session-1"), relay.revoked)
+    }
+
+    @Test
+    fun `the session of one app ends no other one's`() = test {
+        val ended = PaykitEnrollmentState.fresh(IDENTITY).withRingSession("session-1")
+        val approvedAgain = PaykitEnrollmentState.fresh(IDENTITY).withRingSession("session-2")
+        val others = PaykitEnrollmentState.fresh(OTHER_IDENTITY).withRingSession("session-3")
+        for (kept in listOf(approvedAgain, others, ended.withRingSession("session-4"), ended.withoutRingSession())) {
+            enrollmentStore.state = kept
+
+            sut.endSession(ended)
+            delay(2.minutes)
+
+            assertSame(kept, enrollmentStore.state)
+            assertTrue(relay.revoked.isEmpty())
+        }
+
+        // As far as it was read since.
+        enrollmentStore.state = ended.read()
+        sut.endSession(ended)
+        delay(2.minutes)
+        assertNull(enrollmentStore.state?.ringSession)
         assertEquals(listOf("session-1"), relay.revoked)
     }
 
