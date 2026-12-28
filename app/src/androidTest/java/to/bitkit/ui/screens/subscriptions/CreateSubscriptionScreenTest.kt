@@ -32,9 +32,11 @@ import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitPaymentRequestTarget
 import to.bitkit.models.PaykitPaymentRequestTargetsStatus
 import to.bitkit.models.PubkyProfile
+import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitSubscriptionRole
 import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.toSubscription
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.components.PaykitPaymentOption
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestExpiration
@@ -190,13 +192,20 @@ class CreateSubscriptionScreenTest {
 
     @Test
     fun confirmationNeverClaimsFailedProposalWasSentOrQueued() {
+        val failed = checkNotNull(
+            PaykitSentRequest(
+                id = "creator-proposal",
+                payer = target.publicKey,
+                sats = 1000uL,
+                note = "Support",
+                createdAtMs = 0L,
+                status = PaykitSentRequest.Status.FAILED,
+                frequency = SubscriptionFrequency.MONTHLY,
+            ).toSubscription()
+        )
         composeTestRule.setContent {
             AppThemeSurface {
-                SubscriptionProposalSent(
-                    subscription.copy(isDelivered = false, state = PaykitSubscription.State.REJECTED),
-                    contact,
-                    onDone = {},
-                )
+                SubscriptionProposalSent(failed, contact, onDone = {})
             }
         }
 

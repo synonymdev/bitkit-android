@@ -289,6 +289,8 @@ private fun PaykitIncomingRequest.isPricedFor(endpoint: String): Boolean {
 /** Null for a one-time request. */
 fun PaykitSentRequest.toSubscription(): PaykitSubscription? {
     val recurrence = recurrence ?: return null
+    // Paykit has no record of one that never went out, also of one it gave a request hash and the server then refused.
+    val isUnsent = status == PaykitSentRequest.Status.FAILED && record == null
     return PaykitSubscription(
         id = id,
         counterparty = payer,
@@ -306,11 +308,11 @@ fun PaykitSentRequest.toSubscription(): PaykitSubscription? {
             PaykitSentRequest.Status.DECLINED -> PaykitSubscription.State.REJECTED
             // One that was never sent is over, but the payer may have one whose delivery failed.
             PaykitSentRequest.Status.FAILED ->
-                if (wasNeverSent) PaykitSubscription.State.REJECTED else PaykitSubscription.State.PROPOSED
+                if (isUnsent) PaykitSubscription.State.REJECTED else PaykitSubscription.State.PROPOSED
             PaykitSentRequest.Status.CANCELLED -> PaykitSubscription.State.CANCELED
         },
         isDelivered = status != PaykitSentRequest.Status.SENDING && status != PaykitSentRequest.Status.FAILED,
-        wasNeverSent = wasNeverSent,
+        wasNeverSent = isUnsent,
         hasFailed = status == PaykitSentRequest.Status.FAILED,
         isWithPaykit = isWithPaykit,
         mayBeBehind = isRecordUnloaded,

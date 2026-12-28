@@ -837,6 +837,12 @@ data class PaykitSentRequest(
     /** Whether the payer neither accepted, declined nor paid it, so it can still expire. */
     val isUnanswered: Boolean get() = status == Status.SENDING || status == Status.REQUESTED
 
+    /**
+     * Whether the payer may still have accepted it, so that past its deadline only its record tells whether it
+     * expired: unanswered, or a subscription whose delivery failed.
+     */
+    val mayBeAccepted: Boolean get() = isUnanswered || status == Status.FAILED && frequency != null && !wasNeverSent
+
     fun isPastExpiry(nowMs: Long): Boolean = expiresAtMs != null && expiresAtMs <= nowMs
 
     /** A subscription's periods, the first starting as it was made; null for a one-time request. */

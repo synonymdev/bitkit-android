@@ -2914,7 +2914,7 @@ class PaykitWalletRequests internal constructor(
         val sent = sentRequests(blocked)
         val endMs = clock.nowMs()
         val atMs = readTimeMs(startedMs, endMs)
-        sentExpiry.schedule(sent.filter { it.isUnanswered }.mapNotNull { it.expiresAtMs }, atMs)
+        sentExpiry.schedule(sent.filter { it.mayBeAccepted }.mapNotNull { it.expiresAtMs }, atMs)
         val requests = sent.map {
             // Of one that expired meanwhile the next read, which is due now, looks for the record.
             val expiredMeanwhile = !it.isOverdue(atMs) && it.isOverdue(endMs)
@@ -2923,7 +2923,7 @@ class PaykitWalletRequests internal constructor(
         PaykitSentRead(requests, atMs)
     }
 
-    private fun PaykitSentRequest.isOverdue(nowMs: Long) = isUnanswered && isPastExpiry(nowMs)
+    private fun PaykitSentRequest.isOverdue(nowMs: Long) = mayBeAccepted && isPastExpiry(nowMs)
 
     // Without the records a proposal doesn't count as expired, as its payer may have accepted it in time. Nor does a
     // request whose send ended unclear: until that is settled nothing tells which record is its own.
@@ -2955,7 +2955,7 @@ class PaykitWalletRequests internal constructor(
             val record = records[request.requestHash]
             return when {
                 // One that a whole list since its deadline had unanswered stays expired until its record says more.
-                record != null -> !request.copy(status = status(record, request)).isUnanswered ||
+                record != null -> !request.copy(status = status(record, request)).mayBeAccepted ||
                     !request.isPastExpiry(listed.readAtMs.getValue(request.requestHash.orEmpty()))
 
                 // A record still to come may say so.
