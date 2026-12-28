@@ -353,6 +353,13 @@ class KeychainPaykitEnrollmentStateStore(
         )
     }
 
+    // What the clearing follows has happened, so it never fails for the note. One that stays is cleared next time.
+    private suspend fun clearingNote(clear: suspend () -> Unit) {
+        runSuspendCatching { clear() }.onFailure {
+            Logger.warn("Failed to clear who manages the identity: '${it::class.simpleName}'", context = TAG)
+        }
+    }
+
     // Without the message, which can quote what was read.
     private fun warnUnread(name: String, error: Throwable) = Logger.warn(
         "Failed to read who manages the identity from its $name: '${error::class.simpleName}'",
@@ -379,7 +386,7 @@ class KeychainPaykitEnrollmentStateStore(
     override fun hasOtherSigner(identity: String): Boolean = knownOf(identity).isSignedElsewhere
 
     override suspend fun forgetOtherSigner(identity: String, wipesBefore: Int) = saving.withLock {
-        if (wipes == wipesBefore) changeNote(identity) { it.copy(isSignedElsewhere = false) }
+        if (wipes == wipesBefore) clearingNote { changeNote(identity) { it.copy(isSignedElsewhere = false) } }
     }
 
     /** Keeps that the homeserver refused the session of [identity], as [saveSignedElsewhere] does. */
@@ -395,15 +402,20 @@ class KeychainPaykitEnrollmentStateStore(
 
     /** The signed-in identity has a session again. */
     suspend fun forgetSessionRefused() = saving.withLock {
-        loadNoteOrDrop()?.let { note -> changeNote(note.identity) { it.copy(isSessionRefused = false) } }
         load()?.takeIf { it.isSessionRefused }?.let { write(it.withSession()) }
+        clearingNote {
+            loadNoteOrDrop()?.let { note -> changeNote(note.identity) { it.copy(isSessionRefused = false) } }
+        }
     }
 
     /** The signed-in identity signed out. Its next sign-in learns anew who manages it, but for its enrollment. */
     suspend fun onSignedOut() = saving.withLock {
-        val hasNote = runSuspendCatching { loadNote() != null }.getOrDefault(true)
-        if (hasNote) keychain.delete(Keychain.Key.PAYKIT_RING_NOTE.name)
-        load()?.takeIf { it.isSessionRefused }?.let { write(it.withSession()) }
+        try {
+            load()?.takeIf { it.isSessionRefused }?.let { write(it.withSession()) }
+        } finally {
+            val hasNote = runSuspendCatching { loadNote() != null }.getOrDefault(true)
+            if (hasNote) clearingNote { keychain.delete(Keychain.Key.PAYKIT_RING_NOTE.name) }
+        }
     }
 
     private fun loadNote(): PaykitRingNote? = keychain.loadString(Keychain.Key.PAYKIT_RING_NOTE.name)
@@ -690,11 +702,11 @@ class PaykitEnrollmentFlow<W>(
     // The marker of a wallet closed meanwhile may be gone, or a newer enrollment's. Where another installation signs,
     // an app Ring approved stays one.
     private suspend fun endSignerRestore(state: PaykitEnrollmentState, signsHere: Boolean = true) {
-        if (signsHere) state.identity?.let { stateStore.forgetOtherSigner(it, wipesBefore()) }
         stateStore.update(wipesBefore()) { current ->
             current.takeIf { it.reference == state.reference }
                 ?.let { if (signsHere) it.withSigner() else it.withMissingSigner(null) }
         }
+        if (signsHere) state.identity?.let { stateStore.forgetOtherSigner(it, wipesBefore()) }
     }
 
     /**
@@ -808,11 +820,11 @@ class PaykitEnrollmentFlow<W>(
         val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         if (!mayStart()) throw PaykitWalletClosedError()
         keep(steps.startAccountAgain(identitySecret, signerId = null, dispatchOrigin, loss = null), publicKey)
-        stateStore.forgetOtherSigner(identity, wipesBefore())
         // It signs here now, so nothing is left to bring back for a restored app, and one Ring approved is its own.
         stateStore.update(wipesBefore()) { state ->
             state.takeIf { it.isFor(identity) && (it.missingSignerId != null || it.hasOtherSigner) }?.withSigner()
         }
+        stateStore.forgetOtherSigner(identity, wipesBefore())
     }
 
     private suspend fun keep(signer: LocalSigner, publicKey: ByteArray) {

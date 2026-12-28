@@ -2304,6 +2304,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a note that can't be cleared stops nothing that has happened`() = test {
+        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, Json)
+        val refused = ownEnrollment().sessionRefused()
+        val note = Json.encodeToString(PaykitRingNote(ALICE, isSignedElsewhere = true, isSessionRefused = true))
+        ringNote = note
+        whenever(keychain.upsertString(eq(RING_NOTE), any())).thenAnswer { throw KeychainError.FailedToSave(RING_NOTE) }
+        whenever(keychain.delete(RING_NOTE)).thenAnswer { throw KeychainError.FailedToDelete(RING_NOTE) }
+
+        stateStore.forgetOtherSigner(ALICE)
+        for (end in listOf(stateStore::forgetSessionRefused, stateStore::onSignedOut)) {
+            keepEnrollment(refused)
+
+            end()
+
+            assertEquals(false, savedEnrollment()?.isSessionRefused)
+        }
+        assertEquals(note, ringNote)
+    }
+
+    @Test
     fun `a refused first enrollment is dropped only once it is kept that another one signs`() = feedTest {
         var noteAtDeletion: String? = null
         val service = unenrolledPhone {

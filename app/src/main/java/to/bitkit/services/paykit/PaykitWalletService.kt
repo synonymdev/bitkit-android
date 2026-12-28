@@ -1062,12 +1062,12 @@ class PaykitWalletService @Inject constructor(
     private suspend fun noteSignedHere(pubky: String, wipesBefore: Int) {
         runSuspendCatching {
             val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
-            stateStore.forgetOtherSigner(pubky, wipesBefore)
             stateStore.update(wipesBefore) { state ->
                 state.takeIf { it.isFor(pubky) && it.hasOtherSigner && it.ringSession == null }
                     ?.takeIf { ringPubky() == null }
                     ?.withSigner()
             }
+            stateStore.forgetOtherSigner(pubky, wipesBefore)
         }.onFailure { Logger.warn("Failed to keep that this phone signs for the identity", it, context = TAG) }
     }
 
