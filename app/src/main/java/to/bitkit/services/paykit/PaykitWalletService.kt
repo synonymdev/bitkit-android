@@ -1034,10 +1034,10 @@ class PaykitWalletService @Inject constructor(
         ownPubky()?.let { KeychainPaykitEnrollmentStateStore(keychain, json).knownOf(it).isSessionRefused } == true
     }.onFailure { Logger.warn("Failed to read whether a session was refused", it, context = TAG) }.getOrDefault(false)
 
-    /** As [isSessionRefused], but also while that can't be read: for what goes on by itself and can wait. */
+    /** As [isSessionRefused], but also while that can't be read for now: for what can wait. */
     suspend fun mayBeSessionRefused(): Boolean = runSuspendCatching {
         val known = ownPubky()?.let { KeychainPaykitEnrollmentStateStore(keychain, json).knownOf(it) }
-        known != null && (known.isSessionRefused || known.isUnread)
+        known != null && (known.isSessionRefused || known.mayBeReadLater)
     }.onFailure { Logger.warn("Failed to read whether a session was refused", it, context = TAG) }.getOrDefault(true)
 
     /** How many wipes began, for [noteSessionRefused]. */

@@ -1,6 +1,7 @@
 package to.bitkit.ext
 
 import com.synonym.bitkitcore.PubkyException
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.services.PubkyProfileIdentityChangedError
 import to.bitkit.services.PubkySessionIdentityError
 
@@ -37,6 +38,10 @@ fun Throwable.isPubkyConnectionFailure(): Boolean = anyCause { it is PubkyExcept
 
 fun Throwable.isPubkyTemporarilyUnavailable(): Boolean =
     anyCause { it is PubkyException.Transport || it is PubkyException.ConcurrentUpdate }
+
+/** As [isPubkyTemporarilyUnavailable], or the keychain gave out nothing, which can be there at the next read. */
+fun Throwable.isTemporaryPubkyRestoreFailure(): Boolean =
+    isPubkyTemporarilyUnavailable() || anyCause { it is KeychainError.FailedToLoad }
 
 fun Throwable.isPubkyConcurrentUpdate(): Boolean = anyCause { it is PubkyException.ConcurrentUpdate }
 

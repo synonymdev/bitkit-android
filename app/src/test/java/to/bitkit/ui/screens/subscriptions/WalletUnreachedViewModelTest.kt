@@ -43,6 +43,7 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
     }
     private val awaitsSession = MutableStateFlow(false)
     private val isRestoringSession = MutableStateFlow(false)
+    private val identityRefreshVersion = MutableStateFlow(0L)
     private val areLegacyPaymentsUnreached = MutableStateFlow(false)
     private val publicKey = MutableStateFlow<String?>("pubky")
     private val pubkyRepo = mock<PubkyRepo> {
@@ -50,16 +51,15 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
         on { areLegacyPaymentsUnreached } doReturn areLegacyPaymentsUnreached
         on { awaitsSession } doReturn awaitsSession
         on { isRestoringSession } doReturn isRestoringSession
+        on { identityRefreshVersion } doReturn identityRefreshVersion
     }
     private val isWaitingForRing = MutableStateFlow(false)
     private var needsApproval = false
     private var isSessionEnded = false
-    private var isRemoved = false
     private val ringSignInRepo = mock<RingSignInRepo> {
         on { isWaitingForRing } doReturn isWaitingForRing
         onBlocking { needsApproval() } doSuspendableAnswer { needsApproval }
         onBlocking { isSessionEnded() } doSuspendableAnswer { isSessionEnded }
-        onBlocking { isRemoved() } doSuspendableAnswer { isRemoved }
     }
     private val context = mock<Context> {
         on { getString(R.string.profile__auth_error_title) } doReturn "Authorization Failed"
@@ -400,11 +400,46 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an identity ring removed bitkit from has no empty list, though its wallet is closed`() = test {
-        isRemoved = true
+    fun `an empty list on screen can be tried again as soon as the session was refused`() = test {
+        openToken.value = 1L
         val sut = createSut()
+        assertFalse(sut.isCutOff.value)
 
+        isSessionEnded = true
+        identityRefreshVersion.value += 1
+
+        assertTrue(sut.isCutOff.value)
+        assertTrue(sut.isUnreached.value)
+    }
+
+    @Test
+    fun `an identity ring removed bitkit from has no empty list, though its wallet is closed`() = test {
+        openToken.value = 1L
+        val sut = createSut()
+        assertFalse(sut.isCutOff.value)
+
+        needsApproval = true
+        identityRefreshVersion.value += 1
+        assertTrue(sut.isCutOff.value, "The wallet still closes")
+        openToken.value = 0L
         assertTrue(sut.isCutOff.value, "An empty list says that it couldn't be reached")
+        assertTrue(sut.isUnreached.value)
+
+        needsApproval = false
+        openToken.value = 2L
+        assertFalse(sut.isCutOff.value, "Ring approved bitkit, and the wallet opened again")
+    }
+
+    @Test
+    fun `a closed wallet that only ring's approval opens can be tried again however that was found`() = test {
+        val sut = createSut()
+        assertFalse(sut.isCutOff.value || sut.isUnreached.value)
+
+        needsApproval = true
+        identityRefreshVersion.value += 1
+
+        assertTrue(sut.isCutOff.value)
+        assertTrue(sut.isUnreached.value, "The list never only waits")
     }
 
     private fun createSut() = WalletUnreachedViewModel(context, walletService, pubkyRepo, ringSignInRepo)

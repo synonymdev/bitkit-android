@@ -344,10 +344,10 @@ class KeychainPaykitEnrollmentStateStore(
             val state = load()
             val kept = state?.let(keep)
             if (kept != null) return@withLock write(kept)
-            if (state != null && state.isFor(identity) && (state.isSignedElsewhere || state.isSessionRefused)) {
+            if (state != null && state.isFor(identity) && (state.hasOtherSigner || state.isSessionRefused)) {
                 changeNote(identity) {
                     it.copy(
-                        isSignedElsewhere = it.isSignedElsewhere || state.isSignedElsewhere,
+                        isSignedElsewhere = it.isSignedElsewhere || state.hasOtherSigner,
                         isSessionRefused = it.isSessionRefused || state.isSessionRefused,
                     )
                 }
@@ -372,7 +372,6 @@ class KeychainPaykitEnrollmentStateStore(
         return PaykitRingKnowledge(
             isSignedElsewhere = enrollment?.hasOtherSigner == true || note?.isSignedElsewhere == true,
             isSessionRefused = enrollment?.isSessionRefused == true || note?.isSessionRefused == true,
-            isUnread = savedEnrollment.isFailure || savedNote.isFailure,
             // Only what the keychain doesn't give out: what can't be decoded reads the same every time.
             mayBeReadLater = listOf(savedEnrollment, savedNote).any {
                 it.exceptionOrNull().let { error -> error != null && error !is SerializationException }
@@ -429,9 +428,12 @@ class KeychainPaykitEnrollmentStateStore(
 
     /** The signed-in identity has a session again. */
     suspend fun forgetSessionRefused() = saving.withLock {
-        load()?.takeIf { it.isSessionRefused }?.let { write(it.withSession()) }
-        clearingNote {
-            loadNoteOrDrop()?.let { note -> changeNote(note.identity) { it.copy(isSessionRefused = false) } }
+        try {
+            load()?.takeIf { it.isSessionRefused }?.let { write(it.withSession()) }
+        } finally {
+            clearingNote {
+                loadNoteOrDrop()?.let { note -> changeNote(note.identity) { it.copy(isSessionRefused = false) } }
+            }
         }
     }
 
