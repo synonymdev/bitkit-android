@@ -69,6 +69,12 @@ class PaykitActionsUnderWay(
 
         var isListed = false
 
+        /** See [onAnswered]. */
+        var isAnswered = false
+
+        /** See [tellsUnconfirmed]. */
+        var isTold = false
+
         /** Whether Paykit refused something since this began, see [onRefused]. */
         var mayBeRefused = false
 
@@ -90,6 +96,10 @@ class PaykitActionsUnderWay(
 
     /** What is under way now, by what it is about. */
     val actions: StateFlow<ImmutableMap<Subject, Action>> = _actions.asStateFlow()
+
+    /** The subscriptions whose acceptance is under way. */
+    fun accepting(): Set<String> = actions.value.filterValues { it == Action.ACCEPT }.keys
+        .filterIsInstance<Subject.Subscription>().map { it.id }.toSet()
 
     private val _wentThrough = MutableSharedFlow<Done>(
         extraBufferCapacity = MAX_UNHEARD,
@@ -146,6 +156,23 @@ class PaykitActionsUnderWay(
                 if (isUnderWay(on, entry)) onAwaitsRead()
             }
         }
+    }
+
+    /**
+     * Paykit answered the call on [subject], and kept nothing of it to send it later. What is read after that can take
+     * long, and the action stays under way until then.
+     */
+    fun onAnswered(subject: Subject) = synchronized(lock) { entries[subject]?.isAnswered = true }
+
+    /**
+     * Whether the user is to be told that what is under way on [subject] isn't confirmed yet: once for each action, and
+     * not after Paykit answered or its call went through.
+     */
+    fun tellsUnconfirmed(subject: Subject): Boolean = synchronized(lock) {
+        val entry = entries[subject]?.takeIf { it.endedAt == null && !it.isAnswered && !it.isTold }
+            ?: return@synchronized false
+        entry.isTold = true
+        true
     }
 
     /** A read of the feed begins. Returns its place among the calls, for [feedWasRead]. */

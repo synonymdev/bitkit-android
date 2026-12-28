@@ -1,6 +1,5 @@
 package to.bitkit.ui.screens.subscriptions
 
-import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -16,10 +15,13 @@ import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,6 +36,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import to.bitkit.R
+import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitActionsUnderWay
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
@@ -49,6 +52,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.stubRecurringForLists
 import to.bitkit.ui.components.SubscriptionRoute
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.theme.AppThemeSurface
 import java.io.IOException
 import kotlin.test.assertEquals
@@ -90,6 +94,7 @@ class SubscriptionSheetTest {
             received = running
             PaykitSubscriptionAcceptance.Sent(PaykitFirstPayment(running))
         }
+        onBlocking { endSubscription(any()) } doReturn false
     }
     private val actions = PaykitActionsUnderWay()
     private val pubkyRepo = mock<PubkyRepo> { on { namedContacts } doReturn MutableStateFlow(emptyList()) }
@@ -97,6 +102,16 @@ class SubscriptionSheetTest {
     private var isClosing by mutableStateOf(false)
     private val opened = mutableListOf<PaykitFirstPayment>()
     private var closed = 0
+    private val toasts = mutableListOf<Toast>()
+    private val collecting = CoroutineScope(Dispatchers.Unconfined)
+
+    @Before
+    fun setUp() {
+        collecting.launch { ToastEventBus.events.collect { toasts += it } }
+    }
+
+    @After
+    fun tearDown() = collecting.cancel()
 
     @Test
     fun `subscribing opens the payment due now, and the review doesn't close before its sheet is there`() {
@@ -160,6 +175,53 @@ class SubscriptionSheetTest {
         assertEquals(1, closed)
         composeRule.onNodeWithTag("SubscriptionSubscribeSwipe").assertExists()
         assertEquals(emptyList(), opened)
+        assertUnconfirmed()
+    }
+
+    @Test
+    fun `its sheet closes and says so when Paykit keeps the cancel`() {
+        received = running
+        requests.stub { onBlocking { endSubscription(any()) } doReturn true }
+        show(SubscriptionRoute.Cancel(running.key))
+
+        swipe()
+
+        assertEquals(1, closed)
+        assertUnconfirmed()
+    }
+
+    @Test
+    fun `nothing is said once the user closed the sheet, nor of an action that went through meanwhile`() {
+        val answer = CompletableDeferred<Unit>()
+        requests.stub {
+            onBlocking { subscribe(any()) } doSuspendableAnswer {
+                answer.await()
+                PaykitSubscriptionAcceptance.Kept
+            }
+        }
+        val subject = Subject.Subscription(proposal.key)
+        var presentation by mutableIntStateOf(0)
+        val viewModel = createViewModel()
+        composeRule.setContent {
+            AppThemeSurface { key(presentation) { Sheet(SubscriptionRoute.Review(proposal.key), viewModel) } }
+        }
+        composeRule.waitForIdle()
+        swipe()
+        isClosing = true
+        pass(ANSWER_WAIT)
+        answer.complete(Unit)
+        composeRule.waitForIdle()
+        assertEquals(1, closed)
+        assertEquals(emptyList(), toasts)
+
+        // It is under way until the lists show it.
+        assertEquals(Action.ACCEPT, actions.actions.value[subject])
+        isClosing = false
+        presentation++
+        composeRule.waitForIdle()
+        pass(ANSWER_WAIT)
+        assertEquals(2, closed)
+        assertEquals(emptyList(), toasts)
     }
 
     @Test
@@ -214,7 +276,12 @@ class SubscriptionSheetTest {
     fun `its sheet closes once the cancel went through`() {
         received = running
         val answer = CompletableDeferred<Unit>()
-        requests.stub { onBlocking { endSubscription(any()) } doSuspendableAnswer { answer.await() } }
+        requests.stub {
+            onBlocking { endSubscription(any()) } doSuspendableAnswer {
+                answer.await()
+                false
+            }
+        }
         show(SubscriptionRoute.Cancel(running.key))
 
         swipe()
@@ -309,8 +376,10 @@ class SubscriptionSheetTest {
             composeRule.waitForIdle()
             pass(ANSWER_WAIT - 1.seconds)
             assertEquals(0, closed, "$action")
+            assertEquals(emptyList(), toasts, "$action")
             pass(1.seconds)
             assertEquals(1, closed, "$action")
+            assertUnconfirmed()
             assertEquals(action, actions.actions.value[subject])
 
             open(route)
@@ -322,6 +391,8 @@ class SubscriptionSheetTest {
             answer.complete(Unit)
             composeRule.waitForIdle()
             assertEquals(1, closed, "$action: it closed already")
+            assertUnconfirmed()
+            toasts.clear()
         }
         verifyBlocking(requests, never()) { subscribe(any()) }
         verifyBlocking(requests, never()) { endSubscription(any()) }
@@ -371,7 +442,12 @@ class SubscriptionSheetTest {
     }
 
     private fun createViewModel() =
-        SubscriptionsViewModel(mock<Context> { on { getString(any()) } doReturn "" }, requests, actions, pubkyRepo)
+        SubscriptionsViewModel(RuntimeEnvironment.getApplication(), requests, actions, pubkyRepo)
+
+    private fun assertUnconfirmed() = assertEquals(
+        listOf(string(R.string.subscriptions__pending) to string(R.string.subscriptions__unanswered_description)),
+        toasts.map { it.title to it.description },
+    )
 
     @Composable
     private fun Sheet(route: SubscriptionRoute, viewModel: SubscriptionsViewModel) = SubscriptionSheet(

@@ -22,6 +22,9 @@ private const val TAG = "PaykitErrorMessage"
 /** Marks the [pausedToast]. */
 const val PAUSED_TOAST = "WalletPausedToast"
 
+/** Marks the toast of [sendUnconfirmed]. */
+const val UNCONFIRMED_TOAST = "PaymentRequestUnconfirmedToast"
+
 /** The toast of a refusal because another phone goes on with the wallet, in the words of its card. Null for others. */
 fun Throwable.pausedToast(context: Context): Toast? {
     if (!PaykitWalletService.isFromPause(this)) return null
@@ -50,6 +53,14 @@ suspend fun ToastEventBus.sendDescribed(error: Throwable, context: Context) {
             ?: context.getString(R.string.common__error_body),
     )
 }
+
+/** Tells that Paykit hasn't confirmed yet what the user did, which may still go through. */
+suspend fun ToastEventBus.sendUnconfirmed(context: Context) = send(
+    type = Toast.ToastType.INFO,
+    title = context.getString(R.string.subscriptions__pending),
+    description = context.getString(R.string.subscriptions__unanswered_description),
+    testTag = UNCONFIRMED_TOAST,
+)
 
 /** What a toast says about this error: a retry hint for one of Paykit or Pubky, whose own text is a raw SDK detail. */
 fun Throwable.toastDescription(context: Context): String? {

@@ -2062,13 +2062,22 @@ class LightningRepo @Inject constructor(
         sats ?: runCatching { Bolt11Invoice.fromStr(bolt11).amountMilliSatoshis() }.getOrNull()
             ?.let { it / MSATS_PER_SAT }
 
+    /**
+     * Asks the service behind [data] for an invoice, for up to [LNURL_INVOICE_TIMEOUT]. One that comes later is
+     * dropped, so nothing is paid.
+     */
     suspend fun fetchLnurlInvoice(
         data: LnurlPayData,
         amountMsats: ULong,
         comment: String? = null,
     ): Result<LightningInvoice> {
         return runCatching {
-            val bolt11 = coreService.getLnurlInvoiceForPayData(data, amountMsats, comment)
+            // On a job of its own, as the call itself doesn't end with its caller.
+            val answer = scope.async {
+                runSuspendCatching { coreService.getLnurlInvoiceForPayData(data, amountMsats, comment) }
+            }
+            val bolt11 = withTimeoutOrNull(LNURL_INVOICE_TIMEOUT) { answer.await() }?.getOrThrow()
+                ?: throw LnurlInvoiceTimeoutError()
             val decoded = (coreService.decode(bolt11) as Scanner.Lightning).invoice
             return@runCatching decoded
         }.recoverCatching {
@@ -4305,6 +4314,7 @@ class LightningRepo @Inject constructor(
         private val NODE_ID_WAIT_TIMEOUT = 15.seconds
 
         val SEND_LN_TIMEOUT = 10.seconds
+        private val LNURL_INVOICE_TIMEOUT = 15.seconds
         private val PROBE_TIMEOUT = 60.seconds
         private val PAYMENT_ROUTING_REFRESH_TIMEOUT = 20.seconds
         private val PAYMENT_ROUTING_REFRESH_POLL_DELAY = 500.milliseconds
@@ -4384,6 +4394,7 @@ class GetPaymentsError : AppError("It wasn't possible get the payments")
 class SyncUnhealthyError : AppError("Wallet sync failed before send")
 class PaymentAbortedBeforeSend : AppError("Payment aborted before send")
 class LnurlPayInvoiceMismatchError : AppError("The invoice did not match the requested payment. Payment cancelled.")
+class LnurlInvoiceTimeoutError : AppError("Timeout waiting for the invoice of an LNURL service")
 class PaymentRoutingRefreshTimeoutError : AppError("Timeout waiting for payment routing data refresh")
 
 data class NodeEventUpdate(

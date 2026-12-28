@@ -1171,6 +1171,7 @@
     <string name="subscriptions__swipe_to_delete">Desplaça per eliminar</string>
     <string name="subscriptions__swipe_to_subscribe">Desplaça per subscriure\'t</string>
     <string name="subscriptions__title">Subscripcions</string>
+    <string name="subscriptions__unanswered_description">Encara no ho hem confirmat. Encara es pot completar. Consulta la llista abans de tornar-ho a provar.</string>
     <string name="subscriptions__unavailable">Aquesta subscripció ja no està disponible.</string>
     <string name="subscriptions__unsupported_description">Aquesta subscripció utilitza una freqüència de pagament que Bitkit encara no admet.</string>
     <string name="subscriptions__unsupported_frequency">Freqüència no compatible</string>

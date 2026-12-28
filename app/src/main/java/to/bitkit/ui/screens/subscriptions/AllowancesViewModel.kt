@@ -62,6 +62,7 @@ import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.screens.paymentrequests.contactFor
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendPaused
+import to.bitkit.ui.utils.sendUnconfirmed
 import to.bitkit.ui.utils.toastDescription
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -175,6 +176,11 @@ class AllowancesViewModel @Inject constructor(
         initialValue = AllowancesUiState(),
     )
 
+    /** Tells the user once that Paykit hasn't confirmed yet what is under way on [subject]. */
+    suspend fun tellUnconfirmed(subject: Subject) {
+        if (actions.tellsUnconfirmed(subject)) ToastEventBus.sendUnconfirmed(context)
+    }
+
     fun refresh() {
         viewModelScope.launch { walletAllowances.refresh() }
     }
@@ -224,12 +230,13 @@ class AllowancesViewModel @Inject constructor(
             walletAllowances.reject(entryId)
         }
 
-    fun end(entryId: String) {
+    /** Ends it, and says while the sheet [isShown] when Paykit hasn't confirmed that yet. */
+    fun end(entryId: String, isShown: () -> Boolean = { true }) {
         val subject = Subject.Allowance(entryId)
         authorizeThen(isGated = isAllower(entryId), isBusy = { isUnderWay(subject) }) {
             // While another app pays, the Allowance stays until its end is recorded, and can be ended again.
             runAction(Action.END, subject, isListed = { isGone(entryId) { it.canEnd && !it.isPaidByOtherApp } }) {
-                walletAllowances.end(entryId)
+                walletAllowances.end(entryId).onSuccess { if (isShown()) tellUnconfirmed(subject) }
             }
         }
     }

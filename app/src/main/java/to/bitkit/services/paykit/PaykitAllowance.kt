@@ -5,6 +5,7 @@ import com.synonym.paykit.AllowanceRole
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.AllowanceTerms
 import com.synonym.paykit.AllowanceView
+import com.synonym.paykit.DispatchRefusalKind
 import com.synonym.paykit.LimitPeriod
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
@@ -418,6 +419,13 @@ internal fun Throwable.retryAfter(): Duration? = walletFailure()?.retryAfterMs()
 
 /** Whether Paykit kept what the call that failed was to do, and does it at its next read of the feed. */
 internal fun Throwable.isKept(): Boolean = walletFailure()?.keptBatch() != null
+
+/**
+ * Whether Paykit sent and kept nothing of the call that failed, as what it kept earlier has to go first. The failure's
+ * own code is mostly that of sending the earlier one again.
+ */
+internal fun Throwable.isBehindKept(): Boolean = this is WalletException.NotSent && !isKept() &&
+    walletFailure()?.dispatchRefusal()?.kind() is DispatchRefusalKind.KeptBatchesAhead
 
 /** Whether the call that failed can have left a message for a contact, or a change of the contacts, all the same. */
 internal fun Throwable.leavesMessage(): Boolean = this is WalletException.OutcomeUnknown || isKept()

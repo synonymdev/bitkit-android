@@ -1018,10 +1018,13 @@ class PaykitWalletRequests internal constructor(
     /**
      * The subscriptions still running, whichever side pays them, for a profile deletion, which has to end each. Unlike
      * [activeSubscriptions] it has those with a blocked contact too, as they go on, and one whose cancel isn't
-     * recorded yet: until then another app of the user pays it.
+     * recorded yet: until then another app of the user pays it. One the user is just subscribing to counts as well,
+     * and can't be ended before that is over, as its first payment.
      */
     suspend fun runningSubscriptions(): PaykitRunningSubscriptions = withContext(ioDispatcher) {
         val wallet = openWallet()
+        // Before the lists, which show one whose acceptance is over by then.
+        val accepting = underWay.accepting()
         val shown = shownActive().map { it.id }.toSet()
         val read = recurringRead.timed(wallet)
         val list = read.value.whole(wallet)
@@ -1043,7 +1046,11 @@ class PaykitWalletRequests internal constructor(
             Logger.warn("Failed to list what was sold: '${PaykitWalletService.describe(it)}'", context = TAG)
         }.getOrNull()
         val isWhole = list.leftOut == 0uL && records != null && records.complete && records.leftOut == 0uL
-        PaykitRunningSubscriptions(received + created, isWhole)
+        val running = (received + created).filter { it.id !in accepting }
+        PaykitRunningSubscriptions(
+            subscriptions = running + accepting.map { PaykitRunningSubscription(it, mayBePaid = true) },
+            isWhole = isWhole,
+        )
     }
 
     private fun PaykitSubscription.running(shown: Set<String>): PaykitRunningSubscription? =
@@ -1145,6 +1152,7 @@ class PaykitWalletRequests internal constructor(
         val atMs: Long,
         val isWhole: Boolean,
         val isAtEnd: Boolean,
+        val wasStopped: Boolean,
     )
 
     /** The latest read of the feed that a payment by hand waited for. */
@@ -1312,7 +1320,8 @@ class PaykitWalletRequests internal constructor(
     /**
      * The ways a contact can be paid [amount] now without a request: at the details it keeps for this wallet, or at its
      * public endpoints if [isPublic]. Until the user entered the amount, [isEntered] is false and none is left out for
-     * the amount it takes. Nothing is paid.
+     * the amount it takes. Nothing is paid. Fails with [PaykitRequestsError.NoAnswer] once Paykit goes on for too long
+     * without any sign of an answer, and a late one is dropped.
      */
     suspend fun contactDestinations(
         publicKey: String,
@@ -1322,9 +1331,48 @@ class PaykitWalletRequests internal constructor(
     ): List<PaykitDestination> = withContext(ioDispatcher) {
         val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
         val wallet = openContactWallet()
-        preview(PaykitPreview(judgesAmount = isEntered), isPublic) {
-            wallet.contactDestinationPreview(payee, amount, it)
+        answerOf {
+            preview(PaykitPreview(judgesAmount = isEntered), isPublic) {
+                wallet.contactDestinationPreview(payee, amount, it)
+            }
         }
+    }
+
+    /** What [ask] gives. Fails with [PaykitRequestsError.NoAnswer] as [untilSilent] says, and drops a late answer. */
+    private suspend fun <T : Any> answerOf(ask: suspend () -> T): T {
+        // On a job of its own: a preview that began goes on to its end, which can take Paykit much longer.
+        val answer = scope.async { runSuspendCatching { ask() } }
+        try {
+            return untilSilent { answer.await() }?.getOrThrow() ?: throw PaykitRequestsError.NoAnswer()
+        } finally {
+            // One that still waits for its turn is not asked for any more.
+            answer.cancel()
+        }
+    }
+
+    /**
+     * Runs beside a wait of the user for [contactDestinations], until cancelled or no longer [isShown]. The wallet can
+     * still record a payment before it gets to that, which is given up on, see [stopDispatchWaits]: the payment stays
+     * as it was shown, and the resumes record it later. Never while the payment method pays anything.
+     */
+    suspend fun stopWaitsBeforePreview(isShown: () -> Boolean) = withContext(ioDispatcher) {
+        val wallet = listedWallet() ?: return@withContext
+        var seen = journal.running.events()
+
+        fun isPaying(): Boolean {
+            val since = seen
+            seen = journal.running.events()
+            return journal.running.isAnyMoving(since)
+        }
+        stopDispatchWaits(isShown, ::isPaying) { wallet.stopWaitingForDispatch() }
+    }
+
+    /**
+     * Whether the wallet's feed can be read, by a read made just now or anew. Paykit says that it waits for a contact's
+     * details also when it couldn't ask for them. A read that Paykit stopped doesn't count.
+     */
+    suspend fun isFeedReadable(): Boolean = withContext(ioDispatcher) {
+        listedWallet()?.let { readForUser(it) }?.isSuccess == true && lastRead?.wasStopped != true
     }
 
     // One that may be paid since the server lost the account has ways only where the user reviews it, which says so.
@@ -1606,15 +1654,20 @@ class PaykitWalletRequests internal constructor(
         return isAnswered || isReadToPayAnswered(wallet) == true
     }
 
-    /** Null once the read went on for too long without any sign of an answer. */
+    private suspend fun isReadToPayAnswered(wallet: NativeWallet): Boolean? = readForUser(wallet)?.let(::isAnswered)
+
+    private suspend fun readForUser(wallet: NativeWallet): Result<PaykitFeedReadEnd>? =
+        untilSilent { joinReadToPay(wallet).await() }
+
+    /** What [ask] gives, or null after [ANSWER_WAIT] without any sign of an answer, which is a write to the store. */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun isReadToPayAnswered(wallet: NativeWallet): Boolean? {
-        val read = flow { emit(isAnswered(joinReadToPay(wallet).await())) }
-        val silence = storeWrites.transformLatest<Long, Boolean?> {
+    private suspend fun <T : Any> untilSilent(ask: suspend () -> T): T? {
+        val answer = flow<T?> { emit(ask()) }
+        val silence = storeWrites.transformLatest<Long, T?> {
             delay(ANSWER_WAIT)
             emit(null)
         }
-        return merge(read, silence).first()
+        return merge(answer, silence).first()
     }
 
     private fun isAnswered(read: Result<PaykitFeedReadEnd>): Boolean {
@@ -1705,6 +1758,10 @@ class PaykitWalletRequests internal constructor(
                 if ((it.result as? PaykitPayResult.Refused)?.code == WAIT_ENDED) noteNeverMade(key)
                 keepIfSentOut(key, it)
             }
+        } catch (error: PaykitRailNotSent) {
+            // Only what is asked for before Paykit is told to pay throws it.
+            noteNeverMade(key)
+            throw error
         } finally {
             release(key)
         }
@@ -2032,9 +2089,13 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    /** Whether [publicKey] is saved, so its public endpoints are no substitute for its private list. */
+    /**
+     * Whether [publicKey] is saved, so its public endpoints are no substitute for its private list. Fails as
+     * [contactDestinations] while Paykit gives no answer, which doesn't say that it isn't.
+     */
     suspend fun isContact(publicKey: String): Boolean = withContext(ioDispatcher) {
-        PubkyPublicKeyFormat.canonicalized(publicKey) in savedContacts(openContactWallet())
+        val wallet = openContactWallet()
+        PubkyPublicKeyFormat.canonicalized(publicKey) in answerOf { savedContacts(wallet) }
     }
 
     // As when the contact was saved since the review.
@@ -2178,6 +2239,8 @@ class PaykitWalletRequests internal constructor(
                 notifyChanged()
                 throw if (code == DEADLINE_PASSED) PaykitRequestsError.Expired() else PaykitRequestsError.Unavailable()
             }
+            // What waits there can be this acceptance, given before a restart.
+            if (it.isBehindKept()) return@withContext PaykitSubscriptionAcceptance.Kept
             // One accepted earlier, as on another device, is subscribed to all the same.
             if (code != SUBSCRIBED) throw it
         }.getOrNull()
@@ -2185,6 +2248,7 @@ class PaykitWalletRequests internal constructor(
             onMessageLeft(true)
             return@withContext PaykitSubscriptionAcceptance.Kept
         }
+        underWay.onAnswered(PaykitActionsUnderWay.Subject.Subscription(PaykitIncomingRequest.key(request.id)))
         notifyChanged()
         onStoreChanged()
         // The acceptance went out: a caller gone meanwhile still gets the subscription's reminders.
@@ -2262,14 +2326,22 @@ class PaykitWalletRequests internal constructor(
      * [PaykitRequestsError.Unavailable] when it had ended before, as on another device. [before] runs first, to the
      * end as well and with the same wallet.
      */
-    suspend fun decline(id: RequestId, before: suspend (NativeWallet) -> Unit = {}) =
+    suspend fun decline(id: RequestId, before: suspend (NativeWallet) -> Unit = {}) {
         end(id, openWallet(), before) { reject(id, it) }
+    }
 
-    /** Ends a subscription the user pays, to the end as [decline] does, so no later period is due. */
-    suspend fun endSubscription(id: RequestId) = endSubscription(id, openWallet())
+    /**
+     * Ends a subscription the user pays, to the end as [decline] does, so no later period is due. Returns whether
+     * Paykit still has it to send, or something it kept earlier.
+     */
+    suspend fun endSubscription(id: RequestId): Boolean = keptOrBehind { endSubscription(id, openWallet()) }
 
-    private suspend fun endSubscription(id: RequestId, wallet: NativeWallet) =
+    private suspend fun endSubscription(id: RequestId, wallet: NativeWallet): Boolean =
         end(id, wallet) { it.cancelRequest(id, null) }
+
+    // Only for the user's own ends: one behind what Paykit kept earlier was not kept itself, so others have to fail.
+    private suspend fun keptOrBehind(call: suspend () -> Boolean): Boolean =
+        runSuspendCatching { call() }.getOrElse { if (it.isBehindKept()) true else throw it }
 
     /**
      * Takes note of a call that failed, as it can have left a message for a contact all the same: the next read of the
@@ -2303,25 +2375,32 @@ class PaykitWalletRequests internal constructor(
         return false
     }
 
+    // Returns whether Paykit kept the end to send it later.
     private suspend fun end(
         id: RequestId,
         wallet: NativeWallet,
         before: suspend (NativeWallet) -> Unit = {},
         answer: suspend (NativeWallet) -> Unit,
-    ) = withContext(ioDispatcher + NonCancellable) {
+    ): Boolean = withContext(ioDispatcher + NonCancellable) {
         before(wallet)
         // At once: Paykit takes the answer only after a payment under way, which then sends nothing any more. That
         // can be one of a subscription's Billing Period.
         val key = PaykitIncomingRequest.key(id)
         closeRequests { PaykitIncomingRequest.isOf(it, key) }
+        var isKept = false
         val hadEnded = ending(
             // Until the record says so, Paykit itself leaves the request to the user, also after a restart.
-            onKept = { synchronized(keptEndsLock) { keptEnds += key } },
+            onKept = {
+                isKept = true
+                synchronized(keptEndsLock) { keptEnds += key }
+            },
         ) { answer(wallet) }
+        if (!isKept) underWay.onAnswered(PaykitActionsUnderWay.Subject.Subscription(key))
         notifyChanged()
         onStoreChanged()
         rescheduleReminders()
         if (hadEnded) throw PaykitRequestsError.Unavailable()
+        isKept
     }
 
     private suspend fun reject(id: RequestId, wallet: NativeWallet) {
@@ -2931,11 +3010,12 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Ends a subscription this identity proposed, whether or not the payer accepted it. Fails with
-     * [PaykitRequestsError.Unavailable] when it was canceled before, as by the payer. Returns the message that tells
-     * the payer, null when Paykit kept it to send it later.
+     * [PaykitRequestsError.Unavailable] when it was canceled before, as by the payer. Returns as [endSubscription].
      */
-    suspend fun cancelSubscription(id: String): String? = cancelSubscription(id, openWallet())
+    suspend fun cancelSubscription(id: String): Boolean =
+        keptOrBehind { cancelSubscription(id, openWallet()) == null }
 
+    // Returns the message that tells the payer, null when Paykit kept it to send it later.
     private suspend fun cancelSubscription(
         id: String,
         wallet: NativeWallet,
@@ -2962,6 +3042,7 @@ class PaykitWalletRequests internal constructor(
             // A record that isn't found doesn't say so: the payer can still have the subscription.
             ended = setOf(CANCELLED),
         ) { msgId = wallet.cancelSentRequest(record.fromHex(), null) }
+        if (!isKept) underWay.onAnswered(PaykitActionsUnderWay.Subject.Subscription(id))
         onStoreChanged()
         if (!isKept) markCancelled()
         notifyChanged()
@@ -3084,6 +3165,7 @@ class PaykitWalletRequests internal constructor(
                     atMs = clock.nowMs(),
                     isWhole = PaykitFeedReadEnd.of(report) == PaykitFeedReadEnd.COMPLETE,
                     isAtEnd = !report.more && !report.stopped,
+                    wasStopped = report.stopped,
                 )
                 onAnswered(report)
                 // Paykit pays nothing before its records are listed.

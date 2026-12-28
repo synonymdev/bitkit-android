@@ -142,6 +142,8 @@ class AllowancesViewModelTest : BaseUnitTest() {
             R.string.subscriptions__allowance_per_payment_short to "{amount} a payment",
             R.string.subscriptions__allowance_paid_automatically to "{amount} paid automatically",
             R.string.subscriptions__allowance_up_to to "Up to {amount}",
+            R.string.subscriptions__pending to "Pending",
+            R.string.subscriptions__unanswered_description to "Not confirmed yet",
             R.string.subscriptions__allowance_error_not_linked to "This contact is not connected yet.",
             R.string.subscriptions__allowance_error_unavailable to "Not available right now.",
             R.string.other__try_again to "Please try again.",
@@ -707,6 +709,28 @@ class AllowancesViewModelTest : BaseUnitTest() {
 
         verify(walletAllowances).end("entry-1")
         assertNull(loadedState().authorization)
+    }
+
+    @Test
+    fun `an end that Paykit didn't confirm says so at once, unless its sheet is gone`() = test {
+        val subject = Subject.Allowance("entry-1")
+        for ((isAnswered, isShown) in listOf(false to true, true to true, false to false)) {
+            entries.value = listOf(entry())
+            whenever(walletAllowances.end(any())).doSuspendableAnswer {
+                if (isAnswered) actions.onAnswered(subject)
+                Result.success(Unit)
+            }
+
+            ToastEventBus.events.test {
+                sut.end("entry-1") { isShown }
+                runCurrent()
+
+                if (!isAnswered && isShown) assertEquals("Not confirmed yet", awaitItem().description)
+                sut.tellUnconfirmed(subject)
+                expectNoEvents()
+            }
+            actions.reset()
+        }
     }
 
     @Test

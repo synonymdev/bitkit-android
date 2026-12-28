@@ -1160,6 +1160,7 @@
     <string name="subscriptions__swipe_to_delete">اسحب للحذف</string>
     <string name="subscriptions__swipe_to_subscribe">اسحب للاشتراك</string>
     <string name="subscriptions__title">الاشتراكات</string>
+    <string name="subscriptions__unanswered_description">لم نؤكد ذلك بعد. قد يكتمل لاحقًا. تحقق من القائمة قبل المحاولة مرة أخرى.</string>
     <string name="subscriptions__unavailable">لم يعد هذا الاشتراك متاحًا.</string>
     <string name="subscriptions__unsupported_description">يستخدم هذا الاشتراك تكرار دفع لا يدعمه Bitkit بعد.</string>
     <string name="subscriptions__unsupported_frequency">تكرار غير مدعوم</string>

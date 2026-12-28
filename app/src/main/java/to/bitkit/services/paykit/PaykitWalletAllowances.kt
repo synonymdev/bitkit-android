@@ -119,6 +119,8 @@ class PaykitWalletAllowances internal constructor(
     private val isWalletExpected: suspend () -> Boolean = { false },
     /** The user ends the Allowance with this ID, so a payment under it that is being prepared stops. */
     private val onEnding: (String) -> Unit = {},
+    /** Paykit answered what the user did about the Allowance with this ID. */
+    private val onAnswered: (String) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "PaykitWalletAllowances"
@@ -181,6 +183,7 @@ class PaykitWalletAllowances internal constructor(
         requests: Lazy<PaykitWalletRequests>,
         walletBackup: PaykitWalletBackupStore,
         settingsStore: SettingsStore,
+        underWay: PaykitActionsUnderWay,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().listedWallet },
@@ -196,6 +199,7 @@ class PaykitWalletAllowances internal constructor(
         onMessageLeft = { walletService.get().onMessageLeft(it) },
         isWalletExpected = { walletService.get().isWalletExpected() },
         onEnding = { requests.get().closeAllowance(it) },
+        onAnswered = { underWay.onAnswered(PaykitActionsUnderWay.Subject.Allowance(it)) },
     )
 
     private val scope = CoroutineScope(ioDispatcher + SupervisorJob())
@@ -660,6 +664,7 @@ class PaykitWalletAllowances internal constructor(
         } else {
             accepting(wallet) { wallet.acceptAllowance(id.fromHex()) }
         }
+        onAnswered(id)
     }
 
     // The answer to an earlier yes can be lost, or come long after its sheet closed. The row still asks until the feed
@@ -671,6 +676,7 @@ class PaykitWalletAllowances internal constructor(
     suspend fun reject(id: String): Result<Unit> = act { wallet ->
         entry(id, wallet) { it.isAnswerable }
         sendingForUser(wallet) { wallet.rejectAllowance(id.fromHex()) }
+        onAnswered(id)
     }
 
     /**
@@ -689,7 +695,9 @@ class PaykitWalletAllowances internal constructor(
             it.copy(endingAllowances = it.endingAllowances + id)
         }
         onEnding(id)
-        runSuspendCatching { sendingForUser(wallet) { wallet.endAllowance(id.fromHex()) } }.onFailure { error ->
+        runSuspendCatching {
+            sendingForUser(wallet) { wallet.endAllowance(id.fromHex()) }
+        }.onFailure { error ->
             if (!mayGoOut(error)) {
                 keepEnding(wallet) {
                     val ending = if (isEnding) it.endingAllowances else it.endingAllowances - id
@@ -697,11 +705,30 @@ class PaykitWalletAllowances internal constructor(
                 }
             } else if (isKept && !allowance.isPaidByOtherApp) {
                 Logger.warn("Failed to end an allowance: '${PaykitWalletService.describe(error)}'", context = TAG)
+                if (isEndRecorded(id, wallet)) onAnswered(id)
                 return@act
             }
         }.getOrThrow()
+        val isOwnOffer = allowance.isProposedByMe && allowance.acceptedAtMs == null
+        if (isEndRecorded(id, wallet, goesOnceOver = isOwnOffer)) onAnswered(id)
         // Paykit can have kept it, and sends it with the next read of the feed.
         onMessageLeft(true)
+    }
+
+    // Only the list says so: Paykit also answers once it kept an end, and one it gave no answer to can be recorded. An
+    // Allowance that [goesOnceOver], as an own offer that was taken back, isn't listed any more then.
+    private suspend fun isEndRecorded(
+        id: String,
+        wallet: NativeWallet,
+        goesOnceOver: Boolean = false,
+    ): Boolean = runSuspendCatching {
+        val list = wallet.allowances()
+        val view = list.entries.firstOrNull { it.record.toHex() == id }
+        if (view != null) return@runSuspendCatching view.status == AllowanceStatus.ENDED && !view.endNotRecorded
+        goesOnceOver && list.complete && list.leftOut == 0uL
+    }.getOrElse {
+        Logger.warn("Failed to look up an end: '${PaykitWalletService.describe(it)}'", context = TAG)
+        false
     }
 
     /** Whether it is kept. */

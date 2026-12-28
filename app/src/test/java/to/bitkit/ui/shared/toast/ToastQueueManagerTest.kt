@@ -37,6 +37,25 @@ class ToastQueueManagerTest : BaseUnitTest() {
     }
 
     @Test
+    fun `dismissing a test tag hides its toasts, shown and queued, and no other`() = test {
+        val sut = ToastQueueManager(backgroundScope)
+        val tagged = Toast(type = Toast.ToastType.INFO, title = "Pending", autoHide = false, testTag = "tag")
+        val updateToast = Toast(type = Toast.ToastType.ERROR, title = "Update", autoHide = false, interruptible = false)
+        sut.enqueue(tagged)
+        sut.dismissTagged("tag")
+        assertNull(sut.currentToast.value)
+
+        sut.enqueue(updateToast)
+        sut.enqueue(tagged)
+        sut.enqueue(errorToast)
+        sut.dismissTagged("tag")
+
+        assertEquals(updateToast, sut.currentToast.value)
+        sut.dismissCurrentToast()
+        assertEquals(errorToast, sut.currentToast.value)
+    }
+
+    @Test
     fun `a toast waits behind a shown toast that is not interruptible`() = test {
         val sut = ToastQueueManager(backgroundScope)
         val updateToast = Toast(type = Toast.ToastType.ERROR, title = "Update", autoHide = true, interruptible = false)

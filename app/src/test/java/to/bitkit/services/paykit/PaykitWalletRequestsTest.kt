@@ -68,6 +68,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -95,6 +96,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.check
 import org.mockito.kotlin.clearInvocations
@@ -266,6 +268,7 @@ class PaykitWalletRequestsTest {
         isReconciledSinceLoss: (NativeWallet) -> Boolean = { true },
         underWay: PaykitActionsUnderWay = PaykitActionsUnderWay(),
         storeWrites: StateFlow<Long> = MutableStateFlow(0L),
+        readContacts: suspend () -> List<String> = { savedContacts },
     ) = PaykitWalletRequests(
         wallet = openWallet,
         orders = orders,
@@ -290,7 +293,7 @@ class PaykitWalletRequestsTest {
         onPaused = onPaused,
         onReadAnswered = { readsAnswered++ },
         onStoreRead = { wallet, report -> storeReads += wallet to report },
-        savedContacts = { savedContacts },
+        savedContacts = { readContacts() },
         isListSender = { it in listSenders },
         onListsReceived = { wallet, senders -> onListsReceived(wallet, senders) },
         listedWallet = listedWallet,
@@ -653,6 +656,166 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitPayResult.Outcome(PaymentOutcome.PaidUnreported("attempt2")), secondResult)
         assertEquals(listOf(25L), stops)
         assertEquals(listOf(first, second), paidFor)
+    }
+
+    @Test
+    fun `a contact opens once the record of the payment before it is no longer waited for`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), canPayWithoutRequest = true)
+        val turn = Mutex()
+        val stopped = CompletableDeferred<Unit>()
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            turn.withLock {
+                sut.journal.begin(lightningAttempt())
+                stage.began("attempt")
+                sut.journal.running.start("attempt")
+                sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.PAID) }
+                sut.journal.running.end("attempt")
+                stopped.await()
+                PaymentResult(PaymentDecision.Outcome(PaymentOutcome.PaidOutcomeUnwritten("attempt")), emptyList())
+            }
+        }
+        whenever(wallet.contactDestinationPreview(any(), any(), any())).doSuspendableAnswer {
+            turn.withLock { throw WalletException.RetryLater(failure("waiting_for_list")) }
+        }
+        val stops = stopsOf(wallet) { stopped.complete(Unit) }
+        sut.pay(RequestId(PAYER_BYTES, HASH), byHand)
+        advanceTimeBy(20.seconds)
+        assertEquals(emptyList(), stops, "Not after a payment by itself")
+
+        val opened = async { PaykitContactPayment.resolve(sut, PAYER) }
+        advanceTimeBy(5.5.seconds)
+        val isOpened = opened.isCompleted
+        stopped.complete(Unit)
+
+        assertIs<PaykitContactPayment.Failure>(opened.await())
+        assertTrue(isOpened)
+        assertEquals(listOf(25L), stops)
+        verify(wallet).payRequest(any(), any())
+        assertEquals(PaykitMethodAttempt.State.PAID, sut.journal.attempt("attempt")?.state)
+        advanceTimeBy(20.seconds)
+        assertEquals(listOf(25L), stops, "Not after its answer")
+    }
+
+    @Test
+    fun `nothing is stopped for a contact while any payment is made, nor after it was left`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val stops = stopsOf(wallet)
+        // One from before says nothing.
+        sut.journal.running.start("earlier")
+        sut.journal.running.end("earlier")
+        var isShown = true
+        val waiting = launch { sut.stopWaitsBeforePreview { isShown } }
+
+        advanceTimeBy(5.5.seconds)
+        assertEquals(listOf(5L), stops)
+        sut.journal.running.start("other")
+        advanceTimeBy(10.seconds)
+        sut.journal.running.end("other")
+        assertEquals(listOf(5L), stops)
+        // It returned at 15.5, which the look at 16 sees.
+        advanceTimeBy(6.seconds)
+        assertEquals(listOf(5L, 21L), stops)
+
+        isShown = false
+        advanceTimeBy(10.seconds)
+        assertEquals(listOf(5L, 21L), stops)
+        assertTrue(waiting.isCompleted)
+    }
+
+    @Test
+    fun `a contact's details are given up on once nothing comes for nine seconds, and a late answer is dropped`() =
+        runTest {
+            val writes = MutableStateFlow(0L)
+            val sut = createSut(
+                ioDispatcher = StandardTestDispatcher(testScheduler),
+                canPayWithoutRequest = true,
+                storeWrites = writes,
+            )
+            val late = CompletableDeferred<Unit>()
+            whenever(wallet.contactDestinationPreview(any(), any(), any())).doSuspendableAnswer {
+                late.await()
+                listOf(shown(reviewed))
+            }
+            fun open() = async { PaykitContactPayment.resolve(sut, PAYER) }
+            val opened = open()
+
+            advanceTimeBy(8.seconds)
+            writes.update { it + 1 }
+            advanceTimeBy(8.9.seconds)
+            val isOver = mutableListOf(opened.isCompleted)
+            advanceTimeBy(0.2.seconds)
+            isOver += opened.isCompleted
+            // The first one is still under way.
+            val again = open()
+            advanceTimeBy(9.1.seconds)
+            isOver += again.isCompleted
+            late.complete(Unit)
+            advanceTimeBy(1.minutes)
+
+            assertEquals(listOf(false, true, true), isOver, "Nine seconds after Paykit wrote something")
+            val unconfirmed = PaykitContactPayment.Failure(R.string.wallet__payment_request_identity_unconfirmed)
+            assertEquals<List<PaykitContactPayment>>(List(2) { unconfirmed }, listOf(opened.await(), again.await()))
+            verify(wallet).contactDestinationPreview(any(), any(), any())
+            verify(wallet, never()).payWithoutRequest(any(), any(), any())
+        }
+
+    @Test
+    fun `whether one is a contact stays unknown once nothing comes for nine seconds`() = runTest {
+        val contacts = CompletableDeferred<List<String>>()
+        val sut = createSut(
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            canPayWithoutRequest = true,
+            readContacts = { contacts.await() },
+        )
+        val refusal = WalletException.Permanent(failure("no_destination"))
+        whenever(wallet.contactDestinationPreview(any(), any(), any())).thenAnswer { throw refusal }
+
+        val asked = async { runCatching { sut.isContact(PAYER) } }
+        val opened = async { PaykitContactPayment.resolve(sut, PAYER) }
+        advanceTimeBy(9.1.seconds)
+        val isOver = listOf(asked.isCompleted, opened.isCompleted)
+        contacts.complete(emptyList())
+
+        assertEquals(listOf(true, true), isOver)
+        assertIs<PaykitRequestsError.NoAnswer>(asked.await().exceptionOrNull())
+        val unconfirmed = PaykitContactPayment.Failure(R.string.wallet__payment_request_identity_unconfirmed)
+        assertEquals<PaykitContactPayment>(unconfirmed, opened.await())
+        val previews = argumentCaptor<PaymentOptions>()
+        verify(wallet, atLeastOnce()).contactDestinationPreview(any(), any(), previews.capture())
+        assertTrue(previews.allValues.none { it.publicEndpointsConfirmed }, "Never at its public details")
+    }
+
+    @Test
+    fun `the feed is readable only once a read of it worked, and one just made is enough`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), clock = clock)
+        val report = receiveReport()
+        val refusals = listOf(
+            WalletException.RetryLater(failure("transport")),
+            WalletException.OutcomeUnknown(failure("transport_no_answer")),
+        )
+        var read: suspend () -> WalletReceiveReport = { report }
+        whenever(wallet.receive()).doSuspendableAnswer { read() }
+        for (refusal in refusals) {
+            read = { throw refusal }
+            assertFalse(sut.isFeedReadable())
+        }
+        val stopped = receiveReport(stopped = true)
+        read = { stopped }
+        assertFalse(sut.isFeedReadable())
+
+        read = { report }
+        clearInvocations(wallet)
+        assertTrue(sut.isFeedReadable())
+        assertTrue(sut.isFeedReadable())
+        verify(wallet).receive()
+
+        advanceTimeBy(1.minutes)
+        read = { awaitCancellation() }
+        assertFalse(withTimeout(10.seconds) { sut.isFeedReadable() })
+        assertFalse(createSut(openWallet = { null }).isFeedReadable())
     }
 
     @Test
@@ -1106,6 +1269,7 @@ class PaykitWalletRequestsTest {
             requests = Lazy { sut },
             walletBackup = walletBackup,
             settingsStore = mock { on { areAllowancesEnabled } doReturn flowOf(true) },
+            underWay = PaykitActionsUnderWay(),
             ioDispatcher = Dispatchers.Unconfined,
         )
     }
@@ -1746,6 +1910,25 @@ class PaykitWalletRequestsTest {
         assertNull(unanswered.failure)
         verify(wallet, never()).payRequest(any(), any())
         assertTrue(sut.paying.value.isEmpty())
+        val key = PaykitIncomingRequest.key(RequestId(PAYER_BYTES, HASH))
+        assertTrue(sut.wasNeverMade(key), "It can be tried again without a read")
+
+        whenever(rails.invoice(any(), any(), anyOrNull())).thenAnswer { throw tooLow }
+        val period = PaykitIncomingRequest(
+            id = RequestId(PAYER_BYTES, HASH),
+            payee = PAYER,
+            amount = PaykitBitcoin.amount(5uL),
+            note = "",
+            createdAtMs = 0L,
+            expiresAtMs = null,
+            status = PaykitIncomingRequest.Status.PAYABLE,
+            manualOnly = false,
+            recurrence = SubscriptionFrequency.DAILY.recurrence(0L),
+            period = BillingPeriod(startsAt = 5uL, endsAt = 9uL),
+            isSubscribed = true,
+        )
+        assertFailsWith<PaykitRailNotSent> { sut.payPeriod(period, plan, lnurl) { true } }
+        assertTrue(sut.wasNeverMade(period.key), "It can be tried again without a read")
     }
 
     @Test

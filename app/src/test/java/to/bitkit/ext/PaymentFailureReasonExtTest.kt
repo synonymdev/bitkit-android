@@ -10,6 +10,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.SendFailureDetails
+import to.bitkit.repositories.LnurlInvoiceTimeoutError
 import to.bitkit.repositories.NodeNotRunningError
 import to.bitkit.repositories.NodeRunTimeoutError
 import to.bitkit.services.SparkError
@@ -81,6 +82,15 @@ class PaymentFailureReasonExtTest {
         assertEquals(message, SparkError.RestoredInvoiceUnverified().toSendFailureMessage(context))
         val wrapped = IllegalStateException(SparkError.RestoredInvoiceUnverified())
         assertEquals(message, wrapped.toSendFailureMessage(context))
+    }
+
+    @Test
+    fun `an LNURL service without an answer shows the existing copy of a failed invoice fetch`() {
+        val message = "Error fetching lnurl invoice"
+        whenever(context.getString(R.string.wallet__payment_failed_description)).thenReturn("Generic payment failed")
+        whenever(context.getString(R.string.wallet__error_lnurl_invoice_fetch)).thenReturn(message)
+
+        assertEquals(message, LnurlInvoiceTimeoutError().toSendFailureDetails(context).message)
     }
 
     @Test
