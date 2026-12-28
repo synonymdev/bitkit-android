@@ -2444,9 +2444,9 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun closeForApproval(pubky: String) {
         if (!ringSignIn.isApprovedFor(pubky, installedEnrollment()?.appId)) return
-        // Right before the close, as one can begin during the reads. One that begins after it moves no money any more.
-        if (requests.get().hasUnansweredPayment) return
-        stop { shutdownLocked(opensAgain = true) }
+        // Asked as the close begins, as one can begin during the reads. One that begins later moves no money any more.
+        if (!requests.get().closeUnlessPaying(::beginStop)) return
+        finishStop { shutdownLocked(opensAgain = true) }
     }
 
     /**
@@ -2806,10 +2806,17 @@ class PaykitWalletService @Inject constructor(
     // that is cancelled or stops waiting leaves it to finish, so the store's writer is released and a later start
     // waits for it.
     private suspend fun <T> stop(block: suspend () -> T): T {
+        beginStop()
+        return finishStop(block)
+    }
+
+    private fun beginStop() {
         generation.incrementAndGet()
         closes.incrementAndGet()
-        return scope.async { mutex.withLock { block() } }.await()
     }
+
+    private suspend fun <T> finishStop(block: suspend () -> T): T =
+        scope.async { mutex.withLock { block() } }.await()
 
     private suspend fun shutdownLocked(
         signingWallet: PaykitSigningWallet? = openSigningWallet,

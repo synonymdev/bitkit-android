@@ -642,22 +642,34 @@ class PaykitWalletRequests internal constructor(
         notifyChanged()
     }
 
-    private val unansweredCalls = AtomicInteger()
+    // Held only to count, or to begin a close, never while either goes on.
+    private val callsLock = Any()
+    private var unansweredCalls = 0
 
     /**
      * Whether a payment made here has no answer from Paykit yet, by hand or under an Allowance. One it answered that
      * isn't confirmed yet doesn't count.
      */
-    val hasUnansweredPayment: Boolean get() = unansweredCalls.get() > 0
+    val hasUnansweredPayment: Boolean get() = synchronized(callsLock) { unansweredCalls > 0 }
+
+    /**
+     * Runs [beginClose] unless a payment has no answer yet, and answers whether it ran. No payment starts to count
+     * meanwhile, so one that counts later finds its wallet closing and moves no money. [beginClose] only notes that.
+     */
+    fun closeUnlessPaying(beginClose: () -> Unit): Boolean = synchronized(callsLock) {
+        if (unansweredCalls > 0) return@synchronized false
+        beginClose()
+        true
+    }
 
     // A payment counts before [pay] asks whether the profile is being deleted, and a deletion begins before it asks for
     // the payments, so one of the two always sees the other.
     private suspend fun <T> counted(pay: suspend () -> T): T {
-        unansweredCalls.incrementAndGet()
+        synchronized(callsLock) { unansweredCalls++ }
         return try {
             pay()
         } finally {
-            unansweredCalls.decrementAndGet()
+            synchronized(callsLock) { unansweredCalls-- }
         }
     }
 

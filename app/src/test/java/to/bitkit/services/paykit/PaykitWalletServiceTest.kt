@@ -2089,7 +2089,17 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         // Nor does it cut off a payment that has no answer yet, also one that began while the approval was read.
         var isPaying = false
-        whenever(requests.hasUnansweredPayment).thenAnswer { isPaying }
+        stubInvoice()
+        val method = service.paymentMethod()
+        var late: Result<MethodOutcome>? = null
+        whenever(requests.closeUnlessPaying(any())).thenAnswer {
+            if (isPaying) return@thenAnswer false
+            it.getArgument<() -> Unit>(0)()
+            // From then on, though the wallet has yet to close.
+            assertSame(old, service.nativeWallet)
+            late = runBlocking { runCatching { method.pay(payment("late")) } }
+            true
+        }
         val signIn = keychain.loadString(Keychain.Key.PAYKIT_RING_SIGN_IN.name)
         whenever(keychain.loadString(Keychain.Key.PAYKIT_RING_SIGN_IN.name))
             .thenAnswer { signIn.also { isPaying = true } }
@@ -2100,6 +2110,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         isPaying = false
         service.closeForApproval(RING_PUBKY)
         assertNull(service.nativeWallet)
+        assertTrue(late?.exceptionOrNull() is MethodException.NotSubmitted, "$late")
 
         whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(true)
         withHost(onLoad = { old }, enrolled = approved) { _, _ -> assertNull(service.tryStart(DISPATCH_ORIGIN)) }
