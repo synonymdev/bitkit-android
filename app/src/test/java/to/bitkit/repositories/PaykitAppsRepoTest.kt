@@ -127,6 +127,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             Unit
         }
         whenever { walletService.appId() }.thenReturn("01")
+        whenever { walletService.signerError(any()) }.thenAnswer { it.getArgument(0) }
         whenever(clock.now()).thenReturn(start)
         openWallet()
     }
@@ -234,6 +235,16 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         assertIs<WalletException.NotSigner>(sut.disconnect(SHOP.appId).exceptionOrNull())
 
         assertTrue(signer.disconnects.isEmpty())
+    }
+
+    @Test
+    fun `an open wallet's list tells too that only the user's tap has this phone sign`() = test {
+        val missing = WalletException.SignerRestoreRequired()
+        signer.failures += missing
+        whenever(walletService.repairSigner(wallet)).doSuspendableAnswer { throw missing }
+        whenever { walletService.signerError(missing) }.thenReturn(WalletException.NotSigner())
+
+        assertIs<WalletException.NotSigner>(sut.loadApps().exceptionOrNull())
     }
 
     @Test

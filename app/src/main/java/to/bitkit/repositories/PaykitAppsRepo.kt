@@ -414,7 +414,8 @@ class PaykitAppsRepo @Inject constructor(
         withContext(ioDispatcher) {
             walletService.startSigner()
             val wallet = walletService.signingWallet()
-            val apps = withSigner(wallet) { it.apps() }
+            val apps = runSuspendCatching { withSigner(wallet) { it.apps() } }
+                .getOrElse { throw walletService.signerError(it) }
             val ownAppId = walletService.appId()
             val names = pubkyStore.data.first().authorizedAppNames[wallet.identity()].orEmpty()
             val finished = finishedDisconnects(wallet)

@@ -1169,6 +1169,8 @@ class PaykitWalletService @Inject constructor(
     private suspend fun otherSignerOf(error: Throwable, key: IdentityKey, tells: Boolean): OtherSigner? {
         val signer = when {
             error is WalletException.UpdateRequired -> OtherSigner.NEWER
+            // Without a saved signer ID only the user's tap finishes that start, see [manageHere].
+            key.ringPubky == null && isStartUnfinished(error) -> OtherSigner.UNKNOWN
             !isManagedElsewhere(error) -> null
             key.ringPubky != null -> OtherSigner.RING
             else -> OtherSigner.UNKNOWN
@@ -1631,6 +1633,15 @@ class PaykitWalletService @Inject constructor(
      * Bitkit, which has its key. Not while another phone goes on with the wallet, see [useThisPhone].
      */
     suspend fun canManageHere(): Boolean = !isPaused.value && ownPubky() != null
+
+    /**
+     * What [error] of a call of the open wallet's signer says, as [startSigner] tells it of a closed one: that another
+     * installation signs, where only [manageHere] can have this one do so.
+     */
+    suspend fun signerError(error: Throwable): Throwable {
+        val pubky = ownPubky()?.takeUnless { isPaused.value } ?: return error
+        return if (isStartUnfinished(error) || lacksSignerId(error, pubky)) WalletException.NotSigner() else error
+    }
 
     // Whether [error] says that the account of [pubky], made in Bitkit, is there and this wallet never knew who signs
     // for it, as where Pubky Ring took it over from an older version of Bitkit. Paykit then asks for a restore, which

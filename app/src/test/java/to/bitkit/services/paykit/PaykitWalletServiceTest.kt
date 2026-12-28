@@ -2200,6 +2200,33 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an open wallet's signer that only the user's tap brings back is told as another one`() = feedTest {
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        val missing = WalletException.SignerRestoreRequired()
+        val unfinished = refusal("account_start_unfinished")
+        val host = mock<WalletHost>()
+        whenever(host.apps(any())).doSuspendableAnswer { throw missing }
+        for (savedId in listOf(byteArrayOf(5), null)) {
+            walletBackup.update { PaykitWalletBackup() }
+            val (service, wallet) = losingWallet(host, savedId) { awaitCancellation() }
+
+            assertFailsWith<WalletException.SignerRestoreRequired> { service.withSigner { it.apps() } }
+
+            assertEquals(RING_PUBKY.takeIf { savedId == null }, service.ringManagedPubky())
+            assertIs<AppError>(service.signerError(AppError("offline")))
+            assertIs<WalletException.NotSigner>(service.signerError(unfinished))
+            val told = service.signerError(missing)
+            if (savedId == null) assertIs<WalletException.NotSigner>(told) else assertSame(missing, told)
+
+            // Another phone goes on with the wallet.
+            service.onPaused(wallet)
+            assertSame(missing, service.signerError(missing))
+            assertSame(unfinished, service.signerError(unfinished))
+            service.shutdown()
+        }
+    }
+
+    @Test
     fun `ring's approval brings a pubky made in bitkit its app back, and it stays bitkit's own`() = feedTest {
         val removed = PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE).removed()
         whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
@@ -2616,6 +2643,31 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verifyBlocking(host, times(1)) { startAccountAgain(any(), anyOrNull(), any(), anyOrNull()) }
         }
         verify(store, never()).replace(any())
+    }
+
+    @Test
+    fun `a start of the account that only the user's tap can finish is told as another signer`() = feedTest {
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        val service = unenrolledPhone()
+        val enrolled = openWallet()
+        withHost(onLoad = { error("Nothing to load") }, enrolled = enrolled) { host, enrollment ->
+            var isUnfinished = true
+            stubApproval(host, enrollment) {
+                if (isUnfinished) throw refusal("account_start_unfinished")
+                SelfEnrollmentApproval(ALICE_BYTES, byteArrayOf(2), "", NEW_SIGNER.signerId)
+            }
+            whenever(host.startAccountAgain(any(), anyOrNull(), any(), anyOrNull())).doSuspendableAnswer {
+                NEW_SIGNER.also { isUnfinished = false }
+            }
+
+            assertEquals(OtherSigner.UNKNOWN, service.tryStart(DISPATCH_ORIGIN))
+            assertFalse(service.start(DISPATCH_ORIGIN), "Ring doesn't sign")
+            assertNull(service.ringManagedPubky())
+            verifyBlocking(host, never()) { startAccountAgain(any(), anyOrNull(), any(), anyOrNull()) }
+
+            service.manageHere(DISPATCH_ORIGIN)
+        }
+        assertSame(enrolled, service.nativeWallet)
     }
 
     @Test
