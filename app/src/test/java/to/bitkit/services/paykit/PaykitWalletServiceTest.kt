@@ -2735,6 +2735,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         doReturn(null).whenever(keychain).loadString(RING_NOTE)
         whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
         assertNull(service.knownRingManagedPubky())
+
+        doReturn(DAMAGED).whenever(keychain).loadString(RING_NOTE)
+        assertNull(service.knownRingManagedPubky(), "A damaged note never says more")
     }
 
     @Test
