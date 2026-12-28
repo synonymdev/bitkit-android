@@ -2259,17 +2259,17 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `a refused session is kept with the enrollment until there is a new one`() = feedTest {
         val service = unenrolledPhone()
         assertFalse(service.isSessionRefused())
-        service.noteSessionRefused(ALICE)
+        service.noteSessionRefused(ALICE, service.wipes)
         assertTrue(service.isSessionRefused(), "Also where nothing is enrolled")
 
         keepEnrollment(ownEnrollment(BOB))
-        service.noteSessionRefused(ALICE)
+        service.noteSessionRefused(ALICE, service.wipes)
         assertEquals(false, savedEnrollment()?.isSessionRefused)
 
         val ends = listOf<suspend (PaykitWalletService) -> Unit>({ it.forgetSessionRefused() }, { it.signOut() })
         for (end in ends) {
             keepEnrollment(ownEnrollment())
-            service.noteSessionRefused(ALICE)
+            service.noteSessionRefused(ALICE, service.wipes)
             assertTrue(service.isSessionRefused())
             assertTrue(createSut(StandardTestDispatcher(testScheduler)).isSessionRefused(), "After a restart")
 
@@ -2278,6 +2278,24 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertFalse(service.isSessionRefused())
             assertEquals("0102", savedEnrollment()?.appId)
         }
+    }
+
+    @Test
+    fun `a refused session of the wiped identity isn't kept`() = feedTest {
+        val service = unenrolledPhone()
+        val wipesBefore = service.wipes
+        service.tearingDown {
+            service.noteSessionRefused(ALICE, wipesBefore)
+            assertNull(savedEnrollment())
+            // Asked about while the wipe was under way.
+            service.noteSessionRefused(ALICE, service.wipes)
+            assertNull(savedEnrollment())
+        }
+        service.noteSessionRefused(ALICE, wipesBefore)
+        assertNull(savedEnrollment())
+
+        service.noteSessionRefused(ALICE, service.wipes)
+        assertTrue(service.isSessionRefused(), "Of the next wallet")
     }
 
     @Test
@@ -2291,7 +2309,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         keepEnrollment(ownEnrollment())
         assertEquals(RING_PUBKY, service.ringManagedPubky(), "Known until the app ends")
 
-        service.noteSessionRefused(ALICE)
+        service.noteSessionRefused(ALICE, service.wipes)
 
         val restarted = createSut(StandardTestDispatcher(testScheduler))
         assertTrue(restarted.isSessionRefused())
@@ -2314,7 +2332,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         )
         for ((index, copy) in copies(before).withIndex()) {
             keepEnrollment(before)
-            service.noteSessionRefused(ALICE)
+            service.noteSessionRefused(ALICE, service.wipes)
 
             stateStore.save(copy)
 
@@ -2324,7 +2342,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         for ((index, copy) in copies(before.sessionRefused()).withIndex()) {
             keepEnrollment(before)
-            service.noteSessionRefused(ALICE)
+            service.noteSessionRefused(ALICE, service.wipes)
             service.forgetSessionRefused()
 
             stateStore.save(copy)
@@ -2353,7 +2371,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         )
         for ((index, change) in changes.withIndex()) {
             keepEnrollment(approved)
-            service.noteSessionRefused(ALICE)
+            service.noteSessionRefused(ALICE, service.wipes)
             assertEquals("ring_session", service.ringGrant(ALICE)?.sessionSecret, "$index")
 
             change()
@@ -2408,7 +2426,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             withHost(onLoad = { removed }) { host, enrolling ->
                 stubApproval(host, enrolling) { throw WalletException.NotSigner() }
                 service.tryStart(DISPATCH_ORIGIN)
-                if (enrollment == null) service.noteSessionRefused(ALICE)
+                if (enrollment == null) service.noteSessionRefused(ALICE, service.wipes)
 
                 assertRefusedAfterRestarts(name)
             }
@@ -2545,6 +2563,30 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `without an answer about ring's approval an installed app opens, and another start is tried later`() =
+        feedTest {
+            whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+            val service = unenrolledPhone()
+            keepEnrollment(PaykitEnrollmentState.fresh(ALICE).sessionRefused())
+            stubSessionEnded(RingApprovalUnanswered)
+            withHost(onLoad = { error("Nothing to load") }) { _, enrollment ->
+                assertNull(service.tryStart(DISPATCH_ORIGIN))
+                verifyBlocking(enrollment, never()) { beginEnrollment(any(), any()) }
+            }
+            assertNull(service.nativeWallet)
+            assertTrue(service.mayOpenLater.value)
+            assertTrue(service.isSessionRefused())
+
+            installUnreadable(ownEnrollment().sessionRefused())
+            stubSessionEnded(RingApprovalUnanswered)
+            val wallet = openWallet()
+            whenever(wallet.appId()).thenReturn(byteArrayOf(1, 2))
+            withHost(onLoad = { wallet }) { _, _ -> assertNull(service.tryStart(DISPATCH_ORIGIN)) }
+            assertSame(wallet, service.nativeWallet)
+            assertTrue(service.isSessionRefused())
+        }
+
+    @Test
     fun `the user's tap to manage a pubky in bitkit doesn't wait for ring's approval`() = feedTest {
         whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
         val service = unenrolledPhone()
@@ -2576,9 +2618,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     // Only Ring's approval brings the signed-in identity a session.
-    private suspend fun stubSessionEnded() =
-        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any()))
-            .thenReturn(Result.failure(PubkySignInEndedError))
+    private suspend fun stubSessionEnded(error: Throwable = PubkySignInEndedError) =
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.failure(error))
 
     @Test
     fun `ring manages a pubky made in bitkit too whose signer this wallet never knew`() = feedTest {

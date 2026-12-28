@@ -424,6 +424,22 @@ class PubkyServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `signInForDispatch brings the paths of the wallet, also without a session before it`() = test {
+        whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
+        val signedIn = grantSession(secret = "wallet-secret", capabilities = WALLET_CAPABILITIES)
+        for (held in listOf(null, "/pub/pubky.app/:rw", "/pub/pubky.app/:rw,$WALLET_CAPABILITIES")) {
+            coreCalls.clear()
+            held?.let { signInWith(capabilities = it) }
+
+            onPubkyQueue(signIn = signedIn) { sut.signInForDispatch("secret") }
+
+            assertEquals(1, coreCalls.count { it == "pubkyGrantSignIn" }, held)
+            assertTrue(signInCapabilities.split(',').containsAll(WALLET_CAPABILITIES.split(',')), held)
+            assertEquals("wallet-secret", sut.dispatchSessionSecret(PUBLIC_KEY), held)
+        }
+    }
+
+    @Test
     fun `a session refresh adds no dispatch paths the session lacks`() = test {
         signInWith(capabilities = "/pub/pubky.app/:rw")
         val refreshed = grantSession(secret = "refreshed-secret", capabilities = "/pub/pubky.app/:rw")

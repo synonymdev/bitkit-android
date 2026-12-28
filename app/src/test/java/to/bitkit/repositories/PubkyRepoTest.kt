@@ -124,6 +124,7 @@ import to.bitkit.services.paykit.PaykitRingSignIn
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.RingApproval
+import to.bitkit.services.paykit.RingApprovalUnanswered
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.utils.AppError
@@ -3827,7 +3828,7 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService, never()) { signIn(any()) }
         // Known from the first start on.
         verifyBlocking(pubkyService, times(1)) { isGrantOver("own_session") }
-        verifyBlocking(paykitWalletService, times(1)) { noteSessionRefused(any()) }
+        verifyBlocking(paykitWalletService, times(1)) { noteSessionRefused(any(), any()) }
         verifyBlocking(paykitWalletService, never()) { onSignInRevoked(any()) }
         verifyBlocking(keychain, never()) { delete(any()) }
         verifyBlocking(pubkyStore, never()) { reset() }
@@ -3850,7 +3851,7 @@ class PubkyRepoTest : BaseUnitTest() {
             verifyBlocking(pubkyService, never()) { isGrantOver(any()) }
             assertFalse(isRefused.value)
         }
-        verifyBlocking(paykitWalletService, never()) { noteSessionRefused(any()) }
+        verifyBlocking(paykitWalletService, never()) { noteSessionRefused(any(), any()) }
     }
 
     @Test
@@ -3863,15 +3864,18 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService, never()) { isGrantOver(any()) }
 
         // The refusal can come from a wrong clock.
-        stubRefusedOwnSession()
-        whenever(pubkyService.isGrantOver("own_session")).thenReturn(false)
-        sut = createSut()
-        sut.awaitInitialization()
-        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
-        assertFalse(sut.sessionRestorationFailed.value)
+        for (approval in listOf(null, RingApproval.UNKNOWN)) {
+            stubRefusedOwnSession()
+            whenever(pubkyService.isGrantOver("own_session")).thenReturn(false)
+            whenever(paykitWalletService.checkApproval(VALID_SELF_KEY.removePrefix("pubky"))).thenReturn(approval)
+            sut = createSut()
+            sut.awaitInitialization()
+            assertEquals(VALID_SELF_KEY, sut.publicKey.value, "$approval")
+            assertFalse(sut.sessionRestorationFailed.value, "$approval")
+        }
 
         assertFalse(isRefused.value)
-        verifyBlocking(paykitWalletService, never()) { noteSessionRefused(any()) }
+        verifyBlocking(paykitWalletService, never()) { noteSessionRefused(any(), any()) }
         verifyBlocking(pubkyService, never()) { signIn(any()) }
     }
 
@@ -3935,21 +3939,32 @@ class PubkyRepoTest : BaseUnitTest() {
         val isRefused = stubRefusedOwnSession(session = "test_secret")
         isRefused.value = true
         val approvals = listOf(
-            // One that ended, or that nobody can vouch for now, is none.
-            suspend { whenever(paykitWalletService.checkApproval(pubky)).thenReturn(RingApproval.ENDED) },
-            suspend { whenever(paykitWalletService.checkApproval(pubky)).thenReturn(RingApproval.UNKNOWN) },
-            suspend {
+            PubkySignInEndedError to suspend {
+                whenever(paykitWalletService.checkApproval(pubky)).thenReturn(RingApproval.ENDED)
+            },
+            // Asked again later.
+            RingApprovalUnanswered to suspend {
+                whenever(paykitWalletService.checkApproval(pubky)).thenReturn(RingApproval.UNKNOWN)
+            },
+            RingApprovalUnanswered to suspend {
                 whenever(paykitWalletService.checkApproval(pubky)).thenReturn(null)
                 whenever(paykitWalletService.ringGrant(pubky)).thenReturn(PaykitRingGrant("app_session", "0102"))
                 whenever(pubkyService.isAppGrantStanding("app_session", "0102")).thenReturn(null)
             },
-            suspend { whenever(pubkyService.isAppGrantStanding("app_session", "0102")).thenReturn(false) },
+            PubkySignInEndedError to suspend {
+                whenever(pubkyService.isAppGrantStanding("app_session", "0102")).thenReturn(false)
+            },
         )
-        for (approval in approvals) {
-            approval()
-            assertEquals(PubkySignInEndedError, sut.ensureDispatchSession("own_secret") { true }.exceptionOrNull())
+        for ((index, approval) in approvals.withIndex()) {
+            val (error, answer) = approval
+            answer()
+            val result = sut.ensureDispatchSession("own_secret") { true }
+            assertEquals<Throwable?>(error, result.exceptionOrNull(), "$index")
+            assertEquals(error == PubkySignInEndedError, sut.needsRingForSession(), "$index")
+            assertEquals(VALID_SELF_KEY, sut.publicKey.value, "$index")
         }
         verifyBlocking(pubkyService, never()) { signIn(any()) }
+        verifyBlocking(pubkyService, never()) { signInForDispatch(any()) }
         verifyBlocking(pubkyService, never()) { ensureDispatchSession(any()) }
         assertTrue(isRefused.value)
 
@@ -3958,7 +3973,48 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.ensureDispatchSession("own_secret") { true }.isSuccess)
         assertFalse(isRefused.value)
         assertTrue(sut.ensureDispatchSession("own_secret") { true }.isSuccess)
-        verifyBlocking(pubkyService, times(1)) { signIn("own_secret") }
+        verifyBlocking(pubkyService, times(1)) { signInForDispatch("own_secret") }
+    }
+
+    @Test
+    fun `a refusal is forgotten with the first session after it, whatever fails then`() = test {
+        val isRefused = stubRefusedOwnSession()
+        isRefused.value = true
+        val pubky = VALID_SELF_KEY.removePrefix("pubky")
+        whenever(paykitWalletService.checkApproval(pubky)).thenReturn(RingApproval.ENDED)
+        sut = createSut()
+        sut.awaitInitialization()
+        assertTrue(isRefused.value)
+
+        whenever(paykitWalletService.checkApproval(pubky)).thenReturn(RingApproval.STANDING)
+        doAnswer { throw TestAppError("Offline") }.whenever(pubkyService).ensureDispatchSession("own_secret")
+        sut.ensureDispatchSession("own_secret") { true }
+        assertFalse(isRefused.value)
+
+        // The homeserver takes the saved session, as after a sign-in that the app didn't live to note.
+        isRefused.value = true
+        doReturn(VALID_SELF_KEY).whenever(pubkyService).importSession("own_session")
+        sut = createSut()
+        sut.awaitInitialization()
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertFalse(isRefused.value)
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+    }
+
+    @Test
+    fun `a refusal is kept with the wipes that had begun before the homeserver was asked`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubRefusedOwnSession(session = "test_secret")
+        var wipes = 1
+        whenever(paykitWalletService.wipes).thenAnswer { wipes }
+        doAnswer {
+            wipes += 1
+            throw unauthorized()
+        }.whenever(pubkyService).importSession("test_secret")
+
+        assertTrue(sut.needsRingForSession())
+
+        verifyBlocking(paykitWalletService) { noteSessionRefused(VALID_SELF_KEY.removePrefix("pubky"), 1) }
     }
 
     @Test
@@ -3967,18 +4023,18 @@ class PubkyRepoTest : BaseUnitTest() {
         val isRefused = stubRefusedOwnSession(session = "test_secret")
         isRefused.value = true
 
-        whenever(pubkyService.signIn("own_secret")).thenAnswer { throw TestAppError("Offline") }
+        whenever(pubkyService.signInForDispatch("own_secret")).thenAnswer { throw TestAppError("Offline") }
         assertTrue(sut.ensureDispatchSessionToManage("own_secret") { true }.isFailure)
         assertTrue(isRefused.value)
         // The tap says nothing for what comes after it.
         assertEquals(PubkySignInEndedError, sut.ensureDispatchSession("own_secret") { true }.exceptionOrNull())
         assertTrue(sut.ensureDispatchSessionToManage("own_secret") { false }.isSuccess)
-        verifyBlocking(pubkyService, times(1)) { signIn(any()) }
+        verifyBlocking(pubkyService, times(1)) { signInForDispatch(any()) }
 
-        doReturn(Unit).whenever(pubkyService).signIn("own_secret")
+        doReturn(Unit).whenever(pubkyService).signInForDispatch("own_secret")
         assertTrue(sut.ensureDispatchSessionToManage("own_secret") { true }.isSuccess)
         assertFalse(isRefused.value)
-        verifyBlocking(pubkyService, times(2)) { signIn("own_secret") }
+        verifyBlocking(pubkyService, times(2)) { signInForDispatch("own_secret") }
 
         // Nobody found this session refused before the tap.
         clearInvocations(pubkyService)
@@ -3986,7 +4042,8 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService, never()) { importSession("test_secret") }
         assertTrue(sut.ensureDispatchSessionToManage("own_secret") { true }.isSuccess)
         assertFalse(isRefused.value)
-        verifyBlocking(pubkyService, times(1)) { signIn("own_secret") }
+        verifyBlocking(pubkyService, times(1)) { signInForDispatch("own_secret") }
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
     }
 
     @Test
@@ -4062,7 +4119,6 @@ class PubkyRepoTest : BaseUnitTest() {
 
             // The next one comes with the wallet's start.
             whenever(paykitWalletService.checkApproval(pubky)).thenReturn(RingApproval.STANDING)
-            doReturn(Unit).whenever(pubkyService).signIn("own_secret")
             assertTrue(sut.ensureDispatchSession("own_secret") { true }.isSuccess, "$index")
             assertFalse(isRefused.value, "$index")
         }
@@ -4117,7 +4173,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val isRefused = MutableStateFlow(false)
         whenever(paykitWalletService.ringManagedPubky()).thenReturn(pubky)
         whenever(paykitWalletService.isSessionRefused()).thenAnswer { isRefused.value }
-        whenever(paykitWalletService.noteSessionRefused(pubky)).thenAnswer {
+        whenever(paykitWalletService.noteSessionRefused(eq(pubky), any())).thenAnswer {
             isRefused.value = true
             Unit
         }
@@ -11427,6 +11483,33 @@ class PubkyRepoTest : BaseUnitTest() {
         assertFalse(sut.sessionRestorationFailed.value)
         restore.answer = { VALID_SELF_KEY }
         assertTrue(sut.restoreSessionIfNeeded())
+    }
+
+    @Test
+    fun `the paykit wallet waits for a deferred restoration instead of signing in`() = test {
+        val restore = stubSavedSessionRestore()
+        restore.answer = { throw PubkyException.Transport("Offline") }
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("own_secret")
+        whenever(paykitWalletService.ringManagedPubky()).thenReturn(null)
+        var session: String? = null
+        whenever(pubkyService.currentPublicKey()).thenAnswer { session }
+        whenever(pubkyService.ensureDispatchSession("own_secret")).thenAnswer {
+            checkNotNull(session) { "No Pubky session to extend" }
+            false
+        }
+        sut.initialize()
+        assertTrue(sut.awaitsSession.value)
+
+        assertTrue(sut.ensureDispatchSession("own_secret") { true }.isFailure)
+        assertTrue(sut.awaitsSession.value)
+
+        restore.answer = { VALID_SELF_KEY.also { session = it } }
+        assertTrue(sut.restoreSessionIfNeeded())
+        assertTrue(sut.ensureDispatchSession("own_secret") { true }.isSuccess)
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        // The saved session stays the only one.
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+        verifyBlocking(pubkyService, never()) { signInForDispatch(any()) }
     }
 
     @Test

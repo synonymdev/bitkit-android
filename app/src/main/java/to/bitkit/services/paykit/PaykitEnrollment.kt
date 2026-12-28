@@ -302,8 +302,12 @@ class KeychainPaykitEnrollmentStateStore(
         load()?.let(keep)?.let { write(it) } ?: delete()
     }
 
-    /** Keeps that the homeserver refused the session of [identity], also where nothing is enrolled for it. */
-    suspend fun saveSessionRefused(identity: String) = saving.withLock {
+    /**
+     * Keeps that the homeserver refused the session of [identity], also where nothing is enrolled for it. Saves nothing
+     * once more wipes began than the [wipesBefore] of when it was asked, as [update].
+     */
+    suspend fun saveSessionRefused(identity: String, wipesBefore: Int) = saving.withLock {
+        if (wipes != wipesBefore) return@withLock
         val state = load() ?: PaykitEnrollmentState.fresh(identity)
         if (state.isFor(identity)) write(state.sessionRefused())
     }
