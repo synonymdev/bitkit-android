@@ -556,6 +556,21 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an app ring approved stays so where another installation signs, until this phone does`() = test {
+        val given = PaykitEnrollmentState.fresh(IDENTITY).ringApproved().restored(APP_ID, SAVED_SIGNER_ID)
+        for ((error, isRingApproved) in listOf(WalletException.NotSigner() to true, null to false)) {
+            stateStore.state = given
+            steps.restoreError = error
+
+            sut.restoreMissingSigner(IDENTITY, IDENTITY_SECRET, ORIGIN) { true }
+
+            val kept = assertNotNull(stateStore.state)
+            assertNull(kept.missingSignerId)
+            assertEquals(isRingApproved, kept.isRingApproved)
+        }
+    }
+
+    @Test
     fun `an enrollment that went or was replaced while the signer came back stays as it is`() = test {
         for (current in listOf(null, PaykitEnrollmentState.fresh(IDENTITY))) {
             saveSignerId()
