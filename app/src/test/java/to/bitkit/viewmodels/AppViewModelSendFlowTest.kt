@@ -17604,6 +17604,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request opened while the device clock is behind says so`() = test {
+        whenever(context.getString(R.string.wallet__contact_pay_clock_behind)).thenReturn("Clock behind")
+        stubDestinations { refuse("waiting_for_list_clock_behind") }
+        sut.setIsAuthenticated(true)
+
+        sut.openPaymentRequest(incomingRequest())
+        advanceTimeBy(30.seconds)
+        runCurrent()
+
+        assertNull(sut.currentSheet.value)
+        verifyBlocking(paykitRequests, times(15)) { destinations(any(), anyOrNull()) }
+        val toasts = argumentCaptor<Toast>()
+        verify(toastManager, times(2)).enqueue(toasts.capture())
+        assertEquals(listOf("Clock behind", "Clock behind"), toasts.allValues.map { it.description })
+    }
+
+    @Test
     fun `a request with nowhere to pay it closes with the reason and can be opened again`() = test {
         val request = incomingRequest()
         var code = ""
