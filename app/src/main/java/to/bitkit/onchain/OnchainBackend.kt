@@ -198,8 +198,11 @@ interface OnchainBackend : OnchainSendWallet {
      */
     suspend fun watchedReceiveIndexes(): Map<AddressType, UInt> = emptyMap()
 
-    /** A new receive address of [account], or of the primary address type when it is null. */
-    suspend fun newAddress(account: OnchainAccount? = null): OnchainAddress
+    /**
+     * A new receive address of [account], or of the primary address type when it is null. One that [isForContact] is
+     * refused while it is the last one the wallet has to give before a scan.
+     */
+    suspend fun newAddress(account: OnchainAccount? = null, isForContact: Boolean = false): OnchainAddress
     suspend fun addressAt(account: OnchainAccount, keychain: OnchainKeychain, index: UInt): OnchainAddress
     suspend fun addresses(
         account: OnchainAccount,

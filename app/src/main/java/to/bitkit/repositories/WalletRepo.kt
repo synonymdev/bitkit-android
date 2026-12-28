@@ -1028,7 +1028,7 @@ class WalletRepo @Inject constructor(
                         addressTypesToMonitor = ALL_ADDRESS_TYPE_STRINGS,
                     )
                 }
-                saveWalletSeed.saveExisting(mnemonic, bip39Passphrase)
+                saveWalletSeed.saveExisting(mnemonic, bip39Passphrase, isRestored = true)
             }
             hasScreen.update { true }
             setWalletExistsState()

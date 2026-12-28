@@ -90,6 +90,20 @@ class OnchainReceiveViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a missing address is taken before the scan as soon as the wallet hands one out`() = test {
+        givenAddress()
+        oweScan()
+        backgroundScope.launch { sut.awaitAddress() }
+        verify(walletRepo, never()).replaceReusableReceiveAddress()
+
+        readiness.update { it.copy(handsOutBeforeScan = true) }
+
+        verify(walletRepo).replaceReusableReceiveAddress()
+        readiness.update { it.copy(isScanRunning = true) }
+        verify(walletRepo).replaceReusableReceiveAddress()
+    }
+
+    @Test
     fun `a wallet that is ready is asked for nothing`() = test {
         backgroundScope.launch { sut.awaitAddress() }
         readiness.update { it.copy(isLastSyncFailed = true) }

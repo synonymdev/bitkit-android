@@ -52,10 +52,13 @@ class SaveWalletSeedUseCase @Inject constructor(
         save(mnemonic, passphrase)
     }
 
-    /** For words the user had before. An on-chain store that is still here could be out of date for them. */
-    suspend fun saveExisting(mnemonic: String, passphrase: String?, walletIndex: Int = 0) {
+    /**
+     * For words the user had before. An on-chain store that is still here could be out of date for them. With
+     * [isRestored] the user entered them; without it they come from the React Native app on this phone.
+     */
+    suspend fun saveExisting(mnemonic: String, passphrase: String?, walletIndex: Int = 0, isRestored: Boolean = false) {
         requireNoSeed()
-        onchainWallet.wipeForSeed(walletIndex)
+        onchainWallet.wipeForSeed(walletIndex, isRestored)
         save(mnemonic, passphrase)
     }
 

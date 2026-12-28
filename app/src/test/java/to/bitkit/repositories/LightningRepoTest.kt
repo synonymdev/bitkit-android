@@ -2369,7 +2369,7 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `pending wallet recovery blocks new receiving data while node remains available`() = test {
         startNodeForTesting()
-        whenever(onchainBackend.newAddress(anyOrNull()))
+        whenever(onchainBackend.newAddress(anyOrNull(), any()))
             .thenReturn(OnchainAddress("address", 0u, OnchainKeychain.RECEIVE))
         for (marker in listOf(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE, Keychain.Key.USDT_PENDING_BACKUP_RESTORE)) {
             whenever(keychain.exists(marker.name)).thenReturn(true)
@@ -2381,7 +2381,7 @@ class LightningRepoTest : BaseUnitTest() {
             assertTrue(sut.sync().isSuccess)
             whenever(keychain.exists(marker.name)).thenReturn(false)
         }
-        verify(onchainBackend, never()).newAddress(anyOrNull())
+        verify(onchainBackend, never()).newAddress(anyOrNull(), any())
         verify(lightningService, never()).receive(anyOrNull(), any(), any())
         verify(lightningService, never()).receiveMsats(any(), any(), any())
         assertEquals("address", sut.newAddress().getOrThrow())
@@ -4096,7 +4096,7 @@ class LightningRepoTest : BaseUnitTest() {
         val failure = IllegalStateException("Keychain unavailable")
         whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenThrow(failure)
         assertEquals(failure, sut.newAddress().exceptionOrNull())
-        verify(onchainBackend, never()).newAddress(anyOrNull())
+        verify(onchainBackend, never()).newAddress(anyOrNull(), any())
     }
 
     @Test
@@ -4107,7 +4107,7 @@ class LightningRepoTest : BaseUnitTest() {
             startNodeForTesting()
             assertIs<WalletBackupRestorePendingError>(sut.newAddress().exceptionOrNull())
         }
-        verify(onchainBackend, never()).newAddress(anyOrNull())
+        verify(onchainBackend, never()).newAddress(anyOrNull(), any())
     }
 
     @Test
@@ -4230,12 +4230,24 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `newAddress needs no running node`() = test {
         val testAddress = "test_address"
-        whenever(onchainBackend.newAddress(anyOrNull()))
+        whenever(onchainBackend.newAddress(anyOrNull(), any()))
             .thenReturn(OnchainAddress(testAddress, 0u, OnchainKeychain.RECEIVE))
 
         val result = sut.newAddress()
         assertEquals(testAddress, result.getOrNull())
         assertEquals(testAddress, result.getOrNull())
+    }
+
+    @Test
+    fun `an address for a contact is asked for as one`() = test {
+        val account = OnchainAccount(AddressType.P2WPKH)
+        whenever(onchainBackend.newAddress(account, isForContact = true))
+            .thenReturn(OnchainAddress("contact", 1u, OnchainKeychain.RECEIVE))
+        whenever(onchainBackend.newAddress(account, isForContact = false))
+            .thenReturn(OnchainAddress("receive", 2u, OnchainKeychain.RECEIVE))
+
+        assertEquals("contact", sut.newAddressInfoForType(AddressType.P2WPKH, isForContact = true).getOrThrow().address)
+        assertEquals("receive", sut.newAddressInfoForType(AddressType.P2WPKH).getOrThrow().address)
     }
 
     @Test

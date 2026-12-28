@@ -524,7 +524,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
             val ordinaryAddress = if (isPublic) cacheStore.data.first().onchainAddress else null
             val clearsBefore = clears
-            val addressInfo = nextAvailableAddress(addressType, ordinaryAddress)
+            val addressInfo = nextAvailableAddress(addressType, ordinaryAddress, isForContact = true)
             val receiveIndex = addressInfo.index.toInt()
             val assignment = PrivatePaykitStoredAssignmentData(
                 addressType = addressTypeKey,
@@ -621,13 +621,14 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     private suspend fun nextAvailableAddress(
         addressType: AddressType,
         ordinaryAddress: String? = null,
+        isForContact: Boolean = false,
     ): OnchainAddress {
         requireReadableLedger()
         prepareReusableReceive(addressType).getOrThrow()
         val addressTypeKey = addressType.toSettingsString()
         var previousIndex = -1
         while (true) {
-            val candidate = lightningRepo.newAddressInfoForType(addressType).getOrThrow()
+            val candidate = lightningRepo.newAddressInfoForType(addressType, isForContact).getOrThrow()
             val candidateIndex = candidate.index.toInt()
             if (candidateIndex <= previousIndex || isUnavailableForReusableReceive(candidateIndex, addressTypeKey)) {
                 throw PrivatePaykitAddressReservationError.AddressReservationFailed

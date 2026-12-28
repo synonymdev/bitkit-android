@@ -8,7 +8,9 @@ to `OnchainEffectsRouter`. With the app in front it shows the received sheet, ot
 
 A payment first seen in a block is told only when that block is less than one hour old by the device
 clock. What the full scan after a restore or an update finds stays silent, however new it is (#1342),
-while a payment that arrives later is told again. The restore journey needs a throwaway emulator, since it
+while a payment that arrives later is told again. A restored wallet whose last index the old Lightning node
+stored shows an address after its first sync, 20 at most before that scan ended; any other restored wallet
+shows one after the scan. The restore journey needs a throwaway emulator, since it
 wipes the app and restores a public test seed.
 
 The Lightning node still syncs a wallet of its own on the same seed. Its `LDK event fired` lines with

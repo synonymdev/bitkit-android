@@ -33,7 +33,10 @@ sealed interface OnchainWalletPhase {
 enum class OnchainUnavailableCause { UPDATE_REQUIRED, OTHER_WALLET, STORAGE, OTHER }
 
 /**
- * @property scanOwed A loaded account owes a full scan, so it hands out no address and the balance can still grow.
+ * @property scanOwed A loaded account owes a full scan, so the balance can still grow and it hands out no address,
+ * unless [handsOutBeforeScan].
+ * @property handsOutBeforeScan The primary account owes a scan and may hand out an address all the same.
+ * @property isRestored The user restored the wallet on this phone.
  * @property isLastSyncFailed The last sync failed. Not set by one that a running scan refused.
  * @property isLastScanFailed The last scan failed. It is tried again.
  * @property isOffline The phone has no network, so nothing syncs or scans until it is back.
@@ -45,6 +48,8 @@ data class OnchainReadinessState(
     val isScanRunning: Boolean = false,
     val importOwed: Boolean = false,
     val syncOwed: Boolean = false,
+    val handsOutBeforeScan: Boolean = false,
+    val isRestored: Boolean = false,
     val syncedOnce: Boolean = true,
     val lastSyncAt: Instant? = null,
     val isLastSyncFailed: Boolean = false,
@@ -110,6 +115,8 @@ class OnchainReadiness @Inject constructor() {
             scanOwed = facts.scanOwed,
             importOwed = facts.importOwed,
             syncOwed = facts.syncOwed,
+            handsOutBeforeScan = facts.handsOutBeforeScan,
+            isRestored = facts.isRestored,
             syncedOnce = facts.syncedOnce,
         )
     }

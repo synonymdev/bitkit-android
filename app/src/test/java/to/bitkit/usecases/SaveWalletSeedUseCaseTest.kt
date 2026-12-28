@@ -5,6 +5,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
@@ -78,7 +79,7 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
             markError?.let { error -> throw error }
             Unit
         }
-        whenever { onchainWallet.wipeForSeed(0) }.doSuspendableAnswer { step("wipe") }
+        whenever { onchainWallet.wipeForSeed(eq(0), any()) }.doSuspendableAnswer { step("wipe") }
         whenever { cacheStore.update(any()) }.doSuspendableAnswer {
             step("cache")
             cache = it.getArgument<(AppCacheData) -> AppCacheData>(0)(cache)
@@ -124,6 +125,14 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
 
         assertEquals(listOf("wipe", "cache", "delete $PASSPHRASE", "save $PASSPHRASE", "save $SEED"), steps)
         assertEquals(FRESH, cache)
+        // Only words the user entered make a restored wallet
+        verify(onchainWallet).wipeForSeed(0, isRestored = false)
+    }
+
+    @Test
+    fun `words the user entered are noted as restored`() = test {
+        sut.saveExisting("words", null, isRestored = true)
+        verify(onchainWallet).wipeForSeed(0, isRestored = true)
     }
 
     @Test

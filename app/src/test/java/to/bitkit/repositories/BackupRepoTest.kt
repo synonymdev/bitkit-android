@@ -2296,7 +2296,7 @@ class BackupRepoTest : BaseUnitTest() {
             keychain,
         )
         whenever { lightningRepo.revealReceiveAddresses(any(), any()) }.thenReturn(Result.success(Unit))
-        whenever { lightningRepo.newAddressInfoForType(any()) }.thenReturn(
+        whenever { lightningRepo.newAddressInfoForType(any(), any()) }.thenReturn(
             Result.success(OnchainAddress("address12", 12u, OnchainKeychain.RECEIVE)),
             Result.success(OnchainAddress("address13", 13u, OnchainKeychain.RECEIVE)),
         )
@@ -7807,7 +7807,7 @@ class BackupRepoTest : BaseUnitTest() {
         assertFalse(sut.hasPendingWalletRestore())
         assertNull(keychain.loadString(Keychain.Key.PAYKIT_PENDING_PUBLIC_ADDRESS_RESTORE.name))
         assertTrue(reservationStore.data.first().quarantinedPublicAddresses.isEmpty())
-        whenever(lightningRepo.newAddressInfoForType(any()))
+        whenever(lightningRepo.newAddressInfoForType(any(), any()))
             .thenReturn(Result.success(OnchainAddress("bcrt1qreceive", 0u, OnchainKeychain.RECEIVE)))
         assertEquals("bcrt1qreceive", restartedReservations.nextReusableReceiveAddress().getOrThrow())
         sut.triggerBackup(BackupCategory.METADATA).getOrThrow()

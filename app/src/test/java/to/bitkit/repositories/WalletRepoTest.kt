@@ -1272,7 +1272,7 @@ class WalletRepoTest : BaseUnitTest() {
             }
         }
         whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
-        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH))
+        whenever(lightningRepo.newAddressInfoForType(eq(AddressType.P2WPKH), any()))
             .thenReturn(Result.success(OnchainAddress(ADDRESS_NEW, 2u, OnchainKeychain.RECEIVE)))
         whenever(coreService.isAddressUsed(address)).thenReturn(false)
         val reservationRepo = PrivatePaykitAddressReservationRepo(
@@ -1299,7 +1299,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(address, sut.walletState.value.onchainAddress)
         assertEquals("bitcoin:$address", sut.walletState.value.bip21)
         assertEquals(address, cache.value.onchainAddress)
-        verify(lightningRepo, never()).newAddressInfoForType(any())
+        verify(lightningRepo, never()).newAddressInfoForType(any(), any())
     }
 
     @Test
@@ -2101,7 +2101,7 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals("", sut.walletState.value.onchainAddress)
         assertEquals(BalanceState(), sut.balanceState.value)
         verify(onchainWallet).stop()
-        verify(onchainWallet, never()).wipeForSeed(any())
+        verify(onchainWallet, never()).wipeForSeed(any(), any())
     }
 
     @Test
@@ -2113,6 +2113,7 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         verify(keychain).saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
+        verify(onchainWallet).wipeForSeed(0, isRestored = true)
     }
 
     @Test

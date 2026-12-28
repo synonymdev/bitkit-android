@@ -1231,15 +1231,17 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch { onchainEffects.notices.collect { showOnchainNotice(it) } }
         viewModelScope.launch { onchainEffects.listed.collect { followListedTransactions(it) } }
         viewModelScope.launch {
-            // Paykit publishes without savings while the wallet gives no address
-            onchainReadiness.state.map { it.addressWait() == OnchainAddressWait.NONE }
+            // Paykit publishes without savings while the wallet gives no address. Before the scan of a restored wallet
+            // it can be refused one while the receive screen is not, so the end of the scan counts too
+            onchainReadiness.state.map { (it.addressWait() == OnchainAddressWait.NONE) to it.scanOwed }
                 .distinctUntilChanged()
                 .drop(1)
-                .filter { it }
+                .filter { (hasAddress, _) -> hasAddress }
                 .collect {
                     if (!isPaykitEnabled.value) return@collect
                     refreshPublicPaykitEndpointsIfEnabled()
-                    refreshPrivatePaykitEndpointsIfEnabled("savings address available")
+                    // Also a contact in the batch that runs: it can have been refused an address already
+                    refreshPrivatePaykitEndpointsIfEnabled("savings address available", requeueActive = true)
                 }
         }
         viewModelScope.launch {

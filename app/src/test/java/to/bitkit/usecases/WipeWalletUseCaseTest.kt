@@ -40,6 +40,7 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -428,7 +429,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             keychain,
         )
         val contact = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
+        whenever(lightningRepo.newAddressInfoForType(eq(AddressType.P2WPKH), any())).thenReturn(
             Result.success(OnchainAddress("bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq", 1u, OnchainKeychain.RECEIVE)),
         )
         assertTrue(reservations.currentOrRotatedAddress(contact).isFailure)

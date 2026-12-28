@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -43,6 +44,7 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.ServiceError
+import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -658,6 +660,30 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `the screens hear at once that an account hands out no more before its scan`() = starterTest {
+        givenStarted()
+        val told = argumentCaptor<() -> Unit>()
+        verify(wallet).setFactsHandler(told.capture())
+        whenever { wallet.facts() }.thenReturn(OWING.copy(handsOutBeforeScan = true))
+        told.firstValue()
+        settle()
+        assertTrue(readiness.state.value.handsOutBeforeScan)
+
+        whenever { wallet.facts() }.thenReturn(OWING)
+        told.firstValue()
+        settle()
+
+        assertFalse(readiness.state.value.handsOutBeforeScan)
+    }
+
+    @Test
+    fun `the wallet hears of the start of the node, and a record that fails stops none`() = starterTest {
+        whenever { wallet.nodeStarts(0) }.thenAnswer { throw IOException("disk full") }
+        sut.beforeNodeStarts(0)
+        verify(wallet).nodeStarts(0)
+    }
+
+    @Test
     fun `after the start of the node the indexes are read again before the sync`() = starterTest {
         givenStarted()
         calls.clear()
@@ -900,6 +926,20 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(0, count("scan"))
 
         advance(2.minutes)
+        assertEquals(1, count("scan"))
+    }
+
+    @Test
+    fun `the receive screen holds nothing back on a restored wallet, an offered cancel does`() = starterTest {
+        sut.holdScan(OnchainScanHold.RECEIVE_ADDRESS)
+        val cancel = sut.holdScan(OnchainScanHold.OFFERED_CANCEL)
+        givenStarted(OWING.copy(completeOnce = true, isRestored = true))
+        advance(5.seconds)
+        assertEquals(0, count("scan"))
+
+        cancel.close()
+        settle()
+
         assertEquals(1, count("scan"))
     }
 

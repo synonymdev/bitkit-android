@@ -157,6 +157,34 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
 
         assertEquals(OnchainWalletFloors().withLostStore(), lost)
         assertFalse(lost.syncedOnce || lost.completeOnce || lost.nodeIndexCurrent || lost.mayHandOut(SEGWIT))
+        val restored = OnchainWalletFloors(restored = true, completeOnce = true, requiredGap = 1_000u)
+            .indexed(SEGWIT)
+            .handedOut(SEGWIT, 3u)
+        assertEquals(OnchainWalletFloors().withLostStore(), restored.withLostStore())
+    }
+
+    @Test
+    fun `an account of a restored wallet hands out 20 addresses before its scan once the view is complete`() = test {
+        val waiting = OnchainWalletFloors(restored = true, requiredGap = 1_000u).indexed(SEGWIT)
+        assertFalse(waiting.mayHandOut(SEGWIT))
+        val known = waiting.copy(completeOnce = true)
+        assertTrue(known.mayHandOut(SEGWIT, 20u))
+        assertFalse(known.mayHandOut(SEGWIT, 21u))
+        assertFalse(known.mayHandOut(TAPROOT))
+        assertFalse(known.indexed(SERVER_ACCOUNT).mayHandOut(SERVER_ACCOUNT))
+        assertFalse(known.reserved(SEGWIT, 5u).mayHandOut(SEGWIT))
+        assertTrue(known.handedOut(SEGWIT, 19u).mayHandOut(SEGWIT))
+        val usedUp = known.handedOut(SEGWIT, 20u)
+        assertFalse(usedUp.mayHandOut(SEGWIT))
+        assertTrue(usedUp.scanned(1_000u, listOf(SEGWIT)).mayHandOut(SEGWIT, 100u))
+        assertTrue(known.isEarly(SEGWIT))
+        assertFalse(known.isEarly(TAPROOT))
+        assertFalse(known.scanned(1_000u, listOf(SEGWIT)).isEarly(SEGWIT))
+        // No limit where ldk-node's index is the last one, and nothing is counted behind the scan
+        val updated = OnchainWalletFloors(nodeIndexCurrent = true, requiredGap = 1_000u).indexed(SEGWIT)
+        assertTrue(updated.handedOut(SEGWIT, 30u).mayHandOut(SEGWIT, 30u))
+        assertFalse(updated.isEarly(SEGWIT))
+        assertEquals(OnchainWalletFloors(), OnchainWalletFloors().handedOut(SEGWIT, 1u))
     }
 
     @Test
@@ -168,6 +196,7 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
                     .requireGap(1_000u)
                     .scanned(1_000u, listOf(SEGWIT, SERVER_ACCOUNT))
                     .copy(requestedGap = 200u, nodeIndexCurrent = true, syncedOnce = true, completeOnce = true)
+                    .copy(restored = true, nodeStarted = true, earlyAddresses = mapOf(SEGWIT.floorKey() to 4u))
                     .indexed(SEGWIT),
                 "3" to OnchainWalletFloors().raise(SERVER_ACCOUNT, 4_000_000_000u),
             )

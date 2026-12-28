@@ -279,7 +279,7 @@ class MigrationServiceTest : BaseUnitTest() {
     @Test
     fun `an import that a wipe ends is not marked as done, so a wipe that fails loses no old wallet`() = test {
         givenOldWallet { null }
-        whenever { saveWalletSeed.saveExisting(any(), anyOrNull(), any()) }.thenAnswer {
+        whenever { saveWalletSeed.saveExisting(any(), anyOrNull(), any(), any()) }.thenAnswer {
             throw CancellationException("Wallet wipe started")
         }
 
