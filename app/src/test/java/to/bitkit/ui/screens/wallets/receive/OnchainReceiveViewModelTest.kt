@@ -2,6 +2,8 @@ package to.bitkit.ui.screens.wallets.receive
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.launchIn
@@ -30,6 +32,7 @@ import to.bitkit.repositories.WalletState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.readyOnchainReadiness
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class OnchainReceiveViewModelTest : BaseUnitTest() {
@@ -188,6 +191,39 @@ class OnchainReceiveViewModelTest : BaseUnitTest() {
         readiness.update { it.copy(isScanRunning = true) }
 
         assertEquals(listOf(700uL), received)
+    }
+
+    @Test
+    fun `an address is replaced after its payment was told, also when it leaves the screen meanwhile`() = test {
+        whenever { pump.tellShown(ADDRESS, 700uL) }.thenReturn(700uL)
+        readiness.update { it.copy(isScanRunning = true) }
+        var isReplaced = false
+        lateinit var screen: Job
+        whenever { walletRepo.refreshReusableReceiveAddress() }.doSuspendableAnswer {
+            screen.cancelAndJoin()
+            isReplaced = true
+            Result.success(Unit)
+        }
+        screen = backgroundScope.launch { sut.showAddress(ADDRESS, received::add) }
+
+        atAddress.emit(700uL)
+        runCurrent()
+
+        assertEquals(listOf(700uL), received)
+        assertTrue(isReplaced)
+    }
+
+    @Test
+    fun `an address with nothing new to tell is not replaced`() = test {
+        whenever { pump.tellShown(ADDRESS, 700uL) }.thenReturn(0uL)
+        readiness.update { it.copy(isScanRunning = true) }
+        backgroundScope.launch { sut.showAddress(ADDRESS, received::add) }
+
+        atAddress.emit(700uL)
+        runCurrent()
+
+        verify(pump).tellShown(ADDRESS, 700uL)
+        verify(walletRepo, never()).refreshReusableReceiveAddress()
     }
 
     @Test

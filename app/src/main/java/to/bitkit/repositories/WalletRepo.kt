@@ -956,9 +956,23 @@ class WalletRepo @Inject constructor(
         val address = getOnchainAddress()
         when {
             address.isEmpty() -> allocateAddress().getOrThrow()
-            privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(address) ||
-                checkAddressUsage(address).getOrThrow() -> replaceReusableOnchainAddress().getOrThrow()
+            privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(address) ->
+                replaceReusableOnchainAddress().getOrThrow()
+
+            isToldPaid(address) -> replaceToldAddress()
+            checkAddressUsage(address).getOrThrow() -> replaceReusableOnchainAddress().getOrThrow()
         }
+    }
+
+    /** Whether the receive screen told the user of money at [address], which the wallet may not list yet. */
+    private suspend fun isToldPaid(address: String): Boolean =
+        cacheStore.data.first().toldOnchainReceipts.any { it.address == address }
+
+    /** Moves on from an address the user knows is paid. It stays while no other one can be handed out. */
+    private suspend fun replaceToldAddress() {
+        val next = privatePaykitAddressReservationRepo.nextReusableReceiveAddress().getOrNull() ?: return
+        clearReusableOnchainAddress()
+        setOnchainAddress(next)
     }
 
     private suspend fun updateBip21Url(): String {

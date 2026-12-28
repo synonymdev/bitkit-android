@@ -85,6 +85,7 @@ import to.bitkit.onchain.OnchainReservedIndexesUnreadable
 import to.bitkit.onchain.OnchainSendAllQuote
 import to.bitkit.onchain.OnchainWalletNotOpen
 import to.bitkit.onchain.OnchainWalletPhase
+import to.bitkit.onchain.OnchainToldReceipt
 import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.onchain.OnchainWalletService
 import to.bitkit.security.WipeCoordinator
@@ -3467,6 +3468,71 @@ class WalletRepoTest : BaseUnitTest() {
         assertTrue(sut.walletState.value.bip21.contains(INVOICE))
         verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
         verify(coreService, never()).isAddressUsed(any())
+    }
+
+    private fun givenToldAddress() = keepCache(
+        AppCacheData(
+            onchainAddress = ADDRESS,
+            bip21 = "bitcoin:$ADDRESS",
+            toldOnchainReceipts = listOf(OnchainToldReceipt(ADDRESS, sats = 700uL)),
+        )
+    )
+
+    @Test
+    fun `an address the user was told a payment for is replaced once, also after a restart`() = test {
+        givenToldAddress()
+        sut = createSut()
+        sut.loadFromCache()
+
+        assertTrue(sut.refreshReceiveState().isSuccess)
+
+        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+        assertEquals(ADDRESS_NEW, cached.onchainAddress)
+        assertTrue(sut.walletState.value.bip21.contains(ADDRESS_NEW))
+
+        // The wallet lists the payment later, and Receive is opened again
+        sut.replacePaidReceiveAddress(ADDRESS).getOrThrow()
+        assertTrue(sut.refreshReceiveState().isSuccess)
+
+        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+        verify(privatePaykitAddressReservationRepo, times(1)).nextReusableReceiveAddress()
+    }
+
+    @Test
+    fun `an address the user was told a payment for stays while no other one is handed out`() = test {
+        givenToldAddress()
+        sut = createSut()
+        sut.loadFromCache()
+        // Also once the wallet lists the payment
+        whenever { coreService.isAddressUsed(ADDRESS) }.thenReturn(true)
+
+        listOf(OnchainWalletScanOwed(), IllegalStateException("disk")).forEach { reason ->
+            whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress())
+                .thenReturn(Result.failure(reason))
+
+            assertTrue(sut.refreshReceiveState().isSuccess, "$reason")
+            assertTrue(sut.refreshReusableReceiveAddress().isSuccess, "$reason")
+
+            val state = sut.walletState.value
+            assertEquals(ADDRESS, state.onchainAddress)
+            assertEquals(ADDRESS, cached.onchainAddress)
+            assertTrue(state.bip21.contains(ADDRESS))
+            assertFalse(state.hasOnchainAddressError)
+            assertFalse(state.hasReceiveInvoiceError)
+        }
+    }
+
+    @Test
+    fun `a payment told for an earlier address keeps the shown one`() = test {
+        givenToldAddress()
+        cached = cached.copy(onchainAddress = ADDRESS_NEW, bip21 = "bitcoin:$ADDRESS_NEW")
+        sut = createSut()
+        sut.loadFromCache()
+
+        assertTrue(sut.refreshReceiveState().isSuccess)
+
+        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+        verify(privatePaykitAddressReservationRepo, never()).nextReusableReceiveAddress()
     }
 
     @Test

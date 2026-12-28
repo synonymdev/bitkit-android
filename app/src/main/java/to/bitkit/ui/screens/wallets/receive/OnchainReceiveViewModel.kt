@@ -105,7 +105,7 @@ class OnchainReceiveViewModel @Inject constructor(
 
     /**
      * For as long as the screen shows [shown]: no owed scan starts, and money the server sees at the address before the
-     * wallet can list it is told with [onReceived].
+     * wallet can list it is told with [onReceived]. An address told about is paid, so the next one is asked for.
      */
     suspend fun showAddress(shown: String, onReceived: (ULong) -> Unit) {
         runSuspendCatching { shownAddresses.setLastShown(shown) }
@@ -119,7 +119,10 @@ class OnchainReceiveViewModel @Inject constructor(
                 // Once it is stored as told, the wallet's event says nothing any more
                 withContext(NonCancellable) {
                     val new = pump.get().tellShown(shown, sats)
-                    if (new > 0uL) onReceived(new)
+                    if (new == 0uL) return@withContext
+                    onReceived(new)
+                    // Not in this call, which ends as soon as another address is shown
+                    viewModelScope.launch { walletRepo.refreshReusableReceiveAddress() }
                 }
             }
         }
