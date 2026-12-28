@@ -2124,6 +2124,42 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval that comes while the wallet opens looks for a payment only once it is open`() = feedTest {
+        stubRingIdentity()
+        whenever(store.exists).thenReturn(true)
+        whenever(store.hasFiles).thenReturn(true)
+        whenever(pubkyService.publicKeyFromSecret(RING_KEY)).thenReturn(ALICE)
+        whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
+        keepEnrollment(ringEnrollment())
+        stubRingSignIn(sessionSecret = "new_session")
+        // Not known to stand yet, so the enrolled app opens.
+        whenever(pubkyService.isAppGrantStanding("new_session", "0304")).thenReturn(null)
+        val old = openWallet()
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val askedWith = mutableListOf<NativeWallet?>()
+        // A payment began as soon as it was open.
+        whenever(requests.closeUnlessPaying(any())).thenAnswer {
+            askedWith += service.nativeWallet
+            false
+        }
+        val loaded = CompletableDeferred<NativeWallet>()
+        withHost(onLoad = { old }) { host, _ ->
+            whenever(host.load(any())).doSuspendableAnswer { loaded.await() }
+            val opening = async { service.tryStart(DISPATCH_ORIGIN) }
+            runCurrent()
+            val closing = async { service.closeForApproval(RING_PUBKY) }
+            runCurrent()
+            assertFalse(closing.isCompleted)
+            loaded.complete(old)
+            assertNull(opening.await())
+            closing.await()
+        }
+
+        assertEquals(listOf<NativeWallet?>(old), askedWith)
+        assertSame(old, service.nativeWallet)
+    }
+
+    @Test
     fun `a pubky another phone signs for goes on with that phone's app once its copy is there`() = feedTest {
         val service = unenrolledPhone()
         val restored = mock<NativeWallet>().also { stubReads(it, ArrayDeque(listOf(report()))) }

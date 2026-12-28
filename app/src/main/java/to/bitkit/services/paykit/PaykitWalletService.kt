@@ -2443,10 +2443,15 @@ class PaykitWalletService @Inject constructor(
      * while a payment has no answer from Paykit yet: that approval waits for the next try or start.
      */
     suspend fun closeForApproval(pubky: String) {
-        if (!ringSignIn.isApprovedFor(pubky, installedEnrollment()?.appId)) return
-        // Asked as the close begins, as one can begin during the reads. One that begins later moves no money any more.
-        if (!requests.get().closeUnlessPaying(::beginStop)) return
-        finishStop { shutdownLocked(opensAgain = true) }
+        val isWaiting = { ringSignIn.isApprovedFor(pubky, installedEnrollment()?.appId) }
+        if (!isWaiting()) return
+        // In this service's own scope as in [stop], but the close begins only under the lock: a wallet that opens until
+        // then can have a payment too. One that begins after it moves no money any more.
+        scope.async {
+            mutex.withLock {
+                if (isWaiting() && requests.get().closeUnlessPaying(::beginStop)) shutdownLocked(opensAgain = true)
+            }
+        }.await()
     }
 
     /**
@@ -2807,16 +2812,13 @@ class PaykitWalletService @Inject constructor(
     // waits for it.
     private suspend fun <T> stop(block: suspend () -> T): T {
         beginStop()
-        return finishStop(block)
+        return scope.async { mutex.withLock { block() } }.await()
     }
 
     private fun beginStop() {
         generation.incrementAndGet()
         closes.incrementAndGet()
     }
-
-    private suspend fun <T> finishStop(block: suspend () -> T): T =
-        scope.async { mutex.withLock { block() } }.await()
 
     private suspend fun shutdownLocked(
         signingWallet: PaykitSigningWallet? = openSigningWallet,
