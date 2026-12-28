@@ -116,27 +116,43 @@ class WalletUnreachedViewModel @Inject constructor(
 
             // The sign-in goes on with the wallet, which can't open before it.
             pubkyRepo.awaitsSession.value -> pubkyRepo.awaitIdentityReady()
-            ringSignInRepo.needsApproval() -> askRing()
-            else -> openWallet()
+            else -> openClosedWallet()
         }
     }
 
-    // Ends once Ring is open, so that the user can open it again with the same request, as in the contacts.
-    private suspend fun askRing() {
+    // Through Ring where only its approval opens it. Ends once Ring is open, so that the user can open it again with
+    // the same request, as in the contacts.
+    private suspend fun openClosedWallet() {
         ringRetry?.cancelAndJoin()
+        var isWithoutRing = false
         val retry = viewModelScope.launch {
-            ringSignInRepo.retryPaykitWallet().onFailure {
-                Logger.error("Failed to open the wallet with Ring's approval", it, context = TAG)
-                ToastEventBus.send(
-                    type = Toast.ToastType.ERROR,
-                    title = context.getString(R.string.profile__auth_error_title),
-                    description = it.toastDescription(context),
-                    waitsForUnlock = true,
-                )
-            }
+            // Within the retry, as the user can leave the list while Ring is looked up.
+            if (ringSignInRepo.needsApproval()) askRing() else isWithoutRing = true
         }
         ringRetry = retry
         merge(flow { emit(retry.join()) }, ringSignInRepo.isWaitingForRing.filter { it }.map {}).first()
+        if (isWithoutRing) openWallet()
+    }
+
+    private suspend fun askRing() {
+        ringSignInRepo.retryPaykitWallet().onSuccess { isOpening ->
+            if (isOpening) return@onSuccess
+            Logger.warn("Failed to open the wallet after Ring's approval", context = TAG)
+            ToastEventBus.send(
+                type = Toast.ToastType.ERROR,
+                title = context.getString(R.string.contacts__error_loading),
+                description = context.getString(R.string.contacts__error_unavailable),
+                waitsForUnlock = true,
+            )
+        }.onFailure {
+            Logger.error("Failed to open the wallet with Ring's approval", it, context = TAG)
+            ToastEventBus.send(
+                type = Toast.ToastType.ERROR,
+                title = context.getString(R.string.profile__auth_error_title),
+                description = it.toastDescription(context),
+                waitsForUnlock = true,
+            )
+        }
     }
 
     /** Ends a retry when the user goes on to another screen, so Ring opens over none. Its request stays open. */

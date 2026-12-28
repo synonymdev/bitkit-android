@@ -59,6 +59,8 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
     }
     private val context = mock<Context> {
         on { getString(R.string.profile__auth_error_title) } doReturn "Authorization Failed"
+        on { getString(R.string.contacts__error_loading) } doReturn "Failed to load contacts"
+        on { getString(R.string.contacts__error_unavailable) } doReturn "Contacts aren't available right now."
     }
 
     @Test
@@ -354,6 +356,47 @@ class WalletUnreachedViewModelTest : BaseUnitTest() {
 
         assertFalse(sut.isWorking.value)
         assertEquals("Authorization Failed", toasts.single().title)
+    }
+
+    @Test
+    fun `try again tells when the wallet didn't open after ring's approval`() = test {
+        needsApproval = true
+        var isOpening = true
+        whenever(ringSignInRepo.retryPaykitWallet()).doSuspendableAnswer { Result.success(isOpening) }
+        val toasts = mutableListOf<Toast>()
+        backgroundScope.launch { ToastEventBus.events.collect { toasts += it } }
+        val sut = createSut()
+
+        sut.onClickTryAgain()
+        assertTrue(toasts.isEmpty())
+
+        isOpening = false
+        sut.onClickTryAgain()
+
+        assertFalse(sut.isWorking.value)
+        assertEquals(
+            "Failed to load contacts" to "Contacts aren't available right now.",
+            toasts.single().run { title to description },
+        )
+    }
+
+    @Test
+    fun `nothing opens once the list was left while ring was looked up`() = test {
+        mayOpenLater.value = true
+        val sut = createSut()
+        for (needsApproval in listOf(true, false)) {
+            val answer = CompletableDeferred<Boolean>()
+            whenever(ringSignInRepo.needsApproval()).doSuspendableAnswer { answer.await() }
+            sut.onClickTryAgain()
+            assertTrue(sut.isWorking.value)
+
+            sut.stopWalletRetry()
+            answer.complete(needsApproval)
+
+            assertFalse(sut.isWorking.value)
+        }
+        verifyBlocking(ringSignInRepo, never()) { retryPaykitWallet() }
+        verify(walletService, never()).launchStart()
     }
 
     private fun createSut() = WalletUnreachedViewModel(context, walletService, pubkyRepo, ringSignInRepo)

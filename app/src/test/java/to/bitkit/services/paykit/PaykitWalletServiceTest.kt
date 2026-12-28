@@ -4082,7 +4082,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     private fun unreachedScreen(service: PaykitWalletService): WalletUnreachedViewModel {
-        val ringSignInRepo = mock<RingSignInRepo> { onBlocking { needsApproval() } doReturn false }
+        val ringSignInRepo = mock<RingSignInRepo> {
+            on { isWaitingForRing } doReturn MutableStateFlow(false)
+            onBlocking { needsApproval() } doReturn false
+        }
         return WalletUnreachedViewModel(mock(), service, pubkyRepo, ringSignInRepo)
     }
 
