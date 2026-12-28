@@ -101,6 +101,7 @@ class PaykitWalletStarter @Inject constructor(
     internal fun start(scope: CoroutineScope) {
         if (!started.compareAndSet(false, true)) return
         scope.launch { followUse() }
+        scope.launch { followWipeGate() }
         scope.launch { revealReservedAddresses() }
         scope.launch { ringSignInRepo.get().resume() }
         scope.launch { markRecordChanges() }
@@ -111,6 +112,10 @@ class PaykitWalletStarter @Inject constructor(
         walletBackupStore.get().backupStateVersion.filter { it > 0 }
             .collect { backupRepo.get().markPaykitRecordsChanged() }
     }
+
+    // The gate also closes the wallet for a state that couldn't be read, after which no wipe has to follow.
+    private suspend fun followWipeGate() = wipeCoordinator.get().state.filter { !it.isGateUp }
+        .collect { walletService.get().onWipeGateDown() }
 
     private suspend fun revealReservedAddresses() {
         // With or without an identity: an address given to a contact can be paid after a sign-out too.
@@ -171,7 +176,7 @@ class PaykitWalletStarter @Inject constructor(
                         pubkyRepo.get().awaitProfileDeletion()
                         if (isLeavingPaykit(wasSignedIn)) {
                             finishStoreBackup()
-                            paykitWalletService.close()
+                            paykitWalletService.close(isForWipe = wipeCoordinator.get().state.value.isGateUp)
                         } else {
                             paykitWalletService.shutdown()
                         }

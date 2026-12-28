@@ -521,7 +521,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(backupRepo).setWiping(true)
         inOrder.verify(lightningRepo).setWiping(true)
         inOrder.verify(pubkyRepo).removeLegacyPaymentEndpoints()
-        inOrder.verify(paykitWalletService).withdrawPublished()
+        inOrder.verify(paykitWalletService).closeForWipe(withdraws = true)
         inOrder.verify(pubkyRepo).withWalletWipeAdmission<Unit>(any())
         inOrder.verify(backupRepo).reset()
         inOrder.verify(paykitWalletService).tearingDown<Any?>(any())
@@ -565,6 +565,26 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         assertTrue(onSetWalletExistsStateCalled)
         inOrder.verify(lightningRepo).setWiping(false)
         inOrder.verify(backupRepo).setWiping(false)
+    }
+
+    @Test
+    fun `a wipe erases nothing while the paykit wallet closes, and a later try withdraws nothing again`() = runTest {
+        whenever { paykitWalletService.closeForWipe(withdraws = true) }.thenAnswer { throw WipeDrainTimeout() }
+
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isFailure)
+
+        verify(paykitWalletService).closeForWipe(withdraws = true)
+        verify(pubkyRepo, never()).withWalletWipeAdmission<Unit>(any())
+        verify(keychain, never()).wipe(any())
+
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}, isFirstTry = false).isSuccess)
+
+        inOrder(paykitWalletService, pubkyRepo, keychain) {
+            verify(paykitWalletService).closeForWipe(withdraws = false)
+            verify(pubkyRepo).withWalletWipeAdmission<Unit>(any())
+            verify(keychain).wipe(retainedKeys)
+            verify(paykitWalletService).wipe()
+        }
     }
 
     @Test

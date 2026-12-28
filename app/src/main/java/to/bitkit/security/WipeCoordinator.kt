@@ -78,6 +78,10 @@ class WipeCoordinator @Inject constructor(
     @Volatile
     private var forcedWipeReason: WipeReason? = null
 
+    /** Whether no attempt ran since an intent was to be written. One found at launch had its first attempt before. */
+    @Volatile
+    private var isIntentNew = false
+
     /**
      * Raises the gate before anything can show the wallet or start the node. Only the fixed-key wipe intent is read
      * on the calling thread; the PIN attempts check, which opens the database, runs in the background behind the gate.
@@ -255,7 +259,9 @@ class WipeCoordinator @Inject constructor(
     private suspend fun wipe(reason: WipeReason?): Boolean {
         _state.update { WipeState.Running }
         Logger.info("Running wallet wipe for reason '$reason'", context = TAG)
-        val error = walletRepo.get().wipeWallet().exceptionOrNull()
+        val isFirstTry = isIntentNew
+        isIntentNew = false
+        val error = walletRepo.get().run { if (isFirstTry) wipeWallet() else resumeWipe() }.exceptionOrNull()
         if (error == null) {
             complete(reason)
             return true
@@ -283,6 +289,8 @@ class WipeCoordinator @Inject constructor(
 
     private suspend fun writeIntent(reason: WipeReason): Result<Unit> = runSuspendCatching {
         val intent = WipeIntent(reason = reason, startedAt = clock.now().epochSeconds, lastStep = WipeStep.BEGIN.name)
+        // First, as a retry can find the intent before the write returns. Without an intent no wipe runs.
+        isIntentNew = true
         keychain.saveWipePending(json.encodeToString(intent))
         if (readIntent() !is WipeIntentState.Confirmed) throw WipeIntentNotConfirmed()
         Logger.info("Confirmed wipe intent for reason '$reason'", context = TAG)

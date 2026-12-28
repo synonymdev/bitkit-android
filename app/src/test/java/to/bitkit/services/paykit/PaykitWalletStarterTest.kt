@@ -15,6 +15,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.Json
 import org.junit.Test
+import org.mockito.kotlin.any
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -434,8 +435,9 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         wipe.value = WipeState.Running
         advanceUntilIdle()
         // The wipe takes the payment lists back, so it must not find the wallet only shut down.
-        verifyBlocking(paykitWalletService) { close() }
+        verifyBlocking(paykitWalletService) { close(isForWipe = true) }
         verifyBlocking(paykitWalletService, never()) { shutdown() }
+        clearInvocations(paykitWalletService)
 
         // A wipe that failed keeps the gate up, on screen and with the node stopped or still running.
         wipe.value = WipeState.Failed(WipeStep.LDK_STORAGE, AppError("locked"))
@@ -443,11 +445,13 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
         sut.onForeground()
         advanceUntilIdle()
-        verifyBlocking(paykitWalletService, times(1)) { start() }
+        verifyBlocking(paykitWalletService, never()) { start() }
+        verifyBlocking(paykitWalletService, never()) { onWipeGateDown() }
 
         wipe.value = WipeState.Idle
         advanceUntilIdle()
-        verifyBlocking(paykitWalletService, times(2)) { start() }
+        verifyBlocking(paykitWalletService) { start() }
+        verifyBlocking(paykitWalletService) { onWipeGateDown() }
     }
 
     @Test
@@ -463,7 +467,7 @@ class PaykitWalletStarterTest : BaseUnitTest() {
 
         inOrder(backupRepo, paykitWalletService) {
             verifyBlocking(backupRepo) { finishPaykitStoreBackup() }
-            verifyBlocking(paykitWalletService) { close() }
+            verifyBlocking(paykitWalletService) { close(isForWipe = true) }
         }
     }
 
@@ -478,10 +482,10 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         wipe.value = WipeState.Running
         runCurrent()
         advanceTimeBy(5.seconds)
-        verifyBlocking(paykitWalletService, never()) { close() }
+        verifyBlocking(paykitWalletService, never()) { close(any()) }
 
         runCurrent()
-        verifyBlocking(paykitWalletService) { close() }
+        verifyBlocking(paykitWalletService) { close(isForWipe = true) }
     }
 
     @Test

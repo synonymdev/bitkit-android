@@ -2051,6 +2051,30 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `no further list is withdrawn as the identity leaves once only the time to send the others is left`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        close(open(wallet = wallet))
+        whenever(wallet.appId()).thenAnswer {
+            now += 1.seconds
+            appId
+        }
+        whenever(wallet.withdrawListFrom(any())).thenAnswer {
+            now += 1.seconds
+            Unit
+        }
+
+        sut.withdrawAll(wallet)
+
+        verify(wallet).withdrawListFrom(any())
+        // The next sign-in withdraws the other one.
+        assertTrue(sut.hasListsToWithdraw("01"))
+        sut.withdrawAll(wallet)
+        verify(wallet, times(2)).withdrawListFrom(any())
+        assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
     fun `a contact whose list can't be withdrawn as the identity leaves keeps no other one from it`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
         val wallet = wallet()
