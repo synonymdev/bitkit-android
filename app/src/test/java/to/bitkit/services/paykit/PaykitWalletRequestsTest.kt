@@ -68,6 +68,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -262,6 +263,7 @@ class PaykitWalletRequestsTest {
         clock: Clock = Clock.System,
         isPaused: () -> Boolean = { false },
         onPaused: (NativeWallet) -> Unit = {},
+        isDeletingProfile: () -> Boolean = { false },
         openWallet: () -> NativeWallet? = { wallet },
         isOpen: (NativeWallet?) -> Boolean = { it === openWallet() },
         listedWallet: () -> NativeWallet? = openWallet,
@@ -291,6 +293,7 @@ class PaykitWalletRequestsTest {
         onMessageLeft = { messagesLeft += it },
         isPaused = isPaused,
         onPaused = onPaused,
+        isDeletingProfile = isDeletingProfile,
         onReadAnswered = { readsAnswered++ },
         onStoreRead = { wallet, report -> storeReads += wallet to report },
         savedContacts = { readContacts() },
@@ -514,6 +517,64 @@ class PaykitWalletRequestsTest {
         assertTrue(sut.paying.value.isEmpty())
         assertEquals(PaykitPaymentNews(), sut.paymentNews.value)
         verify(wallet, never()).payRequest(any(), any())
+    }
+
+    @Test
+    fun `no payment starts while the profile is being deleted, which is asked once the payment counts`() = runTest {
+        val seen = mutableListOf<Boolean>()
+        var isDeleting = true
+        lateinit var sut: PaykitWalletRequests
+        sut = createSut(
+            canPayWithoutRequest = true,
+            isDeletingProfile = {
+                seen += sut.hasUnansweredPayment
+                isDeleting
+            },
+        )
+        val id = RequestId(PAYER_BYTES, HASH)
+        val payments = listOf<suspend () -> PaykitPayResult>({ sut.pay(id, byHand) }, { sut.payContact(PAYER, byHand) })
+        val paying = mutableListOf<Set<String>>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.paying.toList(paying) }
+
+        for (pay in payments) assertFailsWith<PaykitWalletClosedError> { pay() }
+        assertEquals(PaykitAutomaticPayResult.WAITING, sut.payUnderAllowance(id, "0303", 5uL) { true })
+
+        assertEquals(listOf(true, true, true), seen)
+        assertFalse(sut.hasUnansweredPayment)
+        assertEquals(listOf(emptySet()), paying, "No list ever shows one as being paid")
+        assertFalse(sut.isPayingContact(PAYER))
+        verify(wallet, never()).receive()
+        verify(wallet, never()).payRequest(any(), any())
+        verify(wallet, never()).payWithoutRequest(any(), any(), any())
+        verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+
+        isDeleting = false
+        whenever(wallet.payRequest(any(), any())).thenReturn(paid)
+        whenever(wallet.payWithoutRequest(any(), any(), any())).thenReturn(paid)
+        for (pay in payments) assertEquals(PaykitPayResult.Outcome(paidOutcome), pay())
+    }
+
+    @Test
+    fun `a payment has no answer until Paykit gives one, also one that isn't confirmed yet`() = runTest {
+        val sut = createSut(canPayWithoutRequest = true)
+        val requestAnswer = CompletableDeferred<PaymentResult>()
+        val contactAnswer = CompletableDeferred<PaymentResult>()
+        val pending = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")), emptyList())
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer { requestAnswer.await() }
+        whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer { contactAnswer.await() }
+        val request = async { sut.pay(RequestId(PAYER_BYTES, HASH), byHand) }
+        val contact = async { sut.payContact(OTHER_PAYEE, byHand) }
+        runCurrent()
+        val whileBoth = sut.hasUnansweredPayment
+        requestAnswer.complete(pending)
+        request.await()
+        val whileOne = sut.hasUnansweredPayment
+        contactAnswer.complete(pending)
+        contact.await()
+
+        assertEquals(listOf(true, true), listOf(whileBoth, whileOne))
+        assertFalse(sut.hasUnansweredPayment)
     }
 
     @Test

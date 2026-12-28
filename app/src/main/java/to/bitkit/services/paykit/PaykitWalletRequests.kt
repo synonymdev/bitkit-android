@@ -86,6 +86,7 @@ import to.bitkit.models.safe
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.PaykitReceivedPaymentContacts
 import to.bitkit.repositories.PubkyContactError
+import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.utils.AppError
@@ -151,6 +152,8 @@ class PaykitWalletRequests internal constructor(
     private val isPaused: () -> Boolean = { false },
     /** Paykit refused a payment because another phone goes on with the wallet. */
     private val onPaused: (NativeWallet) -> Unit = {},
+    /** Whether the user's profile is being deleted, with the wallet, so no payment starts any more. */
+    private val isDeletingProfile: () -> Boolean = { false },
     private val isExpected: suspend () -> Boolean = { false },
     /** A read of the wallet's feed is about to begin, also one that a payment by hand waits for. */
     private val onReading: suspend (NativeWallet, isAlone: () -> Boolean) -> Unit = { _, _ -> },
@@ -364,6 +367,7 @@ class PaykitWalletRequests internal constructor(
     constructor(
         store: PaykitWalletStore,
         walletService: Lazy<PaykitWalletService>,
+        pubkyRepo: Lazy<PubkyRepo>,
         stage: PaykitPaymentPlanStage,
         effects: Lazy<PaykitAppOutcomeEffects>,
         rails: Lazy<PaykitLivePaymentRails>,
@@ -420,6 +424,7 @@ class PaykitWalletRequests internal constructor(
         onMessageLeft = { walletService.get().onMessageLeft(it) },
         isPaused = { walletService.get().isPaused.value },
         onPaused = { walletService.get().onPaused(it) },
+        isDeletingProfile = { pubkyRepo.get().isDeletingProfile() },
         isExpected = { walletService.get().isWalletExpected() },
         onReading = { wallet, isAlone -> automaticPayments.get().onReading(wallet, isAlone) },
         onReadAnswered = { automaticPayments.get().onRead() },
@@ -635,6 +640,31 @@ class PaykitWalletRequests internal constructor(
             _paying.update { it - key }
         }
         notifyChanged()
+    }
+
+    private val unansweredCalls = AtomicInteger()
+
+    /**
+     * Whether a payment made here has no answer from Paykit yet, by hand or under an Allowance. One it answered that
+     * isn't confirmed yet doesn't count.
+     */
+    val hasUnansweredPayment: Boolean get() = unansweredCalls.get() > 0
+
+    // A payment counts before [pay] asks whether the profile is being deleted, and a deletion begins before it asks for
+    // the payments, so one of the two always sees the other.
+    private suspend fun <T> counted(pay: suspend () -> T): T {
+        unansweredCalls.incrementAndGet()
+        return try {
+            pay()
+        } finally {
+            unansweredCalls.decrementAndGet()
+        }
+    }
+
+    private fun requireProfileStays(onRefused: () -> Unit = {}) {
+        if (!isDeletingProfile()) return
+        onRefused()
+        throw PaykitWalletClosedError()
     }
 
     // The requests and periods the user began to pay since the app started, by key.
@@ -1005,9 +1035,14 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The other side of each subscription still running, whichever side pays it. Only one the Subscriptions screen
-     * shows counts, as the user can end no other: not one of a blocked contact, nor one without an order here.
+     * shows counts, as the user can end no other: not one of a blocked contact, nor one without an order here. One the
+     * user is just subscribing to counts as well.
      */
-    suspend fun activeSubscriptions(): Set<String> = shownActive().map { it.counterparty }.toSet()
+    suspend fun activeSubscriptions(): Set<String> {
+        // Before the lists, which show one whose acceptance is over by then.
+        val accepting = underWay.accepting().mapNotNull(PaykitIncomingRequest::payee)
+        return (shownActive().map { it.counterparty } + accepting).toSet()
+    }
 
     private suspend fun shownActive(): List<PaykitSubscription> {
         val shown = recurringRequests().mapNotNull { it.toSubscription() } +
@@ -1474,10 +1509,13 @@ class PaykitWalletRequests internal constructor(
         screen: PaykitPaymentScreen,
     ): PaykitPayment = untilPaid(screen) { watched ->
         val id = request.id
-        paying(PaykitIncomingRequest.key(id), plan) { wallet ->
+        val key = PaykitIncomingRequest.key(id)
+        // Kept for after a restart too, as no Allowance may pay it then either.
+        val onRefused = { wallet: NativeWallet -> leaveToUser(key) { wallet() === wallet } }
+        paying(key, plan, onRefused) { wallet ->
             val payee = PubkyPublicKeyFormat.fromBytes(id.payee)
             val invoiced = invoiced(plan, destination)
-            if (!isAnsweredBeforePayment(wallet)) return@paying unanswered(PaykitIncomingRequest.key(id))
+            if (!isAnsweredBeforePayment(wallet)) return@paying unanswered(key)
             val staged = invoiced.copy(request = reviewed(request, wallet), payee = payee, destination = destination)
             payReviewed(staged, PaidObligation(id.requestHash), wallet, watched) {
                 wallet.payRequest(id, destination.paymentOptions)
@@ -1524,6 +1562,7 @@ class PaykitWalletRequests internal constructor(
      * before the payment goes out, once no other one to the payee runs, and nothing is paid without its yes. The
      * request waits when that can't be told, as without a connection. When the last read of the feed got too old by
      * then, or another one ended while that was asked, everything is looked at again, by a new read if it needs one.
+     * It waits as well while the profile is being deleted.
      */
     suspend fun payUnderAllowance(
         request: PaykitIncomingRequest,
@@ -1533,14 +1572,17 @@ class PaykitWalletRequests internal constructor(
     ): PaykitAutomaticPayResult = withContext(ioDispatcher) {
         val wallet = openWallet()
         val key = PaykitIncomingRequest.key(request.id)
-        if (!take(key, isAutomatic = true)) return@withContext PaykitAutomaticPayResult.REFUSED
-        try {
-            repeat(MAX_AUTOMATIC_TRIES) {
-                payOnNewRead(request, allowanceId, sats, wallet, isStillCovered)?.let { return@withContext it }
+        counted {
+            if (isDeletingProfile()) return@counted PaykitAutomaticPayResult.WAITING
+            if (!take(key, isAutomatic = true)) return@counted PaykitAutomaticPayResult.REFUSED
+            try {
+                repeat(MAX_AUTOMATIC_TRIES) {
+                    payOnNewRead(request, allowanceId, sats, wallet, isStillCovered)?.let { return@counted it }
+                }
+                PaykitAutomaticPayResult.WAITING
+            } finally {
+                release(key)
             }
-            PaykitAutomaticPayResult.WAITING
-        } finally {
-            release(key)
         }
     }
 
@@ -1743,15 +1785,19 @@ class PaykitWalletRequests internal constructor(
     private fun isSubscriptionUndecided(): Boolean = synchronized(ordersLock) { orders.load() }
         .any { it.frequency != null && it.isSendUnclear && it.isUnanswered }
 
+    // [onRefused] comes before a refusal while the profile is being deleted.
     private suspend fun paying(
         key: String,
         plan: PaykitPaymentPlan,
+        onRefused: (NativeWallet) -> Unit = {},
         pay: suspend (NativeWallet) -> PaykitPayment,
     ): PaykitPayment = withContext(ioDispatcher) {
         if (plan.sendMax) throw PaykitRequestsError.FixedAmount()
         val wallet = openWallet()
         // First, so a payment under an Allowance that still gets ready stops, and none begins after this one.
         answeredByHand += key
+        // Before it counts as being paid, so the lists never show that of one that isn't.
+        requireProfileStays { onRefused(wallet) }
         while (!take(key, isAutomatic = false)) _paying.first { key !in it }
         try {
             pay(wallet).also {
@@ -1771,7 +1817,7 @@ class PaykitWalletRequests internal constructor(
      * Has [pay] make a payment for [screen], and answers as soon as the payment method knows that it went through,
      * which it does long before Paykit while that waits for its server. Paykit's own answer is still handled as it
      * comes, and says nothing new to the user then. While the user waits for that server it is given up on, see
-     * [stopDispatchWaits].
+     * [stopDispatchWaits]. [pay] fails while the profile is being deleted.
      */
     private suspend fun untilPaid(
         screen: PaykitPaymentScreen,
@@ -1785,7 +1831,7 @@ class PaykitWalletRequests internal constructor(
             }
         }
         val wallet = listedWallet()
-        val call = scope.async { runSuspendCatching { pay(watched) } }
+        val call = scope.async { runSuspendCatching { counted { pay(watched) } } }
         // From before the call: the payment can wait for its turn behind another one that is still recorded.
         val stops = scope.launch {
             var seen = 0L
@@ -2053,6 +2099,7 @@ class PaykitWalletRequests internal constructor(
         screen: PaykitPaymentScreen,
     ): PaykitPayment = untilPaid(screen) { watched ->
         val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
+        requireProfileStays()
         payingAlone(payee) { onNoting ->
             val wallet = openContactWallet()
             if (destination.isPublic && isPaidPrivately(publicKey, destination.amount)) {
@@ -3969,6 +4016,7 @@ sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : Ap
     /** Deleting all contacts ended with [cause], as the removal of those in [begun] was sent: no other can arrive. */
     class PartlyDeleted(val begun: Set<String>, override val cause: Throwable) :
         PaykitRequestsError("Not all contacts were deleted", cause)
+    class PaymentUnderWay : PaykitRequestsError("A payment made here has no answer yet")
     class NotUpToDate(cause: Throwable? = null) : PaykitRequestsError("The wallet couldn't read all that waits", cause)
     class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
     class NoAnswer : PaykitRequestsError("Paykit's server gave no answer, so nothing was paid")

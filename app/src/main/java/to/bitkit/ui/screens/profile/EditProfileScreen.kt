@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +32,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import to.bitkit.R
 import to.bitkit.ext.DatePattern
 import to.bitkit.ext.formatted
@@ -50,14 +56,28 @@ import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import java.time.Instant
 
+/** [onDeletionOpenChange] tells whether the screen has a deletion open, which it has no more once it is left. */
 @Composable
 fun EditProfileScreen(
     viewModel: EditProfileViewModel,
     onBackClick: () -> Unit,
     onExitProfile: () -> Unit,
     onManageSubscriptions: () -> Unit,
+    onDeletionOpenChange: (Boolean) -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    val currentOnDeletionOpenChange by rememberUpdatedState(onDeletionOpenChange)
+    LaunchedEffect(viewModel) {
+        // Told within the tap itself, so nothing opens between it and the next frame.
+        withContext(Dispatchers.Main.immediate) {
+            viewModel.uiState.map { it.isDeletionOpen }.distinctUntilChanged()
+                .collect { currentOnDeletionOpenChange(it) }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { currentOnDeletionOpenChange(false) }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.effects.collect {

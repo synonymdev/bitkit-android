@@ -2055,6 +2055,9 @@ class PaykitWalletService @Inject constructor(
      * What this phone last read can be old, so the feed is read anew first, and one that can't be read to its end in
      * time refuses too, with [PaykitRequestsError.NotUpToDate] whatever kept it from that. Only where no read can end
      * any more does what the wallet holds decide, as once Pubky Ring removed the app.
+     *
+     * A payment made here that Paykit hasn't answered yet refuses as well, before anything ends, with
+     * [PaykitRequestsError.PaymentUnderWay]. None starts once the deletion is under way.
      */
     suspend fun requireDeletableProfile(endsSubscriptions: Boolean = false) = withContext(ioDispatcher) {
         whileOpen {
@@ -2063,6 +2066,7 @@ class PaykitWalletService @Inject constructor(
             // that.
             val found = withTimeoutOrNull(DELETION_LIMIT) { checkDeletableProfile(wallet) }
                 ?: throw PaykitRequestsError.NotUpToDate()
+            if (requests.get().hasUnansweredPayment) throw PaykitRequestsError.PaymentUnderWay()
             if (found.toEnd.isNotEmpty() && !endsSubscriptions) throw PubkyContactError.SubscriptionsToEnd
             if (found.toEnd.isNotEmpty() || found.hasCancelOnItsWay) endBeforeDeletion(wallet, found)
         }
@@ -2200,6 +2204,10 @@ class PaykitWalletService @Inject constructor(
 
     /** The deletion of [contacts] ended, however it did. */
     fun onDeletionEnded(contacts: List<String>) = contactLists.get().onDeletionEnded(contacts)
+
+    /** Whether [contact] is being deleted here from [onDeletionBegins] on, or its removal may still have to arrive. */
+    suspend fun isLeaving(contact: String): Boolean =
+        withContext(ioDispatcher) { contactLists.get().isLeaving(openWallet(), contact) }
 
     /**
      * Deletes every contact, as deleting the profile does. It goes on for as long as the server answers, and once that

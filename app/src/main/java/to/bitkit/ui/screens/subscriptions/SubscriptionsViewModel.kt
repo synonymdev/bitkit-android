@@ -155,14 +155,17 @@ class SubscriptionsViewModel @Inject constructor(
 
     /**
      * Subscribes to [subscription], proposed by a contact. Null while another action on it is under way. The user is
-     * told that Paykit kept it for later only while its sheet [isShown]. It fails while the profile is being deleted.
+     * told that Paykit kept it for later only while its sheet [isShown]. It fails while the profile or that contact is
+     * being deleted, and until the contact's removal arrived.
      */
     suspend fun subscribe(
         subscription: PaykitSubscription,
         isShown: () -> Boolean = { true },
     ): Result<PaykitSubscriptionAcceptance>? = finish(Action.ACCEPT, subscription) {
-        // Under way already, so a deletion that begins now sees it: see [PaykitWalletRequests.runningSubscriptions].
-        if (pubkyRepo.isDeletingProfile()) throw PaykitWalletClosedError()
+        // Under way already, so a deletion that begins now sees it: see [PaykitWalletRequests.runningSubscriptions]
+        // and [PaykitWalletRequests.activeSubscriptions].
+        val isDeleting = pubkyRepo.isDeletingProfile() || pubkyRepo.isDeletingContact(subscription.counterparty)
+        if (isDeleting) throw PaykitWalletClosedError()
         requests.subscribe(received(subscription)).also {
             if (it == PaykitSubscriptionAcceptance.Kept) tellUnconfirmed(subscription, isShown)
         }

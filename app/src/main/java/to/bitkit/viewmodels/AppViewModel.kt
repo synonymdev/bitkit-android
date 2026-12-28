@@ -650,6 +650,10 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var isPaymentRequestOverlayVisible = false
 
+    // Set from the UI: a profile deletion is prepared, asked about or under way there.
+    @Volatile
+    private var isProfileDeletionOpen = false
+
     /** The request or contact the Send sheet pays through Paykit, null for every other send. */
     @Volatile
     private var activeContactPayment: ContactPaymentContext? = null
@@ -2919,7 +2923,8 @@ class AppViewModel @Inject constructor(
         }
         if (isSubscriptionShown) return
         paymentRequestPresenter.presentNext(canPresent = ::canPresentPaymentRequest) { request, destinations ->
-            openPaymentRequest(request, persistentListOf(), destinations)
+            // Without its ways it is the one of a reminder the user tapped.
+            openPaymentRequest(request, persistentListOf(), destinations, opensByItself = destinations != null)
         }
     }
 
@@ -2941,13 +2946,17 @@ class AppViewModel @Inject constructor(
         openPaymentRequest(payment.request, persistentListOf(), payment.destinations, isFirstPayment = true)
     }
 
-    /** Opens [request] with the ways [known] already, or once Paykit has them. */
+    /**
+     * Opens [request] with the ways [known] already, or once Paykit has them. One that [opensByItself] doesn't while
+     * the user has a profile deletion open: it wasn't shown then, so it comes up once that is over.
+     */
     @VisibleForTesting
     internal fun openPaymentRequest(
         request: PaykitIncomingRequest,
         tags: ImmutableList<String>,
         known: List<PaykitDestination>?,
         isFirstPayment: Boolean = false,
+        opensByItself: Boolean = false,
     ) {
         val sheet = Sheet.Send(
             route = SendRoute.Confirm,
@@ -2958,7 +2967,10 @@ class AppViewModel @Inject constructor(
         val walletGeneration = connectionRecovery.currentGeneration()
         paymentRequestJob?.cancel()
         paymentRequestJob = viewModelScope.launch {
-            showSheet(sheet) { isWalletReadyForSend(walletGeneration) }
+            showSheet(sheet) {
+                // The deletion last, as the user can tap Delete while the wallet is asked.
+                isWalletReadyForSend(walletGeneration) && !(opensByItself && isProfileDeletionOpen)
+            }
             sheetTransitionJob?.join()
             if (currentSheet.value !== sheet) return@launch
             val destinations = known ?: awaitDestinations(sheet, request) ?: return@launch
@@ -4405,8 +4417,18 @@ class AppViewModel @Inject constructor(
         if (!isVisible) viewModelScope.launch { presentNextPaymentRequest() }
     }
 
+    /**
+     * Whether the user has a profile deletion open, which holds the next payment request, subscription proposal or
+     * Allowance offer back.
+     */
+    fun setProfileDeletionOpen(isOpen: Boolean) {
+        if (isProfileDeletionOpen == isOpen) return
+        isProfileDeletionOpen = isOpen
+        if (!isOpen) viewModelScope.launch { presentNextPaymentRequest() }
+    }
+
     private fun canPresentPaymentRequest() = isAppOnScreen() && canShowTimedSheet() &&
-        !isPaymentRequestOverlayVisible && sheetsSlidingOut.get() == 0
+        !isPaymentRequestOverlayVisible && !isProfileDeletionOpen && sheetsSlidingOut.get() == 0
 
     private fun isAppOnScreen(): Boolean = App.currentActivity?.hasStartedActivity == true
 

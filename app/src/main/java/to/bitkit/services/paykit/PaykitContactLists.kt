@@ -482,6 +482,10 @@ class PaykitContactLists internal constructor(
     private suspend fun awaitingRemoval(wallet: NativeWallet): Set<String> =
         if (hasPendingRemoval()) deletedContacts(wallet) + removedLater.keys else emptySet()
 
+    /** Whether the user is deleting [contact] here now, or did while the removal may still have to arrive. */
+    suspend fun isLeaving(wallet: NativeWallet, contact: String): Boolean =
+        isBeingDeleted(contact) || contact in awaitingRemoval(wallet)
+
     private suspend fun currentAllowList(wallet: NativeWallet): ReadAllowList =
         lastRead?.takeIf {
             it.wallet === wallet && it.version == contactsVersion.get() &&

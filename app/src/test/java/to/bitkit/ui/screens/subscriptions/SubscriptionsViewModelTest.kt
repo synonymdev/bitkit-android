@@ -87,6 +87,7 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     private val actions = PaykitActionsUnderWay()
     private val pubkyRepo = mock<PubkyRepo> {
         on { namedContacts } doReturn MutableStateFlow(emptyList())
+        onBlocking { isDeletingContact(any()) } doReturn false
     }
 
     private fun stubUnconfirmed() {
@@ -470,6 +471,28 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
             isDeleting = false
             assertTrue(sut.subscribe(sut.subscription(proposal.key))?.isSuccess == true)
         }
+
+    @Test
+    fun `nothing of a contact is accepted while it is being deleted, asked once the acceptance is under way`() = test {
+        stubLoaded()
+        whenever(requests.subscribe(proposal)).thenReturn(PaykitSubscriptionAcceptance.Sent(null))
+        val sut = createSut()
+        advanceUntilIdle()
+        val contact = sut.subscription(proposal.key).counterparty
+        val seen = mutableListOf<Set<String>>()
+        whenever(pubkyRepo.isDeletingContact(contact)).thenAnswer {
+            seen += actions.accepting()
+            true
+        }
+
+        assertTrue(sut.subscribe(sut.subscription(proposal.key))?.isFailure == true)
+        assertEquals(listOf(setOf(proposal.key)), seen)
+        verify(requests, never()).subscribe(any())
+        assertEquals(emptySet(), actions.accepting())
+
+        whenever(pubkyRepo.isDeletingContact(contact)).thenReturn(false)
+        assertTrue(sut.subscribe(sut.subscription(proposal.key))?.isSuccess == true)
+    }
 
     @Test
     fun `ending a subscription goes on while the profile is being deleted`() = test {

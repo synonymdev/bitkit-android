@@ -1652,6 +1652,8 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         }
         assertEquals(listOf(ALICE), sut.contacts(wallet))
         assertTrue(sut.hasPendingRemoval())
+        assertTrue(sut.isLeaving(wallet, ALICE))
+        assertFalse(sut.isLeaving(wallet, BOB))
 
         // Neither a read that began before the removal nor one that couldn't send it settles it.
         sut.onRead(overtaken, hasSentAll = true)
@@ -1659,9 +1661,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         readFeed(hasSentAll = false)
         assertEquals(listOf(ALICE), sut.contacts(wallet))
         assertTrue(sut.hasPendingRemoval())
+        assertTrue(sut.isLeaving(wallet, ALICE))
 
         peers.clear()
         readFeed(hasSentAll = true)
+        assertFalse(sut.isLeaving(wallet, ALICE))
         assertEquals(emptyList(), sut.contacts(wallet))
         assertFalse(sut.hasPendingRemoval())
 
@@ -1776,6 +1780,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             sut.onRead(sut.onReading(), hasSentAll = true)
             assertTrue(sut.hasPendingRemoval())
             assertTrue(sut.isBeingDeleted(BOB))
+            assertTrue(sut.isLeaving(wallet, BOB))
             sut.onDeletionEnded(listOf(ALICE, BOB))
             assertTrue(sut.hasPendingRemoval())
             assertTrue(sut.isBeingDeleted(ALICE))

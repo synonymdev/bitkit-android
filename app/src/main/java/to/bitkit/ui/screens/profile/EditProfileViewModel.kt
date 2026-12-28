@@ -262,10 +262,14 @@ class EditProfileViewModel @Inject constructor(
             return
         }
         if (deleteQuestion?.isActive == true) return
+        _uiState.update { it.copy(isCheckingDelete = true) }
         deleteQuestion = viewModelScope.launch {
             val endsSubscriptions = paykitWalletService.hasSubscriptionsToEnd()
-            if (_uiState.value.isBusy || _uiState.value.isLoading) return@launch
-            _uiState.update { it.copy(showDeleteDialog = true, endsSubscriptions = endsSubscriptions) }
+            _uiState.update {
+                val checked = it.copy(isCheckingDelete = false)
+                if (it.isBusy || it.isLoading) return@update checked
+                checked.copy(showDeleteDialog = true, endsSubscriptions = endsSubscriptions)
+            }
         }
     }
 
@@ -488,6 +492,8 @@ data class EditProfileUiState(
     val isRestoring: Boolean = false,
     val isSaving: Boolean = false,
     val isDeleting: Boolean = false,
+    /** The user tapped to delete, and the wallet is asked what to say in the question. */
+    val isCheckingDelete: Boolean = false,
     val showDeleteDialog: Boolean = false,
     /** Whether the user is told that the deletion ends the active subscriptions, which it does only then. */
     val endsSubscriptions: Boolean = false,
@@ -500,6 +506,10 @@ data class EditProfileUiState(
     val showAddTagSheet: Boolean = false,
 ) {
     val isBusy: Boolean get() = isSaving || isDeleting
+
+    /** Whether a deletion is prepared, asked about or under way, until its last question is answered. */
+    val isDeletionOpen: Boolean
+        get() = isCheckingDelete || isDeleting || showDeleteDialog || showDeleteFailureDialog || showSubscriptionsDialog
 
     fun failedToDelete(error: Throwable): EditProfileUiState = when (error) {
         PubkyContactError.SubscriptionsToEnd -> copy(showDeleteDialog = true, endsSubscriptions = true)

@@ -16494,6 +16494,50 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request that opens by itself waits, not shown yet, for a deletion opened before its sheet`() = test {
+        val request = incomingRequest()
+        val ways = listOf(lightningDestination("lnbcrt1behinddeletion"))
+        stubLightningScan(bolt11 = "lnbcrt1behinddeletion", amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        sut.setIsAuthenticated(true)
+        val restoreRead = CompletableDeferred<Boolean>()
+        whenever { backupRepo.hasPendingWalletRestore() }.doSuspendableAnswer { restoreRead.await() }
+        val sheets = mutableListOf<Sheet>()
+        backgroundScope.launch { sut.currentSheet.collect { sheet -> sheet?.let(sheets::add) } }
+
+        sut.openPaymentRequest(request, persistentListOf(), ways, opensByItself = true)
+        runCurrent()
+        sut.setProfileDeletionOpen(true)
+        restoreRead.complete(false)
+        advanceUntilIdle()
+        assertEquals(emptyList(), sheets)
+        verifyBlocking(paymentRequestPresenter, never()) { markShown(any()) }
+
+        // Presented again once the deletion is closed.
+        sut.setProfileDeletionOpen(false)
+        sut.openPaymentRequest(request, persistentListOf(), ways, opensByItself = true)
+        advanceUntilIdle()
+        assertEquals(request, assertIs<Sheet.Send>(sut.currentSheet.value).request)
+        assertEquals(1, sheets.distinctBy { (it as Sheet.Send).request }.size)
+        sut.hideSheet()
+    }
+
+    @Test
+    fun `a request the user opened opens also while a deletion is open`() = test {
+        val request = incomingRequest()
+        stubDestinations { refuse("waiting_for_list") }
+        sut.setIsAuthenticated(true)
+        sut.setProfileDeletionOpen(true)
+
+        sut.openPaymentRequest(request)
+        runCurrent()
+
+        assertEquals(request, assertIs<Sheet.Send>(sut.currentSheet.value).request)
+        sut.hideSheet()
+    }
+
+    @Test
     fun `a request is marked shown once its sheet is on screen`() = test {
         val request = incomingRequest()
         stubDestinations { refuse("waiting_for_list") }
