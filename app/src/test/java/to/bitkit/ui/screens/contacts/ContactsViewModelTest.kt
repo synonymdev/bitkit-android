@@ -312,6 +312,27 @@ class ContactsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a pubky made in bitkit gets the retry once ring manages it, and no import`() = test {
+        val sut = ContactsViewModel(context, pubkyRepo, paykitWalletService, ringSignInRepo)
+        backgroundScope.launch { sut.uiState.collect {} }
+        sut.refresh()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.canRetryWallet || sut.uiState.value.needsApproval)
+
+        walletStarts.value = 1
+        advanceUntilIdle()
+        whenever { ringSignInRepo.needsApproval() }.thenReturn(true)
+        walletStarts.value = 0
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.canRetryWallet && sut.uiState.value.needsApproval)
+        assertFalse(sut.uiState.value.canImportFromPubky)
+
+        openToken.value = 1L
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.canRetryWallet || sut.uiState.value.needsApproval)
+    }
+
+    @Test
     fun `opening the wallet again tells when ring refused, and asks again while it waits`() = test {
         var refusal: Throwable? = null
         whenever { ringSignInRepo.retryPaykitWallet() }.doSuspendableAnswer {

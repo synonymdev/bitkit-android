@@ -88,6 +88,9 @@ data class PaykitAllowance(
     /** Whether this wallet pays under it, or may once it goes on. One that its contact still has to accept doesn't. */
     val mayPay: Boolean get() = isAllower && !needsNewOne && lifecycle !in UNPAID
 
+    /** Whether the user pays under it, or may once it is accepted or goes on, also with another app of theirs. */
+    val mayYetPay: Boolean get() = isAllower && (lifecycle == AllowanceStatus.PROPOSED || lifecycle !in UNPAID)
+
     val canEnd: Boolean
         get() = when (lifecycle) {
             AllowanceStatus.ACCEPTED -> true

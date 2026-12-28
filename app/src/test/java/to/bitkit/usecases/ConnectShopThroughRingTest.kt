@@ -98,7 +98,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     private val app = mock<NativeWallet>()
     private val wallet = PaykitSigningWallet(mock(), SELLER, 0) {}.also { it.app = app }
     private val walletService = mock<PaykitWalletService> {
-        on { ringPubky() } doReturn SELLER
+        onBlocking { ringManagedPubky() } doReturn SELLER
         on { openToken } doReturn openToken
         on { signingWallet() } doReturn wallet
     }
@@ -473,7 +473,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
     @Test
     fun `another signer is told as before when ring has no pubky or another one than shown`() = test {
         for (pubky in listOf(null, "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo")) {
-            whenever(walletService.ringPubky()).thenReturn(pubky)
+            whenever(walletService.ringManagedPubky()).thenReturn(pubky)
 
             assertIs<WalletException.NotSigner>(connect().exceptionOrNull())
         }
@@ -590,7 +590,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         val ringShop = PaykitRingShopApproval(
             keychain = keychain,
             json = Json,
-            ringPubky = { signedIn },
+            signedInPubky = { signedIn },
             isBitkitApproved = { isBitkitApproved },
             isSigningIn = { !isBitkitApproved },
             clock = clock,

@@ -388,6 +388,12 @@ class PaykitAppsRepo @Inject constructor(
      */
     suspend fun canListApps(): Boolean = walletService.hasSignerKey()
 
+    /** Whether the other app that signs for the identity, as [loadApps] found, is the Pubky Ring on this phone. */
+    suspend fun isManagedByRing(): Boolean =
+        withContext(ioDispatcher) { runSuspendCatching { walletService.ringManagedPubky() } }
+            .onFailure { logFailure("read whether Pubky Ring manages the identity", it) }
+            .getOrNull() != null
+
     /** The identity's apps, this device's own first. A disconnected app stays until all of its access has ended. */
     suspend fun loadApps(): Result<List<PaykitAuthorizedApp>> = runSuspendCatching {
         withContext(ioDispatcher) {

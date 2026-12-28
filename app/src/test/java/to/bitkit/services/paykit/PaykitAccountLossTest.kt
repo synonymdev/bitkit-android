@@ -62,15 +62,33 @@ class PaykitAccountLossTest : BaseUnitTest() {
     @Test
     fun `a loss Paykit refused to end here stays with ring until a read finds another state`() {
         sut.found(State.Lost(loss), sut.version)
-        sut.ended(assertNotNull(sut.begin()), State.InRing(loss))
+        val refused = State.InRing(loss, isRefused = true)
+        sut.ended(assertNotNull(sut.begin()), refused)
 
-        sut.found(State.Lost(loss), sut.version)
-        assertEquals<State>(State.InRing(loss), sut.state.value)
-        assertNull(sut.begin())
+        // Also as Ring comes to this phone and goes.
+        for (found in listOf(State.Lost(loss), State.InRing(loss), State.Lost(loss))) {
+            sut.found(found, sut.version)
+            assertEquals<State>(refused, sut.state.value)
+            assertNull(sut.begin())
+        }
 
         val newer = loss(generation = 2uL)
         sut.found(State.Lost(newer), sut.version)
         assertEquals<State>(State.Lost(newer), sut.state.value)
+    }
+
+    @Test
+    fun `what ring on this phone was to start again is offered here once ring is gone`() {
+        sut.found(State.InRing(loss), sut.version)
+        assertNull(sut.begin())
+        assertTrue(sut.found(State.Lost(loss), sut.version))
+        assertEquals<State>(State.Lost(loss), sut.offered.value)
+
+        sut.reset()
+        sut.signerFound(State.InRing(null), sut.version)
+        sut.signerFound(State.Lost(null), sut.version)
+        assertEquals<State>(State.Lost(null), sut.offered.value)
+        assertNotNull(sut.begin())
     }
 
     @Test
@@ -104,15 +122,16 @@ class PaykitAccountLossTest : BaseUnitTest() {
     fun `a stopped signer that can't be started again here leaves an account that wasn't lost as it is`() {
         sut.signerFound(State.Lost(null), sut.version)
 
-        assertTrue(sut.ended(assertNotNull(sut.begin()), State.InRing(null)))
+        val refused = State.InRing(null, isRefused = true)
+        assertTrue(sut.ended(assertNotNull(sut.begin()), refused))
 
         assertEquals(State.None, sut.state.value)
-        assertEquals<State>(State.InRing(null), sut.offered.value)
+        assertEquals<State>(refused, sut.offered.value)
         assertNull(sut.begin())
 
         // It still doesn't sign, and Paykit already refused to start it again here.
         sut.signerFound(State.Lost(null), sut.version)
-        assertEquals<State>(State.InRing(null), sut.offered.value)
+        assertEquals<State>(refused, sut.offered.value)
         assertNull(sut.begin())
 
         sut.signerFound(State.None, sut.version)
@@ -130,9 +149,10 @@ class PaykitAccountLossTest : BaseUnitTest() {
         }
 
         sut.signerFound(State.Lost(null), sut.version)
-        sut.ended(assertNotNull(sut.begin()), State.InRing(null))
+        val refused = State.InRing(null, isRefused = true)
+        sut.ended(assertNotNull(sut.begin()), refused)
         sut.signedElsewhere(sut.version, keepsRefused = true)
-        assertEquals<State>(State.InRing(null), sut.offered.value)
+        assertEquals<State>(refused, sut.offered.value)
 
         sut.signerFound(State.None, sut.version)
         assertEquals(State.None, sut.offered.value)

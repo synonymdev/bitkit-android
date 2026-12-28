@@ -58,6 +58,8 @@ data class PaykitRingSignInState(
     val claim: String? = null,
     val receipt: String? = null,
     val sessionSecret: String? = null,
+    /** Whether it was begun for a pubky made in Bitkit, which stays signed in meanwhile. */
+    val isOwn: Boolean = false,
 ) {
     override fun toString() = "PaykitRingSignInState"
 }
@@ -152,9 +154,10 @@ class PaykitRingSignIn<W>(
     /**
      * The link to open Ring with, or null when Ring has approved [identity] already or the sign-in was cancelled
      * meanwhile. A sign-in still open for it asks with the same link again, so Ring never approves it twice; one of
-     * another identity ends.
+     * another identity ends. With [isOwn] it only brings the app of a pubky made in Bitkit back, so without that
+     * one's own sign-in it is over.
      */
-    suspend fun begin(identity: String, dispatchOrigin: String): String? {
+    suspend fun begin(identity: String, dispatchOrigin: String, isOwn: Boolean = false): String? {
         requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         signInStore.load()?.takeIf { it.isOpenFor(identity) }?.let { return it.ringLink() }
         val cancelled = endSaved()
@@ -186,6 +189,7 @@ class PaykitRingSignIn<W>(
             approvalLink = relay.approvalLink(grant.authUrl, request.signedRequest, dispatchOrigin),
             nonce = UUID.randomUUID().toString(),
             expiresAtMs = clock.nowMs() + LIFETIME.inWholeMilliseconds,
+            isOwn = isOwn,
         )
         return unlessCancelled(cancelled) {
             signInStore.save(state)
@@ -262,6 +266,9 @@ class PaykitRingSignIn<W>(
 
     /** The identity of the sign-in that is saved, open or approved. */
     fun identity(): String? = signInStore.load()?.identity
+
+    /** Whether the sign-in that is saved was begun for a pubky made in Bitkit, see [begin]. */
+    fun isOwn(): Boolean = signInStore.load()?.isOwn == true
 
     /** Whether the sign-in of [identity] is still open or approved, so [begin] goes on with it. */
     fun isOpenFor(identity: String): Boolean = signInStore.load()?.isOpenFor(identity) == true

@@ -22,6 +22,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.collections.immutable.persistentListOf
 import to.bitkit.R
@@ -63,10 +64,16 @@ fun AuthorizedAppsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
+    LifecycleResumeEffect(Unit) {
+        viewModel.onResume()
+        onPauseOrDispose {}
+    }
+
     Content(
         uiState = uiState,
         onBack = onBack,
         onRetry = { viewModel.load() },
+        onOpenRing = { viewModel.onClickOpenRing() },
         onClickApp = { viewModel.showDetails(it) },
     )
 
@@ -93,6 +100,7 @@ private fun Content(
     uiState: AuthorizedAppsUiState,
     onBack: () -> Unit = {},
     onRetry: () -> Unit = {},
+    onOpenRing: () -> Unit = {},
     onClickApp: (PaykitAuthorizedApp) -> Unit = {},
 ) {
     ScreenColumn(modifier = Modifier.testTag("AuthorizedAppsScreen")) {
@@ -108,9 +116,7 @@ private fun Content(
 
             AuthorizedAppsLoadState.FAILED -> CenteredBox { LoadFailed(onRetry) }
 
-            AuthorizedAppsLoadState.OTHER_SIGNER -> CenteredBox {
-                Message(stringResource(R.string.authorized_apps__other_signer), testTag = "AuthorizedAppsOtherSigner")
-            }
+            AuthorizedAppsLoadState.OTHER_SIGNER -> CenteredBox { OtherSigner(uiState.canOpenRing, onOpenRing) }
 
             AuthorizedAppsLoadState.UPDATE_REQUIRED -> CenteredBox {
                 Message(stringResource(R.string.profile__update_required), testTag = "AuthorizedAppsUpdateRequired")
@@ -171,6 +177,21 @@ private fun Message(text: String, testTag: String) {
         textAlign = TextAlign.Center,
         modifier = Modifier.testTag(testTag)
     )
+}
+
+@Composable
+private fun OtherSigner(canOpenRing: Boolean, onOpenRing: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Message(stringResource(R.string.authorized_apps__other_signer), testTag = "AuthorizedAppsOtherSigner")
+        if (canOpenRing) {
+            VerticalSpacer(16.dp)
+            SecondaryButton(
+                text = stringResource(R.string.other__contact_restart__open_ring),
+                onClick = onOpenRing,
+                modifier = Modifier.testTag("AuthorizedAppsOpenRing")
+            )
+        }
+    }
 }
 
 @Composable
@@ -347,6 +368,16 @@ private fun Preview() {
 private fun PreviewFailed() {
     AppThemeSurface {
         Content(uiState = AuthorizedAppsUiState(loadState = AuthorizedAppsLoadState.FAILED))
+    }
+}
+
+@Preview(showSystemUi = true)
+@Composable
+private fun PreviewInRing() {
+    AppThemeSurface {
+        Content(
+            uiState = AuthorizedAppsUiState(loadState = AuthorizedAppsLoadState.OTHER_SIGNER, canOpenRing = true),
+        )
     }
 }
 
