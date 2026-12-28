@@ -759,7 +759,8 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
                 IDENTITY_SECRET,
                 ORIGIN,
                 beforeApproval = {
-                    sut.takeOverSigning(IDENTITY, IDENTITY_SECRET, ORIGIN) { true }
+                    // Paykit answered, and the ID it signs by wasn't saved yet.
+                    steps.startAccountAgain(IDENTITY_SECRET, signerId = null, ORIGIN, loss = null)
                     error("killed")
                 },
             ) { false }
