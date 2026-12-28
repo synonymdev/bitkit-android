@@ -3247,7 +3247,8 @@ class PubkyRepo @Inject constructor(
 
     /**
      * Saves a contact for the sign-in current when it starts; once it ends, fails with `SignInChanged`. While Paykit's
-     * server gives no answer, it fails with [PubkyContactError.Unconfirmed], and the save goes on.
+     * server gives no answer, it fails with [PubkyContactError.Unconfirmed], and the save goes on, or Paykit sends it
+     * later.
      */
     suspend fun addContact(publicKey: String, existingProfile: PubkyProfile? = null): Result<Unit> {
         val signIn = currentSignIn()
@@ -3294,7 +3295,7 @@ class PubkyRepo @Inject constructor(
         }
     }.recoverCatching {
         if (it.hasCause(PubkyContactError.SignInChanged)) throw PubkyContactError.SignInChanged
-        throw it
+        throw if (it.leavesMessage()) PubkyContactError.Unconfirmed(it) else it
     }
 
     /**
@@ -4808,8 +4809,13 @@ class PubkyRepo @Inject constructor(
         // Again, as another identity's wallet can be open by now.
         requireCurrent(signIn)
         runSuspendCatching { paykitWalletService.keepContacts(profiles.map { it.publicKey }) }.onFailure {
-            // Whom the wallet surely doesn't have keeps the name from 3.2.
-            val unsaved = runSuspendCatching { added - paykitWalletService.peers().contacts }.getOrDefault(emptySet())
+            // Whom the wallet surely doesn't have keeps the name from 3.2. A save Paykit still sends can arrive after any
+            // look at the wallet.
+            val unsaved = if (it.leavesMessage()) {
+                emptySet()
+            } else {
+                runSuspendCatching { added - paykitWalletService.peers().contacts }.getOrDefault(emptySet())
+            }
             // Once the sign-in ended, the wallet asked can be the next identity's.
             if (unsaved.isNotEmpty() && isCurrent(signIn)) paykitLegacyImport.remember(key, unsaved)
             // A sign-out closes the wallet under the write, which then fails as closed: that is the sign-out's.

@@ -6379,6 +6379,32 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed save is unconfirmed only while Paykit still sends it, and is no contact of 3_2 then`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        val kept = mock<WalletFailure> {
+            on { code() } doReturn "transport_no_answer"
+            on { keptBatch() } doReturn ByteArray(1)
+        }
+        val plain = mock<WalletFailure> { on { code() } doReturn "transport_no_answer" }
+        whenever { paykitWalletService.peers() }.thenReturn(PaykitPeers(emptySet(), emptySet()))
+        suspend fun saveEndsWith(error: Throwable): Throwable? {
+            whenever(paykitWalletService.keepContacts(any())).thenAnswer { throw error }
+            return sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).exceptionOrNull()
+        }
+
+        for (error in listOf(WalletException.OutcomeUnknown(plain), WalletException.NotSent(kept))) {
+            assertEquals(error, assertIs<PubkyContactError.Unconfirmed>(saveEndsWith(error)).cause)
+        }
+        verify(paykitLegacyImport, never()).remember(any(), any())
+
+        val refused = WalletException.NotSent(plain)
+        assertEquals(refused, saveEndsWith(refused))
+        verify(paykitLegacyImport).remember(VALID_SELF_KEY, setOf(VALID_CONTACT_KEY_A))
+        assertTrue(sut.contacts.value.isEmpty())
+    }
+
+    @Test
     fun `addContact retries a failed contact resolution once`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         stubProfileReads(
