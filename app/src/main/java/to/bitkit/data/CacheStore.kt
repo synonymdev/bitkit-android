@@ -561,6 +561,9 @@ data class AppCacheData(
     fun invalidateReceiveLightningInvoice() = copy(bip21 = "", bolt11 = "", bolt11PaymentHash = "")
 
     fun invalidateReceiveOnchainAddress() = copy(bip21 = "", onchainAddress = "")
+
+    /** Whether the receive screen told the user of money at [address], which the wallet may not list yet. */
+    fun isToldPaid(address: String) = toldOnchainReceipts.any { it.address == address }
 }
 
 /**

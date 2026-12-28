@@ -118,6 +118,7 @@ import to.bitkit.onchain.OnchainPreparedReceipt
 import to.bitkit.onchain.OnchainReader
 import to.bitkit.onchain.OnchainSendAllQuote
 import to.bitkit.onchain.OnchainSendOutcome
+import to.bitkit.onchain.OnchainToldReceipt
 import to.bitkit.onchain.OnchainUnavailableCause
 import to.bitkit.onchain.OnchainUtxo
 import to.bitkit.onchain.OnchainWalletPhase
@@ -733,6 +734,20 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(event.toNodeEvent(), update.event)
         assertNull(update.settledReceiveInvoice)
         verify(activityService).handlePaymentEvent("payment-id")
+    }
+
+    @Test
+    fun `a paid receive address is forgotten, and one the user was told about stays saved`() = test {
+        whenever { cacheStore.invalidateReceiveOnchainAddress(any()) }.thenReturn(true)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = "shown")))
+        assertNull(sut.invalidatePaidReceiveAddress(listOf("other")))
+        assertEquals("shown", sut.invalidatePaidReceiveAddress(listOf("other", "shown")))
+        verify(cacheStore).invalidateReceiveOnchainAddress("shown")
+
+        val told = AppCacheData(onchainAddress = "told", toldOnchainReceipts = listOf(OnchainToldReceipt("told", 7uL)))
+        whenever(cacheStore.data).thenReturn(flowOf(told))
+        assertEquals("told", sut.invalidatePaidReceiveAddress(listOf("told")))
+        verify(cacheStore, never()).invalidateReceiveOnchainAddress("told")
     }
 
     @Test

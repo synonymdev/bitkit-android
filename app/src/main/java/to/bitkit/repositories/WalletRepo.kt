@@ -225,8 +225,12 @@ class WalletRepo @Inject constructor(
             }.distinctUntilChanged()
                 .filter { it }
                 .collect {
-                    val isMissing = getOnchainAddress().isEmpty()
-                    if (isMissing && walletExists() && !backupRepo.isRestoreInProgress()) refreshBip21()
+                    val address = getOnchainAddress()
+                    if (!walletExists() || backupRepo.isRestoreInProgress()) return@collect
+                    when {
+                        address.isEmpty() -> refreshBip21()
+                        isToldPaid(address) -> refreshReusableReceiveAddress()
+                    }
                 }
         }
         repoScope.launch {
@@ -930,9 +934,17 @@ class WalletRepo @Inject constructor(
         }
     }
 
-    /** The shown receive address [address] was paid: shows the next one. Nothing when another one is shown by now. */
+    /**
+     * The shown receive address [address] was paid: shows the next one. Nothing when another one is shown by now. One
+     * the user was told about stays while there is no next one, any other leaves the screen at once.
+     */
     suspend fun replacePaidReceiveAddress(address: String): Result<Unit> = updateReceiveState(trackPending = false) {
-        if (invalidateSettledReceiveAddress(address)) refreshReusableReceiveAddressLocked() else Result.success(Unit)
+        val isShown = if (isToldPaid(address)) {
+            getOnchainAddress() == address
+        } else {
+            invalidateSettledReceiveAddress(address)
+        }
+        if (isShown) refreshReusableReceiveAddressLocked() else Result.success(Unit)
     }
 
     suspend fun refreshReusableReceiveAddress(): Result<Unit> = updateReceiveState(trackPending = false) {
@@ -964,9 +976,9 @@ class WalletRepo @Inject constructor(
         }
     }
 
-    /** Whether the receive screen told the user of money at [address], which the wallet may not list yet. */
-    private suspend fun isToldPaid(address: String): Boolean =
-        cacheStore.data.first().toldOnchainReceipts.any { it.address == address }
+    private suspend fun isToldPaid(address: String): Boolean = runSuspendCatching {
+        cacheStore.data.first().isToldPaid(address)
+    }.onFailure { Logger.warn("Failed to read what was told", it, context = TAG) }.getOrDefault(false)
 
     /** Moves on from an address the user knows is paid. It stays while no other one can be handed out. */
     private suspend fun replaceToldAddress() {
