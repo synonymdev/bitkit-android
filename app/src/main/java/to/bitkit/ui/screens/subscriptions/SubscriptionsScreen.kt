@@ -848,9 +848,7 @@ fun SubscriptionSheet(
     val isShown = { isShown(scope, isLeaving, isClosing()) }
 
     LaunchedEffect(route, subscription, isAnswering, uiState.hasLoaded, now) {
-        val proposalIsUnavailable = route is SubscriptionRoute.Review &&
-            subscription?.isProposalVisible(now) != true
-        if (uiState.hasLoaded && !isAnswering && proposalIsUnavailable) leave()
+        if (!isAnswering && route.isGone(uiState, now)) leave()
     }
     LaunchedEffect(viewModel, initialRoute) {
         viewModel.awaitDone(initialRoute) {
@@ -877,6 +875,11 @@ fun SubscriptionSheet(
             .gradientBackground(startColor = Colors.Gray6, endColor = Colors.Black)
             .testTag("SubscriptionSheet")
     ) {
+        if (route is SubscriptionRoute.Success) {
+            // The acceptance went out, also while the list doesn't have it.
+            SubscriptionSuccess(onClose = leave, paymentType = null)
+            return@Box
+        }
         if (subscription == null) {
             if (uiState.hasLoaded && !isWorking) SubscriptionUnavailable(onClose = onClose)
             return@Box
@@ -898,6 +901,7 @@ fun SubscriptionSheet(
                         isAnswering = true
                         scope.launch {
                             val result = viewModel.subscribe(subscription, isShown)
+                            val success = SubscriptionRoute.Success(subscription.id)
                             result?.onSuccess { acceptance ->
                                 when (acceptance) {
                                     // Nothing says yet that the subscription runs, so its proposal stays in the list.
@@ -905,13 +909,15 @@ fun SubscriptionSheet(
 
                                     // The payment of a sheet the user closes already opens later, to be reviewed.
                                     // Asked right now, as the sheet can close before this is drawn again.
-                                    is PaykitSubscriptionAcceptance.Sent -> if (isClosing()) {
+                                    is PaykitSubscriptionAcceptance.Sent -> if (
+                                        isClosing() || success.isGone(viewModel.uiState.value, Clock.System.now())
+                                    ) {
                                         leave()
                                     } else if (acceptance.due != null) {
                                         isLeaving = true
                                         onPay(acceptance.due)
                                     } else {
-                                        route = SubscriptionRoute.Success(subscription.id)
+                                        route = success
                                     }
                                 }
                             }?.onFailure {
@@ -924,7 +930,7 @@ fun SubscriptionSheet(
                     isWorking = isWorking,
                 )
             }
-            is SubscriptionRoute.Success -> SubscriptionSuccess(onClose = onClose, paymentType = null)
+            is SubscriptionRoute.Success -> Unit
             is SubscriptionRoute.Details -> SubscriptionMoreInfo(
                 subscription = subscription,
                 contact = contacts.contactFor(subscription),
@@ -957,6 +963,17 @@ fun SubscriptionSheet(
                 )
             }
         }
+    }
+}
+
+/** Whether [list] tells that what a sheet at this route shows is over, so that it closes. */
+private fun SubscriptionRoute.isGone(list: SubscriptionsUiState, now: Instant): Boolean {
+    val subscription = list.subscriptions.firstOrNull { it.id == id }
+    return list.hasLoaded && when (this) {
+        is SubscriptionRoute.Review -> subscription?.isProposalVisible(now) != true
+        // Its payee can cancel it before the user sees that screen, as while the system asks for notifications.
+        is SubscriptionRoute.Success -> subscription?.hasEnded(now) == true
+        is SubscriptionRoute.Details, is SubscriptionRoute.Cancel -> false
     }
 }
 

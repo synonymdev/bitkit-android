@@ -77,6 +77,7 @@ class SubscriptionSheetTest {
         recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L),
     )
     private val running = proposal.copy(isSubscribed = true)
+    private val canceled = proposal.copy(status = PaykitIncomingRequest.Status.CANCELLED, acceptedAtMs = 1L)
 
     private var received: PaykitIncomingRequest? = proposal
     private var readError: Exception? = null
@@ -146,6 +147,58 @@ class SubscriptionSheetTest {
 
         assertEquals(emptyList(), opened)
         assertEquals(1, closed)
+    }
+
+    @Test
+    fun `the review closes without the screen of a new subscription when the list has that as ended already`() {
+        stubSubscribe(listed = canceled, due = null)
+        show(SubscriptionRoute.Review(proposal.key))
+
+        swipe()
+
+        assertEquals(1, closed)
+        assertSubscribed(false)
+    }
+
+    @Test
+    fun `the review closes without the payment due when the list has its subscription as ended already`() {
+        stubSubscribe(listed = canceled, due = PaykitFirstPayment(running))
+        show(SubscriptionRoute.Review(proposal.key))
+
+        swipe()
+
+        assertEquals(1, closed)
+        assertEquals(emptyList(), opened)
+    }
+
+    @Test
+    fun `the screen of a new subscription closes once the list has it as ended`() {
+        showSubscribed()
+
+        received = canceled
+        requestChanges.tryEmit(Unit)
+        composeRule.waitForIdle()
+
+        assertEquals(1, closed)
+    }
+
+    @Test
+    fun `the screen of a new subscription stays while the list doesn't tell that it ended`() {
+        showSubscribed()
+        val changes = mapOf(
+            "missing" to { received = null },
+            "unavailable" to { received = running.copy(status = PaykitIncomingRequest.Status.UNAVAILABLE) },
+            "unreadable" to { readError = IOException() },
+        )
+
+        for ((name, change) in changes) {
+            change()
+            requestChanges.tryEmit(Unit)
+            composeRule.waitForIdle()
+
+            assertEquals(0, closed, name)
+            assertSubscribed(true)
+        }
     }
 
     @Test
@@ -444,8 +497,29 @@ class SubscriptionSheetTest {
         composeRule.waitForIdle()
     }
 
+    /** The acceptance goes out, and the list has the subscription as [listed] then. */
+    private fun stubSubscribe(listed: PaykitIncomingRequest, due: PaykitFirstPayment?) = requests.stub {
+        onBlocking { subscribe(any()) } doSuspendableAnswer {
+            received = listed
+            PaykitSubscriptionAcceptance.Sent(due)
+        }
+    }
+
+    /** Shows the screen that says so once the user subscribed and nothing is due yet. */
+    private fun showSubscribed() {
+        stubSubscribe(listed = running, due = null)
+        show(SubscriptionRoute.Review(proposal.key))
+        swipe()
+        assertSubscribed(true)
+    }
+
     private fun createViewModel() =
         SubscriptionsViewModel(RuntimeEnvironment.getApplication(), requests, actions, pubkyRepo)
+
+    private fun assertSubscribed(isShown: Boolean) {
+        val title = composeRule.onNodeWithText(string(R.string.subscriptions__subscribed))
+        if (isShown) title.assertExists() else title.assertDoesNotExist()
+    }
 
     private fun assertUnconfirmed() = assertEquals(
         listOf(string(R.string.subscriptions__pending) to string(R.string.subscriptions__unanswered_description)),
