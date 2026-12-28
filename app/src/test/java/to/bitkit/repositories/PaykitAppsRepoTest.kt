@@ -127,6 +127,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             Unit
         }
         whenever { walletService.appId() }.thenReturn("01")
+        whenever { walletService.mayBeSessionRefused() }.thenReturn(false)
         whenever { walletService.signerError(any()) }.thenAnswer { it.getArgument(0) }
         whenever(clock.now()).thenReturn(start)
         openWallet()
@@ -1256,6 +1257,37 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a takeover that was cut off is told as another app that signs, which only the user's tap finishes`() = test {
+        val left = mutableListOf<Throwable>()
+        whenever { walletService.withSigner<Any>(any(), any()) }.doSuspendableAnswer {
+            runCatching { it.getArgument<suspend (PaykitSigner) -> Any>(1).invoke(signer) }
+                .onFailure(left::add).getOrThrow()
+        }
+        whenever(walletService.canManageHere()).thenReturn(true)
+        signer.failures += unavailable()
+
+        assertIs<WalletException.NotSigner>(sut.loadApps().exceptionOrNull())
+        // The wallet service takes any answer of Paykit's for what its signer says.
+        assertFalse(left.single() is WalletException)
+
+        // One that Pubky Ring shares, or while another phone goes on with the wallet.
+        whenever(walletService.canManageHere()).thenReturn(false)
+        signer.failures += unavailable()
+        assertIs<WalletException.RetryLater>(sut.loadApps().exceptionOrNull())
+    }
+
+    @Test
+    fun `a server without an answer before the list is no takeover that was cut off`() = test {
+        whenever(walletService.canManageHere()).thenReturn(true)
+        signer.failures += WalletException.SignerRestoreRequired()
+        whenever(walletService.repairSigner(wallet)).doSuspendableAnswer { throw unavailable() }
+        assertIs<WalletException.RetryLater>(sut.loadApps().exceptionOrNull())
+
+        whenever(walletService.startSigner()).doSuspendableAnswer { throw unavailable() }
+        assertIs<WalletException.RetryLater>(sut.loadApps().exceptionOrNull())
+    }
+
+    @Test
     fun `the list is offered while the identity's key is here, though the wallet was never set up`() = test {
         whenever(walletService.canOpen()).thenReturn(false)
         whenever(walletService.hasSignerKey()).thenReturn(true)
@@ -1599,6 +1631,77 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `nothing goes on by itself with the pubky's own key while bitkit waits for ring's approval`() = test {
+        resume(AppApprovalOutcome.COMPLETED)
+        assertFalse(sut.isResumeDue())
+        whenever(walletService.mayBeSessionRefused()).thenReturn(true)
+        signer.listed = listOf(app("05", AppStandingView.Revoking(atDispatch = false)))
+
+        resume(AppApprovalOutcome.PENDING)
+
+        assertEquals(1, signer.resumes)
+        assertTrue(signer.disconnects.isEmpty())
+        assertTrue(sut.isResumeDue())
+
+        whenever(walletService.mayBeSessionRefused()).thenReturn(false)
+        resume(AppApprovalOutcome.COMPLETED)
+        assertEquals(2, signer.resumes)
+        assertEquals(finished("05"), stored.value.disconnectedApps)
+    }
+
+    @Test
+    fun `a resume ends no access once bitkit waits for ring's approval, also when it began before`() = test {
+        whenever(walletService.mayBeSessionRefused()).thenReturn(false, true)
+        signer.listed = listOf(app("05", AppStandingView.Revoking(atDispatch = false)))
+
+        resume(AppApprovalOutcome.COMPLETED)
+
+        assertEquals(1, signer.resumes)
+        assertTrue(signer.disconnects.isEmpty())
+        assertTrue(sut.isResumeDue())
+    }
+
+    @Test
+    fun `bitkit's own app that was removed before leaves the list once its grants ended`() = test {
+        whenever(walletService.removedAppId(SELLER)).thenReturn("06")
+        signer.listed = listOf(app("05", AppStandingView.Removed), app("06", AppStandingView.Removed))
+        // Paykit removes no app whose records the wallet's own store has.
+        signer.revokeFailure = WalletException.ApprovalRefused()
+        signer.grantsFailure = PubkyException.WriteFailed("offline")
+
+        sut.resumeOnce()
+
+        assertTrue(stored.value.disconnectedApps.isEmpty())
+        assertTrue(sut.isResumeDue())
+
+        signer.grantsFailure = null
+        repeat(2) { sut.resumeOnce() }
+
+        // The same answer about another app doesn't say that nothing is left of it.
+        assertEquals(finished("06"), stored.value.disconnectedApps)
+        assertEquals(listOf("05"), sut.loadApps().getOrThrow().map { it.appId })
+        assertEquals(2, signer.disconnects.count { it == "end /pub/paykit/v0/apps/06" })
+    }
+
+    @Test
+    fun `bitkit's own app stays on the list while its removal is still being published or failed otherwise`() = test {
+        whenever(walletService.removedAppId(SELLER)).thenReturn("06")
+        val unfinished = listOf(
+            AppStandingView.Revoking(atDispatch = true) to WalletException.ApprovalRefused(),
+            AppStandingView.Removed to WalletException.RuntimeUnavailable(),
+        )
+        for ((standing, error) in unfinished) {
+            signer.listed = listOf(app("06", standing))
+            signer.revokeFailure = error
+
+            sut.resumeOnce()
+
+            assertTrue(stored.value.disconnectedApps.isEmpty(), "$standing")
+            assertEquals(listOf("06"), sut.loadApps().getOrThrow().map { it.appId }, "$standing")
+        }
+    }
+
+    @Test
     fun `a disconnect and a resume that finishes the same one run one after the other, and only one ends it`() = test {
         signer.listed = listOf(app(SHOP.appId, AppStandingView.Removed))
         for (isResumeFirst in listOf(true, false)) {
@@ -1761,6 +1864,10 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         ResumedAppApprovals(SIGNER_ID, outcomes.map { ResumedAppApproval(SHOP.appId.fromHex(), it) }, periodicWorkError)
 
     private fun inUse() = WalletException.Storage(StorageException.InUse())
+
+    private fun unavailable() = WalletException.RetryLater(
+        mock<WalletFailure> { on { code() } doReturn "dispatch_unavailable" },
+    )
 
     private fun startUnfinished() = WalletException.Recovery(
         mock<WalletFailure> { on { code() } doReturn "account_start_unfinished" },

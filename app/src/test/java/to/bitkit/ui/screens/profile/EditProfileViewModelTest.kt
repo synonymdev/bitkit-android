@@ -43,6 +43,7 @@ import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.PubkyProfileIdentityChangedError
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.pausedWalletError
@@ -629,6 +630,23 @@ class EditProfileViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(List(2) { "Please try again." }, toasts.map { it.description })
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a save without a session of the identity says only that it failed`() = test {
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .thenReturn(Result.failure(AppError(PubkyProfileIdentityChangedError())))
+        val sut = createSut()
+        whenever(context.getString(R.string.profile__edit_save_error)).thenReturn("Failed to save profile")
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals(listOf("Failed to save profile" to null), toasts.map { it.title to it.description })
         collectJob.cancel()
     }
 

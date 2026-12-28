@@ -65,6 +65,9 @@ import kotlin.time.Duration.Companion.seconds
 /** A start of the account had to be finished first, which can outlast the user's yes: they have to be asked again. */
 class PaykitApprovalAskedAgain : AppError("The app has to be approved again")
 
+/** The list of the apps ended with [unavailable], as a takeover was cut off. Not one of Paykit's own errors. */
+private class TakeoverCutOffError(val unavailable: WalletException) : AppError(unavailable)
+
 /** The apps the user lets join their identity, as a shop does to request payments. */
 @Singleton
 class PaykitAppsRepo @Inject constructor(
@@ -78,6 +81,7 @@ class PaykitAppsRepo @Inject constructor(
 ) {
     companion object {
         private const val TAG = "PaykitAppsRepo"
+        private const val UNAVAILABLE_CODE = "dispatch_unavailable"
         private val IN_USE_DELAY = 1.seconds
 
         /** How long after a resume that left nothing open the user's return to the app starts none. */
@@ -414,8 +418,8 @@ class PaykitAppsRepo @Inject constructor(
         withContext(ioDispatcher) {
             walletService.startSigner()
             val wallet = walletService.signingWallet()
-            val apps = runSuspendCatching { withSigner(wallet) { it.apps() } }
-                .getOrElse { throw walletService.signerError(it) }
+            val apps = runSuspendCatching { withSigner(wallet) { it.listedApps() } }
+                .getOrElse { throw listError(it) }
             val ownAppId = walletService.appId()
             val names = pubkyStore.data.first().authorizedAppNames[wallet.identity()].orEmpty()
             val finished = finishedDisconnects(wallet)
@@ -430,6 +434,21 @@ class PaykitAppsRepo @Inject constructor(
                 .sortedByDescending { it.status == PaykitAuthorizedApp.Status.THIS_DEVICE }
         }
     }.onFailure { logFailure("load apps", it) }
+
+    // Paykit lists the apps from this device's own records, so this code says that a takeover was cut off, which only
+    // [manageHere] finishes. The other calls of the signer, also those that can come before the list, get the same code
+    // from a server without an answer, so it is told apart right here.
+    private suspend fun PaykitSigner.listedApps(): List<AppSummaryView> = try {
+        apps()
+    } catch (e: WalletException.RetryLater) {
+        throw if (e.failure.code() == UNAVAILABLE_CODE) TakeoverCutOffError(e) else e
+    }
+
+    private suspend fun listError(error: Throwable): Throwable = when {
+        error !is TakeoverCutOffError -> walletService.signerError(error)
+        walletService.canManageHere() -> WalletException.NotSigner()
+        else -> error.unavailable
+    }
 
     /**
      * Ends the access of the app [appId] for good, and tells whether nothing of it is left. It fails only while the app
@@ -482,8 +501,13 @@ class PaykitAppsRepo @Inject constructor(
     internal suspend fun resumeOnce() {
         val signInId = walletService.signInId.value
         val leftOpenBefore = updateApprovals(signInId) { it.copy(resumedAt = null) }.leftOpen
+        // The pubky's own key ends or publishes nothing by itself while Pubky Ring has to approve Bitkit first. Another
+        // installation may sign by now, and what is left here is due again after that.
+        if (walletService.mayBeSessionRefused()) return
         val startedAt = clock.nowMs()
         val areApprovalsFinished = attempt("resume app approvals") { finishApprovals() }
+        // Once more, as Ring can have ended Bitkit's sign-in meanwhile.
+        if (walletService.mayBeSessionRefused()) return
         val areDisconnectsFinished = attempt("finish disconnecting apps") { finishDisconnects() }
         if (!areApprovalsFinished || !areDisconnectsFinished) return
         updateApprovals(signInId) { if (it.leftOpen == leftOpenBefore) it.copy(resumedAt = startedAt) else it }
@@ -630,8 +654,14 @@ class PaykitAppsRepo @Inject constructor(
         val app = if (isOurs) findRevoked(wallet, appId) else null
         if (app == null) throw error
         logFailure("finish removing an app", error)
-        RevokedApp(AppStandingView.Revoking(atDispatch = false), app.appRecordPath)
+        val isOver = error is WalletException.ApprovalRefused && isOwnRemoved(wallet, app)
+        RevokedApp(if (isOver) app.standing else AppStandingView.Revoking(atDispatch = false), app.appRecordPath)
     }
+
+    // Paykit refuses to remove Bitkit's own apps, also the one before this one, whose records the wallet's store has.
+    // Once that one is listed as removed, nothing of it is left but its grants.
+    private fun isOwnRemoved(wallet: PaykitSigningWallet, app: AppSummaryView): Boolean =
+        app.standing is AppStandingView.Removed && walletService.removedAppId(wallet.publicKey) == app.appId.toHex()
 
     private suspend fun findRevoked(wallet: PaykitSigningWallet, appId: String): AppSummaryView? =
         runSuspendCatching { withSigner(wallet) { it.apps() } }

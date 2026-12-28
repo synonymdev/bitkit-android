@@ -141,6 +141,7 @@ class PaykitAutomaticPaymentsTest {
     }
     private val paid = mutableListOf<Triple<String, String, PaykitPaymentPlan?>>()
     private var isReconciled = true
+    private var isSessionRefused = false
     private var isInUse = true
 
     /** The wallet is open without paying by itself, as for a push message alone. */
@@ -1847,6 +1848,39 @@ class PaykitAutomaticPaymentsTest {
         payingWallet.becameReady.emit(Unit)
 
         assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
+    fun `a covered request is shown while bitkit waits for ring's approval, and paid after it`() = runTest {
+        startPaying()
+        isSessionRefused = true
+        val request = receive(1)
+
+        repeat(2) { sut.afterReceive() }
+        assertEquals(emptyList(), paid)
+        assertAwaited(request)
+
+        isSessionRefused = false
+        sut.afterReceive()
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
+    fun `nothing is paid once ring ended bitkit's sign-in, also while the contact is asked for`() = runTest {
+        deleted = setOf(PAYEE)
+        // The last thing asked of the wallet, about a deleted contact that is back.
+        val contactsNow: suspend (NativeWallet) -> List<String> = {
+            isSessionRefused = true
+            listOf(PAYEE)
+        }
+        running = Running { createSut(contactsNow = contactsNow) }
+        startPaying()
+        receive(1)
+
+        sut.afterReceive()
+
+        assertTrue(isSessionRefused)
+        assertEquals(emptyList(), paid)
     }
 
     @Test
@@ -5108,6 +5142,7 @@ class PaykitAutomaticPaymentsTest {
             PubkyPublicKeyFormat.fromBytes(payee) in unjudged
         },
         isAppOnScreen = isAppOnScreen,
+        isSessionRefused = { isSessionRefused },
         deletedContacts = { deleted },
         contactsNow = contactsNow,
         hasPendingRemoval = { isRemovalPending },
@@ -5134,6 +5169,7 @@ class PaykitAutomaticPaymentsTest {
                     on { allowanceWallet } doAnswer { nativeWallet.takeIf { isInUse } }
                     on { isOpenHere(any()) } doReturn true
                     on { isReconciled(any()) } doReturn true
+                    onBlocking { mayBeSessionRefused() } doSuspendableAnswer { isSessionRefused }
                     onBlocking { warnedPayments() } doSuspendableAnswer {
                         leftRecords.paymentChecks(nativeWallet.identity())
                     }

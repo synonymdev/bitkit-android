@@ -118,7 +118,9 @@ class PaykitStoreRestore<W>(
         val wallet = restoreUnlessUnusable(copy) ?: return null
         // Marked before the first read, so a kill from here on opens this app and never restores over it.
         closeUnlessDone(wallet, steps::close) {
-            stateStore.saveNew { PaykitEnrollmentState.fresh(identity).restored(copy.appId, missingSignerId) }
+            val restored = PaykitEnrollmentState.fresh(identity).restored(copy.appId, missingSignerId)
+            // That the app opens doesn't show that this installation signs.
+            stateStore.saveNew { if (stateStore.hasOtherSigner(identity)) restored.signedElsewhere() else restored }
         }
         Logger.info("Restored the Paykit store from its backup", context = TAG)
         return wallet
@@ -197,7 +199,7 @@ class PaykitStoreRestore<W>(
                 runSuspendCatching { steps.close(wallet) }
                 // The marker last: it names whose store it was, and without a store it opens nothing.
                 deleteStore(state)
-                state.identity?.let { stateStore.end(it) } ?: stateStore.delete()
+                stateStore.delete()
             }
             return false
         }

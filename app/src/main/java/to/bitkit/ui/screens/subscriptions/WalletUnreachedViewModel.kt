@@ -1,13 +1,18 @@
 package to.bitkit.ui.screens.subscriptions
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -17,19 +22,43 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import to.bitkit.R
+import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.services.paykit.PaykitWalletService
+import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.toastDescription
+import to.bitkit.utils.Logger
 import javax.inject.Inject
 
 /**
  * Whether the wallet stayed closed, or a new one unread or without the payments of Bitkit 3.2, because something
- * couldn't be reached, and the way to try that again now.
+ * couldn't be reached or refused it, and the way to try that again now.
  */
 @HiltViewModel
 class WalletUnreachedViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val walletService: PaykitWalletService,
     private val pubkyRepo: PubkyRepo,
+    private val ringSignInRepo: RingSignInRepo,
 ) : ViewModel() {
+    companion object {
+        private const val TAG = "WalletUnreachedViewModel"
+    }
+
+    private var ringRetry: Job? = null
+
+    // Asked again as each start ends, which can find it out, and as the wallet closes.
+    private val isRefused = combine(
+        walletService.isRefused,
+        walletService.openToken,
+        walletService.startsInProgress,
+        pubkyRepo.publicKey,
+    ) { isRefused, openToken, _, _ ->
+        openToken == 0L && (isRefused || ringSignInRepo.needsApproval())
+    }
+
     // Null while none is open.
     private val isOpenUnread = combine(
         walletService.openToken,
@@ -42,14 +71,14 @@ class WalletUnreachedViewModel @Inject constructor(
     /** Also while it is tried again. An open wallet whose session couldn't be checked has its lists. */
     val isUnreached: StateFlow<Boolean> = combine(
         isOpenUnread,
-        walletService.mayOpenLater,
+        combine(walletService.mayOpenLater, isRefused) { mayOpenLater, isRefused -> mayOpenLater || isRefused },
         walletService.startsInProgress,
         pubkyRepo.awaitsSession,
         pubkyRepo.isRestoringSession,
-    ) { isOpenUnread, mayOpenLater, starts, awaitsSession, isRestoringSession ->
+    ) { isOpenUnread, staysClosed, starts, awaitsSession, isRestoringSession ->
         when {
             isOpenUnread != null -> isOpenUnread
-            mayOpenLater -> true
+            staysClosed -> true
             !awaitsSession -> false
             // What was known before stands until the try ends: a wallet set up here opens without the session.
             isRestoringSession || starts > 0 -> null
@@ -87,8 +116,42 @@ class WalletUnreachedViewModel @Inject constructor(
 
             // The sign-in goes on with the wallet, which can't open before it.
             pubkyRepo.awaitsSession.value -> pubkyRepo.awaitIdentityReady()
-            else -> openWallet()
+            else -> openClosedWallet()
         }
+    }
+
+    // Through Ring where only its approval opens it. Ends once Ring is open, so that the user can open it again with
+    // the same request, as in the contacts.
+    private suspend fun openClosedWallet() {
+        ringRetry?.cancelAndJoin()
+        var isWithoutRing = false
+        val retry = viewModelScope.launch {
+            // Within the retry, as the user can leave the list while Ring is looked up.
+            if (ringSignInRepo.needsApproval()) askRing() else isWithoutRing = true
+        }
+        ringRetry = retry
+        merge(flow { emit(retry.join()) }, ringSignInRepo.isWaitingForRing.filter { it }.map {}).first()
+        if (isWithoutRing) openWallet()
+    }
+
+    private suspend fun askRing() {
+        ringSignInRepo.retryPaykitWallet().onSuccess { isOpening ->
+            // The list itself says to check the connection and try again.
+            if (!isOpening) Logger.warn("Failed to open the wallet after Ring's approval", context = TAG)
+        }.onFailure {
+            Logger.error("Failed to open the wallet with Ring's approval", it, context = TAG)
+            ToastEventBus.send(
+                type = Toast.ToastType.ERROR,
+                title = context.getString(R.string.profile__auth_error_title),
+                description = it.toastDescription(context),
+                waitsForUnlock = true,
+            )
+        }
+    }
+
+    /** Ends a retry when the user goes on to another screen, so Ring opens over none. Its request stays open. */
+    fun stopWalletRetry() {
+        ringRetry?.cancel()
     }
 
     private suspend fun openWallet() {

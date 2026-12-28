@@ -2923,7 +2923,8 @@ class AppViewModel @Inject constructor(
         }
         if (isSubscriptionShown) return
         paymentRequestPresenter.presentNext(canPresent = ::canPresentPaymentRequest) { request, destinations ->
-            // Without its ways it is the one of a reminder the user tapped.
+            // Without its ways it is the one of a reminder the user tapped. That waited for a deletion too, but it is
+            // presented only once, so nothing would bring it back from here.
             openPaymentRequest(request, persistentListOf(), destinations, opensByItself = destinations != null)
         }
     }

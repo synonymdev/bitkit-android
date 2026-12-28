@@ -79,6 +79,7 @@ import to.bitkit.ext.awaitWipeDrain
 import to.bitkit.ext.isPubkyConcurrentUpdate
 import to.bitkit.ext.isPubkyConnectionFailure
 import to.bitkit.ext.isPubkyIdentityError
+import to.bitkit.ext.isPubkyProfileIdentityChanged
 import to.bitkit.ext.isPubkySessionUnauthorized
 import to.bitkit.ext.isPubkyTemporarilyUnavailable
 import to.bitkit.ext.nowMs
@@ -107,7 +108,6 @@ import to.bitkit.models.mergedWith
 import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
-import to.bitkit.services.PubkyProfileIdentityChangedError
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.LegacyPaykitPayment
 import to.bitkit.services.paykit.PaykitRequestsError
@@ -757,7 +757,14 @@ class PubkyRepo @Inject constructor(
         if (paykitWalletService.ringPubky() != null) return false
         val isWithoutSession = _publicKey.value != null && pubkyService.currentPublicKey() == null
         if (isWithoutSession || paykitWalletService.isSessionRefused()) return true
-        return asks && paykitWalletService.ringManagedPubky()?.let { isOwnSessionRefused(it, refusal = null) } == true
+        if (!asks) return false
+        // Also once Ring is gone, as a session it ended stays saved here. The homeserver is only asked, so any other
+        // answer, or none, leaves that one in use.
+        val sessionSecret = keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)
+        if (sessionSecret.isNullOrEmpty()) return false
+        return runSuspendCatching { pubkyService.importSession(sessionSecret) }
+            .onSuccess { askAgainForRevocation() }
+            .exceptionOrNull()?.isPubkySessionUnauthorized() == true
     }
 
     /**
@@ -1097,7 +1104,8 @@ class PubkyRepo @Inject constructor(
      * Before Bitkit signs the identity in again by itself. When Pubky Ring manages it, the session Bitkit has must
      * still stand, or Ring have approved Bitkit since, so that a sign-in the user ended in Ring stays ended. Fails with
      * what refused it, and signs out when Ring ended it, unless the identity was made in Bitkit. For that one it fails
-     * with [RingApprovalUnanswered] while the homeserver doesn't say whether an approval stands.
+     * with [RingApprovalUnanswered] while Ring doesn't say whether it has the identity, or the homeserver whether an
+     * approval stands.
      */
     private suspend fun requireStandingSignIn(refusal: Throwable? = null) {
         if (paykitWalletService.ringPubky() == null) return requireStandingOwnSignIn(refusal)
@@ -1114,9 +1122,10 @@ class PubkyRepo @Inject constructor(
             }
     }
 
-    // For an identity made in Bitkit that Ring manages by now. Its key counts where Ring doesn't, or nobody can tell.
+    // For an identity made in Bitkit that Ring manages by now. Its key counts where Ring doesn't, but not while Ring
+    // doesn't say whether it has the identity.
     private suspend fun requireStandingOwnSignIn(refusal: Throwable?) {
-        val pubky = paykitWalletService.ringManagedPubky() ?: return
+        val pubky = paykitWalletService.knownRingManagedPubky() ?: return
         val isRefused = paykitWalletService.isSessionRefused() || isOwnSessionRefused(pubky, refusal)
         if (isRefused && !isApprovedSince(pubky)) throw PubkySignInEndedError
     }
@@ -2731,7 +2740,7 @@ class PubkyRepo @Inject constructor(
         block: suspend () -> T,
     ): T = runSuspendCatching { block() }.getOrElse {
         // After a refusal the identity can be signed in without any session, see [resolveSignedInSession].
-        val lacksSession = it is PubkyProfileIdentityChangedError && paykitWalletService.isSessionRefused()
+        val lacksSession = it.isPubkyProfileIdentityChanged() && paykitWalletService.isSessionRefused()
         if (!it.isPubkyIdentityError() && !lacksSession) throw it
         currentCoroutineContext()[NoSessionRefresh]?.let { noRefresh ->
             noRefresh.isRefused = true
@@ -3279,7 +3288,11 @@ class PubkyRepo @Inject constructor(
                 requireContactWritable(signIn)
                 // Once the write starts, a cancelled caller still finishes it and its cleanup, as an import does.
                 withContext(NonCancellable) {
-                    keepContacts(signIn, listOf(profile))
+                    // A look at the wallet before the save can leave a message too, but none with the contact.
+                    var isSaving = false
+                    runSuspendCatching { keepContacts(signIn, listOf(profile)) { isSaving = true } }.onFailure {
+                        throw if (isSaving && it.leavesMessage()) PubkyContactError.Unconfirmed(it) else it
+                    }
                     synchronized(contactsLock) {
                         requireCurrent(signIn)
                         cacheSessionContactProfiles(signIn, listOf(profile))
@@ -3294,8 +3307,7 @@ class PubkyRepo @Inject constructor(
             Logger.info("Added contact '${redacted(prefixedKey)}'", context = TAG)
         }
     }.recoverCatching {
-        if (it.hasCause(PubkyContactError.SignInChanged)) throw PubkyContactError.SignInChanged
-        throw if (it.leavesMessage()) PubkyContactError.Unconfirmed(it) else it
+        throw if (it.hasCause(PubkyContactError.SignInChanged)) PubkyContactError.SignInChanged else it
     }
 
     /**
@@ -4796,8 +4808,12 @@ class PubkyRepo @Inject constructor(
         return if (deleted.isEmpty()) deletedContacts else deletedContacts + (key to deleted)
     }
 
-    // Under contactWriteMutex, after requireContactWritable.
-    private suspend fun keepContacts(signIn: PubkySignIn, profiles: List<PubkyProfile>) {
+    // Under contactWriteMutex, after requireContactWritable. Calls [onSaving] before the wallet saves each contact.
+    private suspend fun keepContacts(
+        signIn: PubkySignIn,
+        profiles: List<PubkyProfile>,
+        onSaving: () -> Unit = {},
+    ) {
         val key = ringKey(signIn.publicKey)
         val chosen = profiles.mapTo(mutableSetOf()) { it.publicKey }
         if (keepsRingContacts()) {
@@ -4813,7 +4829,10 @@ class PubkyRepo @Inject constructor(
         requireCurrent(signIn)
         var saving: String? = null
         runSuspendCatching {
-            paykitWalletService.keepContacts(profiles.map { it.publicKey }) { saving = it }
+            paykitWalletService.keepContacts(profiles.map { it.publicKey }) {
+                saving = it
+                onSaving()
+            }
         }.onFailure {
             // Whom the wallet surely doesn't have keeps the name from 3.2. A save that Paykit still sends can arrive
             // after any look at the wallet.

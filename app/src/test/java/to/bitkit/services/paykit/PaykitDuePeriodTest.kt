@@ -355,6 +355,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             isReconciled = { true },
             hasUnjudgedMessage = { _, _ -> false },
             isAppOnScreen = isAppOnScreen,
+            isSessionRefused = { false },
             deletedContacts = { emptySet() },
             contactsNow = { emptyList() },
             hasPendingRemoval = { false },

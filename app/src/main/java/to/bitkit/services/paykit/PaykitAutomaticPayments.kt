@@ -90,6 +90,8 @@ class PaykitAutomaticPayments internal constructor(
     /** Whether a message of the contact with this key waits to be judged, as while its sender is looked up. */
     private val hasUnjudgedMessage: suspend (NativeWallet, ByteArray) -> Boolean,
     private val isAppOnScreen: Flow<Boolean>,
+    /** Whether Pubky Ring ended Bitkit's sign-in, so that nothing is paid without asking until it approves Bitkit. */
+    private val isSessionRefused: suspend () -> Boolean,
     /** Whom the user deleted from the contacts of the wallet's identity, see `PubkyStoreData.deletedContacts`. */
     private val deletedContacts: suspend (NativeWallet) -> Set<String>,
     /** Whether a contact is being deleted, or Paykit may still keep a removal, which goes with what is sent next. */
@@ -184,6 +186,7 @@ class PaykitAutomaticPayments internal constructor(
         enabledAtMs = settingsStore.allowancesEnabledAtMs,
         isReconciled = { walletService.get().isReconciled(it) },
         hasUnjudgedMessage = { wallet, counterparty -> wallet.hasUnjudgedMessageFrom(counterparty) },
+        isSessionRefused = { walletService.get().mayBeSessionRefused() },
         isAppOnScreen = flow { emitAll(App.currentActivity?.isOnScreen ?: flowOf(false)) },
         deletedContacts = { pubkyStore.deletedContacts(it) },
         hasPendingRemoval = { contactLists.get().hasPendingRemoval() },
@@ -653,7 +656,7 @@ class PaykitAutomaticPayments internal constructor(
         val covered = incoming.filter {
             isUnanswered(it, tried, kept, covering, sinceMs, warned) && covering.anyCovers(it, kept)
         }
-        val wallet = wallet()?.takeIf { requests().isSynced && isReconciled(it) }
+        val wallet = wallet()?.takeIf { requests().isSynced && isReconciled(it) && !isSessionRefused() }
         val ready = covering.filter {
             wallet != null && it.isReadyToPay && (kept.isPaying(it) || it.canStart(wallet))
         }
@@ -745,6 +748,8 @@ class PaykitAutomaticPayments internal constructor(
                 fitting.isEmpty() -> onLimitReached(request, sats)
                 // It is shown meanwhile, and paid once the node, the balance and the Allowance can.
                 !canPay(sats) || fitting.none { it.isReadyToPay } -> Unit
+                // It is shown meanwhile too.
+                isSessionRefused() -> Unit
                 // Off screen the node may stop, or the process end, in the middle of it.
                 !isAppOnScreen.first() -> Unit
                 pay(request, sats, fitting, paying) -> hasStarted = true
@@ -904,9 +909,9 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     // Asked right before a payment goes out, which can be long after it was decided. The contact is asked for once the
-    // rest has waited for the wallet, as a read can bring its removal meanwhile, and then the screen, as the user can
-    // leave the app while that takes. What doesn't wait comes last: whether they were removed, or the user began to
-    // delete them or signed out, by the time of the answers.
+    // rest has waited for the wallet, as a read can bring its removal meanwhile, and then the sign-in and the screen,
+    // as Pubky Ring can end the one, and the user leave the other, while that takes. What doesn't wait comes last:
+    // whether they were removed, or the user began to delete them or signed out, by the time of the answers.
     private suspend fun stillPays(
         allowance: PaykitAllowance,
         request: PaykitIncomingRequest,
@@ -914,7 +919,7 @@ class PaykitAutomaticPayments internal constructor(
     ): Boolean {
         val paying = payingAllowances()
         return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
-            wallet.isContactNow(allowance.counterparty) == true && isAppOnScreen.first() &&
+            wallet.isContactNow(allowance.counterparty) == true && !isSessionRefused() && isAppOnScreen.first() &&
             journal.read().covers(allowance, request) && !isLeaving(allowance.counterparty) && wallet === wallet()
     }
 
