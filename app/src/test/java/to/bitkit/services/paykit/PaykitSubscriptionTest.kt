@@ -57,6 +57,18 @@ class PaykitSubscriptionTest {
     }
 
     @Test
+    fun `a created proposal can be withdrawn while the payer may have it`() {
+        val now = Instant.fromEpochMilliseconds(0L)
+        val failed = sent.copy(status = PaykitSentRequest.Status.FAILED)
+
+        fun canCancel(order: PaykitSentRequest) = checkNotNull(order.toSubscription()).canCancel(now)
+
+        assertTrue(canCancel(sent.copy(status = PaykitSentRequest.Status.REQUESTED)))
+        assertTrue(canCancel(failed.copy(requestHash = "ab")), "The payer may have it")
+        assertFalse(canCancel(failed), "It never went out")
+    }
+
+    @Test
     fun `metadata a payer reads is what the payee wrote`() {
         val metadata = PaykitSubscriptionMetadata(
             description = "Every\nweek",

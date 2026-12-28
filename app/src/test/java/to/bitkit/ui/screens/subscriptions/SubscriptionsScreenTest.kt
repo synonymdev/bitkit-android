@@ -15,9 +15,12 @@ import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitBillingPeriod
 import to.bitkit.models.PaykitExchangeRate
+import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitSubscription.State
 import to.bitkit.services.paykit.PaykitSubscriptionRole
+import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.toSubscription
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import kotlin.test.assertEquals
@@ -320,13 +323,27 @@ class SubscriptionsScreenTest {
     }
 
     @Test
-    fun `a created proposal whose delivery failed is unavailable under expired, as it may have reached the payer`() {
-        val failed = subscription(RecurrenceUnit.MONTH)
-            .copy(role = PaykitSubscriptionRole.Payee, state = State.REJECTED, isDelivered = false)
+    fun `a created proposal whose delivery failed stays listed as created and unavailable, as the payer may have it`() {
+        val failed = checkNotNull(
+            PaykitSentRequest(
+                id = "sent",
+                payer = "pubkypayer",
+                sats = 1_200uL,
+                note = "Gym",
+                createdAtMs = Instant.parse("2027-01-01T08:00:00Z").toEpochMilliseconds(),
+                requestHash = "ab",
+                status = PaykitSentRequest.Status.FAILED,
+                frequency = SubscriptionFrequency.MONTHLY,
+            ).toSubscription()
+        )
 
-        assertEquals(listOf(failed), subscriptionSections(listOf(failed), now).expired)
+        val sections = subscriptionSections(listOf(failed), now)
+
+        assertEquals(listOf(failed), sections.created)
+        assertEquals(emptyList(), sections.expired)
         assertEquals(R.string.wallet__payment_request_status_unavailable, failed.statusRes(now))
         assertEquals(R.string.wallet__payment_request_status_unavailable to null, failed.rowSubtitleSpec(now))
+        assertFalse(failed.hasEnded(now))
     }
 
     @Test
