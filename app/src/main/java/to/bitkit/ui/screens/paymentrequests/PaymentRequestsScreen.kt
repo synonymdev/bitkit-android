@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -76,6 +77,7 @@ import to.bitkit.ui.screens.subscriptions.ListLoading
 import to.bitkit.ui.screens.subscriptions.walletPausedCard
 import to.bitkit.ui.screens.subscriptions.walletUnreached
 import to.bitkit.ui.screens.wallets.activity.components.CircularIcon
+import to.bitkit.ui.shared.effects.KeepListAtTop
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
@@ -224,6 +226,8 @@ internal fun PaymentRequestsContent(
     val sections = remember(items, uiState.loadedAtMs) { PaymentRequestSections.from(items, uiState.loadedAtMs) }
     val density = LocalDensity.current
     var footerHeight by remember { mutableStateOf(0.dp) }
+    val listState = rememberLazyListState()
+    KeepListAtTop(listState, rows = sections to (walletPausedCard != null))
 
     Box(
         modifier = modifier
@@ -256,6 +260,7 @@ internal fun PaymentRequestsContent(
                 )
 
                 else -> LazyColumn(
+                    state = listState,
                     contentPadding = PaddingValues(
                         top = topPadding + 24.dp,
                         bottom = footerHeight + 16.dp,
