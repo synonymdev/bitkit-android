@@ -3381,9 +3381,10 @@ class PubkyRepo @Inject constructor(
             withContext(NonCancellable) { running.cancelAndJoin() }
             throw error
         }
-        return result ?: runSuspendCatching {
-            // The next identity is told nothing of it.
+        return runSuspendCatching {
+            // The next identity is told nothing of it, not even how a change ended just before the sign-in did.
             whileSignedIn(signIn) {
+                if (result != null) return@whileSignedIn result.getOrThrow()
                 Logger.warn("Got no answer yet to the change of a contact, which goes on", context = TAG)
                 scope.launch {
                     running.await().onFailure { Logger.warn("Failed to change a contact late", it, context = TAG) }
@@ -4809,8 +4810,8 @@ class PubkyRepo @Inject constructor(
         // Again, as another identity's wallet can be open by now.
         requireCurrent(signIn)
         runSuspendCatching { paykitWalletService.keepContacts(profiles.map { it.publicKey }) }.onFailure {
-            // Whom the wallet surely doesn't have keeps the name from 3.2. A save Paykit still sends can arrive after any
-            // look at the wallet.
+            // Whom the wallet surely doesn't have keeps the name from 3.2. A save that Paykit still sends can arrive
+            // after any look at the wallet.
             val unsaved = if (it.leavesMessage()) {
                 emptySet()
             } else {

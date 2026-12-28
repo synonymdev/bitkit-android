@@ -6720,6 +6720,31 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a deletion that waits for a silent save is under way until it ends, not only while its screen waits`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        val finishSave = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.keepContacts(any())).doSuspendableAnswer { finishSave.await() }
+        val bob = PubkyProfile.placeholder(VALID_CONTACT_KEY_B)
+        backgroundScope.launch { sut.addContact(VALID_CONTACT_KEY_B, existingProfile = bob) }
+        val deletion = backgroundScope.async { sut.removeContact(VALID_CONTACT_KEY_A) }
+        advanceTimeBy(10.seconds)
+        assertTrue(deletion.isCompleted)
+        assertIs<PubkyContactError.Unconfirmed>(deletion.await().exceptionOrNull())
+
+        val contact = listOf(VALID_CONTACT_KEY_A)
+        verify(paykitWalletService).onDeletionBegins(contact)
+        verify(paykitWalletService, never()).onDeletionEnded(any())
+        verify(paykitWalletService, never()).deleteContact(any(), any())
+        finishSave.complete(Unit)
+        runCurrent()
+        val calls = inOrder(paykitWalletService)
+        calls.verify(paykitWalletService).deleteContact(eq(VALID_CONTACT_KEY_A), any())
+        calls.verify(paykitWalletService).onDeletionEnded(contact)
+    }
+
+    @Test
     fun `a contact of a Ring identity is known as deleted before its wallet removes it`() = test {
         val store = stubRingStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
@@ -7082,6 +7107,39 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `a contact's change goes on beside a wipe, and its end leaves the next wallet alone`() = test {
         assertLateChangesLeaveTheNextIdentityAlone { sut.wipeLocalState() }
+    }
+
+    @Test
+    fun `the end of a contact's change isn't told once the sign-in ended before its screen went on`() = test {
+        val changes = mapOf<String, suspend () -> Result<Unit>>(
+            "a deletion" to { sut.removeContact(VALID_CONTACT_KEY_A) },
+            "a save" to { sut.addContact(NEW_RING_CONTACT_KEY, PubkyProfile.placeholder(NEW_RING_CONTACT_KEY)) },
+        )
+        for ((name, change) in changes) {
+            for (failure in listOf(null, TestAppError("refused"))) {
+                val case = "$name, $failure"
+                val answer = CompletableDeferred<Unit>()
+                val held: suspend (Any) -> Unit = {
+                    answer.await()
+                    failure?.let { throw it }
+                }
+                whenever(paykitWalletService.deleteContact(any(), any())).doSuspendableAnswer { held(it) }
+                whenever(paykitWalletService.keepContacts(any())).doSuspendableAnswer { held(it) }
+                authenticateForTesting(publicKey = VALID_SELF_KEY, contacts = listOf(VALID_CONTACT_KEY_A))
+                sut.loadContacts()
+                var result: Result<Unit>? = null
+                backgroundScope.launch(StandardTestDispatcher(testScheduler)) { result = change() }
+                runCurrent()
+
+                answer.complete(Unit)
+                switchToContactB()
+                assertNull(result, "$case, before its screen goes on")
+                runCurrent()
+
+                assertEquals(PubkyContactError.SignInChanged, checkNotNull(result).exceptionOrNull(), case)
+                assertTrue(sut.signOut().isSuccess)
+            }
+        }
     }
 
     /** The changes of a contact end after [endSignIn] and the next sign-in, whose identity has the same contact. */
