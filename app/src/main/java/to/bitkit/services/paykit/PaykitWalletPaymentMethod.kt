@@ -369,16 +369,6 @@ data class PaykitPaymentPlan(
     /** Where it pays, and nowhere else; null under an Allowance, where Paykit picks one of the request's invoices. */
     val destination: PaykitDestination? = null,
 ) {
-    companion object {
-        /** Spending as the source: any Lightning endpoint, or an on-chain one within [onchainFeeCapSats]. */
-        fun spending(sats: ULong, onchainFeeCapSats: ULong?) = PaykitPaymentPlan(
-            rail = PaykitMethodAttempt.Rail.LIGHTNING,
-            amountSats = sats,
-            viaSpending = true,
-            spendingFeeCapSats = onchainFeeCapSats,
-        )
-    }
-
     /** Whether the user reviewed the plan for paying [amount]: a payment of any other amount needs a new review. */
     fun isFor(amount: Amount?): Boolean {
         amount ?: return false

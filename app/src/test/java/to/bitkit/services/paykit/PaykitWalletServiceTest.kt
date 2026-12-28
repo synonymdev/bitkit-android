@@ -1348,7 +1348,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         return journal
     }
 
-    private fun spendingPlan() = PaykitPaymentPlan.spending(1_000uL, onchainFeeCapSats = null)
+    private fun spendingPlan() = spendingPlan(1_000uL, onchainFeeCapSats = null)
         .reviewedFor(payment(""))
 
     private fun PaykitPaymentPlan.reviewedFor(payment: MethodPayment) = copy(
