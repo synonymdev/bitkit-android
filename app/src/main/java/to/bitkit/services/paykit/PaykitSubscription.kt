@@ -105,6 +105,8 @@ data class PaykitSubscription(
     val isDelivered: Boolean = true,
     /** Whether a proposal this identity created never went out, as [PaykitSentRequest.wasNeverSent] says. */
     val wasNeverSent: Boolean = false,
+    /** Whether a proposal this identity created was never sent, or its delivery failed. */
+    val hasFailed: Boolean = false,
     /** Whether Paykit has a proposal this identity created, see [PaykitSentRequest.isWithPaykit]. */
     val isWithPaykit: Boolean = true,
     /** Whether the user subscribed to it at some time. */
@@ -137,9 +139,6 @@ data class PaykitSubscription(
     val isPayer: Boolean get() = role == PaykitSubscriptionRole.Payer
 
     val isCreatedByUser: Boolean get() = role == PaykitSubscriptionRole.Payee
-
-    /** Whether a proposal this identity created was never sent, or its delivery failed. */
-    val hasFailed: Boolean get() = state == State.REJECTED && !isDelivered
 
     val startsAt: Instant get() = recurrence.startsAt.toInstant()
 
@@ -290,6 +289,8 @@ private fun PaykitIncomingRequest.isPricedFor(endpoint: String): Boolean {
 /** Null for a one-time request. */
 fun PaykitSentRequest.toSubscription(): PaykitSubscription? {
     val recurrence = recurrence ?: return null
+    // Paykit has no record of one that never went out, also of one it gave a request hash and the server then refused.
+    val isUnsent = status == PaykitSentRequest.Status.FAILED && record == null
     return PaykitSubscription(
         id = id,
         counterparty = payer,
@@ -304,11 +305,15 @@ fun PaykitSentRequest.toSubscription(): PaykitSubscription? {
             PaykitSentRequest.Status.ACCEPTED, PaykitSentRequest.Status.PROOF_RECEIVED, PaykitSentRequest.Status.PAID ->
                 PaykitSubscription.State.ACTIVE
 
-            PaykitSentRequest.Status.DECLINED, PaykitSentRequest.Status.FAILED -> PaykitSubscription.State.REJECTED
+            PaykitSentRequest.Status.DECLINED -> PaykitSubscription.State.REJECTED
+            // One that was never sent is over, but the payer may have one whose delivery failed.
+            PaykitSentRequest.Status.FAILED ->
+                if (isUnsent) PaykitSubscription.State.REJECTED else PaykitSubscription.State.PROPOSED
             PaykitSentRequest.Status.CANCELLED -> PaykitSubscription.State.CANCELED
         },
         isDelivered = status != PaykitSentRequest.Status.SENDING && status != PaykitSentRequest.Status.FAILED,
-        wasNeverSent = wasNeverSent,
+        wasNeverSent = isUnsent,
+        hasFailed = status == PaykitSentRequest.Status.FAILED,
         isWithPaykit = isWithPaykit,
         mayBeBehind = isRecordUnloaded,
         acceptedEndpointIdentifiers = acceptedEndpointIdentifiers,

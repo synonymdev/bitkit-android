@@ -1624,6 +1624,38 @@ class PaykitWalletSubscriptionsTest {
         }
     }
 
+    /** The payer may have a proposal whose delivery failed, and may have accepted it in time. */
+    @Test
+    fun `an undelivered proposal expires only once its record was read unanswered since`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        sut = createSut(ioDispatcher = dispatcher)
+        var changes = 0
+        backgroundScope.launch(dispatcher) { sut.changes.collect { changes++ } }
+        orders.save(
+            listOf(
+                created().copy(status = PaykitSentRequest.Status.FAILED, record = RECORD.toHex(), expiresAtMs = DAY),
+            ),
+        )
+        val now = Instant.fromEpochMilliseconds(DAY)
+        suspend fun isListed(): Boolean {
+            val read = sut.sentForLists()
+            return assertNotNull(read.requests.single().toSubscription()).asReadAt(read.atMs).isCreatedVisible(now)
+        }
+        nowMs = DAY - 1
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.REQUESTED)))
+        assertTrue(isListed(), "Read before the deadline")
+
+        nowMs = DAY
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))
+        advanceTimeBy(1.seconds)
+        assertEquals(1, changes, "An open list is read again at the deadline")
+        assertTrue(isListed(), "Accepted, which the order only follows later")
+
+        whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.REQUESTED)))
+        sut.notifyChanged()
+        assertFalse(isListed(), "Read unanswered since")
+    }
+
     @Test
     fun `a subscription listed before stays while the list isn't complete`() = runTest {
         withDays {

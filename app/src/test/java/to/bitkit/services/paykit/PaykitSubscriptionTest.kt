@@ -49,11 +49,38 @@ class PaykitSubscriptionTest {
     fun `a failed proposal was never sent only while Paykit has no record of it`() {
         val failed = sent.copy(status = PaykitSentRequest.Status.FAILED)
 
-        for ((order, wasNeverSent) in listOf(failed to true, failed.copy(requestHash = "ab") to false, sent to false)) {
+        val cases = listOf(
+            failed to true,
+            // Paykit kept it and the server then refused it.
+            failed.copy(requestHash = "ab") to true,
+            failed.copy(requestHash = "ab", record = "cd") to false,
+            sent to false,
+        )
+        for ((order, wasNeverSent) in cases) {
             val subscription = checkNotNull(order.toSubscription())
             assertEquals(order.status == PaykitSentRequest.Status.FAILED, subscription.hasFailed)
             assertEquals(wasNeverSent, subscription.wasNeverSent)
         }
+    }
+
+    @Test
+    fun `a created proposal can be withdrawn while the payer may have it`() {
+        val now = Instant.fromEpochMilliseconds(0L)
+        val failed = sent.copy(status = PaykitSentRequest.Status.FAILED)
+
+        fun canCancel(order: PaykitSentRequest) = checkNotNull(order.toSubscription()).canCancel(now)
+
+        assertTrue(canCancel(sent.copy(status = PaykitSentRequest.Status.REQUESTED)))
+        val undelivered = failed.copy(requestHash = "ab", record = "cd")
+        assertTrue(canCancel(undelivered), "The payer may have it")
+        assertFalse(canCancel(failed), "It never went out")
+        assertFalse(canCancel(failed.copy(requestHash = "ab")), "Paykit has no record of it")
+
+        val overdue = undelivered.copy(expiresAtMs = 0L)
+        val unread = checkNotNull(overdue.copy(isRecordUnloaded = true).toSubscription())
+        assertTrue(unread.isCreatedVisible(now), "Its record may still say that it was accepted")
+        assertFalse(unread.canCancel(now), "Too late to answer it")
+        assertFalse(checkNotNull(overdue.toSubscription()).isCreatedVisible(now), "Read unanswered since")
     }
 
     @Test

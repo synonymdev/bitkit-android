@@ -370,7 +370,7 @@ internal fun subscriptionSections(
     active = subscriptions.filter { it.isPayer && it.runsUntilPaidThrough(now) && !it.isStopped(now) },
     expired = subscriptions.filter {
         it.isPayer && (it.hasEnded(now) && it.wasAccepted || it.isStopped(now)) ||
-            it.isCreatedAndLapsed(now) || it.hasFailed
+            it.isCreatedAndLapsed(now) || it.wasNeverSent
     },
     created = subscriptions.filter { it.isCreatedVisible(now) && !it.isCreatedAndLapsed(now) },
 )
@@ -1357,9 +1357,9 @@ private fun PaykitSubscription.rowSubtitle(now: Instant): String {
 
 /** The string and date behind the row subtitle, or null when it shows the frequency. */
 internal fun PaykitSubscription.rowSubtitleSpec(now: Instant): Pair<Int, Instant?>? = when {
+    hasFailed && isProposalVisible(now) -> R.string.wallet__payment_request_status_unavailable to null
     isProposalVisible(now) || !isRecurrenceSupported -> null
     wasNeverSent -> R.string.settings__support__title_unsuccess to null
-    hasFailed -> R.string.wallet__payment_request_status_unavailable to null
     runsUntilPaidThrough(now) -> when {
         isUnavailable -> R.string.wallet__payment_request_status_unavailable to null
         endsAt != null || !isActive(now) -> R.string.subscriptions__expires_date to expiryDate()
@@ -1371,7 +1371,8 @@ internal fun PaykitSubscription.rowSubtitleSpec(now: Instant): Pair<Int, Instant
 
 @Composable
 private fun PaykitSubscription.createdRowSubtitle(now: Instant): String? {
-    if (!isCreatedByUser) return null
+    // One that failed isn't on its way, so [rowSubtitleSpec] says how it stands.
+    if (!isCreatedByUser || hasFailed) return null
     return when {
         isProposalVisible(now) -> stringResource(
             when {
@@ -1415,9 +1416,10 @@ internal fun PaykitSubscription.hasEnded(now: Instant): Boolean = isExpired(now)
 
 @StringRes
 internal fun PaykitSubscription.statusRes(now: Instant): Int = when {
+    hasFailed && isProposalVisible(now) -> R.string.wallet__payment_request_status_unavailable
     isProposalVisible(now) -> R.string.subscriptions__pending
     wasNeverSent -> R.string.settings__support__title_unsuccess
-    hasFailed || isUnavailable && runsUntilPaidThrough(now) -> R.string.wallet__payment_request_status_unavailable
+    isUnavailable && runsUntilPaidThrough(now) -> R.string.wallet__payment_request_status_unavailable
     runsUntilPaidThrough(now) -> R.string.subscriptions__active
     else -> R.string.subscriptions__expired
 }
