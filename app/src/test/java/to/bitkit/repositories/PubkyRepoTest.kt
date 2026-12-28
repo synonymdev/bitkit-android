@@ -6458,6 +6458,20 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a save that failed before anything was sent is a failed one, however unclear that failure is`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        val kept = mock<WalletFailure> { on { keptBatch() } doReturn ByteArray(1) }
+        whenever { paykitWalletService.peers() }.thenReturn(PaykitPeers(emptySet(), emptySet()))
+        for (error in listOf(WalletException.OutcomeUnknown(mock<WalletFailure>()), WalletException.NotSent(kept))) {
+            whenever(paykitWalletService.keepContacts(any(), any())).thenAnswer { throw error }
+
+            assertEquals(error, sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).exceptionOrNull())
+        }
+        assertTrue(sut.contacts.value.isEmpty())
+    }
+
+    @Test
     fun `an import with one unclear save leaves whom it never began to save as they were on 3_2`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val (alice, bob) = listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B).map(PubkyProfile::placeholder)

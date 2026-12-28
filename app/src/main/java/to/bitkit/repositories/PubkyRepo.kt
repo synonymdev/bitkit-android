@@ -3285,7 +3285,11 @@ class PubkyRepo @Inject constructor(
                 requireContactWritable(signIn)
                 // Once the write starts, a cancelled caller still finishes it and its cleanup, as an import does.
                 withContext(NonCancellable) {
-                    keepContacts(signIn, listOf(profile))
+                    // A look at the wallet before the save can leave a message too, but none with the contact.
+                    var isSaving = false
+                    runSuspendCatching { keepContacts(signIn, listOf(profile)) { isSaving = true } }.onFailure {
+                        throw if (isSaving && it.leavesMessage()) PubkyContactError.Unconfirmed(it) else it
+                    }
                     synchronized(contactsLock) {
                         requireCurrent(signIn)
                         cacheSessionContactProfiles(signIn, listOf(profile))
@@ -3300,8 +3304,7 @@ class PubkyRepo @Inject constructor(
             Logger.info("Added contact '${redacted(prefixedKey)}'", context = TAG)
         }
     }.recoverCatching {
-        if (it.hasCause(PubkyContactError.SignInChanged)) throw PubkyContactError.SignInChanged
-        throw if (it.leavesMessage()) PubkyContactError.Unconfirmed(it) else it
+        throw if (it.hasCause(PubkyContactError.SignInChanged)) PubkyContactError.SignInChanged else it
     }
 
     /**
@@ -4802,8 +4805,12 @@ class PubkyRepo @Inject constructor(
         return if (deleted.isEmpty()) deletedContacts else deletedContacts + (key to deleted)
     }
 
-    // Under contactWriteMutex, after requireContactWritable.
-    private suspend fun keepContacts(signIn: PubkySignIn, profiles: List<PubkyProfile>) {
+    // Under contactWriteMutex, after requireContactWritable. Calls [onSaving] before the wallet saves each contact.
+    private suspend fun keepContacts(
+        signIn: PubkySignIn,
+        profiles: List<PubkyProfile>,
+        onSaving: () -> Unit = {},
+    ) {
         val key = ringKey(signIn.publicKey)
         val chosen = profiles.mapTo(mutableSetOf()) { it.publicKey }
         if (keepsRingContacts()) {
@@ -4819,7 +4826,10 @@ class PubkyRepo @Inject constructor(
         requireCurrent(signIn)
         var saving: String? = null
         runSuspendCatching {
-            paykitWalletService.keepContacts(profiles.map { it.publicKey }) { saving = it }
+            paykitWalletService.keepContacts(profiles.map { it.publicKey }) {
+                saving = it
+                onSaving()
+            }
         }.onFailure {
             // Whom the wallet surely doesn't have keeps the name from 3.2. A save that Paykit still sends can arrive
             // after any look at the wallet.
