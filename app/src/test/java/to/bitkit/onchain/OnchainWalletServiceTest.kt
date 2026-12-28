@@ -2975,6 +2975,19 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a full scan of a restored wallet keeps the height it reached when no sync did`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        whenever(wallet.fullScan(anyOrNull())).thenReturn(fullScanResult().copy(tipHeight = 100u))
+        sut.wipeForSeed(0, isRestored = true)
+        sut.open(0)
+
+        assertTrue(sut.runOwedScan())
+
+        assertEquals(100u, floors()?.restoredTip)
+    }
+
+    @Test
     fun `the events of the first sync of a restored wallet are read with the height it reached`() = test {
         val wallet = wallet()
         stubOpen(wallet)

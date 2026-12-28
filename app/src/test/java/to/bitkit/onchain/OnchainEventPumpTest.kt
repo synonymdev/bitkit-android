@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
@@ -40,7 +41,7 @@ import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 import kotlin.time.TestTimeSource
 
-@OptIn(ExperimentalTime::class)
+@OptIn(ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class OnchainEventPumpTest : BaseUnitTest() {
     private companion object {
         val TEST_TIMEOUT = 20.seconds
@@ -865,7 +866,9 @@ class OnchainEventPumpTest : BaseUnitTest() {
         val kept = OnchainEventFailures(failing = OnchainEventFailures.Failing(1uL, "tx", 1))
         failureStore().save(0, kept)
 
+        val before = testScheduler.currentTime
         assertFailsWith<WalletChangeStillRunning> { pump.forgetFailures(0, 30.seconds) }
+        assertEquals(30_000L, testScheduler.currentTime - before)
 
         assertEquals(kept, failureStore().load(0))
         hold.release()

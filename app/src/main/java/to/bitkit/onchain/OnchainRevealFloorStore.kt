@@ -320,7 +320,8 @@ data class OnchainWalletFloors(
 
     /**
      * The block height up to which a confirmed payment was there before the wallet was restored, whatever finds it.
-     * Every height until the first sync ended, null for a wallet that was not restored.
+     * Every height until the first sync ended, null for a wallet that was not restored. Accepted: with a server behind
+     * the tip at that sync, or a reorg around it, one notice can be wrong or missing. Balance and list stay right.
      */
     fun historyUpTo(): UInt? = if (restored) restoredTip ?: UInt.MAX_VALUE else null
 
