@@ -144,6 +144,10 @@ class LdkOnchainBackend @Inject constructor(
     override suspend fun cpfpFeeRate(parentTxid: String): ULong =
         lightningService.calculateCpfpFeeRate(parentTxid, urgent = true).toSatPerVbCeil()
 
+    // The node has rates of its own for a server without an estimate
+    override suspend fun cpfpFeeRateForTarget(parentTxid: String, targetSatsPerVByte: ULong): ULong =
+        cpfpFeeRate(parentTxid)
+
     override suspend fun prepareSend(
         address: String,
         amountSats: ULong,

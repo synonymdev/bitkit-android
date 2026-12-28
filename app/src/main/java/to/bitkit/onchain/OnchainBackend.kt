@@ -237,6 +237,9 @@ interface OnchainBackend : OnchainSendWallet {
     /** The fee rate in sat/vB, rounded up, that a child of [parentTxid] must pay for both to confirm soon. */
     suspend fun cpfpFeeRate(parentTxid: String): ULong
 
+    /** [cpfpFeeRate] for both to pay [targetSatsPerVByte] together, without a question to the server. */
+    suspend fun cpfpFeeRateForTarget(parentTxid: String, targetSatsPerVByte: ULong): ULong
+
     /** Replaces [txid] at a higher fee. Throws when nothing was sent. */
     suspend fun bumpFeeByRbf(txid: String, satsPerVByte: ULong): OnchainSendOutcome
 

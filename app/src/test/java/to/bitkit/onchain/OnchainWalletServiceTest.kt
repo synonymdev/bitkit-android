@@ -2505,11 +2505,14 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         val wallet = wallet()
         whenever(wallet.calculateTotalFee("addr", 1_000uL, OnchainFeeRate(750uL), null)).thenReturn(423uL)
         whenever(wallet.calculateCpfpFeeRate("txid", true, null)).thenReturn(OnchainFeeRate(751uL))
+        whenever(wallet.calculateCpfpFeeRateForTarget("txid", OnchainFeeRate(5_000uL), null))
+            .thenReturn(OnchainFeeRate(9_001uL))
         stubOpen(wallet)
         sut.open(0)
 
         assertEquals(423uL, sut.totalFee("addr", 1_000uL, 3uL, null))
         assertEquals(4uL, sut.cpfpFeeRate("txid"))
+        assertEquals(37uL, sut.cpfpFeeRateForTarget("txid", 20uL))
         assertEquals(OnchainFeeRate(ULong.MAX_VALUE), ULong.MAX_VALUE.toFeeRate())
         assertEquals(3uL, OnchainFeeRate(750uL).toSatsPerVByteCeil())
     }

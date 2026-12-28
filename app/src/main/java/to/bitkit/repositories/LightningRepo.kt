@@ -3707,10 +3707,20 @@ class LightningRepo @Inject constructor(
         }
     }
 
+    /** When the server has no estimate, the app's own fast rate counts, as in a boost by replacement. */
     suspend fun calculateCpfpFeeRate(
         parentTxId: Txid,
     ): Result<ULong> = withOnchainWallet("calculateCpfpFeeRate") {
-        Result.success(onchainBackend.cpfpFeeRate(parentTxId))
+        val rate = try {
+            onchainBackend.cpfpFeeRate(parentTxId)
+        } catch (e: OnchainWalletException.FeeEstimateUnavailable) {
+            val fastRate = getFeeRateForSpeed(TransactionSpeed.Fast)
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()?.takeIf { it > 0uL } ?: throw e
+            Logger.info("Server has no fee estimate for a child, using the app's rate '$fastRate'", context = TAG)
+            onchainBackend.cpfpFeeRateForTarget(parentTxId, fastRate)
+        }
+        Result.success(rate)
     }
 
     suspend fun closeChannel(

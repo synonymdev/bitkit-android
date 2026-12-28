@@ -901,6 +901,9 @@ class OnchainWalletService @Inject constructor(
     override suspend fun cpfpFeeRate(parentTxid: String): ULong =
         wallet().calculateCpfpFeeRate(parentTxid, true, null).toSatsPerVByteCeil()
 
+    override suspend fun cpfpFeeRateForTarget(parentTxid: String, targetSatsPerVByte: ULong): ULong =
+        wallet().calculateCpfpFeeRateForTarget(parentTxid, targetSatsPerVByte.toFeeRate(), null).toSatsPerVByteCeil()
+
     override suspend fun prepareSend(
         address: String,
         amountSats: ULong,
