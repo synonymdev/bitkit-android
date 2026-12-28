@@ -250,7 +250,7 @@ class PaykitWalletPaymentMethodTest {
                 selectEndpoints(listOf(endpoint), amount)
             }
 
-        val lightning = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = null)
+        val lightning = spendingPlan(sats = 1_000uL, onchainFeeCapSats = null)
         val usdtPlan = usdtPlan(feeCap = 100uL)
         val units = PaykitUsdtProfile.amount(1_000_000uL)
         rails.invoiceRefusals["expired"] = PaykitPaymentFailure.INVOICE_EXPIRED
@@ -282,7 +282,7 @@ class PaykitWalletPaymentMethodTest {
         val savings = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
         val invoice = candidate(0u, PaykitBitcoin.LIGHTNING_BOLT11)
         val usdt = endpoint(0u, PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS)
-        val spending = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = 300uL)
+        val spending = spendingPlan(sats = 1_000uL, onchainFeeCapSats = 300uL)
         fun failed(plan: PaykitPaymentPlan?, endpoint: EndpointCandidate, amount: Amount, usdtUnits: ULong? = null) =
             method(FakeUsdt(spendable = usdtUnits)).run {
                 rails.plan = plan
@@ -310,7 +310,7 @@ class PaykitWalletPaymentMethodTest {
     @Test
     fun `a request in dollars is paid the way and the amount its review showed`() = runTest {
         rails.spendable = PaykitSpendable(lightning = 1_000uL, onchain = 0uL)
-        rails.plan = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = null)
+        rails.plan = spendingPlan(sats = 1_000uL, onchainFeeCapSats = null)
         rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
         val usdt = endpoint(1u, PaykitUsdtProfile.IDENTIFIER, USDT_ADDRESS)
         val candidates = listOf(endpoint(0u, PaykitBitcoin.LIGHTNING_BOLT11, INVOICE), usdt)
@@ -336,7 +336,7 @@ class PaykitWalletPaymentMethodTest {
         rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
         val candidates = listOf(candidate(0u, PaykitBitcoin.LIGHTNING_BOLT11), candidate(1u, onchain))
         val usdt = FakeUsdt()
-        val plans = listOf(null, PaykitPaymentPlan.spending(sats = 999uL, onchainFeeCapSats = 300uL))
+        val plans = listOf(null, spendingPlan(sats = 999uL, onchainFeeCapSats = 300uL))
 
         plans.forEachIndexed { index, plan ->
             rails.plan = plan
@@ -1507,17 +1507,17 @@ class PaykitWalletPaymentMethodTest {
         rails.spendable = PaykitSpendable(lightning = 9_000uL, onchain = 0uL, spendingOnchain = 10_000uL)
         val address = listOf(candidate(1u, onchain))
 
-        rails.plan = PaykitPaymentPlan.spending(sats = 9_700uL, onchainFeeCapSats = 300uL)
+        rails.plan = spendingPlan(sats = 9_700uL, onchainFeeCapSats = 300uL)
         assertEquals(listOf(1u), sut.selectEndpoints(address, PaykitBitcoin.amount(9_700uL)).payable)
 
-        rails.plan = PaykitPaymentPlan.spending(sats = 9_701uL, onchainFeeCapSats = 300uL)
+        rails.plan = spendingPlan(sats = 9_701uL, onchainFeeCapSats = 300uL)
         assertEquals(emptyList(), sut.selectEndpoints(address, PaykitBitcoin.amount(9_701uL)).payable)
     }
 
     @Test
     fun `a spending send that ended unsent fails the attempt`() = runTest {
         rails.spendable = PaykitSpendable(lightning = 5_000uL, onchain = 0uL)
-        rails.plan = PaykitPaymentPlan.spending(sats = 1_500uL, onchainFeeCapSats = 300uL)
+        rails.plan = spendingPlan(sats = 1_500uL, onchainFeeCapSats = 300uL)
         rails.onchainTxidBeforeError = false
         rails.onchainError = PaykitRailInDoubt()
 
@@ -1532,7 +1532,7 @@ class PaykitWalletPaymentMethodTest {
     @Test
     fun `spending pays an on-chain endpoint within the reviewed fee`() = runTest {
         rails.spendable = PaykitSpendable(lightning = 1_700uL, onchain = 0uL)
-        rails.plan = PaykitPaymentPlan.spending(sats = 1_500uL, onchainFeeCapSats = 300uL)
+        rails.plan = spendingPlan(sats = 1_500uL, onchainFeeCapSats = 300uL)
         val candidates = listOf(candidate(1u, onchain))
 
         val tooLow = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_500uL))
@@ -1551,7 +1551,7 @@ class PaykitWalletPaymentMethodTest {
     @Test
     fun `a payment by a reviewed swap names its provider to the rail and keeps it`() = runTest {
         rails.spendable = PaykitSpendable(lightning = 2_000uL, onchain = 0uL)
-        rails.plan = PaykitPaymentPlan.spending(sats = 1_500uL, onchainFeeCapSats = 300uL)
+        rails.plan = spendingPlan(sats = 1_500uL, onchainFeeCapSats = 300uL)
             .copy(swapProvider = "provider")
 
         sut.pay(payment(onchain, ADDRESS, sats = 1_500uL))
@@ -1563,7 +1563,7 @@ class PaykitWalletPaymentMethodTest {
     @Test
     fun `a spending plan without an on-chain fee covers only lightning`() {
         rails.spendable = PaykitSpendable(lightning = 10_000uL, onchain = 10_000uL)
-        rails.plan = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = null)
+        rails.plan = spendingPlan(sats = 1_000uL, onchainFeeCapSats = null)
         val candidates = listOf(candidate(0u, onchain), candidate(1u, PaykitBitcoin.LIGHTNING_BOLT11))
 
         assertEquals(listOf(1u), sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL)).payable)
@@ -2025,7 +2025,7 @@ class PaykitWalletPaymentMethodTest {
 
     @Test
     fun `picked coins and a send of everything pay only from savings`() = runTest {
-        val spending = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = 300uL)
+        val spending = spendingPlan(sats = 1_000uL, onchainFeeCapSats = 300uL)
         rails.plan = spending.copy(coins = listOf(OutPoint(HASH, 1u)))
         assertEquals(MethodOutcome.Failed, sut.pay(payment(onchain, ADDRESS, attemptId = "coins")))
 
@@ -2655,7 +2655,7 @@ class PaykitWalletPaymentMethodTest {
     }
 
     private fun lnurlPlan(sats: ULong) =
-        PaykitPaymentPlan.spending(sats = sats, onchainFeeCapSats = null).copy(lnurlInvoice = INVOICE)
+        spendingPlan(sats = sats, onchainFeeCapSats = null).copy(lnurlInvoice = INVOICE)
 
     @Test
     fun `a usdt payment isn't submitted once its request or its quote ended while the transfer was prepared`() =
@@ -2865,7 +2865,7 @@ class PaykitWalletPaymentMethodTest {
 
     private fun reviewedPayments() = listOf(
         lnurlPlan(sats = 1_000uL) to payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1payee", attemptId = "lnurl"),
-        PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = null) to
+        spendingPlan(sats = 1_000uL, onchainFeeCapSats = null) to
             payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "invoice"),
         savingsPlan() to payment(onchain, ADDRESS, attemptId = "savings"),
         signedPlan(signedTransaction(SCRIPT to 1_000uL)) to payment(onchain, ADDRESS, attemptId = "hardware"),
@@ -2954,7 +2954,7 @@ class PaykitWalletPaymentMethodTest {
         var spendable = PaykitSpendable(0uL, 0uL)
         var preview: PaykitPreview? = null
         var estimate: ULong? = null
-        var plan: PaykitPaymentPlan? = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = 300uL)
+        var plan: PaykitPaymentPlan? = spendingPlan(sats = 1_000uL, onchainFeeCapSats = 300uL)
 
         /** Where the plan pays, unless it says so itself or is an allowance's. */
         var reviewed: PaykitDestination? = null
@@ -3139,3 +3139,11 @@ class PaykitWalletPaymentMethodTest {
         }
     }
 }
+
+/** Spending as the source: any Lightning endpoint, or an on-chain one within [onchainFeeCapSats]. */
+internal fun spendingPlan(sats: ULong, onchainFeeCapSats: ULong?) = PaykitPaymentPlan(
+    rail = PaykitMethodAttempt.Rail.LIGHTNING,
+    amountSats = sats,
+    viaSpending = true,
+    spendingFeeCapSats = onchainFeeCapSats,
+)

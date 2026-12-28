@@ -322,29 +322,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         }
     }
 
-    suspend fun needsPublicAddressRotation(publicKey: String): Result<Boolean> = withContext(ioDispatcher) {
-        runSuspendCatching {
-            ensurePublicAddressRestoreComplete()
-            val current = locked { it.publicAssignments[normalizedPublicKey(publicKey)] }
-                ?: return@runSuspendCatching false
-            !isAddressTypeMonitored(current.addressType) || isReservedAddressUsed(resolvedAddress(current).getOrThrow())
-        }
-    }
-
-    /** Keeps the read-only match stable through acknowledgement; the callback must not re-enter reservations. */
-    internal suspend fun withPublicAddressMatch(
-        publicKey: String,
-        address: String,
-        acknowledge: suspend (Boolean) -> Unit,
-    ) = withContext(ioDispatcher) {
-        locked {
-            val matches = !keychain.exists(Keychain.Key.PAYKIT_PENDING_PUBLIC_ADDRESS_RESTORE.name) &&
-                address.isNotBlank() &&
-                it.publicAssignments[normalizedPublicKey(publicKey)]?.address == address
-            acknowledge(matches)
-        }
-    }
-
     suspend fun nextReusableReceiveAddress(): Result<String> =
         nextReusableReceiveAddress(selectedAddressType())
 
