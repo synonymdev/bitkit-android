@@ -135,12 +135,15 @@ class RingSignInRepo @Inject constructor(
     // goes on with the same request.
     private suspend fun askRingAfterSignIn(pubky: String) {
         runSuspendCatching {
-            // With payments off nothing would use Ring's approval.
-            if (!paykitWalletService.canOpen() || callers.value > 0) return@runSuspendCatching
+            if (callers.value > 0) return@runSuspendCatching
             val asking = flow {
-                emit(signInMutex.withLock { requestWalletLocked(only = pubky) { paykitWalletService.startIfInUse() } })
+                // With payments off nothing would use Ring's approval.
+                if (paykitWalletService.canOpen()) {
+                    signInMutex.withLock { requestWalletLocked(only = pubky) { paykitWalletService.startIfInUse() } }
+                }
+                emit(Unit)
             }
-            merge(asking, callers.filter { it > 0 }.map { false }).first()
+            merge(asking, callers.filter { it > 0 }.map {}).first()
         }.onFailure { Logger.warn("Failed to ask Ring after a sign-in", it, context = TAG) }
     }
 

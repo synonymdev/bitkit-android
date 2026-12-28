@@ -970,6 +970,28 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `ring isn't asked again when a try again came and went before the sign-in's own question`() = test {
+        stubOwnSignIns()
+        val mayOpen = Job()
+        whenever(paykitWalletService.canOpen()).doSuspendableAnswer {
+            mayOpen.join()
+            true
+        }
+        assertEquals(true, sut.signIn(PUBKY).getOrThrow())
+        val retry = async { sut.retryPaykitWallet() }
+        runCurrent()
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+        approval.complete(PaykitRingSignInResult.Cancelled)
+        assertEquals(true, retry.await().getOrThrow())
+
+        mayOpen.complete()
+        runCurrent()
+
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+        assertFalse(sut.isWaitingForRing.value)
+    }
+
+    @Test
     fun `a second sign-in that comes just before the lock is free doesn't wait for ring's answer either`() = test {
         val signedIn = stubOwnSignIns()
         val isAdopted = holdAdoption()
