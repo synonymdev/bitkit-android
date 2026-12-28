@@ -74,6 +74,9 @@ class RingSignInRepo @Inject constructor(
      * Signs in with [pubky], as [PubkyRepo.adoptRingIdentity] does, and answers whether it has a profile, or null when
      * the user cancelled in Ring or the sign-in ended meanwhile, as in a wipe. A caller that stops waiting for Ring
      * leaves the request open: signing in with [pubky] again goes on with it.
+     *
+     * The wallet's own pubky signs in at once. Where Ring signs for it, Ring is asked after, as for any own pubky, and
+     * whatever it answers the user stays signed in.
      */
     suspend fun signIn(
         pubky: String,
@@ -81,21 +84,32 @@ class RingSignInRepo @Inject constructor(
     ): Result<Boolean?> = withContext(ioDispatcher) {
         runSuspendCatching {
             requireNotNull(PubkyPublicKeyFormat.toBytes(pubky)) { "Invalid Pubky public key" }
-            signInMutex.withLock {
+            var isOwn = false
+            val hasProfile = signInMutex.withLock {
                 resuming?.cancelAndJoin()
                 val ringSignIn = paykitWalletService.ringSignIn
+                if (pubkyRepo.isSeedPubky(pubky)) {
+                    if (!ringSignIn.isOpenFor(pubky)) ringSignIn.cancel()
+                    return@withLock pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow().also {
+                        pubkyRepo.completeRingAdoption()
+                        isOwn = true
+                    }
+                }
                 // Once Ring is known to have to approve Bitkit, only that signs in, never the key it shares.
                 if (!ringSignIn.isOpenFor(pubky) && !paykitWalletService.needsApproval(pubky)) {
                     ringSignIn.cancel()
                     val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
-                    val isLeftToRing = leaveToRing() ?: return@runSuspendCatching null
+                    val isLeftToRing = leaveToRing() ?: return@withLock null
                     if (!isLeftToRing) {
                         pubkyRepo.completeRingAdoption()
-                        return@runSuspendCatching hasProfile
+                        return@withLock hasProfile
                     }
                 }
                 if (askRing(pubky)) adoptApproved(pubky, knownProfile) else null
             }
+            // Once the lock is free, which the retry takes. The screen goes on meanwhile.
+            if (isOwn) scope.launch { retryPaykitWallet() }
+            hasProfile
         }
     }
 
