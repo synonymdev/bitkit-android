@@ -6071,6 +6071,34 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a contact a subscription keeps is no longer noted as deleted at once, without asking the wallet`() = test {
+        val store = stubRingStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        sut.loadContacts()
+        // Another device deleted this one before.
+        pubkyStore.update { it.copy(deletedContacts = mapOf(VALID_SELF_KEY to setOf(VALID_CONTACT_KEY_B))) }
+        whenever(paykitWalletService.deleteContact(any())).thenAnswer { throw PubkyContactError.ActiveSubscription() }
+        val answers = mapOf<String, suspend () -> List<String>>(
+            "fails" to { throw TestAppError("offline") },
+            "never answers" to { awaitCancellation() },
+        )
+        var answer = answers.values.first()
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer { answer() }
+
+        for ((name, answered) in answers) {
+            answer = answered
+            clearInvocations(paykitWalletService)
+            for (contact in listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)) {
+                val error = sut.removeContact(contact).exceptionOrNull()
+                assertIs<PubkyContactError.ActiveSubscription>(error, name)
+            }
+            assertEquals(setOf(VALID_CONTACT_KEY_B), store().deletedContacts[VALID_SELF_KEY], name)
+            verify(paykitWalletService, never()).contacts()
+        }
+    }
+
+    @Test
     fun `a removal without an answer leaves the contact known as deleted, though the wallet still has it`() = test {
         val store = stubRingStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
@@ -10718,6 +10746,53 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         verifyBlocking(pubkyService, times(2)) { deletePubkyProfile(any(), eq(VALID_SELF_KEY)) }
+    }
+
+    @Test
+    fun `a profile deletion stays under way while the session is refreshed for another try, until that ended`() = test {
+        val secretKey = "local_secret"
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(secretKey)
+        whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)))
+            .thenAnswer { throw TestAppError("Expired") }
+        whenever(pubkyService.publicKeyFromSecret(secretKey)).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        val refreshing = CompletableDeferred<Unit>()
+        val finishRefresh = CompletableDeferred<Unit>()
+        whenever(pubkyService.signIn(secretKey)).doSuspendableAnswer {
+            refreshing.complete(Unit)
+            finishRefresh.await()
+        }
+
+        val deletion = async { sut.deleteProfileWithSessionRetry() }
+        refreshing.await()
+        val isDeletingMeanwhile = sut.isDeletingProfile()
+        finishRefresh.complete(Unit)
+
+        assertTrue(deletion.await().isFailure)
+        assertTrue(isDeletingMeanwhile)
+        verifyBlocking(pubkyService, times(2)) { deletePubkyProfile(any(), eq(VALID_SELF_KEY)) }
+        assertFalse(sut.isDeletingProfile())
+    }
+
+    @Test
+    fun `a profile deletion cancelled while the session is refreshed is under way no more`() = test {
+        val secretKey = "local_secret"
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(secretKey)
+        whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)))
+            .thenAnswer { throw TestAppError("Expired") }
+        whenever(pubkyService.publicKeyFromSecret(secretKey)).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        val refreshing = CompletableDeferred<Unit>()
+        whenever(pubkyService.signIn(secretKey)).doSuspendableAnswer {
+            refreshing.complete(Unit)
+            awaitCancellation()
+        }
+
+        val deletion = async { sut.deleteProfileWithSessionRetry() }
+        refreshing.await()
+        deletion.cancelAndJoin()
+
+        assertFalse(sut.isDeletingProfile())
     }
 
     @Test

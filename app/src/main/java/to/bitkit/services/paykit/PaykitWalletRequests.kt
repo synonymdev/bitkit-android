@@ -661,8 +661,10 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    private fun requireProfileStays() {
-        if (isDeletingProfile()) throw PaykitWalletClosedError()
+    private fun requireProfileStays(onRefused: () -> Unit = {}) {
+        if (!isDeletingProfile()) return
+        onRefused()
+        throw PaykitWalletClosedError()
     }
 
     // The requests and periods the user began to pay since the app started, by key.
@@ -1507,10 +1509,13 @@ class PaykitWalletRequests internal constructor(
         screen: PaykitPaymentScreen,
     ): PaykitPayment = untilPaid(screen) { watched ->
         val id = request.id
-        paying(PaykitIncomingRequest.key(id), plan) { wallet ->
+        val key = PaykitIncomingRequest.key(id)
+        // Kept for after a restart too, as no Allowance may pay it then either.
+        val onRefused = { wallet: NativeWallet -> leaveToUser(key) { wallet() === wallet } }
+        paying(key, plan, onRefused) { wallet ->
             val payee = PubkyPublicKeyFormat.fromBytes(id.payee)
             val invoiced = invoiced(plan, destination)
-            if (!isAnsweredBeforePayment(wallet)) return@paying unanswered(PaykitIncomingRequest.key(id))
+            if (!isAnsweredBeforePayment(wallet)) return@paying unanswered(key)
             val staged = invoiced.copy(request = reviewed(request, wallet), payee = payee, destination = destination)
             payReviewed(staged, PaidObligation(id.requestHash), wallet, watched) {
                 wallet.payRequest(id, destination.paymentOptions)
@@ -1780,9 +1785,11 @@ class PaykitWalletRequests internal constructor(
     private fun isSubscriptionUndecided(): Boolean = synchronized(ordersLock) { orders.load() }
         .any { it.frequency != null && it.isSendUnclear && it.isUnanswered }
 
+    // [onRefused] comes before a refusal while the profile is being deleted.
     private suspend fun paying(
         key: String,
         plan: PaykitPaymentPlan,
+        onRefused: (NativeWallet) -> Unit = {},
         pay: suspend (NativeWallet) -> PaykitPayment,
     ): PaykitPayment = withContext(ioDispatcher) {
         if (plan.sendMax) throw PaykitRequestsError.FixedAmount()
@@ -1790,7 +1797,7 @@ class PaykitWalletRequests internal constructor(
         // First, so a payment under an Allowance that still gets ready stops, and none begins after this one.
         answeredByHand += key
         // Before it counts as being paid, so the lists never show that of one that isn't.
-        requireProfileStays()
+        requireProfileStays { onRefused(wallet) }
         while (!take(key, isAutomatic = false)) _paying.first { key !in it }
         try {
             pay(wallet).also {

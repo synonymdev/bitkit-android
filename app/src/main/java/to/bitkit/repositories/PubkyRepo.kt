@@ -1910,10 +1910,28 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    /** Deletes the profile as [deleteProfile] does, and once more with a fresh session where one can help. */
+    /**
+     * Deletes the profile as [deleteProfile] does, and once more with a fresh session where one can help. The deletion
+     * is under way until both are over, so nothing is paid between them.
+     */
     suspend fun deleteProfileWithSessionRetry(
         signIn: PubkySignIn? = currentSignIn(),
         endsSubscriptions: Boolean = false,
+    ): Result<Unit> = whileDeletingProfile(signIn) { deleteProfileRetrying(signIn, endsSubscriptions) }
+
+    // One within another counts for itself.
+    private suspend fun <T> whileDeletingProfile(signIn: PubkySignIn?, delete: suspend () -> T): T {
+        profileDeletions.update { it.plusElement(signIn) }
+        return try {
+            delete()
+        } finally {
+            profileDeletions.update { it.minusElement(signIn) }
+        }
+    }
+
+    private suspend fun deleteProfileRetrying(
+        signIn: PubkySignIn?,
+        endsSubscriptions: Boolean,
     ): Result<Unit> = withContext(ioDispatcher) {
         val initialResult = deleteProfileOnce(signIn, endsSubscriptions)
         if (initialResult.isSuccess) return@withContext initialResult
@@ -1986,12 +2004,7 @@ class PubkyRepo @Inject constructor(
         endsSubscriptions: Boolean,
         progress: DeletionProgress,
     ): Result<Unit> = identityChange {
-        profileDeletions.update { it.plusElement(signIn) }
-        try {
-            deleteProfileAndSignOut(signIn, endsSubscriptions, progress)
-        } finally {
-            profileDeletions.update { it.minusElement(signIn) }
-        }
+        whileDeletingProfile(signIn) { deleteProfileAndSignOut(signIn, endsSubscriptions, progress) }
     }.fold(
         onSuccess = { Result.success(it) },
         onFailure = { error ->
@@ -4694,7 +4707,7 @@ class PubkyRepo @Inject constructor(
      * end is known all the same, and no Allowance pays them any more. Nothing is deleted when that can't be noted. Once
      * [delete] fails, whom the wallet still has is no longer noted, unless the removal may still arrive after any look
      * at the wallet's contacts: as Paykit sends it again later, or its server gave no answer in time. One whose removal
-     * was never sent isn't noted either.
+     * was never sent isn't noted either, nor one a subscription keeps, as that is refused before anything is sent.
      */
     private suspend fun notingDeletion(signIn: PubkySignIn, publicKeys: List<String>, delete: suspend () -> Unit) {
         val identity = ringKey(signIn.publicKey)
@@ -4711,7 +4724,8 @@ class PubkyRepo @Inject constructor(
         runSuspendCatching { delete() }.onFailure {
             val partly = it as? PaykitRequestsError.PartlyDeleted
             val error = partly?.cause ?: it
-            val begun = partly?.let { noted intersect partly.begun } ?: noted
+            val begun = partly?.let { noted intersect partly.begun }
+                ?: noted.takeUnless { error is PubkyContactError.ActiveSubscription }.orEmpty()
             noteNotDeleted(signIn, noted - begun)
             if (begun.isEmpty() || error.leavesMessage() || error is PaykitRequestsError.DeletionTimeout) throw error
             val contacts = withTimeoutOrNull(CONTACTS_WALLET_OPEN_TIMEOUT) {

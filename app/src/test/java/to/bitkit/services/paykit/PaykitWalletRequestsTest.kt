@@ -557,21 +557,23 @@ class PaykitWalletRequestsTest {
     @Test
     fun `a payment has no answer until Paykit gives one, also one that isn't confirmed yet`() = runTest {
         val sut = createSut(canPayWithoutRequest = true)
-        val answer = CompletableDeferred<PaymentResult>()
+        val requestAnswer = CompletableDeferred<PaymentResult>()
+        val contactAnswer = CompletableDeferred<PaymentResult>()
         val pending = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Pending("attempt")), emptyList())
         whenever(wallet.payments()).thenReturn(emptyList())
-        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer { answer.await() }
-        whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer { answer.await() }
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer { requestAnswer.await() }
+        whenever(wallet.payWithoutRequest(any(), any(), any())).doSuspendableAnswer { contactAnswer.await() }
         val request = async { sut.pay(RequestId(PAYER_BYTES, HASH), byHand) }
         val contact = async { sut.payContact(OTHER_PAYEE, byHand) }
         runCurrent()
-        val isUnanswered = sut.hasUnansweredPayment
-
-        answer.complete(pending)
+        val whileBoth = sut.hasUnansweredPayment
+        requestAnswer.complete(pending)
         request.await()
+        val whileOne = sut.hasUnansweredPayment
+        contactAnswer.complete(pending)
         contact.await()
 
-        assertTrue(isUnanswered)
+        assertEquals(listOf(true, true), listOf(whileBoth, whileOne))
         assertFalse(sut.hasUnansweredPayment)
     }
 

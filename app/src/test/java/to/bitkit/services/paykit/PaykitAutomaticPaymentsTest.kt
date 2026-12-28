@@ -2143,6 +2143,30 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request the user tried to pay while the profile is deleted is kept as theirs with the refusal`() = runTest {
+        startPaying()
+        isDeletingProfile = true
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
+        val byHand = receive(1)
+
+        assertFailsWith<PaykitWalletClosedError> { requests.pay(received.last().id, plan, destination) { true } }
+        assertEquals(setOf(byHand), journal.load().manualRequests)
+
+        isDeletingProfile = false
+        restart()
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertLeftToUser(byHand)
+
+        // Refused all the same when that can't be kept.
+        isDeletingProfile = true
+        receive(2)
+        File(folder.root, "allowances.json.tmp").mkdir()
+        assertFailsWith<PaykitWalletClosedError> { requests.pay(received.last().id, plan, destination) { true } }
+        assertEquals(setOf(byHand), journal.load().manualRequests)
+    }
+
+    @Test
     fun `a payment by hand waits for the automatic one, which lets go only of its own`() = runTest {
         startPaying()
         val request = receive(1)
