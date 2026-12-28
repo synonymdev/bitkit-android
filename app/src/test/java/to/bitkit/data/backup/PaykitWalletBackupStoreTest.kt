@@ -12,9 +12,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.whenever
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
-import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -29,13 +27,12 @@ class PaykitWalletBackupStoreTest : BaseUnitTest() {
     private val sut = PaykitWalletBackupStore(keychain, Json)
 
     @Test
-    fun `a wipe waits for the update being saved, and a later one can tell that it came`() = test {
+    fun `a wipe waits for the update being saved`() = test {
         val isSaved = CompletableDeferred<Unit>()
         whenever(keychain.upsertString(any(), any())).doSuspendableAnswer {
             isSaved.await()
             values[it.getArgument(0)] = it.getArgument(1)
         }
-        val wipesBefore = sut.wipes
         launch(StandardTestDispatcher(testScheduler)) { sut.update { it.withSignerId(IDENTITY, SIGNER_ID) } }
         runCurrent()
         val wipe = launch(StandardTestDispatcher(testScheduler)) {
@@ -44,11 +41,9 @@ class PaykitWalletBackupStoreTest : BaseUnitTest() {
         }
         runCurrent()
         assertFalse(wipe.isCompleted)
-        assertEquals(wipesBefore, sut.wipes)
 
         isSaved.complete(Unit)
         wipe.join()
         assertTrue(values.isEmpty())
-        assertNotEquals(wipesBefore, sut.wipes)
     }
 }

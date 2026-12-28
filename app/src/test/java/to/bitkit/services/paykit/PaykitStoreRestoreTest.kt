@@ -200,14 +200,14 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
 
             assertFailsWith<WalletException> { sut.takeBack(state, PaykitTakenBack(IDENTITY, COPY)) }
 
-            assertSame(state, stateStore.state)
+            assertEquals(json.encodeToString(state), json.encodeToString(stateStore.state))
         }
         steps.restoreError = null
         lateinit var takingBack: Job
         steps.onRestore = { takingBack.cancel() }
         takingBack = launch(start = CoroutineStart.LAZY) { sut.takeBack(state, PaykitTakenBack(IDENTITY, COPY)) }
         takingBack.join()
-        assertSame(state, stateStore.state)
+        assertEquals(json.encodeToString(state), json.encodeToString(stateStore.state))
         assertEquals(3, steps.restored.size)
         assertTrue(markersAtDeletion.isEmpty())
     }
@@ -224,6 +224,32 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
         assertFalse(saved.isRestoredUnread)
         assertEquals(SIGNER_ID.toHex(), saved.missingSignerId)
         assertTrue(steps.closed.isEmpty())
+    }
+
+    @Test
+    fun `what changes while a restored app is read, or can't be taken back, is kept`() = test {
+        val state = PaykitEnrollmentState.fresh(IDENTITY).restored(APP_ID, SIGNER_ID).withRingSession("ring")
+        stateStore.state = state
+        steps.onRead = { stateStore.state = stateStore.state?.withoutRingSession() }
+
+        assertTrue(sut.isStillInstalled("wallet"))
+
+        assertEquals(false, stateStore.state?.isRestoredUnread)
+        assertNull(stateStore.state?.ringSession)
+
+        val taken = PaykitEnrollmentState.fresh(IDENTITY).installed(APP_ID).withRingSession("ring")
+        stateStore.state = taken
+        steps.onRestore = { stateStore.state = stateStore.state?.withoutRingSession() }
+        steps.restoreError = WalletException.RetryLater(failure("not_now"))
+
+        assertFailsWith<WalletException> { sut.takeBack(taken, PaykitTakenBack(IDENTITY, COPY)) }
+
+        val left = assertNotNull(stateStore.state)
+        assertNull(left.ringSession)
+        // As it was before in all else.
+        assertFalse(left.isRestoredUnread)
+        assertNull(left.missingSignerId)
+        assertTrue(left.isEnrolledUnread)
     }
 
     @Test
@@ -521,10 +547,13 @@ class PaykitStoreRestoreTest : BaseUnitTest() {
             return state
         }
 
-        override suspend fun save(state: PaykitEnrollmentState) {
+        override suspend fun save(
+            wipesBefore: Int,
+            make: (PaykitEnrollmentState?) -> PaykitEnrollmentState?,
+        ): PaykitEnrollmentState? = make(state)?.also {
             currentCoroutineContext().ensureActive()
-            saveError?.let { throw it }
-            this.state = state
+            saveError?.let { error -> throw error }
+            state = it
         }
 
         override suspend fun delete() {

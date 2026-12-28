@@ -104,6 +104,10 @@ class PaykitEnrollmentState(
     fun restored(appId: ByteArray, missingSignerId: ByteArray?) =
         changed(appId = appId.toHex(), isRestoredUnread = true, missingSignerId = missingSignerId?.toHex())
 
+    /** As [earlier] was before a restore that failed, which left the app and its store as they were. */
+    fun notRestored(earlier: PaykitEnrollmentState) =
+        changed(isRestoredUnread = earlier.isRestoredUnread, missingSignerId = earlier.missingSignerId)
+
     fun read() = changed(isRestoredUnread = false, isEnrolledUnread = false)
 
     fun withMissingSigner(signerId: ByteArray?) = changed(missingSignerId = signerId?.toHex())
@@ -216,28 +220,57 @@ class PaykitEnrollmentState(
     fun ringSessionOf(publicKey: String): String? = ringSession?.takeIf { isFor(publicKey) }
 }
 
+/** Every save goes by what is stored by then, as others can change that while a caller waits for something. */
 interface PaykitEnrollmentStateStore {
     fun load(): PaykitEnrollmentState?
-    suspend fun save(state: PaykitEnrollmentState)
     suspend fun delete()
 
-    /** How many wipes of the wallet began until now, see [update]. */
+    /** How many wipes of the wallet began until now, see [save]. */
     val wipes: Int get() = 0
 
     /**
-     * Saves what [change] makes of the enrollment as it is by now, and returns it. Saves nothing and returns null
-     * without an enrollment, where [change] returns null, and once a wipe began after the caller read [wipesBefore].
+     * Saves what [make] makes of the enrollment as it is by now, null for none, and returns it. Saves nothing and
+     * returns null where [make] does, and once a wipe began after the caller read [wipesBefore].
      */
+    suspend fun save(
+        wipesBefore: Int = wipes,
+        make: (PaykitEnrollmentState?) -> PaykitEnrollmentState?,
+    ): PaykitEnrollmentState?
+
+    /** As [save], but saves nothing without an enrollment. */
     suspend fun update(
         wipesBefore: Int = wipes,
         change: (PaykitEnrollmentState) -> PaykitEnrollmentState?,
-    ): PaykitEnrollmentState? = load()?.let(change)?.also { save(it) }
+    ): PaykitEnrollmentState? = save(wipesBefore) { it?.let(change) }
 
     /** Saves what [keep] makes of the enrollment read now, or deletes it for null. */
     suspend fun deleteUnless(keep: (PaykitEnrollmentState) -> PaykitEnrollmentState?) {
-        load()?.let(keep)?.let { save(it) } ?: delete()
+        update(change = keep) ?: delete()
     }
 }
+
+/**
+ * Saves what [change] makes of [enrollment] as it is by now, and returns it. Fails once its app was removed, or Ring
+ * ended its sign-in, which the caller doesn't know of: it would go on with that app. The next one has an enrollment of
+ * its own. Whether the homeserver refused the session stays as it is.
+ */
+suspend fun PaykitEnrollmentStateStore.change(
+    enrollment: PaykitEnrollmentState,
+    change: (PaykitEnrollmentState) -> PaykitEnrollmentState,
+): PaykitEnrollmentState = checkNotNull(
+    update { saved ->
+        saved.takeIf { it.reference == enrollment.reference && it.isRemoved == enrollment.isRemoved }
+            ?.let { change(it).withSessionOf(saved) }
+    }
+) { "The Paykit app was removed meanwhile" }
+
+/**
+ * Saves the new enrollment that [make] makes after the one stored by now, and returns it. Whether the homeserver
+ * refused the session stays as it is, as that is the identity's.
+ */
+suspend fun PaykitEnrollmentStateStore.saveNew(
+    make: (earlier: PaykitEnrollmentState?) -> PaykitEnrollmentState,
+): PaykitEnrollmentState = checkNotNull(save { make(it).withSessionOf(it) }) { "The wallet was wiped meanwhile" }
 
 /**
  * Deletes the enrollment. While the session of [identity] is refused, one without an app takes its place, as only the
@@ -267,10 +300,12 @@ class KeychainPaykitEnrollmentStateStore(
         // One for all, as every caller makes its own store.
         private val saving = Mutex()
 
+        /** The [wipes] of every store. */
         @Volatile
-        private var wipesBegun = 0
+        var wipesBegun = 0
+            private set
 
-        /** Waits for a change under way. What began before this one changes nothing by [update] from here on. */
+        /** Waits for a save under way. What began before this one saves nothing by its count of [wipes] any more. */
         suspend fun beginWipe() = saving.withWipeLock { wipesBegun += 1 }
     }
 
@@ -279,23 +314,11 @@ class KeychainPaykitEnrollmentStateStore(
     override fun load(): PaykitEnrollmentState? = keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
         ?.let { json.decodeFromString<PaykitEnrollmentState>(it) }
 
-    /**
-     * Fails for a [state] read before its app was removed, or before Ring ended its sign-in, which can come while the
-     * caller waits for something: saved, it would bring that app back. The next app has an enrollment of its own. For
-     * the same reason whether the homeserver refused the session is never taken from [state].
-     */
-    override suspend fun save(state: PaykitEnrollmentState) = saving.withLock {
-        val current = load()
-        val removed = current?.takeIf { it.isRemoved && it.reference == state.reference }
-        check(removed == null || state.isRemoved) { "The Paykit app was removed meanwhile" }
-        write(state.withSessionOf(current))
-    }
-
-    override suspend fun update(
+    override suspend fun save(
         wipesBefore: Int,
-        change: (PaykitEnrollmentState) -> PaykitEnrollmentState?,
+        make: (PaykitEnrollmentState?) -> PaykitEnrollmentState?,
     ): PaykitEnrollmentState? = saving.withLock {
-        if (wipes != wipesBefore) null else load()?.let(change)?.also { write(it) }
+        if (wipes != wipesBefore) null else make(load())?.also { write(it) }
     }
 
     override suspend fun deleteUnless(keep: (PaykitEnrollmentState) -> PaykitEnrollmentState?) = saving.withLock {
@@ -304,12 +327,10 @@ class KeychainPaykitEnrollmentStateStore(
 
     /**
      * Keeps that the homeserver refused the session of [identity], also where nothing is enrolled for it. Saves nothing
-     * once more wipes began than the [wipesBefore] of when it was asked, as [update].
+     * once more wipes began than the [wipesBefore] of when it was asked, as [save].
      */
-    suspend fun saveSessionRefused(identity: String, wipesBefore: Int) = saving.withLock {
-        if (wipes != wipesBefore) return@withLock
-        val state = load() ?: PaykitEnrollmentState.fresh(identity)
-        if (state.isFor(identity)) write(state.sessionRefused())
+    suspend fun saveSessionRefused(identity: String, wipesBefore: Int) = save(wipesBefore) { state ->
+        (state ?: PaykitEnrollmentState.fresh(identity)).takeIf { it.isFor(identity) }?.sessionRefused()
     }
 
     private suspend fun write(state: PaykitEnrollmentState) =
@@ -370,14 +391,13 @@ interface PaykitEnrollmentSteps<W> {
     suspend fun close(wallet: W)
 }
 
-/** Completes the approved enrollment [state] and marks [appId] as installed. */
+/** Completes the approved enrollment [state], whose app [keep] saves as installed. */
 internal suspend fun <W> PaykitEnrollmentSteps<W>.install(
     state: PaykitEnrollmentState,
-    appId: ByteArray,
-    stateStore: PaykitEnrollmentStateStore,
+    keep: suspend () -> Unit,
 ): W {
     val wallet = complete(state.reference.fromHex())
-    closeUnlessDone(wallet, ::close) { stateStore.save(state.installed(appId)) }
+    closeUnlessDone(wallet, ::close) { keep() }
     return wallet
 }
 
@@ -467,14 +487,13 @@ class PaykitEnrollmentFlow<W>(
     private val stateStore: PaykitEnrollmentStateStore,
     private val walletBackup: PaykitWalletBackupStore,
     private val clientId: String,
+    /** How many wipes began before the wallet of the signer opened. What it answers after another one is not saved. */
+    private val wipesBefore: () -> Int,
     private val random: (Int) -> ByteArray = PaykitEnrollmentState::secureRandom,
 ) {
     companion object {
         private const val TAG = "PaykitEnrollmentFlow"
     }
-
-    private val wipesBefore = walletBackup.wipes
-    private val enrollmentWipesBefore = stateStore.wipes
 
     /**
      * Enrolls [identity], whose key is [identitySecret]. When this device no longer holds its signer, as after a
@@ -496,7 +515,7 @@ class PaykitEnrollmentFlow<W>(
         val saved = stateStore.loadFor(identity)
         // The reference of a removed app would open that one again.
         val state = saved?.takeUnless { it.isRemoved }
-            ?: PaykitEnrollmentState.fresh(identity, random).after(saved).also { stateStore.save(it) }
+            ?: PaykitEnrollmentState.fresh(identity, random).let { fresh -> stateStore.saveNew(fresh::after) }
         val publicKey = requireNotNull(PubkyPublicKeyFormat.toBytes(identity)) { "Invalid Pubky public key" }
         val reference = state.reference.fromHex()
         val clientKey = state.clientKey.fromHex()
@@ -507,7 +526,7 @@ class PaykitEnrollmentFlow<W>(
             steps.prepare(reference, clientId, clientKey, info.capabilities, authSecret)
         } catch (_: WalletException.EnrollmentUnavailable) {
             // The app joined, but its start ended before the marker said so. Completing it again opens the same app.
-            return steps.install(state, info.appId, stateStore)
+            return install(state, info.appId)
         }
         val approveOnce = suspend {
             steps.approveOwn(
@@ -540,8 +559,11 @@ class PaykitEnrollmentFlow<W>(
         }
         saveSignerId(publicKey, approval.signerId)
         steps.accept(reference, approval.identity, approval.claim)
-        return steps.install(state, info.appId, stateStore)
+        return install(state, info.appId)
     }
+
+    private suspend fun install(state: PaykitEnrollmentState, appId: ByteArray): W =
+        steps.install(state) { stateStore.change(state) { it.installed(appId) } }
 
     /**
      * Restores the signer of an app of [identity] that came from a backup, which doesn't hold it, as [enroll] does.
@@ -571,7 +593,7 @@ class PaykitEnrollmentFlow<W>(
     // The marker of a wallet closed meanwhile may be gone, or a newer enrollment's. Where another installation signs,
     // an app Ring approved stays one.
     private suspend fun endSignerRestore(state: PaykitEnrollmentState, signsHere: Boolean = true) {
-        stateStore.update(enrollmentWipesBefore) { current ->
+        stateStore.update(wipesBefore()) { current ->
             current.takeIf { it.reference == state.reference }
                 ?.let { if (signsHere) it.withSigner() else it.withMissingSigner(null) }
         }
@@ -694,7 +716,7 @@ class PaykitEnrollmentFlow<W>(
         if (!mayStart()) throw PaykitWalletClosedError()
         keep(steps.startAccountAgain(identitySecret, signerId = null, dispatchOrigin, loss = null), publicKey)
         // It signs here now, so nothing is left to bring back for a restored app, and one Ring approved is its own.
-        stateStore.update(enrollmentWipesBefore) { state ->
+        stateStore.update(wipesBefore()) { state ->
             state.takeIf { it.isFor(identity) && (it.missingSignerId != null || it.hasOtherSigner) }?.withSigner()
         }
     }
@@ -712,7 +734,7 @@ class PaykitEnrollmentFlow<W>(
 
     // Paykit can answer after the wallet was wiped, whose backup this would bring back.
     private suspend fun saveSignerId(publicKey: ByteArray, signerId: ByteArray) = walletBackup.update {
-        if (walletBackup.wipes != wipesBefore) throw PaykitWalletClosedError()
+        if (stateStore.wipes != wipesBefore()) throw PaykitWalletClosedError()
         it.withSignerId(publicKey, signerId)
     }
 }
