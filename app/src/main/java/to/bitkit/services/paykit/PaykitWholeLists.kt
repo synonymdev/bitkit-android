@@ -31,9 +31,12 @@ private suspend fun requireWhole(complete: Boolean, wallet: NativeWallet) {
     throw if (wallet.paused() != null) PaykitRequestsError.WalletPaused() else PaykitRequestsError.RecordsNotListed()
 }
 
-/** Whether the wallet hasn't read all its records yet, so what it holds is still to come. */
+/**
+ * Whether the wallet hasn't read all its records yet, so what it holds is still to come. It can't while the keys to
+ * what a new certificate reads are missing.
+ */
 internal fun Throwable.isRecordsNotListed(): Boolean = this is PaykitRequestsError.RecordsNotListed ||
-    this is WalletException.RetryLater && failure.code() == "records_not_listed"
+    this is WalletException.RetryLater && failure.code() in setOf("records_not_listed", "scope_keys_awaited")
 
 /** Whether only a whole list was missing, so that what there is can be shown. */
 internal fun Throwable.isListIncomplete(): Boolean = isRecordsNotListed() || this is PaykitRequestsError.WalletPaused
