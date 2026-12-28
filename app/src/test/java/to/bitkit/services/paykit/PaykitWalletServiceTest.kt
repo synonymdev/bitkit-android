@@ -2340,10 +2340,37 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an approval stays with its app, while a refused session goes on with the pubky`() = feedTest {
+        val service = unenrolledPhone()
+        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, Json)
+        val approved = ownEnrollment().withRingSession("ring_session")
+        val fresh = PaykitEnrollmentState.fresh(ALICE)
+        val changes = listOf<suspend () -> Unit>(
+            { stateStore.save(fresh) },
+            { stateStore.save(fresh.after(approved)) },
+            { stateStore.save(fresh.restored(byteArrayOf(3, 4), missingSignerId = null)) },
+            { stateStore.end(ALICE) },
+        )
+        for ((index, change) in changes.withIndex()) {
+            keepEnrollment(approved)
+            service.noteSessionRefused(ALICE)
+            assertEquals("ring_session", service.ringGrant(ALICE)?.sessionSecret, "$index")
+
+            change()
+
+            assertNull(service.ringGrant(ALICE), "$index")
+            assertEquals(false, savedEnrollment()?.isRingApproved, "$index")
+            assertEquals(true, savedEnrollment()?.isSignedElsewhere, "$index")
+            assertTrue(service.isSessionRefused(), "$index")
+        }
+    }
+
+    @Test
     fun `a pubky with a refused session is ring's until ring is gone, also while ring doesn't answer`() = feedTest {
         val service = unenrolledPhone()
-        for (isRefused in listOf(true, false)) {
-            val enrollment = ownEnrollment().signedElsewhere()
+        // Also once Ring approved the app, until there is a session.
+        val enrollments = listOf(ownEnrollment().signedElsewhere(), ownEnrollment().withRingSession("ring_session"))
+        for ((enrollment, isRefused) in enrollments.flatMap { listOf(it to true, it to false) }) {
             keepEnrollment(if (isRefused) enrollment.sessionRefused() else enrollment)
             val answers = listOf(
                 Result.success(persistentListOf(RING_PUBKY)) to RING_PUBKY,

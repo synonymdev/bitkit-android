@@ -110,6 +110,7 @@ import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.PubkySessionBackupKind
 import to.bitkit.models.PubkySessionBackupV1
 import to.bitkit.models.UNKNOWN_EDIT_IDENTITY
+import to.bitkit.services.PubkyProfileIdentityChangedError
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.LegacyPaykitPayment
@@ -3900,6 +3901,34 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a save brings a pubky without a session a new one only after a refusal and as ring allows`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val isRefused = stubRefusedOwnSession(session = "test_secret")
+        var isSignedIn = false
+        whenever(pubkyService.signIn("own_secret")).thenAnswer { isSignedIn = true }
+        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any())).thenAnswer {
+            if (!isSignedIn) throw PubkyProfileIdentityChangedError()
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "New"))
+        }
+        val pubky = VALID_SELF_KEY.removePrefix("pubky")
+        val waits = listOf(false to RingApproval.STANDING, true to RingApproval.ENDED, true to RingApproval.UNKNOWN)
+        for ((wasRefused, approval) in waits) {
+            isRefused.value = wasRefused
+            whenever(paykitWalletService.checkApproval(pubky)).thenReturn(approval)
+
+            assertIs<PubkyProfileIdentityChangedError>(saveNewProfile().exceptionOrNull())
+            assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+            assertEquals("Test", sut.profile.value?.name)
+        }
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+
+        whenever(paykitWalletService.checkApproval(pubky)).thenReturn(RingApproval.STANDING)
+        assertTrue(saveNewProfile().isSuccess)
+        assertEquals("New", sut.profile.value?.name)
+        assertFalse(isRefused.value)
+    }
+
+    @Test
     fun `the paykit wallet gets a session of a pubky ring manages only with ring's approval`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val pubky = VALID_SELF_KEY.removePrefix("pubky")
@@ -3997,6 +4026,46 @@ class PubkyRepoTest : BaseUnitTest() {
         doReturn(listOf(VALID_CONTACT_KEY_A)).whenever(paykitWalletService).contacts()
         sut.loadContacts()
         assertEquals(edited, shown())
+    }
+
+    @Test
+    fun `a pubky whose session was refused stays signed in until ring's approval brought a new one`() = test {
+        val pubky = VALID_SELF_KEY.removePrefix("pubky")
+        val store = stubRingStore()
+        pubkyStore.update {
+            it.copy(ownerPublicKey = VALID_SELF_KEY, contactNames = mapOf(VALID_CONTACT_KEY_A to "Alice"))
+        }
+        whenever(paykitWalletService.contacts()).thenAnswer { throw PaykitWalletClosedError() }
+        val offline = AppError(PubkyException.Transport("offline"))
+        val starts = listOf(
+            Triple(unauthorized(), RingApproval.STANDING, offline),
+            Triple(unauthorized(), RingApproval.STANDING, TestAppError("Server error")),
+            Triple(offline, RingApproval.UNKNOWN, null),
+        )
+        for ((index, start) in starts.withIndex()) {
+            val (refusal, approval, signInError) = start
+            val isRefused = stubRefusedOwnSession(refusal = refusal)
+            isRefused.value = true
+            whenever(paykitWalletService.checkApproval(pubky)).thenReturn(approval)
+            doAnswer { signInError?.let { throw it } }.whenever(pubkyService).signIn("own_secret")
+
+            sut = createSut()
+            sut.awaitInitialization()
+
+            assertEquals(VALID_SELF_KEY, sut.publicKey.value, "$index")
+            assertFalse(sut.awaitsSession.value || sut.sessionRestorationFailed.value, "$index")
+            val signIn = checkNotNull(sut.currentSignIn())
+            val name = "Alice $index"
+            assertTrue(sut.updateContact(signIn, VALID_CONTACT_KEY_A, name, "", null, emptyList(), listOf()).isSuccess)
+            assertEquals(mapOf(VALID_CONTACT_KEY_A to name), store().editedNames(VALID_SELF_KEY))
+            assertTrue(isRefused.value, "$index")
+
+            // The next one comes with the wallet's start.
+            whenever(paykitWalletService.checkApproval(pubky)).thenReturn(RingApproval.STANDING)
+            doReturn(Unit).whenever(pubkyService).signIn("own_secret")
+            assertTrue(sut.ensureDispatchSession("own_secret") { true }.isSuccess, "$index")
+            assertFalse(isRefused.value, "$index")
+        }
     }
 
     @Test
