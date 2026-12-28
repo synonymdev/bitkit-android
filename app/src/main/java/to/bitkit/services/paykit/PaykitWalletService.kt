@@ -2443,8 +2443,10 @@ class PaykitWalletService @Inject constructor(
      * while a payment has no answer from Paykit yet: that approval waits for the next try or start.
      */
     suspend fun closeForApproval(pubky: String) {
+        if (!ringSignIn.isApprovedFor(pubky, installedEnrollment()?.appId)) return
+        // Right before the close, as one can begin during the reads. One that begins after it moves no money any more.
         if (requests.get().hasUnansweredPayment) return
-        if (ringSignIn.isApprovedFor(pubky, installedEnrollment()?.appId)) stop { shutdownLocked(opensAgain = true) }
+        stop { shutdownLocked(opensAgain = true) }
     }
 
     /**

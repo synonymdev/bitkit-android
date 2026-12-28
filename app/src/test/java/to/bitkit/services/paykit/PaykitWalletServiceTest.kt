@@ -2087,11 +2087,17 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertSame(old, service.nativeWallet)
         assertEquals("0102", savedEnrollment()?.appId)
 
-        // Nor does it cut off a payment that has no answer yet.
-        whenever(requests.hasUnansweredPayment).thenReturn(true)
+        // Nor does it cut off a payment that has no answer yet, also one that began while the approval was read.
+        var isPaying = false
+        whenever(requests.hasUnansweredPayment).thenAnswer { isPaying }
+        val signIn = keychain.loadString(Keychain.Key.PAYKIT_RING_SIGN_IN.name)
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_RING_SIGN_IN.name))
+            .thenAnswer { signIn.also { isPaying = true } }
         service.closeForApproval(RING_PUBKY)
+        assertTrue(isPaying)
         assertSame(old, service.nativeWallet)
-        whenever(requests.hasUnansweredPayment).thenReturn(false)
+        stubRingSignIn(sessionSecret = "new_session")
+        isPaying = false
         service.closeForApproval(RING_PUBKY)
         assertNull(service.nativeWallet)
 
