@@ -186,7 +186,7 @@ class PaykitAutomaticPayments internal constructor(
         enabledAtMs = settingsStore.allowancesEnabledAtMs,
         isReconciled = { walletService.get().isReconciled(it) },
         hasUnjudgedMessage = { wallet, counterparty -> wallet.hasUnjudgedMessageFrom(counterparty) },
-        isSessionRefused = { walletService.get().isSessionRefused() },
+        isSessionRefused = { walletService.get().mayBeSessionRefused() },
         isAppOnScreen = flow { emitAll(App.currentActivity?.isOnScreen ?: flowOf(false)) },
         deletedContacts = { pubkyStore.deletedContacts(it) },
         hasPendingRemoval = { contactLists.get().hasPendingRemoval() },

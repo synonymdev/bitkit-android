@@ -5169,7 +5169,7 @@ class PaykitAutomaticPaymentsTest {
                     on { allowanceWallet } doAnswer { nativeWallet.takeIf { isInUse } }
                     on { isOpenHere(any()) } doReturn true
                     on { isReconciled(any()) } doReturn true
-                    onBlocking { isSessionRefused() } doSuspendableAnswer { isSessionRefused }
+                    onBlocking { mayBeSessionRefused() } doSuspendableAnswer { isSessionRefused }
                     onBlocking { warnedPayments() } doSuspendableAnswer {
                         leftRecords.paymentChecks(nativeWallet.identity())
                     }

@@ -298,6 +298,8 @@ class KeychainPaykitEnrollmentStateStore(
     private val json: Json,
 ) : PaykitEnrollmentStateStore {
     companion object {
+        private const val TAG = "KeychainPaykitEnrollmentStateStore"
+
         // One for all, as every caller makes its own store.
         private val saving = Mutex()
 
@@ -331,15 +333,27 @@ class KeychainPaykitEnrollmentStateStore(
 
     override suspend fun delete() = keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
 
-    /** What is known of who manages [identity]. Nothing else reads the enrollment or the note alone for that. */
+    /**
+     * What is known of who manages [identity]. Nothing else reads the enrollment or the note alone for that. One that
+     * can't be read never hides what the other one says.
+     */
     fun knownOf(identity: String): PaykitRingKnowledge {
-        val enrollment = load()?.takeIf { it.isFor(identity) }
-        val note = loadNote()?.takeIf { it.isFor(identity) }
+        val savedEnrollment = runCatching { load() }.onFailure { warnUnread("enrollment", it) }
+        val savedNote = runCatching { loadNote() }.onFailure { warnUnread("note", it) }
+        val enrollment = savedEnrollment.getOrNull()?.takeIf { it.isFor(identity) }
+        val note = savedNote.getOrNull()?.takeIf { it.isFor(identity) }
         return PaykitRingKnowledge(
             isSignedElsewhere = enrollment?.hasOtherSigner == true || note?.isSignedElsewhere == true,
             isSessionRefused = enrollment?.isSessionRefused == true || note?.isSessionRefused == true,
+            isUnread = savedEnrollment.isFailure || savedNote.isFailure,
         )
     }
+
+    // Without the message, which can quote what was read.
+    private fun warnUnread(name: String, error: Throwable) = Logger.warn(
+        "Failed to read who manages the identity from its $name: '${error::class.simpleName}'",
+        context = TAG,
+    )
 
     /**
      * Keeps that another installation signs for [identity], also where nothing is enrolled for it. Saves nothing once
@@ -365,22 +379,29 @@ class KeychainPaykitEnrollmentStateStore(
 
     /** The signed-in identity has a session again. */
     suspend fun forgetSessionRefused() = saving.withLock {
-        loadNote()?.let { note -> changeNote(note.identity) { it.copy(isSessionRefused = false) } }
+        loadNoteOrDrop()?.let { note -> changeNote(note.identity) { it.copy(isSessionRefused = false) } }
         load()?.takeIf { it.isSessionRefused }?.let { write(it.withSession()) }
     }
 
     /** The signed-in identity signed out. Its next sign-in learns anew who manages it, but for its enrollment. */
     suspend fun onSignedOut() = saving.withLock {
-        if (loadNote() != null) keychain.delete(Keychain.Key.PAYKIT_RING_NOTE.name)
+        loadNoteOrDrop()?.let { keychain.delete(Keychain.Key.PAYKIT_RING_NOTE.name) }
         load()?.takeIf { it.isSessionRefused }?.let { write(it.withSession()) }
     }
 
     private fun loadNote(): PaykitRingNote? = keychain.loadString(Keychain.Key.PAYKIT_RING_NOTE.name)
         ?.let { json.decodeFromString<PaykitRingNote>(it) }
 
+    // Only while [saving]. One that can't be read goes, so that it holds nothing back once an answer says more.
+    private suspend fun loadNoteOrDrop(): PaykitRingNote? = runSuspendCatching { loadNote() }.getOrElse {
+        warnUnread("note", it)
+        keychain.delete(Keychain.Key.PAYKIT_RING_NOTE.name)
+        null
+    }
+
     // Only while [saving], as a wipe waits for that. One that names another identity is replaced.
     private suspend fun changeNote(identity: String, change: (PaykitRingNote) -> PaykitRingNote) {
-        val saved = loadNote()
+        val saved = loadNoteOrDrop()
         val changed = change(saved?.takeIf { it.isFor(identity) } ?: PaykitRingNote(identity))
         when {
             changed == saved -> Unit

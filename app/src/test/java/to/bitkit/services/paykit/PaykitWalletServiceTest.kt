@@ -202,6 +202,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         private const val SECRET_KEY = "aa"
         private const val RING_KEY = "bb"
         private const val RING_NOTE = "PAYKIT_RING_NOTE"
+        private const val DAMAGED = "{"
         private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
 
         /** The position of `beforeSubmit` among `PaykitPaymentRails.payLightning`'s arguments. */
@@ -2404,6 +2405,45 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertFalse(service.isSessionRefused())
             assertEquals("0102", savedEnrollment()?.appId)
         }
+    }
+
+    @Test
+    fun `a note or an enrollment that can't be read never hides what the other one says`() = feedTest {
+        whenever(sharedPubkyClient.listRingIdentities()).thenReturn(Result.success(persistentListOf(RING_PUBKY)))
+        val service = unenrolledPhone()
+        keepEnrollment(ownEnrollment())
+        service.noteSessionRefused(ALICE, service.wipes)
+        val note = ringNote
+        ringNote = DAMAGED
+        for (unread in listOf("note", "enrollment")) {
+            assertTrue(service.isSessionRefused(), unread)
+            assertTrue(service.mayBeSessionRefused(), unread)
+            assertEquals(RING_PUBKY, service.ringManagedPubky(), unread)
+
+            ringNote = note
+            whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(DAMAGED)
+        }
+    }
+
+    @Test
+    fun `a damaged note holds only what goes on by itself, until the pubky has a session or signs out`() = feedTest {
+        val service = unenrolledPhone()
+        assertFalse(service.mayBeSessionRefused())
+        val ends = listOf<suspend (PaykitWalletService) -> Unit>({ it.forgetSessionRefused() }, { it.signOut() })
+        for (end in ends) {
+            ringNote = DAMAGED
+            assertTrue(service.mayBeSessionRefused())
+            assertFalse(service.isSessionRefused(), "The sign-in goes on")
+
+            end(service)
+
+            assertNull(ringNote)
+            assertFalse(service.mayBeSessionRefused())
+        }
+
+        ringNote = DAMAGED
+        service.noteSessionRefused(ALICE, service.wipes)
+        assertTrue(service.isSessionRefused(), "The next answer takes its place")
     }
 
     @Test
