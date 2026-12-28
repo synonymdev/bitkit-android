@@ -71,7 +71,7 @@ class PubkyChoiceViewModel @Inject constructor(
         if (_uiState.value.adoptingPubky != null) return
         _uiState.update { it.copy(adoptingPubky = pubky) }
         viewModelScope.launch {
-            ringSignInRepo.signIn(pubky) { rowProfile(pubky) }
+            ringSignInRepo.signIn(pubky, isShown = { _effects.subscriptionCount.value > 0 }) { rowProfile(pubky) }
                 .onSuccess { hasProfile ->
                     if (hasProfile == null) {
                         // Cancelled in Ring: nothing has changed, and the user can choose again.

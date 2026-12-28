@@ -315,7 +315,8 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
             whenever(ringSignIn.await()).doSuspendableAnswer { approval.await() }
             whenever(ringSignIn.grant(SELLER)).thenAnswer { grant.takeIf { approval.isCompleted } }
             whenever(walletService.ringSignIn).thenReturn(ringSignIn)
-            whenever(walletService.ringGrant(SELLER)).thenAnswer { grant.takeIf { installedAppId == APPROVED_APP } }
+            // Ring approved the app from before, too.
+            whenever(walletService.ringGrant(SELLER)).thenAnswer { PaykitRingGrant("session", installedAppId) }
             whenever(walletService.signedInPubky()).thenReturn(SELLER)
             whenever(walletService.isSessionRefused()).thenAnswer { isRefused }
             whenever(walletService.mayBeSessionRefused()).thenAnswer { isRefused }

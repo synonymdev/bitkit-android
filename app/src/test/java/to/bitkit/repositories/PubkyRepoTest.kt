@@ -564,6 +564,19 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the wallet's own pubky signs in from its ring row also with a refusal left from before a sign-out`() = test {
+        val ownPubky = stubSeedPubky()
+        whenever(paykitWalletService.isSessionRefused()).thenReturn(true)
+        whenever(paykitWalletService.mayBeSessionRefused()).thenReturn(true)
+        whenever(paykitWalletService.knownRingManagedPubky()).thenReturn(PaykitRingManaged(ownPubky, true))
+
+        assertTrue(sut.adoptRingIdentity(ownPubky).isSuccess)
+
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verifyBlocking(pubkyService) { signIn("seed_secret") }
+    }
+
+    @Test
     fun `a ring row fails while the seed can't be read and never links by mistake`() = test {
         val pubky = stubRingCredential()
         for (read in listOf<() -> String?>({ null }, { throw TestAppError("Locked") })) {
