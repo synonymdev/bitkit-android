@@ -313,8 +313,8 @@ class PaykitContactLists internal constructor(
         var hasWithdrawn = false
         var mayArriveLater = false
         try {
-            // Taken back already with all the others.
-            if (isDeletingAll) forget(contact) else hasWithdrawn = withdraw(wallet, contact)
+            val isTakenBack = isDeletingAll && record().run { contact !in lists && contact !in withdrawing }
+            hasWithdrawn = !isTakenBack && withdraw(wallet, contact)
             // One cancelled on the way tells nothing of its end.
             mayArriveLater = true
             runSuspendCatching { remove() }
@@ -349,8 +349,10 @@ class PaykitContactLists internal constructor(
      * holds up nothing.
      */
     suspend fun takeAllBack(wallet: NativeWallet, contacts: List<String>, step: suspend (suspend () -> Unit) -> Unit) {
-        val appId = wallet.appId().toHex()
-        change { it.of(appId) }
+        step {
+            val appId = wallet.appId().toHex()
+            change { it.of(appId) }
+        }
         val holders = contacts + record().run { lists.keys + withdrawing }
         holders.distinct().forEach { contact ->
             step {

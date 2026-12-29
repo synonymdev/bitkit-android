@@ -1273,13 +1273,36 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         steps.clear()
 
         appId = byteArrayOf(2)
-        val next = wallet()
-        openWallet = next
-        val restarted = createSut()
-        restarted.whileDeletingAll { restarted.takeAllBack(next, emptyList()) { it() } }
-        restarted.withdrawAll(next)
+        createSut().withdrawAll(wallet())
 
         assertEquals(emptyList(), steps)
+    }
+
+    @Test
+    fun `a deletion of all contacts before the first pass takes back no list of the app before`() = test {
+        val wallet = wallet()
+        close(open(wallet = wallet))
+        steps.clear()
+
+        appId = byteArrayOf(2)
+        val restarted = createSut()
+        restarted.whileDeletingAll { restarted.takeAllBack(wallet(), emptyList()) { it() } }
+
+        assertEquals(emptyList(), steps)
+    }
+
+    @Test
+    fun `a contact deleted by itself as the deletion of all begins has their list taken back too`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        steps.clear()
+
+        sut.whileDeletingAll {
+            sut.removing(wallet, ALICE) { peers.clear() }
+            sut.takeAllBack(wallet, emptyList()) { it() }
+        }
+
+        assertEquals(listOf("withdraw"), steps)
     }
 
     @Test
