@@ -842,6 +842,25 @@ class WalletRepoTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `balances read before money moves between Savings and Spark aren't shown after it`() = test {
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
+        val fullRead = CompletableDeferred<BalanceState>()
+        startWithBalancesWaitingForNode(sparkState, balanceWithSpark, fullRead)
+
+        sut.forgetSparkSplit()
+        val read = balanceWithSpark.copy(totalOnchainSats = 150_000uL)
+        fullRead.complete(read)
+        testScheduler.runCurrent()
+        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
+        verify(cacheStore, never()).cacheBalance(any())
+
+        sut.syncBalances()
+        assertEquals(read, sut.balanceState.value)
+    }
+
     private val balanceWithSpark = BalanceState(
         totalOnchainSats = 50_000uL,
         totalLightningSats = 120_000uL,

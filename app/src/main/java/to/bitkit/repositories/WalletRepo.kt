@@ -120,6 +120,10 @@ class WalletRepo @Inject constructor(
     private val balanceMutex = Mutex()
     private var hasLiveBalance = false
 
+    /** How often [forgetSparkSplit] ran, so that balances read before it aren't shown after it. */
+    @Volatile
+    private var sparkSplitForgets = 0
+
     private var eventSyncJob: Job? = null
     private val receiveStateMutex = Mutex()
     private val receiveUpdateStatusLock = Any()
@@ -597,9 +601,12 @@ class WalletRepo @Inject constructor(
             balanceSyncMutex.withLock {
                 // Both under the lock: a payment during the first read is read after it, from what that read showed.
                 if (isAfterPayment && !hasLiveBalance) return@withLock
+                val forgets = sparkSplitForgets
                 val result = deriveBalanceStateUseCase(_balanceState.value.takeIf { isAfterPayment })
                 val channels = lightningRepo.lightningState.value.channels
                 balanceMutex.withLock publish@{
+                    // The money that moved meanwhile can be in them twice or not at all, so the next read shows it.
+                    if (result.isSuccess && forgets != sparkSplitForgets) return@publish
                     val balance = result.getOrElse {
                         if (it is CancellationException) throw it
                         if (it is NodeNotRunningError || it is NodeRunTimeoutError) {
@@ -643,6 +650,7 @@ class WalletRepo @Inject constructor(
      */
     suspend fun forgetSparkSplit() = withContext(NonCancellable) {
         balanceMutex.withLock {
+            sparkSplitForgets++
             _balanceState.update { it.withoutSparkSplit() }
             runSuspendCatching {
                 cacheStore.update { it.copy(balance = it.balance?.withoutSparkSplit()) }
