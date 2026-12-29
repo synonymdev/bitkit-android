@@ -9,6 +9,7 @@ import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PrivateListEndpoint
 import com.synonym.paykit.WalletException
 import dagger.Lazy
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.lightningdevkit.ldknode.Bolt11Invoice
@@ -338,10 +340,15 @@ class PaykitContactLists internal constructor(
         try {
             return delete()
         } finally {
-            // Whom a pass under way knows from before is no contact any more. The next one reads who still is.
-            added.clear()
-            contactsVersion.incrementAndGet()
-            isDeletingAll = false
+            // Whom a pass under way knows from before is no contact any more. The next one reads who still is. In turn
+            // with the lists being made, so none is made for one of them.
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    added.clear()
+                    contactsVersion.incrementAndGet()
+                    isDeletingAll = false
+                }
+            }
             passes.update { it?.plus(1) }
         }
     }
