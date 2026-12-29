@@ -254,6 +254,9 @@ class PaykitLivePaymentRails @Inject constructor(
 
     override fun isNodeRunning(): Boolean = lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()
 
+    override fun canPayWithSparkAlone(bolt11: String, sats: ULong): Boolean =
+        lightningRepo.get().canPayWithSparkAlone(sats, bolt11)
+
     override val paymentChanges: Flow<Unit>
         get() {
             val repo = lightningRepo.get()
@@ -354,6 +357,7 @@ class PaykitLivePaymentRails @Inject constructor(
         amountMsats: ULong,
         maxRoutingFeeMsats: ULong?,
         tags: List<String>,
+        sparkOnly: Boolean,
         beforeSubmit: (PaykitLightningSubmission) -> Unit,
     ) {
         val invoiceMsats = invoiceMsats(bolt11)
@@ -373,6 +377,7 @@ class PaykitLivePaymentRails @Inject constructor(
                 sats = sats,
                 reason = "lightning send refused",
                 maxRoutingFeeMsat = maxRoutingFeeMsats,
+                sparkOnly = sparkOnly,
                 onAdmitted = setLabels,
                 beforeSubmit = beforeSubmit,
             )
@@ -475,6 +480,7 @@ class PaykitLivePaymentRails @Inject constructor(
         reason: String,
         isFreshInvoice: Boolean = false,
         maxRoutingFeeMsat: ULong? = null,
+        sparkOnly: Boolean = false,
         onAdmitted: suspend () -> Unit = {},
         beforeSubmit: (PaykitLightningSubmission) -> Unit = {},
     ) {
@@ -485,7 +491,7 @@ class PaykitLivePaymentRails @Inject constructor(
         var refusal: Throwable? = null
         var sentOver: LightningRail? = null
         var isPaidBySpark = false
-        val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat) { rail ->
+        val result = repo.payInvoiceRecheckedAtSubmission(bolt11, sats, null, maxRoutingFeeMsat, sparkOnly) { rail ->
             checks++
             sentOver = rail
             if (checks < LAST_CHECK) {
@@ -553,8 +559,9 @@ class PaykitLivePaymentRails @Inject constructor(
 
     override suspend fun lightningPayment(paymentHash: String, rail: LightningRail?): PaykitRailPayment? {
         val repo = lightningRepo.get()
-        // A node that can't list its payments may hold this one, so it can't tell yet.
-        val payments = repo.listPaymentsOrNull()
+        // A node that can't list its payments may hold this one, so it can't tell yet. A starting one answers only once
+        // it runs, which a payment that left on Spark needn't wait for.
+        val payments = if (rail == LightningRail.Spark && !isNodeRunning()) null else repo.listPaymentsOrNull()
         val node = if (payments == null) {
             PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null)
         } else {

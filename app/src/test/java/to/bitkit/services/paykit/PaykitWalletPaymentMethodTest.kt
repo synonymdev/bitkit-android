@@ -2955,6 +2955,263 @@ class PaykitWalletPaymentMethodTest {
         assertEquals(1, rails.lightningSends)
     }
 
+    /** The node starts, and Spark alone can pay the request the user reviewed. */
+    private fun startWithSparkAlone(request: PaykitReviewedRequest? = PaykitReviewedRequest("request", null)) {
+        rails.nodeRuns = false
+        rails.paidBySparkAlone = setOf(INVOICE)
+        rails.lightningRail = LightningRail.Spark
+        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1_000uL, request = request)
+    }
+
+    private val paidBySpark = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+
+    @Test
+    fun `while the node is off a request goes only to the invoices spark alone can pay`() {
+        startWithSparkAlone()
+        rails.plan = spendingPlan(sats = 1_000uL, onchainFeeCapSats = 300uL)
+            .copy(request = PaykitReviewedRequest("request", null))
+        val candidates = listOf(
+            endpoint(0u, PaykitBitcoin.LIGHTNING_BOLT11, INVOICE),
+            endpoint(1u, PaykitBitcoin.LIGHTNING_BOLT11, "paid by the node before"),
+            endpoint(2u, PaykitBitcoin.LIGHTNING_LNURL, INVOICE),
+            endpoint(3u, onchain, ADDRESS),
+        )
+
+        val selected = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL))
+
+        assertEquals(listOf(0u), selected.payable)
+        assertEquals(listOf(1u, 2u, 3u), selected.undecided.map { it.id })
+    }
+
+    @Test
+    fun `spark alone pays a request before the node runs, once`() = runTest {
+        startWithSparkAlone()
+        rails.onPay = { rails.lightning = paidBySpark }
+        val payment = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)
+
+        assertIs<MethodOutcome.Paid>(sut.pay(payment))
+
+        assertEquals(PaykitMethodAttempt.State.PAID, journal.attempt("attempt")?.state)
+        assertIs<MethodOutcome.Paid>(sut.pay(payment))
+        assertIs<MethodOutcome.Paid>(sut.payment("attempt"))
+        assertEquals(listOf(true), rails.sparkOnly)
+        assertEquals(1, rails.lightningSends)
+    }
+
+    @Test
+    fun `a node that comes up around spark's payment leaves it at the one`() = runTest {
+        val moments = listOf<(suspend () -> Unit) -> Unit>(
+            { rails.onLightning = it },
+            { rails.beforeCheck = it },
+            { rails.onPay = it },
+            { rails.onRead = it },
+        )
+        moments.forEachIndexed { index, on ->
+            startWithSparkAlone()
+            rails.onLightning = {}
+            rails.beforeCheck = {}
+            rails.onPay = {}
+            rails.onRead = {}
+            on { rails.nodeRuns = true }
+            rails.lightning = paidBySpark
+            journal = PaykitMethodJournal(
+                PaykitJsonFile(File(folder.root, "$index.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
+                    emptyList()
+                },
+            )
+
+            assertIs<MethodOutcome.Paid>(method().pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)), "$index")
+
+            assertEquals(index + 1, rails.lightningSends)
+            assertTrue(rails.sparkOnly.all { it }, "The node was asked to pay")
+        }
+    }
+
+    @Test
+    fun `spark alone pays nothing but the invoice of a request`() = runTest {
+        val request = PaykitReviewedRequest("request", null)
+        val lightning = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1_000uL, request = request)
+        val invoice = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)
+        val cases = mapOf(
+            "a contact without a request" to (lightning.copy(request = null) to invoice),
+            "coins picked in savings" to (lightning.copy(coins = listOf(OutPoint(TXID, 0u))) to invoice),
+            "an lnurl" to (
+                lightning.copy(lnurlInvoice = INVOICE) to payment(PaykitBitcoin.LIGHTNING_LNURL, INVOICE)
+                ),
+            "savings" to (savingsPlan("request") to payment(onchain, ADDRESS)),
+            "an address paid from spending" to (
+                PaykitPaymentPlan(
+                    rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                    amountSats = 1_000uL,
+                    viaSpending = true,
+                    spendingFeeCapSats = 300uL,
+                    request = request,
+                ) to payment(onchain, ADDRESS)
+                ),
+            "an invoice it can't pay" to (lightning to payment(PaykitBitcoin.LIGHTNING_BOLT11, "another")),
+        )
+
+        for ((case, reviewed) in cases) {
+            val (plan, payment) = reviewed
+            startWithSparkAlone()
+            rails.plan = plan.copy(destination = destination(payment))
+            val candidates = listOf(endpoint(1u, payment.endpoint, payment.payload))
+
+            assertTrue(sut.selectEndpoints(candidates, payment.amount).payable.isEmpty(), case)
+            assertFailsWith<MethodException.NotSubmitted>(case) { sut.pay(payment) }
+        }
+
+        assertFalse(file.exists(), "Nothing is saved")
+        assertTrue(rails.begun.isEmpty(), "The plan isn't taken, so the user can pay once the node runs")
+        assertEquals(0, rails.lightningSends + rails.onchainSends)
+    }
+
+    @Test
+    fun `a payment spark alone can't make after all ends as not sent`() = runTest {
+        startWithSparkAlone()
+        rails.isRefusedBeforeSubmit = true
+        rails.payError = PaykitRailNotSent("refused")
+
+        assertEquals(MethodOutcome.Failed, sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+
+        assertEquals(PaykitMethodAttempt.State.FAILED, journal.attempt("attempt")?.state)
+        assertEquals(listOf(true), rails.sparkOnly)
+        assertEquals(0, rails.lightningSends)
+    }
+
+    @Test
+    fun `a payment handed to spark before the app ended isn't made again, and ends as paid without the node`() =
+        runTest {
+            startWithSparkAlone()
+            rails.payError = IllegalStateException("the app ended")
+            val payment = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)
+            assertFailsWith<MethodException.Unknown> { sut.pay(payment) }
+            rails.payError = null
+
+            val reopened = coldStart(FakeUsdt())
+            assertFailsWith<MethodException.Unknown> { reopened.pay(payment) }
+            rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null)
+            assertFailsWith<MethodException.Unknown> { reopened.payment("attempt") }
+            assertEquals(PaykitMethodAttempt.State.SUBMITTING, journal.attempt("attempt")?.state)
+
+            rails.lightning = paidBySpark
+            assertIs<MethodOutcome.Paid>(reopened.payment("attempt"))
+            assertIs<MethodOutcome.Paid>(reopened.pay(payment))
+            assertEquals(1, rails.lightningSends)
+        }
+
+    @Test
+    fun `an invoice another open attempt may pay isn't paid by spark alone too`() = runTest {
+        for (rail in LightningRail.entries) {
+            journal = PaykitMethodJournal(
+                PaykitJsonFile(File(folder.root, "$rail.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
+                    listOf(lightningAttempt("earlier", rail))
+                },
+            )
+            startWithSparkAlone()
+
+            assertEquals(MethodOutcome.Failed, method().pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+
+            assertEquals(PaykitMethodAttempt.State.SUBMITTING, journal.attempt("earlier")?.state)
+            assertEquals(0, rails.lightningSends)
+        }
+    }
+
+    @Test
+    fun `a request whose payment failed on the node is paid again by spark alone only by the check for that`() =
+        runTest {
+            journal.begin(lightningAttempt("first", LightningRail.Ldk, PaykitMethodAttempt.State.FAILED))
+            startWithSparkAlone()
+            rails.lightning = paidBySpark
+            val again = payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = "again")
+            val saved = file.readText()
+
+            // The node may have paid the invoice, as far as can be told without it.
+            rails.paidBySparkAlone = emptySet()
+            assertFailsWith<MethodException.NotSubmitted> { sut.pay(again) }
+            assertEquals(saved, file.readText())
+            assertEquals(0, rails.lightningSends)
+
+            startWithSparkAlone()
+            assertIs<MethodOutcome.Paid>(sut.pay(again))
+            assertEquals(listOf(true), rails.sparkOnly)
+            assertEquals(1, rails.lightningSends)
+            assertEquals(PaykitMethodAttempt.State.FAILED, journal.attempt("first")?.state)
+        }
+
+    private fun lightningAttempt(
+        id: String,
+        rail: LightningRail?,
+        state: PaykitMethodAttempt.State = PaykitMethodAttempt.State.SUBMITTING,
+    ) = PaykitMethodAttempt(
+        attemptId = id,
+        endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+        payload = INVOICE,
+        amountValue = PaykitBitcoin.amount(1_000uL).value,
+        rail = PaykitMethodAttempt.Rail.LIGHTNING,
+        state = state,
+        createdAtMs = 1L,
+        bolt11 = INVOICE,
+        paymentHash = HASH,
+        lightningRail = rail,
+        preimage = PREIMAGE.takeIf { state == PaykitMethodAttempt.State.PAID },
+    )
+
+    @Test
+    fun `an attempt the journal holds as ended needs no node, nor any rail`() = runTest {
+        journal.begin(lightningAttempt("paid", LightningRail.Ldk, PaykitMethodAttempt.State.PAID))
+        journal.begin(lightningAttempt("failed", LightningRail.Ldk, PaykitMethodAttempt.State.FAILED))
+        val saved = file.readText()
+        rails.nodeRuns = false
+        var reads = 0
+        rails.onRead = { reads++ }
+        val sut = coldStart(FakeUsdt())
+
+        assertIs<MethodOutcome.Paid>(sut.payment("paid"))
+        assertEquals(MethodOutcome.Failed, sut.payment("failed"))
+
+        assertEquals(saved, file.readText())
+        assertEquals(0, reads)
+    }
+
+    @Test
+    fun `without the node only spark's own success ends an open attempt`() = runTest {
+        journal.begin(lightningAttempt("node", LightningRail.Ldk))
+        journal.begin(lightningAttempt("unknown", rail = null))
+        journal.begin(lightningAttempt("unsent", LightningRail.Spark).copy(paymentHash = null, lightningRail = null))
+        journal.begin(lightningAttempt("spark", LightningRail.Spark))
+        val saved = file.readText()
+        rails.nodeRuns = false
+        val sut = coldStart(FakeUsdt())
+        val shown = listOf(
+            null,
+            PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null),
+            PaykitRailPayment(PaykitRailPayment.Status.FAILED, null, 5L, rail = LightningRail.Spark),
+            paidBySpark.copy(preimage = null),
+            paidBySpark.copy(preimage = LATER_PREIMAGE),
+        )
+
+        for (payment in shown) {
+            rails.lightning = payment
+            assertFailsWith<MethodException.Unknown>("$payment") { sut.payment("spark") }
+        }
+        rails.lightning = paidBySpark
+        listOf("node", "unknown", "unsent", "missing").forEach {
+            assertFailsWith<MethodException.Unknown>(it) { sut.payment(it) }
+        }
+        assertEquals(saved, file.readText())
+
+        assertIs<MethodOutcome.Paid>(sut.payment("spark"))
+    }
+
+    @Test
+    fun `a journal that can't be read tells nothing while the node is off`() = runTest {
+        rails.nodeRuns = false
+        journal = spy(journal).also { doThrow(IllegalStateException("disk full")).whenever(it).attempt("attempt") }
+
+        assertFailsWith<MethodException.Unknown> { method().payment("attempt") }
+    }
+
     @Test
     fun `a running node whose payments can't be read ends no attempt`() = runTest {
         leaveAttemptsOpen()
@@ -3069,6 +3326,9 @@ class PaykitWalletPaymentMethodTest {
 
     private class FakeRails : PaykitPaymentRails {
         var nodeRuns = true
+
+        /** The invoices Spark alone can pay while the node is off. */
+        var paidBySparkAlone = emptySet<String>()
         var spendable = PaykitSpendable(0uL, 0uL)
         var preview: PaykitPreview? = null
         var estimate: ULong? = null
@@ -3092,6 +3352,7 @@ class PaykitWalletPaymentMethodTest {
         val begun = mutableListOf<String>()
         var lightningSends = 0
         val lightningFeeCaps = mutableListOf<ULong?>()
+        val sparkOnly = mutableListOf<Boolean>()
         var onchainSends = 0
 
         var onchainSent: Triple<String, ULong, UInt>? = null
@@ -3126,6 +3387,9 @@ class PaykitWalletPaymentMethodTest {
         override val paymentChanges = MutableSharedFlow<Unit>()
 
         override fun isNodeRunning() = nodeRuns
+        override fun canPayWithSparkAlone(bolt11: String, sats: ULong) =
+            !nodeRuns && bolt11 in paidBySparkAlone && sats == 1_000uL
+
         override fun spendableSats() = spendable
         override fun stagedPlan() = plan?.let {
             it.copy(
@@ -3153,8 +3417,10 @@ class PaykitWalletPaymentMethodTest {
             amountMsats: ULong,
             maxRoutingFeeMsats: ULong?,
             tags: List<String>,
+            sparkOnly: Boolean,
             beforeSubmit: (PaykitLightningSubmission) -> Unit,
         ) {
+            this.sparkOnly += sparkOnly
             onLightning()
             if (isRefusedBeforeSubmit) throw requireNotNull(payError)
             beforeCheck()

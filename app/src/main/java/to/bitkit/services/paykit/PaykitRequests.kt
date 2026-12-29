@@ -612,6 +612,9 @@ enum class PaykitAutomaticPayResult {
      */
     HELD,
 
+    /** Nothing was paid: the payment method can't make it now. */
+    NOT_SUBMITTED,
+
     /** Nothing was paid: it is above what the Allowance still pays. */
     LIMIT_REACHED,
 

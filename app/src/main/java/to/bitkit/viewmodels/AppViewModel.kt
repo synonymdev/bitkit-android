@@ -49,6 +49,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
@@ -75,12 +76,15 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -443,6 +447,24 @@ class AppViewModel @Inject constructor(
     private val _isSendWaitingForNode = MutableStateFlow(0)
     val isSendWaitingForNode: StateFlow<Boolean> = _isSendWaitingForNode
         .map { it > 0 }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    /**
+     * Whether nothing of the request under review waits for the node, as Spark alone pays it. It stays so once the node
+     * runs, which the sheet can see a moment later.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val isPaidBySparkAlone: StateFlow<Boolean> = _sendUiState
+        .map { state -> state.requestInvoice?.let { it.bolt11 to state.amount } }
+        .distinctUntilChanged()
+        .flatMapLatest { payment ->
+            val (bolt11, sats) = payment ?: return@flatMapLatest flowOf(false)
+            lightningRepo.sparkAloneChanges.map {
+                // The node is asked last, as Spark pays alone only until that runs.
+                lightningRepo.canPayWithSparkAlone(sats, bolt11) ||
+                    lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /**
@@ -3314,11 +3336,11 @@ class AppViewModel @Inject constructor(
             }
             return
         }
-        awaitRouteBalances(route, walletGeneration)
+        untilSparkAlonePays(payment, route, walletGeneration) { awaitRouteBalances(route, walletGeneration) }
         if (currentSheet.value !== sheet || activeContactPayment !== payment) return
         if (usdtRepo.shouldRefresh(isUsdtEnabled.value)) usdtRepo.refresh(history = false)
         requireCurrentPaymentPreparation(walletGeneration)
-        awaitRunningNode(payment, route, walletGeneration)
+        untilSparkAlonePays(payment, route, walletGeneration) { awaitRunningNode(payment, route, walletGeneration) }
         if (currentSheet.value !== sheet || activeContactPayment !== payment) return
         applyPaykitRoute(payment, route)
         val step = contactPaymentStep(payment, sheet, walletGeneration) ?: return
@@ -3471,6 +3493,38 @@ class AppViewModel @Inject constructor(
             lightningRepo.lightningState.first { it.nodeLifecycleState.isRunning() }
             waitForUsableChannels(walletGeneration, amountSats = route.lightningSats)
         }
+    }
+
+    /**
+     * Runs a [wait] for the node, which ends once Spark alone can pay the invoice of a request. A payment without a
+     * request waits for the node.
+     */
+    private suspend fun untilSparkAlonePays(
+        payment: ContactPaymentContext,
+        route: PaykitRouteUi,
+        walletGeneration: Long?,
+        wait: suspend () -> Unit,
+    ) {
+        val sats = route.lightningSats
+        val bolt11 = route.invoice?.bolt11
+        if (payment.request == null || sats == null || bolt11 == null) return wait()
+        val paysAlone = coroutineScope {
+            val waiting = async { wait() }
+            val paying = launch {
+                lightningRepo.sparkAloneChanges.first { lightningRepo.canPayWithSparkAlone(sats, bolt11) }
+            }
+            select {
+                waiting.onAwait { false }
+                paying.onJoin { true }
+            }.also {
+                waiting.cancel()
+                paying.cancel()
+            }
+        }
+        if (!paysAlone) return
+        requireCurrentPaymentPreparation(walletGeneration)
+        walletRepo.refreshMaxSendLightning()
+        requireCurrentPaymentPreparation(walletGeneration)
     }
 
     private fun applyPaykitEndpoints(payment: ContactPaymentContext, route: PaykitRouteUi) {

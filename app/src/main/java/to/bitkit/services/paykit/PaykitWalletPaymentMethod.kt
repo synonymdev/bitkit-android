@@ -51,8 +51,17 @@ import kotlin.time.TimeSource
 
 /** The wallet's rails as the Paykit payment method uses them. The non-suspend reads answer from local state only. */
 interface PaykitPaymentRails {
-    /** Whether the node runs. While it doesn't, no payment is made and none is judged. */
+    /**
+     * Whether the node runs. While it doesn't, no payment is made but one Spark alone can pay, and none is judged but
+     * one Spark shows as paid.
+     */
     fun isNodeRunning(): Boolean
+
+    /**
+     * Whether Spark alone can pay [sats] to a BOLT11 invoice while the node isn't running, so the payment needn't wait
+     * for the node. False once the node runs, and whenever it can't be told, see [LightningRepo.canPayWithSparkAlone].
+     */
+    fun canPayWithSparkAlone(bolt11: String, sats: ULong): Boolean
 
     /**
      * Emits when the node starts and when a payment ended or a transaction changed, which may tell how an attempt still
@@ -95,15 +104,17 @@ interface PaykitPaymentRails {
 
     /**
      * Submits the invoice for at most [maxRoutingFeeMsats] in routing fees, or the wallet's own limit when null, and
-     * sets [tags] on its activity. [beforeSubmit] runs right before this send leaves, never for an invoice an earlier
-     * send paid or may still pay, with how it leaves, and when it throws nothing is sent and this throws the same.
-     * Throws [PaykitRailNotSent] only when nothing of this send went out.
+     * sets [tags] on its activity. With [sparkOnly] it leaves on Spark or not at all, and waits for no node.
+     * [beforeSubmit] runs right before this send leaves, never for an invoice an earlier send paid or may still pay,
+     * with how it leaves, and when it throws nothing is sent and this throws the same. Throws [PaykitRailNotSent] only
+     * when nothing of this send went out.
      */
     suspend fun payLightning(
         bolt11: String,
         amountMsats: ULong,
         maxRoutingFeeMsats: ULong?,
         tags: List<String> = emptyList(),
+        sparkOnly: Boolean = false,
         beforeSubmit: (PaykitLightningSubmission) -> Unit,
     )
 
@@ -515,15 +526,24 @@ class PaykitWalletPaymentMethod(
             val offered = supported.filterNot { isPaidByAnother(it, preview.paysFor) }
             return SelectedEndpoints(previewed(offered, requestedAmount), emptyList())
         }
-        if (!rails.isNodeRunning()) return SelectedEndpoints(emptyList(), supported.map { notNow(it, NODE_OFF) })
-        val plan = staged?.takeIf { isSelecting(it, requestedAmount) }
-            ?: return SelectedEndpoints(emptyList(), supported.map { notNow(it, UNREVIEWED) })
+        val selecting = staged?.takeIf { isSelecting(it, requestedAmount) }
+        // Asked before the node is: once that started meanwhile, it all goes as ever.
+        val (bySpark, others) = supported.partition { paysWithSparkAlone(selecting, it.identifier, it.payload) }
+        if (bySpark.isNotEmpty() || !rails.isNodeRunning()) {
+            return SelectedEndpoints(bySpark.map { it.id }, others.map { notNow(it, NODE_OFF) })
+        }
+        val plan = selecting ?: return SelectedEndpoints(emptyList(), supported.map { notNow(it, UNREVIEWED) })
         val (covered, short) = supported.filter { isChosen(it, plan) }.partition { hasBalance(it, plan) }
         return SelectedEndpoints(
             payable = covered.sortedBy { rank(it.identifier) }.map { it.id },
             undecided = short.map { notNow(it, "balance too low") },
         )
     }
+
+    // Only for a request or a billing period of one: a payment nobody asked for waits for the node.
+    private fun paysWithSparkAlone(plan: PaykitPaymentPlan?, endpoint: String, payload: String): Boolean =
+        plan?.request != null && plan.rail == PaykitMethodAttempt.Rail.LIGHTNING && !plan.isSavingsOnly &&
+            endpoint == PaykitBitcoin.LIGHTNING_BOLT11 && rails.canPayWithSparkAlone(payload, plan.amountSats)
 
     // A contact can still list an invoice that another payment paid, as while its phone is off, and one is paid once.
     private fun isPaidByAnother(candidate: EndpointCandidate, paysFor: String?): Boolean {
@@ -670,9 +690,13 @@ class PaykitWalletPaymentMethod(
     )
 
     private suspend fun payToTheEnd(payment: MethodPayment): MethodOutcome {
-        // Nothing new is paid, nor journaled, while the node is off. An attempt begun before may have gone out.
-        if (!rails.isNodeRunning()) {
-            throw if (isBegun(payment)) MethodException.Unknown(NODE_OFF) else MethodException.NotSubmitted(NODE_OFF)
+        val reviewed = rails.stagedPlan()?.takeIf { it.isFor(payment) }
+        val sparkOnly = paysWithSparkAlone(reviewed, payment.endpoint, payment.payload) && !isBegun(payment)
+        // Nothing else that is new is paid, nor journaled, while the node is off. An attempt begun before may have gone
+        // out.
+        if (!sparkOnly && !rails.isNodeRunning()) {
+            if (!isBegun(payment)) throw MethodException.NotSubmitted(NODE_OFF)
+            return lookUpWithoutNode(payment.attemptId)
         }
         val rail = rail(payment.endpoint) ?: throw MethodException.NotSubmitted("unsupported endpoint")
         if (rail == PaykitMethodAttempt.Rail.USDT) return payUsdt(payment)
@@ -707,7 +731,7 @@ class PaykitWalletPaymentMethod(
                     markFailed(attempt, "not a savings payment")
 
                 plan.coins?.isEmpty() == true -> markFailed(attempt, "no coins picked")
-                rail == PaykitMethodAttempt.Rail.LIGHTNING -> payLightning(attempt, msats, plan)
+                rail == PaykitMethodAttempt.Rail.LIGHTNING -> payLightning(attempt, msats, plan, sparkOnly)
                 else -> payOnchain(attempt, plan)
             }
         }
@@ -775,6 +799,7 @@ class PaykitWalletPaymentMethod(
         attempt: PaykitMethodAttempt,
         msats: ULong,
         plan: PaykitPaymentPlan,
+        sparkOnly: Boolean,
     ): MethodOutcome {
         val bolt11 = if (attempt.endpoint == PaykitBitcoin.LIGHTNING_LNURL) plan.lnurlInvoice else attempt.payload
         if (bolt11 == null) return markFailed(attempt, "no invoice of the LNURL")
@@ -783,7 +808,7 @@ class PaykitWalletPaymentMethod(
         // Heard from before the send, so no news of its end is missed.
         return hearingPayments { changed ->
             runSuspendCatching {
-                rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats, attempt.tags) { submission ->
+                rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats, attempt.tags, sparkOnly) { submission ->
                     ensurePayable(plan.request)
                     claimInvoice(attempt.attemptId, bolt11, paymentHash, submission)
                 }
@@ -948,11 +973,8 @@ class PaykitWalletPaymentMethod(
         return MethodOutcome.Pending
     }
 
-    // Unknown while the node is off, also for an attempt the journal lacks: null or Failed would let Paykit pay it
-    // again.
     override suspend fun payment(attemptId: String): MethodOutcome? = runPaykitCall(scope) {
-        if (!rails.isNodeRunning()) throw MethodException.Unknown(NODE_OFF)
-        lookUp(attemptId)
+        if (rails.isNodeRunning()) lookUp(attemptId) else lookUpWithoutNode(attemptId)
     }
 
     /**
@@ -1003,6 +1025,22 @@ class PaykitWalletPaymentMethod(
             // Nor is one never sent whose `pay` hasn't saved it yet, or saved it after the read.
             ?: return MethodOutcome.Pending.takeIf { running.isMoving(attemptId, since, ownCalls = 0) }
         return outcome(attempt, since)
+    }
+
+    // While the node is off only the end the journal holds counts, and one that left on Spark and that Spark shows as
+    // paid. All else is unknown, also an attempt the journal lacks or can't be read for: null or Failed would let
+    // Paykit pay it again.
+    private suspend fun lookUpWithoutNode(attemptId: String): MethodOutcome {
+        val since = running.events()
+        val attempt = runSuspendCatching { journal.attempt(attemptId) }.getOrNull()
+        val isOpen = attempt?.state == PaykitMethodAttempt.State.SUBMITTING
+        if (attempt == null || isOpen && attempt.lightningRail != LightningRail.Spark) {
+            throw MethodException.Unknown(NODE_OFF)
+        }
+        val outcome = outcome(attempt, since)
+        // Only a `pay` still under way tells that it is pending.
+        val isTold = outcome != MethodOutcome.Pending || running.isMoving(attemptId, since, ownCalls = 0)
+        return if (isTold) outcome else throw MethodException.Unknown(NODE_OFF)
     }
 
     private suspend fun outcome(attempt: PaykitMethodAttempt, since: Long, ownMarks: Int = 0): MethodOutcome {
