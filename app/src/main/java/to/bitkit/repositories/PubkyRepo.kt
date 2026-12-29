@@ -601,10 +601,10 @@ class PubkyRepo @Inject constructor(
         fun covers(other: ContactProfileRefresh): Boolean =
             job.isActive && owner == other.owner && keys.containsAll(other.keys)
 
-        /** The contacts whose result doesn't show yet. */
+        /** The contacts still being looked up. */
         fun left(): List<SavedContact> = contacts.filter {
             val key = it.profile.publicKey
-            key in keys && (key in pendingResults || bulkLookups[key]?.isCompleted == false)
+            key in keys && bulkLookups[key]?.isCompleted == false
         }
 
         /** Stops the lookup of a removed contact and drops its result. */
@@ -3564,7 +3564,7 @@ class PubkyRepo @Inject constructor(
                     clearPendingImportState()
                 }
                 // Those not found yet are looked up as any contact is. Before a removal can begin, which ends that.
-                refreshContactProfiles(signIn, synchronized(contactsLock) { contactsToLookUp(signIn) })
+                synchronized(contactsLock) { refreshContactProfiles(signIn, contactsToLookUp(signIn)) }
                 imported
             }
             markContactsLoaded(signIn)
@@ -3574,7 +3574,8 @@ class PubkyRepo @Inject constructor(
 
     // Those shown without a profile, with those a refresh under way has left, as the next one ends it.
     private fun contactsToLookUp(signIn: PubkySignIn): List<SavedContact> {
-        val left = contactProfileRefresh?.takeIf { it.owner == signIn }?.left().orEmpty()
+        // What it found shows first, as that would end with it.
+        val left = contactProfileRefresh?.takeIf { it.owner == signIn }?.also(::applyRefreshResults)?.left().orEmpty()
         val unresolved = _contacts.value.filter { it == PubkyProfile.placeholder(it.publicKey) }
             .map { SavedContact(it, label = null, needsRefresh = true, showsLabelOnly = true) }
         return (left + unresolved).distinctBy { it.profile.publicKey }

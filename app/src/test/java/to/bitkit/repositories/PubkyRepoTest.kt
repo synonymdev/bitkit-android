@@ -8686,6 +8686,24 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an import keeps the profile a refresh found just before it`() = test {
+        authenticateForTesting()
+        val slow = "pubkyy" + VALID_CONTACT_KEY_A.removePrefix("pubky").drop(1)
+        stubContacts(VALID_CONTACT_KEY_A, slow)
+        whenever(pubkyStore.data)
+            .thenReturn(flowOf(PubkyStoreData(contactNames = mapOf(VALID_CONTACT_KEY_A to "Ali"))))
+        stubProfileReads(VALID_CONTACT_KEY_A, { createPubkyProfile(name = "Alice") }, { null })
+        stubProfileReads(slow, { awaitCancellation() })
+        stubProfileReads(VALID_CONTACT_KEY_B, { createPubkyProfile(name = "Bob") })
+        sut.loadContacts()
+
+        assertTrue(sut.importContacts(listOf(PubkyProfile.placeholder(VALID_CONTACT_KEY_B))).isSuccess)
+        advanceUntilIdle()
+
+        assertTrue(sut.contacts.value.map { it.name }.containsAll(listOf("Alice", "Bob")))
+    }
+
+    @Test
     fun `leaving the import ends the look-ups of its follows`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))
