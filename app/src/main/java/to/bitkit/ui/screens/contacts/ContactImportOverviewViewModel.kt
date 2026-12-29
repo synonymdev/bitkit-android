@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.models.PubkyProfile
@@ -46,6 +47,13 @@ class ContactImportOverviewViewModel @Inject constructor(
                     contacts = contacts.toImmutableList(),
                 )
             }
+            // The profiles come in as they are found. Others are those of another import.
+            val keys = contacts.keys()
+            pubkyRepo.pendingImportContacts.filter { found ->
+                found.keys() == keys && pubkyRepo.pendingImportProfile.value?.publicKey == profile?.publicKey
+            }.collect { found ->
+                _uiState.update { it.copy(contacts = found.toImmutableList()) }
+            }
         }
         viewModelScope.launch {
             pubkyRepo.isImportingContacts.collect { isImporting ->
@@ -56,6 +64,8 @@ class ContactImportOverviewViewModel @Inject constructor(
             pubkyRepo.contactImportVersion.drop(1).collect { completeImport() }
         }
     }
+
+    private fun List<PubkyProfile>.keys(): Set<String> = map { it.publicKey }.toSet()
 
     fun importAll() {
         if (_uiState.value.isImporting) return

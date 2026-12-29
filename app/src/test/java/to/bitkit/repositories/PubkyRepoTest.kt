@@ -8584,37 +8584,188 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `prepareImport starts each follow's time limit only once its lookup runs`() = test {
+    fun `prepareImport shows all follows at once and each profile as it is found`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val suffix = VALID_CONTACT_KEY_A.removePrefix("pubky").drop(1)
         val follows = "ybndrfg8ejkm".map { "pubky$it$suffix" }
         whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(follows)
-        // Each read is well within the time limit; the last ones start only once the first are done.
+        // Each read is well within its time limit, which starts only as it runs: the last ones wait for the first.
         whenever { pubkyService.fetchPubkyProfileWithRevision(any()) }.doSuspendableAnswer { call ->
             val key = call.getArgument<String>(0)
             delay(6.seconds)
             createSnapshot(key, createPubkyProfile(name = "Name ${key.removePrefix("pubky").first()}"))
         }
-
-        assertTrue(sut.prepareImport().isSuccess)
-
-        assertEquals(follows.size, sut.pendingImportContacts.value.size)
-        assertTrue(sut.pendingImportContacts.value.all { it.name.startsWith("Name ") })
-    }
-
-    @Test
-    fun `prepareImport does not add up the time limits of follows that never answer`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        val suffix = VALID_CONTACT_KEY_A.removePrefix("pubky").drop(1)
-        val follows = "ybndrfg8ejkm".map { "pubky$it$suffix" }
-        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(follows)
-        whenever { pubkyService.fetchPubkyProfileWithRevision(any()) }.doSuspendableAnswer { awaitCancellation() }
         val startedAt = currentTime
 
         assertTrue(sut.prepareImport().isSuccess)
 
-        assertEquals(follows.size, sut.pendingImportContacts.value.size)
-        assertEquals(20.seconds, (currentTime - startedAt).milliseconds)
+        assertEquals(startedAt, currentTime)
+        assertEquals(follows.map(PubkyProfile::placeholder).toSet(), sut.pendingImportContacts.value.toSet())
+
+        advanceTimeBy(6.seconds + PubkyRepo.CONTACT_REFRESH_BATCH_WINDOW)
+        runCurrent()
+        assertEquals(6, sut.pendingImportContacts.value.count { it.name.startsWith("Name ") })
+
+        advanceTimeBy(6.seconds)
+        runCurrent()
+        val names = sut.pendingImportContacts.value.map { it.name }
+        assertTrue(names.all { it.startsWith("Name ") })
+        assertEquals(names.sorted(), names)
+    }
+
+    @Test
+    fun `follows that never answer hold up neither the import nor the others for long`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val suffix = VALID_CONTACT_KEY_A.removePrefix("pubky").drop(1)
+        val follows = "ybndrfg8ejkm".map { "pubky$it$suffix" }
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(follows)
+        val asked = mutableSetOf<String>()
+        whenever { pubkyService.fetchPubkyProfileWithRevision(any()) }.doSuspendableAnswer {
+            asked += it.getArgument<String>(0)
+            awaitCancellation()
+        }
+        val startedAt = currentTime
+
+        assertTrue(sut.prepareImport().isSuccess)
+        assertTrue(sut.importContacts(sut.pendingImportContacts.value).isSuccess)
+
+        assertEquals(startedAt, currentTime)
+        assertEquals(follows.toSet(), sut.contacts.value.map { it.publicKey }.toSet())
+        // The contacts' own refresh goes on with them, four at once.
+        advanceTimeBy(PubkyRepo.BULK_PROFILE_LOOKUP_TIMEOUT * 2)
+        runCurrent()
+        assertEquals(follows.toSet(), asked)
+    }
+
+    @Test
+    fun `an imported follow gets the profile found while or after the wallet saves it`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        val found = listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B).associateWith { CompletableDeferred<Unit>() }
+        whenever { pubkyService.fetchPubkyProfileWithRevision(any()) }.doSuspendableAnswer {
+            val key = it.getArgument<String>(0)
+            found.getValue(key).await()
+            createSnapshot(key, createPubkyProfile(name = if (key == VALID_CONTACT_KEY_A) "Alice" else "Bob"))
+        }
+        whenever { paykitWalletService.keepContacts(any(), any()) }.doSuspendableAnswer {
+            found.getValue(VALID_CONTACT_KEY_A).complete(Unit)
+            Unit
+        }
+        assertTrue(sut.prepareImport().isSuccess)
+
+        assertTrue(sut.importContacts(sut.pendingImportContacts.value).isSuccess)
+        sut.discardPendingImport()
+
+        val bob = PubkyProfile.placeholder(VALID_CONTACT_KEY_B)
+        assertEquals(setOf("Alice", bob.name), sut.contacts.value.map { it.name }.toSet())
+        found.getValue(VALID_CONTACT_KEY_B).complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("Alice", "Bob"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
+    fun `a name found just before an import or before leaving it is kept`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        stubProfileReads(VALID_CONTACT_KEY_B, { awaitCancellation() })
+        stubProfileRead(VALID_CONTACT_KEY_A, "Alice")
+        val saveEnds = CompletableDeferred<Unit>()
+        var fails = true
+        whenever { paykitWalletService.keepContacts(any(), any()) }.doSuspendableAnswer {
+            saveEnds.await()
+            if (fails) throw TestAppError("Storage unavailable")
+        }
+        assertTrue(sut.prepareImport().isSuccess)
+        assertTrue(sut.pendingImportContacts.value.none { it.name == "Alice" }, "Shown a few together")
+        val shown = sut.pendingImportContacts.value
+
+        val saving = launch { sut.importContacts(shown) }
+        sut.discardPendingImport()
+        saveEnds.complete(Unit)
+        saving.join()
+
+        assertTrue(sut.pendingImportContacts.value.any { it.name == "Alice" })
+        fails = false
+        assertTrue(sut.importContacts(shown).isSuccess)
+        assertTrue(sut.contacts.value.any { it.name == "Alice" })
+    }
+
+    @Test
+    fun `an import looks up again whom a refresh under way didn't find`() = test {
+        authenticateForTesting()
+        val slow = "pubkyy" + VALID_CONTACT_KEY_A.removePrefix("pubky").drop(1)
+        stubContacts(VALID_CONTACT_KEY_A, slow)
+        stubProfileReads(VALID_CONTACT_KEY_A, { null }, { createPubkyProfile(name = "Alice") })
+        stubProfileReads(slow, { awaitCancellation() })
+        stubProfileReads(VALID_CONTACT_KEY_B, { createPubkyProfile(name = "Bob") })
+        sut.loadContacts()
+        assertTrue(sut.contacts.value.none { it.name == "Alice" })
+
+        assertTrue(sut.importContacts(listOf(PubkyProfile.placeholder(VALID_CONTACT_KEY_B))).isSuccess)
+        advanceUntilIdle()
+
+        assertTrue(sut.contacts.value.map { it.name }.containsAll(listOf("Alice", "Bob")))
+    }
+
+    @Test
+    fun `an import leaves the profile refresh of the other contacts under way`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        whenever(pubkyStore.data)
+            .thenReturn(flowOf(PubkyStoreData(contactNames = mapOf(VALID_CONTACT_KEY_A to "Ali"))))
+        val lookup = CompletableDeferred<Unit>()
+        stubProfileReads(VALID_CONTACT_KEY_A, {
+            lookup.await()
+            createPubkyProfile(name = "Alice")
+        }, { throw TestAppError("Offline") })
+        stubProfileReads(VALID_CONTACT_KEY_B, { createPubkyProfile(name = "Bob") })
+        sut.loadContacts()
+        assertEquals(listOf("Ali"), sut.contacts.value.map { it.name })
+
+        assertTrue(sut.importContacts(listOf(PubkyProfile.placeholder(VALID_CONTACT_KEY_B))).isSuccess)
+        lookup.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf("Alice", "Bob"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
+    fun `an import keeps the profile a refresh found just before it`() = test {
+        authenticateForTesting()
+        val slow = "pubkyy" + VALID_CONTACT_KEY_A.removePrefix("pubky").drop(1)
+        stubContacts(VALID_CONTACT_KEY_A, slow)
+        whenever(pubkyStore.data)
+            .thenReturn(flowOf(PubkyStoreData(contactNames = mapOf(VALID_CONTACT_KEY_A to "Ali"))))
+        stubProfileReads(VALID_CONTACT_KEY_A, { createPubkyProfile(name = "Alice") }, { null })
+        stubProfileReads(slow, { awaitCancellation() })
+        stubProfileReads(VALID_CONTACT_KEY_B, { createPubkyProfile(name = "Bob") })
+        sut.loadContacts()
+
+        assertTrue(sut.importContacts(listOf(PubkyProfile.placeholder(VALID_CONTACT_KEY_B))).isSuccess)
+        advanceUntilIdle()
+
+        assertTrue(sut.contacts.value.map { it.name }.containsAll(listOf("Alice", "Bob")))
+    }
+
+    @Test
+    fun `leaving the import ends the look-ups of its follows`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))
+        var isEnded = false
+        whenever { pubkyService.fetchPubkyProfileWithRevision(any()) }.doSuspendableAnswer {
+            try {
+                awaitCancellation()
+            } finally {
+                isEnded = true
+            }
+        }
+        assertTrue(sut.prepareImport().isSuccess)
+        assertFalse(isEnded)
+
+        sut.discardPendingImport()
+
+        assertTrue(isEnded)
+        assertTrue(sut.pendingImportContacts.value.isEmpty())
     }
 
     @Test
@@ -8710,7 +8861,8 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.prepareImport().isSuccess)
 
         assertEquals("Me", sut.pendingImportProfile.value?.name)
-        assertEquals(listOf("Alice"), sut.pendingImportContacts.value.map { it.name })
+        val follows = sut.pendingImportContacts.first { follows -> follows.all { it.name == "Alice" } }
+        assertEquals(listOf(VALID_CONTACT_KEY_A), follows.map { it.publicKey })
     }
 
     @Test
@@ -8805,28 +8957,10 @@ class PubkyRepoTest : BaseUnitTest() {
             null
         }
 
-        val result = sut.prepareImport()
+        sut.prepareImport()
 
-        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
         verifyBlocking(pubkyService, never()) { fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B) }
         assertTrue(sut.pendingImportContacts.value.isEmpty())
-    }
-
-    @Test
-    fun `prepareImport never resolves its own profile after the sign-in ends during the last follow lookup`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        clearInvocations(pubkyService)
-        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))
-        whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A) }.doSuspendableAnswer {
-            sut.wipeLocalState()
-            null
-        }
-
-        val result = sut.prepareImport()
-
-        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
-        verifyBlocking(pubkyService, never()) { fetchPubkyProfileWithRevision(VALID_SELF_KEY) }
-        assertNull(sut.pendingImportProfile.value)
     }
 
     @Test
@@ -8969,12 +9103,23 @@ class PubkyRepoTest : BaseUnitTest() {
             failSave.await()
             throw TestAppError("Storage unavailable")
         }
+        var isLookupEnded = false
+        stubProfileReads(VALID_CONTACT_KEY_A, {
+            try {
+                awaitCancellation()
+            } finally {
+                isLookupEnded = true
+            }
+        })
         assertTrue(sut.prepareImport().isSuccess)
         val pending = sut.pendingImportContacts.value
         val screen = launch { sut.importContacts(pending) }
         saveStarted.await()
 
+        assertFalse(isLookupEnded)
+
         sut.discardPendingImport()
+        assertTrue(isLookupEnded)
         screen.cancelAndJoin()
         assertEquals(pending, sut.pendingImportContacts.value)
         failSave.complete(Unit)

@@ -5798,6 +5798,88 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a channel that is usable again after a start is known within a quarter of a second, without a sync`() = test {
+        val reconnecting = createChannelDetails().copy(isChannelReady = true, isUsable = false)
+        whenever(lightningService.channels).thenReturn(listOf(reconnecting))
+        startNodeForTesting()
+        runCurrent()
+        clearInvocations(lightningService)
+        val usable = reconnecting.copy(isUsable = true)
+        whenever(lightningService.channels).thenReturn(listOf(usable))
+
+        testScheduler.advanceTimeBy(250.milliseconds)
+        assertEquals(listOf(reconnecting), sut.lightningState.value.channels)
+        runCurrent()
+
+        assertEquals(listOf(usable), sut.lightningState.value.channels)
+        verify(lightningService, never()).sync()
+        verify(lightningService, never()).balances
+        testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT)
+        verify(lightningService, times(1)).channels
+    }
+
+    @Test
+    fun `the channels of a started node are looked at for fifteen seconds at most, and not once it stops`() = test {
+        val reconnecting = createChannelDetails().copy(isChannelReady = true, isUsable = false)
+        whenever(lightningService.channels).thenReturn(listOf(reconnecting))
+        startNodeForTesting()
+        testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT)
+        runCurrent()
+        clearInvocations(lightningService)
+        testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT)
+        verify(lightningService, never()).channels
+
+        sut.stop()
+        startNodeForTesting()
+        runCurrent()
+        testScheduler.advanceTimeBy(251.milliseconds)
+        clearInvocations(lightningService)
+        testScheduler.advanceTimeBy(250.milliseconds)
+        verify(lightningService, times(1)).channels
+        sut.stop()
+        clearInvocations(lightningService)
+        testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT)
+        verify(lightningService, never()).channels
+    }
+
+    @Test
+    fun `a payment waiting for a channel goes on as soon as the look after the start finds it usable`() = test {
+        val reconnecting = createChannelDetails().copy(isChannelReady = true, isUsable = false)
+        whenever(lightningService.channels).thenReturn(listOf(reconnecting))
+        startNodeForTesting()
+        val waiting = async { sut.waitForUsableChannels(awaitUsable = true) }
+        runCurrent()
+        whenever(lightningService.channels).thenReturn(listOf(reconnecting.copy(isUsable = true)))
+
+        testScheduler.advanceTimeBy(251.milliseconds)
+
+        assertTrue(waiting.isCompleted)
+    }
+
+    @Test
+    fun `no look for usable channels goes on while a node is stopped for its graph`() = test {
+        val reconnecting = createChannelDetails().copy(isChannelReady = true, isUsable = false)
+        var isStopping = false
+        var reads = 0
+        whenever(lightningService.channels).thenAnswer {
+            if (isStopping) reads++
+            listOf(reconnecting)
+        }
+        startNodeForTesting()
+        runCurrent()
+        whenever(lightningService.stop()).doSuspendableAnswer {
+            isStopping = true
+            delay(1.seconds)
+            isStopping = false
+        }
+
+        sut.resetNetworkGraph()
+
+        verify(lightningService).stop()
+        assertEquals(0, reads)
+    }
+
+    @Test
     fun `waitForUsableChannels waits for running state before treating empty channels as absent`() = test {
         sut.setInitNodeLifecycleState()
         val channel = createChannelDetails().copy(
