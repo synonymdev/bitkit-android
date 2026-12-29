@@ -4120,13 +4120,15 @@ class PaykitAutomaticPaymentsTest {
         entries.value = unfinished(700uL)
         uncertain = setOf("earlier")
         val answer = CompletableDeferred<Unit>()
+        // Made here, as no mock can be set up while the payment by hand asks another.
+        val overLimit = refused(WalletException.RetryLater(failure("allowance_limit")))
         pay = {
             if (paid.size == 1) {
                 payOtherByHand { answer.await() }
                 // It begins only once this gives way.
                 yield()
             }
-            refused(WalletException.RetryLater(failure("allowance_limit")))
+            overLimit
         }
         receive(1)
 
