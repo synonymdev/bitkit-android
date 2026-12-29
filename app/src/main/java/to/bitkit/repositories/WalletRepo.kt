@@ -207,7 +207,14 @@ class WalletRepo @Inject constructor(
             // Retry refreshes walletState after a keychain failure. Observe it so recovery also
             // refreshes Spending when the Spark and exit balances have not changed again.
             val hasWallet = walletState.map { it.walletExists }.distinctUntilChanged()
-            combine(spark, exit, hasWallet) { _, _, exists -> exists }.collect { exists ->
+            val changes = combine(spark, exit, hasWallet) { _, _, exists -> exists }
+            // Beside the syncs, as each one waits for the node while that starts.
+            launch {
+                changes.collect { exists ->
+                    if (exists) coroutineScope { launch { showSparkBalanceBeforeNode() } }
+                }
+            }
+            changes.collect { exists ->
                 if (exists) coroutineScope { launch { syncBalances() } }
             }
         }
@@ -605,6 +612,23 @@ class WalletRepo @Inject constructor(
                     hasLiveBalance = hasLiveBalance || hasAggregate
                 }
             }
+        }
+    }
+
+    /**
+     * Shows Spark's balance at once while the node isn't running, which [syncBalances] can wait for. Only where the
+     * shown balance is known to include Spark's part and no exit moves that to savings, and once Spark synced, as it
+     * can read 0 before.
+     */
+    private suspend fun showSparkBalanceBeforeNode() = vssClients.withWallet {
+        balanceMutex.withLock {
+            if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return@withLock
+            if (!sparkRepo.state.value.hasSynced) return@withLock
+            val shown = _balanceState.value
+            val updated = updateSparkBalance(shown)?.takeIf { it.sparkBalanceSats != null } ?: return@withLock
+            if (updated == shown) return@withLock
+            cacheBalance(updated)
+            publishBalance(updated, previousChannels = null)
         }
     }
 

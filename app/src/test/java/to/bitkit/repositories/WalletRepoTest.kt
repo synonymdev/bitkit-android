@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.Before
 import org.junit.Test
@@ -653,6 +654,112 @@ class WalletRepoTest : BaseUnitTest() {
             maxOf(listOf(recovered).totalNextOutboundHtlcLimitSats(), sparkState.value.sendableSats),
             sut.balanceState.value.maxSendLightningSats,
         )
+    }
+
+    @Test
+    fun `Spark balance changes show at once while the balances wait for the node`() = test {
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true))
+        startWithBalancesWaitingForNode(sparkState, balanceWithSpark)
+        assertEquals(balanceWithSpark, sut.balanceState.value)
+
+        for (remaining in listOf(90_000uL, 80_000uL)) {
+            sparkState.update { it.copy(isReady = true, balanceSats = remaining, pendingDepositSats = 400uL) }
+            testScheduler.runCurrent()
+
+            val expected = balanceWithSpark.copy(
+                totalLightningSats = 20_000uL + remaining,
+                maxSendLightningSats = SparkFees.sendableSats(remaining),
+                balanceInTransferToSpending = 2_400uL,
+                sparkBalanceSats = remaining,
+                sparkPendingDepositSats = 400uL,
+            )
+            assertEquals(expected, sut.balanceState.value)
+            verify(cacheStore).cacheBalance(expected)
+        }
+    }
+
+    @Test
+    fun `Spark's part waits for the node when it isn't known, isn't synced or leaves Spark`() = test {
+        val unknown = balanceWithSpark.copy(sparkBalanceSats = null, sparkPendingDepositSats = null)
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true))
+        startWithBalancesWaitingForNode(sparkState, unknown)
+        sparkState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
+        testScheduler.runCurrent()
+        assertEquals(unknown, sut.balanceState.value)
+
+        val unsyncedState = MutableStateFlow(SparkState())
+        startWithBalancesWaitingForNode(unsyncedState, balanceWithSpark)
+        unsyncedState.update { it.copy(isReady = true) }
+        testScheduler.runCurrent()
+        assertEquals(balanceWithSpark, sut.balanceState.value)
+
+        val exitingState = MutableStateFlow(SparkState(hasSynced = true))
+        startWithBalancesWaitingForNode(exitingState, balanceWithSpark)
+        exitingState.update { it.copy(isReady = true, isExiting = true, balanceSats = 90_000uL) }
+        testScheduler.runCurrent()
+        assertEquals(balanceWithSpark, sut.balanceState.value)
+
+        val exitRecordState = MutableStateFlow(SparkState(hasSynced = true))
+        startWithBalancesWaitingForNode(exitRecordState, balanceWithSpark)
+        sparkExitState.value = SparkExitState(record = SparkExitFixtures.record())
+        exitRecordState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
+        testScheduler.runCurrent()
+        assertEquals(balanceWithSpark, sut.balanceState.value)
+        verify(cacheStore, never()).cacheBalance(any())
+    }
+
+    @Test
+    fun `Spark's part waits for the balances while the node is running`() = test {
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true))
+        startWithBalancesWaitingForNode(sparkState, balanceWithSpark)
+
+        sparkState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
+        testScheduler.runCurrent()
+
+        assertEquals(balanceWithSpark, sut.balanceState.value)
+    }
+
+    @Test
+    fun `Spark's part shown before the node runs does not come back after the wallet is replaced`() = test {
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true))
+        startWithBalancesWaitingForNode(sparkState, balanceWithSpark)
+        val isWriting = CompletableDeferred<Unit>()
+        whenever(cacheStore.cacheBalance(any())).doSuspendableAnswer {
+            isWriting.complete(Unit)
+            awaitCancellation()
+        }
+        sparkState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
+        isWriting.await()
+
+        vssClients.withSuspendedClients(shutdown = {}) { sut.resetState() }
+        testScheduler.runCurrent()
+        assertEquals(BalanceState(), sut.balanceState.value)
+
+        sparkState.update { it.copy(balanceSats = 80_000uL) }
+        testScheduler.runCurrent()
+        assertEquals(BalanceState(), sut.balanceState.value)
+    }
+
+    private val balanceWithSpark = BalanceState(
+        totalOnchainSats = 50_000uL,
+        totalLightningSats = 120_000uL,
+        balanceInTransferToSpending = 3_000uL,
+        sparkBalanceSats = 100_000uL,
+        sparkPendingDepositSats = 1_000uL,
+    )
+
+    private suspend fun TestScope.startWithBalancesWaitingForNode(
+        sparkState: MutableStateFlow<SparkState>,
+        cached: BalanceState,
+    ) {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(balance = cached)))
+        doSuspendableAnswer { awaitCancellation() }.whenever(deriveBalanceStateUseCase).invoke()
+        sut = createSut(spark = sparkRepoWith(sparkState))
+        sut.loadFromCache()
+        testScheduler.runCurrent()
     }
 
     @Test
