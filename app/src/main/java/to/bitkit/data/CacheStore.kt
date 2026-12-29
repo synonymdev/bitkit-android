@@ -12,6 +12,7 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.data.serializers.AppCacheSerializer
+import to.bitkit.ext.nowMillis
 import to.bitkit.ext.ofWallet
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.BackupCategory
@@ -89,12 +90,19 @@ class CacheStore internal constructor(
 
     /**
      * Records the [contact] set on a payment, or with null its removal by the user, which no other device's contact
-     * undoes. A contact kept for the payment follows, or it would come back once the payment is stored anew.
+     * undoes. A contact kept for the payment follows, or it would come back once the payment is stored anew. With
+     * [keepsRemoval] nothing changes for a payment whose contact the user removed.
      */
-    suspend fun setActivityContact(activityId: String, walletId: String, contact: String?) {
+    suspend fun setActivityContact(
+        activityId: String,
+        walletId: String,
+        contact: String?,
+        keepsRemoval: Boolean = false,
+    ) {
         val id = scopedActivityId(walletId, activityId)
         store.updateData {
             val detached = it.detachedActivityContacts
+            if (keepsRemoval && id in detached) return@updateData it
             val kept = it.hwActivityContacts
             it.copy(
                 detachedActivityContacts = if (contact == null) detached + id else detached - id,
@@ -241,14 +249,18 @@ class CacheStore internal constructor(
 
     /**
      * Drops the contacts kept for [paymentIds], as [AppCacheData.paykitPaymentContacts] has them. The next metadata
-     * backup, the first without them, then backs up the activities before, see [BackupItemStatus.heldRowIds]. While
-     * those are unknown, as before the first metadata backup, the contacts stay.
+     * backup, the first without them, then backs up the activities before, see [BackupItemStatus.heldRowIds]. It is due
+     * from here on, as nothing may observe the changes yet. While the held rows are unknown, as before the first
+     * metadata backup, the contacts stay.
      */
     suspend fun removePaykitPaymentContacts(paymentIds: Set<String>) {
         store.updateData {
             val metadata = it.backupStatuses[BackupCategory.METADATA]
             val held = metadata?.heldRowIds ?: return@updateData it
-            val updated = metadata.copy(heldRowIds = held + paymentIds.contactRowIds())
+            val updated = metadata.copy(
+                heldRowIds = held + paymentIds.contactRowIds(),
+                required = maxOf(nowMillis(clock), metadata.required + 1, metadata.synced + 1),
+            )
             it.copy(
                 paykitPaymentContacts = it.paykitPaymentContacts - paymentIds,
                 backupStatuses = it.backupStatuses + (BackupCategory.METADATA to updated),

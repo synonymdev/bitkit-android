@@ -643,7 +643,8 @@ class ActivityRepo @Inject constructor(
                     updateActivity(it.rawId(), it).getOrThrow()
                 }
             }
-            cacheStore.setActivityContact(activity.rawId(), walletId, normalizedKey)
+            // The user can have removed the contact since it was set.
+            cacheStore.setActivityContact(activity.rawId(), walletId, normalizedKey, keepsRemoval = isOnlyIfNone)
             updateReplacementContactIfNeeded(updatedActivity, normalizedKey, updatedAt, walletId, isOnlyIfNone)
             notifyHardwareContactChanged(walletId)
         }.onFailure {

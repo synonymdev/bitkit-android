@@ -112,7 +112,8 @@ class AuthorizedAppsViewModel @Inject constructor(
         ),
     )
 
-    // A list that is shown stays until the next one is there, also when that can't be loaded.
+    // A list that is shown stays until the next one is there, also when that can't be loaded, and so does who else
+    // manages the pubky, unless Bitkit just tried to take it over.
     private fun reload() {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
@@ -125,6 +126,7 @@ class AuthorizedAppsViewModel @Inject constructor(
                         when {
                             refused != null -> it.withoutSigner(refused, offered)
                             it.loadState == AuthorizedAppsLoadState.LOADED -> it
+                            it.loadState == AuthorizedAppsLoadState.OTHER_SIGNER && !it.isManaging -> it
                             else -> it.copy(loadState = AuthorizedAppsLoadState.FAILED)
                         }
                     }

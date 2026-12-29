@@ -2177,6 +2177,8 @@ class SparkRepo @Inject constructor(
     }
 
     private suspend fun refresh() = refreshMutex.withLock {
+        // Looked up first, as a sync that ends during this read may not be in what it reads.
+        val hadSynced = _state.value.hasSynced
         val info = sparkService.getInfo()
         info.lastSyncError?.let { logSyncError("Failed to sync Spark, balances may be stale", it) }
         val unclaimed = sparkService.listUnclaimedDeposits()
@@ -2223,6 +2225,7 @@ class SparkRepo @Inject constructor(
                 // A refresh that read an SDK disconnected meanwhile leaves the readiness its reconnect set.
                 isReady = sparkService.isConnected || it.isReady,
                 hasReadState = true,
+                hasReadSinceSync = hadSynced && it.hasSynced,
                 balanceSats = info.balanceSats,
                 // An exit moves the balance to savings, so a zero read during one keeps nothing.
                 keptBalanceSats = it.shownBalanceSats.takeIf { kept ->
@@ -3369,6 +3372,8 @@ data class SparkState(
     val hasSynced: Boolean = false,
     /** Spark read its balance and payments at least once, so they stay shown while it cannot connect. */
     val hasReadState: Boolean = false,
+    /** It has read them since it [hasSynced]: before that the balance can read 0 with the funds still there. */
+    val hasReadSinceSync: Boolean = false,
     /** The last start failed; the next start clears it when it begins. */
     val hasStartFailed: Boolean = false,
     /** What Spark read, which sends and withdrawals use. */

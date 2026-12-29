@@ -3912,10 +3912,11 @@ class PaykitWalletService @Inject constructor(
     }
 
     // One learnt as paid while the node is off, as over Spark, doesn't wait for it: Paykit is asked once for each, or
-    // with the next news again when that failed. Not while another one is open, as the payment method can tell nothing
-    // of that.
+    // with the next news again when that failed or left it uncertain. Not while another one is open, as the payment
+    // method can tell nothing of that.
     private suspend fun resumePaid(wallet: NativeWallet) {
         var asked = emptySet<String>()
+        var uncertain = emptySet<String>()
         requests.get().paymentNews.collect { news ->
             val paid = news.lateResults.filterValues { it == PaykitMethodAttempt.State.PAID }.keys
             if (asked.containsAll(paid)) return@collect
@@ -3923,7 +3924,8 @@ class PaykitWalletService @Inject constructor(
                 .filter { it.isOpen || it.attemptId in paid && it.isBehind(PaykitMethodAttempt.State.PAID) }
                 .map { it.attemptId }
             if (asked.containsAll(behind) || !paid.containsAll(behind)) return@collect
-            if (resumePayments(wallet) != null) asked = asked + behind
+            uncertain = resumePayments(wallet, uncertain)?.attemptIds ?: return@collect
+            asked = asked + (behind - uncertain)
         }
     }
 

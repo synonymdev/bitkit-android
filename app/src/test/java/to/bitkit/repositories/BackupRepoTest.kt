@@ -4711,6 +4711,35 @@ class BackupRepoTest : BaseUnitTest() {
         )
     }
 
+    @Test
+    fun `a contact dropped before anything observes the backups leaves the metadata backup, which is made once`() =
+        test {
+            stubBackupObservers()
+            stubActivityBackupReads()
+            stubMetadataBackupReads()
+            val cache = cacheStoreHolding(
+                listOf(preActivityMetadata()).tagRowIds() + setOf("hash").contactRowIds()
+            )
+            cache.addPaykitPaymentContact("hash", "contact")
+            cache.removePaykitPaymentContacts(setOf("hash"))
+            val repo = createSut(backupCache = cache)
+
+            repeat(2) {
+                try {
+                    repo.startObservingBackups()
+                    advanceTimeBy(10_000)
+                    runCurrent()
+                } finally {
+                    repo.stopObservingBackups()
+                }
+            }
+
+            val uploaded = argumentCaptor<ByteArray>()
+            verify(vssBackupClient, times(1)).putObject(eq(BackupCategory.METADATA.name), uploaded.capture())
+            val payload = json.decodeFromString<MetadataBackupV1>(uploaded.firstValue.decodeToString())
+            assertEquals(emptyMap(), payload.cache.paykitPaymentContacts)
+        }
+
     private fun cacheStoreHolding(held: Set<String>?): CacheStore {
         val status = BackupCategory.METADATA to BackupItemStatus(heldRowIds = held)
         return CacheStore(InMemoryDataStore(AppCacheData(backupStatuses = mapOf(status))))

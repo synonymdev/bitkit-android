@@ -4503,6 +4503,61 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `spark's figures count as read since its first sync only once a read after that succeeds`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = null))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        assertTrue(sut.state.value.isReady)
+        assertFalse(sut.state.value.hasReadSinceSync)
+
+        whenever { sparkService.getInfo() }.thenReturn(info(50_000uL))
+        doSuspendableAnswer { error("deposits unavailable") }.whenever(sparkService).listUnclaimedDeposits()
+        sparkEvents.emit(SdkEvent.Synced)
+        runCurrent()
+        assertTrue(sut.state.value.hasSynced)
+        assertEquals(0uL, sut.state.value.balanceSats)
+        assertFalse(sut.state.value.hasReadSinceSync)
+
+        doSuspendableAnswer { emptyList<DepositInfo>() }.whenever(sparkService).listUnclaimedDeposits()
+        sut.refreshState().getOrThrow()
+        assertEquals(50_000uL, sut.state.value.balanceSats)
+        assertTrue(sut.state.value.hasReadSinceSync)
+
+        // A start whose own sync reached Spark reads them after it.
+        assertTrue(createSut().apply { start(0).getOrThrow() }.state.value.hasReadSinceSync)
+    }
+
+    @Test
+    fun `a read that began before spark's first sync isn't one since then, also when it ends later`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenReturn(info(0uL).copy(lastSyncedAt = null))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val gates = List(2) { CompletableDeferred<Unit>() }
+        var reads = 0
+        doSuspendableAnswer {
+            gates[reads++].await()
+            emptyList<DepositInfo>()
+        }.whenever(sparkService).listUnclaimedDeposits()
+
+        val early = launch { sut.refreshState() }
+        runCurrent()
+        whenever { sparkService.getInfo() }.thenReturn(info(50_000uL))
+        sparkEvents.emit(SdkEvent.Synced)
+        gates[0].complete(Unit)
+        early.join()
+        assertTrue(sut.state.value.hasSynced)
+        assertEquals(0uL, sut.state.value.balanceSats)
+        assertFalse(sut.state.value.hasReadSinceSync)
+
+        gates[1].complete(Unit)
+        runCurrent()
+        assertEquals(50_000uL, sut.state.value.balanceSats)
+        assertTrue(sut.state.value.hasReadSinceSync)
+    }
+
+    @Test
     fun `a synced event before any wallet sync succeeded leaves spark's payment list unread`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         // After a connect the SDK reports no sync error until a sync ends, and no sync time until one succeeds.

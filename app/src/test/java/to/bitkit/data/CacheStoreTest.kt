@@ -127,10 +127,9 @@ class CacheStoreTest : BaseUnitTest() {
         sut.removePaykitPaymentContacts(setOf("hash", "txid"))
 
         assertEquals(mapOf("other" to "contact"), sut.data.first().paykitPaymentContacts)
-        assertEquals(
-            BackupItemStatus(synced = 5, heldRowIds = setOf("wallet0/tagged") + setOf("hash", "txid").contactRowIds()),
-            sut.data.first().backupStatuses[BackupCategory.METADATA],
-        )
+        val status = sut.data.first().backupStatuses.getValue(BackupCategory.METADATA)
+        assertEquals(setOf("wallet0/tagged") + setOf("hash", "txid").contactRowIds(), status.heldRowIds)
+        assertTrue(status.isRequired)
     }
 
     @Test
