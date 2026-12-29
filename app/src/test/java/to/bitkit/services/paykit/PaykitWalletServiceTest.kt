@@ -7888,6 +7888,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `reminders hold up nothing that follows a read, and one look makes up for all reads meanwhile`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val arrivals = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+        stubReads(wallet) { arrivals.receive() }
+        val looks = mutableListOf<CompletableDeferred<Unit>>()
+        whenever(reminders.reschedule(any())).doSuspendableAnswer {
+            CompletableDeferred<Unit>().also { look -> looks += look }.await()
+        }
+        service.runIfCurrent(wallet, isCurrent = true)
+
+        repeat(3) {
+            arrivals.send(report())
+            runCurrent()
+        }
+
+        verifyBlocking(automaticPayments, times(3)) { onReceived(any(), any()) }
+        assertEquals(1, looks.size, "Never two at once")
+        repeat(2) {
+            looks.last().complete(Unit)
+            runCurrent()
+        }
+        assertEquals(2, looks.size)
+    }
+
+    @Test
     fun `a sending pass lets the lists be read before it and after it, also when it fails`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()

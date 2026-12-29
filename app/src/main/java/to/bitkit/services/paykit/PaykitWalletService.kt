@@ -3545,6 +3545,11 @@ class PaykitWalletService @Inject constructor(
             }
             launch {
                 reads.filterNotNull().collect {
+                    besideFeed(wallet, "schedule subscription reminders") { scheduleReminders(it) }
+                }
+            }
+            launch {
+                reads.filterNotNull().collect {
                     besideFeed(wallet, "reconcile the records since the loss") { reconcileSinceLoss(wallet, it) }
                 }
             }
@@ -4292,8 +4297,6 @@ class PaykitWalletService @Inject constructor(
         allowances.get().afterReceive(wallet, generation, read.isAtEnd, gone)
         allowances.get().refreshLedgerAlarm(wallet)
         if (read.end == PaykitFeedReadEnd.COMPLETE) locksReaders.get().check(requests.get().serviceRecords(), wallet)
-        runSuspendCatching { reminders.get().reschedule { requests.get().recurringRequests() } }
-            .onFailure { Logger.warn("Failed to schedule subscription reminders: '${describe(it)}'", context = TAG) }
         // Paykit pays nothing before its records are listed, as after an enrollment.
         if (!read.isListed) return
         // Another read can have begun since this one, before an Allowance seen now was there.
@@ -4301,6 +4304,12 @@ class PaykitWalletService @Inject constructor(
         val mayStart = read.end == PaykitFeedReadEnd.COMPLETE && hasBegunSince
         automaticPayments.get().onReceived(read.isAtEnd, mayStart)
         allowancesSeenAt = readsBegun.get()
+    }
+
+    // By the requests as they are once [read] was followed, which waits for none of this.
+    private suspend fun scheduleReminders(read: FeedRead) {
+        followedRead.first { it >= read.number }
+        reminders.get().reschedule { requests.get().recurringRequests() }
     }
 
     /** Publishes what this wallet shares, also what [read] says is due. */
