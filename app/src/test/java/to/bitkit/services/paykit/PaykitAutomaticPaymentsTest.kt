@@ -1863,10 +1863,11 @@ class PaykitAutomaticPaymentsTest {
 
         sut.reset()
 
-        assertEquals(emptyList(), events())
+        val heard = events()
+        assertEquals(emptyList(), heard)
         // The same identity signs in again, and Paykit's outcome comes only now.
         sut.onPaid("a1", PAYEE, 1_000uL)
-        assertEquals(1, events().size)
+        assertEquals(1, heard.size)
     }
 
     @Test
