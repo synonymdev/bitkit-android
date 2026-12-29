@@ -2202,6 +2202,23 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a deletion of all contacts that gives up waits for no list still on its way out`() = test {
+        val wallet = wallet()
+        whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer { awaitCancellation() }
+        open(wallet = wallet)
+
+        val deletion = async {
+            runCatching {
+                sut.whileDeletingAll {
+                    sut.takeAllBack(wallet, listOf(ALICE)) { withTimeoutOrNull(30.seconds) { it() } ?: error("silent") }
+                }
+            }
+        }
+
+        assertEquals("silent", withTimeoutOrNull(31.seconds) { deletion.await() }?.exceptionOrNull()?.message)
+    }
+
+    @Test
     fun `a contact paykit refuses for good holds up no deletion of all contacts`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
         val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))

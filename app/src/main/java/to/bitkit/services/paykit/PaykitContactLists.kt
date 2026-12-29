@@ -9,7 +9,6 @@ import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PrivateListEndpoint
 import com.synonym.paykit.WalletException
 import dagger.Lazy
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
@@ -20,7 +19,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.lightningdevkit.ldknode.Bolt11Invoice
@@ -340,15 +338,11 @@ class PaykitContactLists internal constructor(
         try {
             return delete()
         } finally {
-            // Whom a pass under way knows from before is no contact any more. The next one reads who still is. In turn
-            // with the lists being made, so none is made for one of them.
-            withContext(NonCancellable) {
-                mutex.withLock {
-                    added.clear()
-                    contactsVersion.incrementAndGet()
-                    isDeletingAll = false
-                }
-            }
+            // Whom a pass under way knows from before is no contact any more. The next one reads who still is. Nobody
+            // gets a list until the end, by when that pass has nobody left. It waits for no list still on its way.
+            added.clear()
+            contactsVersion.incrementAndGet()
+            isDeletingAll = false
             passes.update { it?.plus(1) }
         }
     }
@@ -832,7 +826,8 @@ class PaykitContactLists internal constructor(
         reason: String,
         isCurrent: (String) -> Boolean,
     ): Boolean = mutex.withLock {
-        if (!isCurrent(contact) || isHalted()) return@withLock false
+        // In this order, as the end of a deletion of all contacts leaves none current before it halts no more.
+        if (isHalted() || !isCurrent(contact)) return@withLock false
         // The invoice first: one that fails takes no address.
         val invoice = newInvoice(open)
         if (invoice == null && reason in STILL_PAYABLE) return@withLock false
