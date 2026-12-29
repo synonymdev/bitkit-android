@@ -113,7 +113,7 @@ class AuthorizedAppsViewModel @Inject constructor(
     )
 
     // A list that is shown stays until the next one is there, also when that can't be loaded, and so does who else
-    // manages the pubky, unless Bitkit just took it over.
+    // manages the pubky, unless Bitkit just tried to take it over.
     private fun reload() {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
