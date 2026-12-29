@@ -427,6 +427,7 @@ class PaykitWalletPaymentMethod(
     /** How long `pay` waits for a Lightning payment to settle before answering `Pending`, as Send does. */
     private val lightningWait: Duration = LightningRepo.SEND_LN_TIMEOUT,
     private val lightningPoll: Duration = LIGHTNING_POLL,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
     private val isUsdtEnabled: suspend () -> Boolean = { true },
     /**
      * Told of each USDT transfer to this wallet that [verify] finds signed by the proof's payer, also one of another
@@ -824,7 +825,7 @@ class PaykitWalletPaymentMethod(
 
     /** How the Lightning payment just sent ended, looked at again once a payment [changed], or after a while. */
     private suspend fun awaitLightning(attemptId: String, changed: ReceiveChannel<Unit>): MethodOutcome {
-        val deadline = TimeSource.Monotonic.markNow() + lightningWait
+        val deadline = timeSource.markNow() + lightningWait
         while (deadline.hasNotPassedNow()) {
             val since = running.events()
             val current = runSuspendCatching { journal.attempt(attemptId) }.getOrNull()
@@ -833,7 +834,8 @@ class PaykitWalletPaymentMethod(
                 val outcome = outcome(current, since, ownMarks = 1)
                 if (outcome != MethodOutcome.Pending) return outcome
             }
-            withTimeoutOrNull(lightningPoll) { changed.receive() }
+            // Never past the end of the wait.
+            withTimeoutOrNull(minOf(lightningPoll, -deadline.elapsedNow())) { changed.receive() }
         }
         return MethodOutcome.Pending
     }

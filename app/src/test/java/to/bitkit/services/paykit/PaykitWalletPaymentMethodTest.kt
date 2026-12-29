@@ -72,6 +72,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlin.time.TimeSource
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletPaymentMethodTest {
@@ -130,6 +131,7 @@ class PaykitWalletPaymentMethodTest {
         isWalletOpen: () -> Boolean = { true },
         lightningWait: Duration = 50.milliseconds,
         lightningPoll: Duration = 10.milliseconds,
+        timeSource: TimeSource = TimeSource.Monotonic,
         isUsdtEnabled: () -> Boolean = { true },
     ) = PaykitWalletPaymentMethod(
         rails = rails,
@@ -139,6 +141,7 @@ class PaykitWalletPaymentMethodTest {
         clock = clock,
         lightningWait = lightningWait,
         lightningPoll = lightningPoll,
+        timeSource = timeSource,
         isUsdtEnabled = { isUsdtEnabled() },
         onUsdtReceived = onUsdtReceived,
         onVerified = onVerified,
@@ -725,6 +728,22 @@ class PaykitWalletPaymentMethodTest {
         advanceTimeBy(1.seconds)
         runCurrent()
         assertIs<MethodOutcome.Paid>(paying.await())
+    }
+
+    @Test
+    fun `the last pause ends with the wait for a lightning payment`() = runTest {
+        val sut = method(
+            scope = appScope(StandardTestDispatcher(testScheduler), "PaykitWalletPaymentMethodTest"),
+            lightningWait = 10.seconds,
+            lightningPoll = 3.seconds,
+            timeSource = testScheduler.timeSource,
+        )
+        val looks = lightningLooks()
+
+        assertEquals(MethodOutcome.Pending, sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+
+        assertEquals(listOf(0L, 3_000L, 6_000L, 9_000L), looks)
+        assertEquals(10_000L, testScheduler.currentTime)
     }
 
     @Test
