@@ -120,10 +120,10 @@ class PaykitSharedReadTest : BaseUnitTest() {
         awaited.expectAutomatic()
         val pass = launch { awaited.duringPass { first.await() } }
         runCurrent()
-        awaited.noteMoreInPass(true)
+        awaited.noteMoreInPass { true }
         awaited.onBeganInPass()
         assertTrue(awaited.isAutomaticFirst, "Another payment of the pass follows")
-        awaited.noteMoreInPass(false)
+        awaited.noteMoreInPass { false }
         awaited.onBeganInPass()
         assertFalse(awaited.isAutomaticFirst)
 

@@ -43,7 +43,7 @@ internal class PaykitAwaitedPayments(private val scope: CoroutineScope) {
 
     // Whether the pass that runs has another payment to make after the one it is at.
     @Volatile
-    private var hasMoreInPass = false
+    private var hasMoreInPass: () -> Boolean = { false }
 
     private val automatic: Job?
         get() = listOf(passing, expected).firstNotNullOfOrNull { it.get()?.takeIf(Job::isActive) }
@@ -115,13 +115,14 @@ internal class PaykitAwaitedPayments(private val scope: CoroutineScope) {
      */
     suspend fun duringPass(pass: suspend () -> Unit) {
         val time = expected.get() ?: automaticFirst()
-        hasMoreInPass = false
+        hasMoreInPass = { false }
         // In this order, so that nothing comes between. What arrives from now on is the next pass's.
         passing.set(time)
         expected.compareAndSet(time, null)
         try {
             pass()
         } finally {
+            hasMoreInPass = { false }
             time.cancel()
         }
     }
@@ -131,8 +132,8 @@ internal class PaykitAwaitedPayments(private val scope: CoroutineScope) {
         passing.get()?.start()
     }
 
-    /** Whether the pass that runs has more to pay after the payment it makes next. */
-    fun noteMoreInPass(hasMore: Boolean) {
+    /** [hasMore] says, as the pass's next payment begins, whether there is more to pay after that. */
+    fun noteMoreInPass(hasMore: () -> Boolean) {
         hasMoreInPass = hasMore
     }
 
@@ -141,7 +142,7 @@ internal class PaykitAwaitedPayments(private val scope: CoroutineScope) {
      * come before the pass's next payment, or before one that arrived since.
      */
     fun onBeganInPass() {
-        if (!hasMoreInPass) passing.get()?.cancel()
+        if (!hasMoreInPass()) passing.get()?.cancel()
     }
 
     /** The rest waits for no payment under an Allowance any more. */

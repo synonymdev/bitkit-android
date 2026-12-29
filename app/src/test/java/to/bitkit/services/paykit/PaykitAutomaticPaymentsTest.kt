@@ -3553,6 +3553,27 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `the rest also waits for a payment of the pass that could be made only as the one before it began`() = runTest {
+        startPaying()
+        val waits = mutableListOf<Boolean>()
+        pay = {
+            payingWallet.funds = 500uL
+            plans.began(attemptId)
+            waits += requests.isAutomaticPaymentFirst
+            paidResult(it).also { attemptId = "attempt${waits.size}" }
+        }
+        val covered = listOf(receive(1, sats = 100uL), receive(2, sats = 500uL))
+        payingWallet.funds = 100uL
+        arrive()
+
+        sut.onReceived(isAtEnd = true, mayStart = true)
+        sut.pay()
+
+        assertEquals(covered, paid.map { it.first })
+        assertEquals(listOf(true, false), waits)
+    }
+
+    @Test
     fun `what can wait goes on once nothing is paid under an allowance after all`() = runTest {
         startPaying()
         pay = { refused(WalletException.NotSent(failure("no_destination"))) }
@@ -3844,6 +3865,25 @@ class PaykitAutomaticPaymentsTest {
         }
     }
 
+    /** The feed is read, start to end, whenever a payment of [request] asks the wallet, until that is put off. */
+    private suspend fun TestScope.readWithinChecks(request: String) {
+        requestsDispatcher = UnconfinedTestDispatcher(testScheduler)
+        ioDispatcher = requestsDispatcher
+        var isReading = false
+        val tries = launchNow {
+            requests.paying.first { request in it }
+            requests.paying.first { request !in it }
+        }
+        whenever(nativeWallet.keptPeer(PAYEE_BYTES)).doSuspendableAnswer {
+            if (tries.isActive && request in requests.paying.value && !isReading) {
+                isReading = true
+                requests.receive(nativeWallet)
+                isReading = false
+            }
+            keptPeer
+        }
+    }
+
     @Test
     fun `a request whose last check meets a read of the feed is paid right after that, before the next one`() =
         runTest {
@@ -3914,6 +3954,22 @@ class PaykitAutomaticPaymentsTest {
         assertPaidByAllowance(request)
 
         advanceTimeBy(13.seconds)
+        runCurrent()
+
+        assertEquals(listOf(other, request), paid.map { it.first })
+        following.cancel()
+    }
+
+    @Test
+    fun `a request whose checks all had a read within them is taken up again at once`() = runTest {
+        val request = receive(1)
+        val other = receive(2)
+        readWithinChecks(request)
+        startPaying()
+        val following = launchNow { sut.follow() }
+
+        sut.onReceived(isAtEnd = true, mayStart = true)
+        advanceTimeBy(1.seconds)
         runCurrent()
 
         assertEquals(listOf(other, request), paid.map { it.first })

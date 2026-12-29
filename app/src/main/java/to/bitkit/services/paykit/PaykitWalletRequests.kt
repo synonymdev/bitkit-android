@@ -771,7 +771,7 @@ class PaykitWalletRequests internal constructor(
     fun expectPaymentInPass() = awaited.expectInPass()
 
     /** Whether the pass has more to pay after its next payment, see [PaykitAwaitedPayments.onBeganInPass]. */
-    fun noteMoreInPass(hasMore: Boolean) = awaited.noteMoreInPass(hasMore)
+    fun noteMoreInPass(hasMore: () -> Boolean) = awaited.noteMoreInPass(hasMore)
 
     /**
      * Has the lists wait, see [readingForList], for a request or Billing Period just opened to pay, while the app is
@@ -1769,12 +1769,19 @@ class PaykitWalletRequests internal constructor(
             if (isDeletingProfile()) return@counted PaykitAutomaticPayResult.WAITING
             if (!take(key, isAutomatic = true)) return@counted PaykitAutomaticPayResult.REFUSED
             try {
+                var isPutOffByRead = false
                 repeat(MAX_AUTOMATIC_TRIES) {
                     stopBeforeTry(key, wallet, isAppOnScreen)?.let { return@counted it }
-                    payOnNewRead(request, allowanceId, sats, wallet, isStillCovered)?.let { return@counted it }
+                    try {
+                        return@counted payOnNewRead(request, allowanceId, sats, wallet, isStillCovered)
+                    } catch (error: NotBegun) {
+                        error.result?.let { return@counted it }
+                        isPutOffByRead = error.isByRead
+                    }
                 }
-                // Another read came between each time. The last one's end may start no pass by itself.
-                if (reads.value.underWay > 0) putOffForReads()
+                // The end of a read that came between may start no pass by itself, also when it is over by now. A
+                // check that only took too long starts none, as the next one can take as long.
+                if (isPutOffByRead) putOffForReads()
                 PaykitAutomaticPayResult.WAITING
             } finally {
                 release(key)
@@ -1810,14 +1817,14 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    /** Pays as [payUnderAllowance] says, or answers null when that has to be looked at again. */
+    /** Pays as [payUnderAllowance] says, or throws [NotBegun], without a result when that has to be looked at again. */
     private suspend fun payOnNewRead(
         request: PaykitIncomingRequest,
         allowanceId: String,
         sats: ULong,
         wallet: NativeWallet,
         isStillCovered: suspend (NativeWallet) -> Boolean,
-    ): PaykitAutomaticPayResult? {
+    ): PaykitAutomaticPayResult {
         val id = request.id
         // The payee may have cancelled it, or either side ended the Allowance, since the last read. Paykit doesn't look
         // in the feed before it pays, so nothing is paid after a read that failed.
@@ -1836,7 +1843,7 @@ class PaykitWalletRequests internal constructor(
             val payment = payReviewed(plan, PaidObligation(id.requestHash), wallet, automaticScreen) {
                 val readsBefore = reads.value.begun
                 // Another payment to the payee can have taken long.
-                if (!mayPayBy(read)) throw NotBegun(null)
+                if (!mayPayBy(read)) throw NotBegun(null, isByRead = reads.value.underWay > 0)
                 // Or further on in the feed: it is paid once that is read.
                 requireNoMore(wallet)
                 val isCovered = runSuspendCatching { isStillCovered(wallet) }.getOrElse {
@@ -1848,18 +1855,16 @@ class PaykitWalletRequests internal constructor(
                 if (!isCovered) throw NotBegun(PaykitAutomaticPayResult.STOPPED)
                 // Again as the last thing, as a read can begin or end, or the user leave, while that asks the wallet,
                 // which can take long too.
-                if (!mayPayBy(read)) throw NotBegun(null)
+                if (!mayPayBy(read)) throw NotBegun(null, isByRead = reads.value.begun != readsBefore)
                 requireNoMore(wallet)
                 // What was asked can be from before a read that is over by now.
-                if (reads.value.begun != readsBefore) throw NotBegun(null)
+                if (reads.value.begun != readsBefore) throw NotBegun(null, isByRead = true)
                 wallet.payUnderAllowance(id, allowanceId.fromHex(), PaykitBitcoin.LIGHTNING_BOLT11)
             }
             keepIfSentOut(PaykitIncomingRequest.key(id), payment)
             automaticResult(payment.result)
         } catch (error: WalletException) {
             automaticResult(refusedResult(error, wallet, hasBegun = false))
-        } catch (error: NotBegun) {
-            error.result
         }
     }
 
@@ -1875,19 +1880,22 @@ class PaykitWalletRequests internal constructor(
     // The wallet takes one call at a time: a payment goes out right after a read under way, whatever that brings. The
     // reads are asked first, as each notes what it left before it is over.
     private fun requireNoMore(wallet: NativeWallet) {
-        val reason = when {
-            reads.value.underWay > 0 -> "read-under-way"
-            isBehind(wallet) -> "behind"
-            else -> return
-        }
-        logWait(reason)
-        throw NotBegun(null)
+        val isReading = reads.value.underWay > 0
+        if (!isReading && !isBehind(wallet)) return
+        logWait(if (isReading) "read-under-way" else "behind")
+        throw NotBegun(null, isByRead = isReading)
     }
 
     private fun logWait(reason: String) = Logger.info("Automatic payment waits as '$reason'", context = TAG)
 
-    /** A payment under an Allowance that Paykit was never told to make, as [result] says. Null has it tried again. */
-    private class NotBegun(val result: PaykitAutomaticPayResult?) : AppError("Nothing was paid: '$result'")
+    /**
+     * A payment under an Allowance that Paykit was never told to make, as [result] says. Null has it tried again, and
+     * [isByRead] says whether another read of the feed came between.
+     */
+    private class NotBegun(
+        val result: PaykitAutomaticPayResult?,
+        val isByRead: Boolean = false,
+    ) : AppError("Nothing was paid: '$result'")
 
     private fun automaticResult(result: PaykitPayResult): PaykitAutomaticPayResult = when (result) {
         is PaykitPayResult.Outcome if PaykitOutcomeRank.of(result.outcome) == PaykitOutcomeRank.FAILED ->

@@ -888,8 +888,8 @@ class PaykitAutomaticPayments internal constructor(
             val kept = journal.read()
             val payers = paying.filter { kept.covers(it, request) }
             val fitting = (payers + checkedAgain(request, kept, listed)).filter { it.fits(sats) }
-            val rest = unanswered.drop(index + 1)
-            requests().noteMoreInPass(rest.any { (next, nextSats) -> canPay(next, nextSats, paying, kept) })
+            val rest = unanswered.subList(index + 1, unanswered.size)
+            requests().noteMoreInPass { rest.any { (next, nextSats) -> canPay(next, nextSats, paying, kept) } }
             when {
                 payers.isEmpty() -> Unit
                 !isStillUnanswered(request, paying) -> Unit
