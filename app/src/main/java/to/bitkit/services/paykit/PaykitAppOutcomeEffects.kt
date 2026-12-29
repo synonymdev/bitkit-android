@@ -223,6 +223,7 @@ class PaykitAppOutcomeEffects internal constructor(
      * tells it, as [isLast] says: nothing else would.
      */
     private fun notifyPaidAutomatically(attempt: PaykitMethodAttempt, publicKey: String, isLast: Boolean = true) {
+        if (attempt.isToldPaid) return
         val sats = attempt.sats ?: return
         val isFirst = runCatching { noteToldPaid(attempt.attemptId) }
             .onFailure { Logger.warn("Failed to save that an automatic payment is told", it, context = TAG) }
