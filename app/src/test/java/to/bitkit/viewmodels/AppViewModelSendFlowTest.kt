@@ -73,10 +73,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -328,6 +331,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     private val context = mock<Context>()
     private val lightningRepo = mock<LightningRepo>()
+
+    /** Whether Spark is ready in a wallet without channels, so it can pay a request before the node runs. */
+    private val isSparkAloneReady = MutableStateFlow(false)
     private val walletRepo = mock<WalletRepo>()
     private val hwWalletRepo = mock<HwWalletRepo>()
     private val hwRetainedSendRepo = mock<HwRetainedSendRepo>()
@@ -789,6 +795,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(lightningRepo.isSparkReady).thenReturn(isSparkReady)
         whenever(lightningRepo.sparkWithdrawalSettlements).thenReturn(sparkWithdrawalSettlements)
         whenever(lightningRepo.nodeEventUpdates).thenReturn(nodeEventUpdates)
+        whenever(lightningRepo.sparkAloneChanges)
+            .thenAnswer { merge(isSparkAloneReady.map {}, lightningRepo.lightningState.map {}) }
+        whenever(lightningRepo.canPayWithSparkAlone(any(), anyOrNull())).thenAnswer {
+            isSparkAloneReady.value && !lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
+        }
         whenever(lightningRepo.nodeEvents).thenReturn(nodeEventUpdates.map { it.event })
         whenever(hwWalletRepo.receivedTxs).thenReturn(hwReceivedTxs)
         whenever(hwWalletRepo.wallets).thenReturn(hwWallets)
@@ -16626,6 +16637,134 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertFalse(sheet.isPreparing)
         assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
         verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a request opened before spark is ready goes on once spark alone can pay it, once`() = test {
+        val bolt11 = "lnbcrt1sparkalone"
+        val nodeStarted = stubStartingNode(bolt11)
+        openRequest(incomingRequest(), lightningDestination(bolt11), onchainDestination(2_000u))
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+        assertTrue(sut.isSendWaitingForNode.value)
+
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        isSparkAloneReady.value = true
+        advanceUntilIdle()
+
+        val sheet = assertIs<Sheet.Send>(sut.currentSheet.value)
+        val review = sut.sendUiState.value
+        assertEquals(SendRoute.Confirm, sheet.route)
+        assertFalse(sheet.isPreparing)
+        assertFalse(sut.isSendWaitingForNode.value)
+        assertEquals(SendMethod.LIGHTNING, review.payMethod)
+        assertEquals(2_000uL, review.amount)
+        verify(lightningRepo, atLeastOnce()).canPayWithSparkAlone(2_000u, bolt11)
+
+        clearInvocations(coreService)
+        nodeStarted.complete(Unit)
+        (lightningRepo.lightningState as MutableStateFlow).update { runningAfterSync() }
+        advanceUntilIdle()
+
+        assertEquals(sheet, sut.currentSheet.value)
+        assertEquals(review, sut.sendUiState.value)
+        verifyBlocking(coreService, never()) { decode(any()) }
+    }
+
+    private fun runningAfterSync() = LightningState(
+        nodeLifecycleState = NodeLifecycleState.Running,
+        channels = persistentListOf(),
+        lastSuccessfulSyncAt = 1L,
+    )
+
+    @Test
+    fun `a request goes on once spark alone can pay it also after the node failed to start`() = test {
+        val bolt11 = "lnbcrt1sparkalonefailed"
+        stubFailedNode(bolt11)
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        isSparkAloneReady.value = true
+        advanceUntilIdle()
+
+        assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+    }
+
+    @Test
+    fun `a request spark alone pays while the node comes up is paid once`() = test {
+        val bolt11 = "lnbcrt1sparkalonepays"
+        val nodeStarted = stubStartingNode(bolt11)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        isSparkAloneReady.value = true
+        val answer = CompletableDeferred<PaykitPayment>()
+        whenever { payReviewedRequest() }.doSuspendableAnswer {
+            it.getArgument<PaykitPaymentScreen>(3).onBegan("attempt")
+            answer.await()
+        }
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+
+        confirmCurrentPayment()
+        nodeStarted.complete(Unit)
+        (lightningRepo.lightningState as MutableStateFlow).update { runningAfterSync() }
+        advanceUntilIdle()
+        answer.complete(PaykitPayment(PAID, paykitAttempt(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")))
+        advanceUntilIdle()
+
+        verifyBlocking(paykitRequests, times(1)) { payReviewedRequest() }
+        assertEquals(2_000uL, paidPlan().amountSats)
+        assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, paidPlan().rail)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `the review of a request spark alone can pay never waits, also as the node comes up`() = test {
+        val bolt11 = "lnbcrt1sparkalonereview"
+        stubStartingNode(bolt11)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        isSparkAloneReady.value = true
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        val answers = mutableListOf<Boolean>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.isPaidBySparkAlone.toList(answers) }
+        assertTrue(answers.last())
+        answers.clear()
+
+        // The sheet can still see the node as starting then.
+        val node = lightningRepo.lightningState as MutableStateFlow
+        node.update { runningAfterSync() }
+        advanceUntilIdle()
+        assertFalse(false in answers, "The review would be covered")
+
+        node.update { LightningState(nodeLifecycleState = NodeLifecycleState.Stopped) }
+        isSparkAloneReady.value = false
+        advanceUntilIdle()
+        assertFalse(sut.isPaidBySparkAlone.value)
+    }
+
+    @Test
+    fun `a contact without a request waits for the node, whatever spark alone can pay`() = test {
+        val bolt11 = "lnbcrt1sparkalonecontact"
+        stubStartingNode(bolt11)
+        isSparkAloneReady.value = true
+        stubContactDestinations(private = { listOf(lightningDestination(bolt11)) })
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.isPaidBySparkAlone.collect {} }
+        sut.setIsAuthenticated(true)
+
+        sut.openContactPayment(testPublicKey)
+        advanceTimeBy(1.minutes)
+        assertNull(sut.currentSheet.value)
+
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        sut.cancelContactPaymentOpening()
+        sut.openContactPayment(testPublicKey)
+        advanceUntilIdle()
+        assertIs<Sheet.Send>(sut.currentSheet.value)
+        assertFalse(sut.isPaidBySparkAlone.value)
     }
 
     @Test

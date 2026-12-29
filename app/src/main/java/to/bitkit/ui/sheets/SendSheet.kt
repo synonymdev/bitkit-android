@@ -175,9 +175,10 @@ internal fun canSendWithoutWaiting(
 ): Boolean = isNodeRunning || isHardwareWallet || sparkCanPay || isSubmitted
 
 /**
- * A Lightning payment Spark can pay goes ahead without the node, unless it is made through Paykit, which pays nothing
- * before the node runs. Otherwise the node must run, and with channels a payment waits for a usable one. With no
- * channels at all there is nothing to sync into, so validation reports the missing capacity instead.
+ * A Lightning payment Spark can pay goes ahead without the node. One made through Paykit does only where
+ * [sparkPaysAlone] says so, as Paykit pays nothing else before the node runs. Otherwise the node must run, and with
+ * channels a payment waits for a usable one. With no channels at all there is nothing to sync into, so validation
+ * reports the missing capacity instead.
  */
 internal fun waitsForNode(
     isNodeRunning: Boolean,
@@ -186,9 +187,10 @@ internal fun waitsForNode(
     sparkCanPay: Boolean,
     destination: NavDestination? = null,
     isPaykitPayment: Boolean = false,
+    sparkPaysAlone: Boolean = false,
 ): Boolean {
     if (destination?.isPaymentResult() == true) return false
-    if (sparkCanPay && (isNodeRunning || !isPaykitPayment)) return false
+    if (sparkCanPay && (isNodeRunning || !isPaykitPayment || sparkPaysAlone)) return false
     if (!isNodeRunning) return true
     return hasAnyChannels && !hasUsableChannels
 }
@@ -433,6 +435,7 @@ fun SendSheet(
     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
     val sendUiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
     val isWaitingForNode by appViewModel.isSendWaitingForNode.collectAsStateWithLifecycle()
+    val isPaidBySparkAlone by appViewModel.isPaidBySparkAlone.collectAsStateWithLifecycle()
     val isSendSwipeRunning by appViewModel.isSendSwipeRunning.collectAsStateWithLifecycle()
     var routingCacheResetAttempted by rememberSaveable(startDestination) { mutableStateOf(false) }
 
@@ -508,6 +511,7 @@ fun SendSheet(
         sparkCanPay = sparkCanPay || isAmountStep && sparkTakesAmount || sparkTakesWithdraw,
         destination = entry?.destination,
         isPaykitPayment = sendUiState.contactPaymentId != null,
+        sparkPaysAlone = isPaidBySparkAlone,
     )
     val shouldShowSyncOverlay = isWaitingForSavingsSync || isWaitingForNodeOverlay
     val syncNodeVariant = if (hasAnyChannels && !isWaitingForSavingsSync) {
