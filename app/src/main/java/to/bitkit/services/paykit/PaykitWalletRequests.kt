@@ -1497,17 +1497,21 @@ class PaykitWalletRequests internal constructor(
     suspend fun periodDestinations(request: PaykitIncomingRequest): List<PaykitDestination> =
         periodDestinations(request, isReviewed = true)
 
-    private suspend fun periodDestinations(request: PaykitIncomingRequest, isReviewed: Boolean) =
-        withContext(ioDispatcher) {
-            val period = request.period ?: throw PaykitRequestsError.NoDestination()
-            val wallet = openWallet()
-            if (!isAnsweredBeforePayment(wallet)) throw PaykitRequestsError.NoAnswer()
-            val review = PaykitPreview(hasRates = request.conversion != null, paysFor = request.key)
-            val reviewedIn = wallet.takeIf { isReviewed }
-            preview(review, isPublic = false, confirmed = listOfNotNull(request.held), reviewedIn = reviewedIn) {
-                wallet.periodDestinationPreview(request.id, period, it)
-            }
+    private suspend fun periodDestinations(
+        request: PaykitIncomingRequest,
+        isReviewed: Boolean,
+        onRead: () -> Unit = {},
+    ): List<PaykitDestination> = withContext(ioDispatcher) {
+        val period = request.period ?: throw PaykitRequestsError.NoDestination()
+        val wallet = openWallet()
+        if (!isAnsweredBeforePayment(wallet)) throw PaykitRequestsError.NoAnswer()
+        onRead()
+        val review = PaykitPreview(hasRates = request.conversion != null, paysFor = request.key)
+        val reviewedIn = wallet.takeIf { isReviewed }
+        preview(review, isPublic = false, confirmed = listOfNotNull(request.held), reviewedIn = reviewedIn) {
+            wallet.periodDestinationPreview(request.id, period, it)
         }
+    }
 
     /**
      * The ways a contact can be paid [amount] now without a request: at the details it keeps for this wallet, or at its
@@ -2498,8 +2502,11 @@ class PaykitWalletRequests internal constructor(
      * subscription is accepted without an Allowance, so nothing pays the later periods by itself.
      */
     suspend fun subscribe(request: PaykitIncomingRequest): PaykitSubscriptionAcceptance = withContext(ioDispatcher) {
+        val subject = PaykitActionsUnderWay.Subject.Subscription(PaykitIncomingRequest.key(request.id))
         val wallet = openWallet()
-        val destinations = proposedDestinations(request)
+        underWay.onStep(subject)
+        val destinations = proposedDestinations(request, onRead = { underWay.onStep(subject) })
+        underWay.onStep(subject)
         // The screen says what a held one means before the user answers, so only that refusal is confirmed here.
         val held = request.held?.let { AcceptOptions(possiblyCancelledConfirmed = it, blockedConfirmed = null) }
         val sent = runSuspendCatching { wallet.acceptSubscription(request.id, held) }.onFailure {
@@ -2519,7 +2526,7 @@ class PaykitWalletRequests internal constructor(
             onMessageLeft(true)
             return@withContext PaykitSubscriptionAcceptance.Kept
         }
-        underWay.onAnswered(PaykitActionsUnderWay.Subject.Subscription(PaykitIncomingRequest.key(request.id)))
+        underWay.onAnswered(subject)
         notifyChanged()
         onStoreChanged()
         // The acceptance went out: a caller gone meanwhile still gets the subscription's reminders.
@@ -2531,8 +2538,8 @@ class PaykitWalletRequests internal constructor(
                 context = TAG,
             )
         }.getOrNull() ?: return@withContext PaykitSubscriptionAcceptance.Sent(null)
-        val key = PaykitIncomingRequest.key(request.id)
-        val subscription = requests.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+        underWay.onStep(subject)
+        val subscription = requests.firstOrNull { PaykitIncomingRequest.key(it.id) == subject.id }
         // As last read, it doesn't show the acceptance yet.
         if (subscription?.isUnread == true) return@withContext PaykitSubscriptionAcceptance.Sent(null)
         // One Paykit pays nothing of is no success.
@@ -2544,12 +2551,16 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The ways the first period of the proposal [request] can go now; null before it starts or while none is known. One
-     * that may be paid already has none, so that its payment gets a review of its own, which says so.
+     * that may be paid already has none, so that its payment gets a review of its own, which says so. [onRead] is for
+     * the end of the feed's read before that.
      */
-    private suspend fun proposedDestinations(request: PaykitIncomingRequest): List<PaykitDestination>? {
+    private suspend fun proposedDestinations(
+        request: PaykitIncomingRequest,
+        onRead: () -> Unit,
+    ): List<PaykitDestination>? {
         val startsAt = request.period?.startsAt?.toLong() ?: return null
         if (startsAt > clock.nowMs()) return null
-        return runSuspendCatching { periodDestinations(request, isReviewed = false) }
+        return runSuspendCatching { periodDestinations(request, isReviewed = false, onRead = onRead) }
             .onFailure { Logger.info("Can't tell yet where a subscription is paid: '${it.message}'", context = TAG) }
             .getOrNull()
     }

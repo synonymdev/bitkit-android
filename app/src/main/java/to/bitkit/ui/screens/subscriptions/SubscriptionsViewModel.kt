@@ -67,6 +67,9 @@ class SubscriptionsViewModel @Inject constructor(
     /** What is under way now, also what a sheet closed since began. */
     val underWay: StateFlow<ImmutableMap<Subject, Action>> = actions.actions
 
+    /** See [PaykitActionsUnderWay.steps]. */
+    val steps: StateFlow<ImmutableMap<Subject, Int>> = actions.steps
+
     /** Tells of an action that went through. */
     val wentThrough: SharedFlow<Done> = actions.wentThrough
 
@@ -203,6 +206,10 @@ class SubscriptionsViewModel @Inject constructor(
     suspend fun tellUnconfirmed(subject: Subject, isShown: () -> Boolean = { true }) {
         if (isShown() && actions.tellsUnconfirmed(subject)) ToastEventBus.sendUnconfirmed(context)
     }
+
+    /** Whether Paykit accepted the subscription [subject] that the user swiped for, while its lists are still read. */
+    fun isAccepted(subject: Subject): Boolean =
+        underWay.value[subject] == Action.ACCEPT && actions.isAnswered(subject)
 
     private fun received(subscription: PaykitSubscription) =
         received[subscription.id] ?: throw PaykitRequestsError.UnknownRequest()

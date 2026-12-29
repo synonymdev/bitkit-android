@@ -83,6 +83,29 @@ class PaykitActionsUnderWayTest {
     }
 
     @Test
+    fun `the steps that are over are counted while their action is under way`() = runTest {
+        for (subject in subjects) {
+            sut.onStep(subject)
+            assertTrue(sut.steps.value.isEmpty(), "Nothing is under way")
+            val answer = CompletableDeferred<Unit>()
+            val call = start(Action.ACCEPT, subject, answer)
+            assertEquals(mapOf(subject to 0), sut.steps.value)
+
+            sut.onStep(subject)
+            assertEquals(mapOf(subject to 1), sut.steps.value)
+            assertFalse(sut.isAnswered(subject))
+            sut.onAnswered(subject)
+            assertEquals(mapOf(subject to 2), sut.steps.value)
+            assertTrue(sut.isAnswered(subject))
+
+            answer.complete(Unit)
+            call.await()
+            assertTrue(sut.steps.value.isEmpty())
+            assertFalse(sut.isAnswered(subject))
+        }
+    }
+
+    @Test
     fun `a refused call says why and can be made again`() = runTest {
         val told = told()
         for (subject in subjects) {

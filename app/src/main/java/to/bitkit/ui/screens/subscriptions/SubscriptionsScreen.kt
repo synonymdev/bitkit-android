@@ -858,10 +858,11 @@ fun SubscriptionSheet(
         leave()
     }
     CloseUnanswered(
-        awaited = subject.takeIf {
-            (route is SubscriptionRoute.Review || route is SubscriptionRoute.Cancel) && it in underWay
-        },
-        isUnderWay = { it in viewModel.underWay.value },
+        viewModel = viewModel,
+        route = route,
+        isUnderWay = subject in underWay,
+        // The first payment then waits in the list for a swipe of its own.
+        onAccepted = { route = SubscriptionRoute.Success(initialRoute.id) },
         onClose = {
             viewModel.tellUnconfirmed(it, isShown)
             leave()
@@ -913,7 +914,7 @@ fun SubscriptionSheet(
                                         isClosing() || success.isGone(viewModel.uiState.value, Clock.System.now())
                                     ) {
                                         leave()
-                                    } else if (acceptance.due != null) {
+                                    } else if (acceptance.due != null && route !is SubscriptionRoute.Success) {
                                         isLeaving = true
                                         onPay(acceptance.due)
                                     } else {
@@ -995,8 +996,36 @@ private suspend fun SubscriptionsViewModel.awaitDone(route: SubscriptionRoute, c
 }
 
 /**
+ * Closes the sheet at [route] whose answer [isUnderWay] for too long. The swipe that accepts pays too, so it isn't
+ * given up while it gets on. When Paykit accepted, and only the lists take long, [onAccepted] comes instead.
+ */
+@Composable
+private fun CloseUnanswered(
+    viewModel: SubscriptionsViewModel,
+    route: SubscriptionRoute,
+    isUnderWay: Boolean,
+    onAccepted: () -> Unit,
+    onClose: suspend (Subject) -> Unit,
+) {
+    val subject = Subject.Subscription(route.id)
+    val allSteps by viewModel.steps.collectAsStateWithLifecycle()
+    val steps = allSteps[subject].takeIf { route is SubscriptionRoute.Review }
+    CloseUnanswered(
+        awaited = subject.takeIf {
+            (route is SubscriptionRoute.Review || route is SubscriptionRoute.Cancel) && isUnderWay
+        },
+        isUnderWay = { it in viewModel.underWay.value && (steps == null || viewModel.steps.value[it] == steps) },
+        onClose = {
+            if (route is SubscriptionRoute.Review && viewModel.isAccepted(it)) onAccepted() else onClose(it)
+        },
+        steps = steps,
+    )
+}
+
+/**
  * Closes a sheet that shows [awaited] as under way for as long as [after]: Paykit's call takes 40 seconds and more
- * while its server doesn't answer. The call goes on, and the list shows what it is about as it is.
+ * while its server doesn't answer. The call goes on, and the list shows what it is about as it is. Each of its [steps]
+ * that is over begins that time anew.
  */
 @Composable
 internal fun CloseUnanswered(
@@ -1004,9 +1033,10 @@ internal fun CloseUnanswered(
     isUnderWay: (Subject) -> Boolean,
     onClose: suspend (Subject) -> Unit,
     after: Duration = ANSWER_WAIT,
+    steps: Int? = null,
 ) {
     val close by rememberUpdatedState(onClose)
-    LaunchedEffect(awaited) {
+    LaunchedEffect(awaited, steps) {
         if (awaited == null) return@LaunchedEffect
         delay(after)
         // The answer can have come just now.

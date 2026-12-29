@@ -72,6 +72,9 @@ class PaykitActionsUnderWay(
         /** See [onAnswered]. */
         var isAnswered = false
 
+        /** See [steps]. */
+        var steps = 0
+
         /** See [tellsUnconfirmed]. */
         var isTold = false
 
@@ -96,6 +99,14 @@ class PaykitActionsUnderWay(
 
     /** What is under way now, by what it is about. */
     val actions: StateFlow<ImmutableMap<Subject, Action>> = _actions.asStateFlow()
+
+    private val _steps = MutableStateFlow<ImmutableMap<Subject, Int>>(persistentMapOf())
+
+    /**
+     * How many steps of what is under way are over, as [onStep] and [onAnswered] tell. One more says that Paykit's
+     * server answers, however slowly, so whoever waits only for so long waits anew.
+     */
+    val steps: StateFlow<ImmutableMap<Subject, Int>> = _steps.asStateFlow()
 
     /** The subscriptions whose acceptance is under way. */
     fun accepting(): Set<String> = actions.value.filterValues { it == Action.ACCEPT }.keys
@@ -162,7 +173,20 @@ class PaykitActionsUnderWay(
      * Paykit answered the call on [subject], and kept nothing of it to send it later. What is read after that can take
      * long, and the action stays under way until then.
      */
-    fun onAnswered(subject: Subject) = synchronized(lock) { entries[subject]?.isAnswered = true }
+    fun onAnswered(subject: Subject) = synchronized(lock) {
+        entries[subject]?.isAnswered = true
+        onStep(subject)
+    }
+
+    /** Whether Paykit answered the call on [subject], which is still under way, as [onAnswered] says. */
+    fun isAnswered(subject: Subject): Boolean = synchronized(lock) { entries[subject]?.isAnswered == true }
+
+    /** A step of the call on [subject] is over, see [steps]. */
+    fun onStep(subject: Subject): Unit = synchronized(lock) {
+        val entry = entries[subject] ?: return@synchronized
+        entry.steps++
+        publish()
+    }
 
     /**
      * Whether the user is to be told that what is under way on [subject] isn't confirmed yet: once for each action, and
@@ -228,5 +252,8 @@ class PaykitActionsUnderWay(
         if (closesSheet) _wentThrough.tryEmit(Done(entry.action, subject, entry.newId))
     }
 
-    private fun publish() = _actions.update { entries.mapValues { it.value.action }.toImmutableMap() }
+    private fun publish() {
+        _steps.update { entries.mapValues { it.value.steps }.toImmutableMap() }
+        _actions.update { entries.mapValues { it.value.action }.toImmutableMap() }
+    }
 }
