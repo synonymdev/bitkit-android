@@ -3533,10 +3533,14 @@ class LightningRepoTest : BaseUnitTest() {
         startNodeForTesting()
     }
 
-    /** Has Spark ask twice before it pays, as it does: when it prepared the payment, and right before it sends. */
+    /**
+     * Has Spark ask twice before it pays, as it does: when it prepared the payment, and right before it sends. With
+     * [beforeRetry] that send fails for its leaves, so Spark asks once more before it tries again.
+     */
     private suspend fun stubSparkSend(
         whilePreparing: suspend () -> Unit = {},
         betweenChecks: suspend () -> Unit = {},
+        beforeRetry: (suspend () -> Unit)? = null,
         onSent: () -> Unit = {},
     ) {
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
@@ -3546,6 +3550,10 @@ class LightningRepoTest : BaseUnitTest() {
                 check(authorize())
                 betweenChecks()
                 check(authorize())
+                beforeRetry?.let {
+                    it()
+                    check(authorize())
+                }
             }.map {
                 onSent()
                 "hash"
@@ -3747,23 +3755,33 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an ordinary spark send isn't tried again once the node listed a send of its invoice`() = test {
-        val stores = listOf(false, true).associateWith { CacheStore(InMemoryDataStore(knownNode)) }
-        for ((isListed, store) in stores) {
+    fun `an ordinary spark send isn't sent, or tried again, once the node listed one of its invoice`() = test {
+        for (listedBefore in listOf(null, "send", "retry")) {
+            val store = CacheStore(InMemoryDataStore(knownNode))
             sut = repoWith(store)
             startNodeForTesting()
             whenever(lightningService.listPayments()).thenReturn(emptyList())
             whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+            var tries = 0
             var sends = 0
             stubSparkSend(
-                betweenChecks = { if (isListed) store.addLdkSendHash("bolt11") },
+                betweenChecks = { if (listedBefore == "send") store.addLdkSendHash("bolt11") },
+                beforeRetry = {
+                    tries++
+                    if (listedBefore == "retry") store.addLdkSendHash("bolt11")
+                },
                 onSent = { sends++ },
             )
 
             val payment = sut.payInvoice("bolt11", 1_000uL)
 
-            assertEquals(if (isListed) 0 else 1, sends)
-            if (isListed) assertIs<PaymentPendingException>(payment.exceptionOrNull()) else payment.getOrThrow()
+            assertEquals(if (listedBefore == "send") 0 else 1, tries, "Listed before the $listedBefore")
+            assertEquals(if (listedBefore == null) 1 else 0, sends, "Listed before the $listedBefore")
+            if (listedBefore == null) {
+                payment.getOrThrow()
+            } else {
+                assertIs<PaymentPendingException>(payment.exceptionOrNull())
+            }
         }
     }
 
