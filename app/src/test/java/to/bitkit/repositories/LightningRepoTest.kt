@@ -2616,6 +2616,8 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Test
     fun `an earlier send listed while a node send of its invoice is stopped still holds spark`() = test {
+        stubQueuedNodeSend()
+        stubSparkSend()
         // The node hasn't listed its sends yet, or did before another phone paid the invoice.
         for (known in listOf(AppCacheData(), knownNode)) {
             val store = CacheStore(InMemoryDataStore(known))
@@ -2624,7 +2626,6 @@ class LightningRepoTest : BaseUnitTest() {
             whenever(sparkRepo.canSend(1_000uL)).thenReturn(false)
             startNodeForTesting()
             whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-            stubQueuedNodeSend()
             val refusal = CompletableDeferred<Unit>()
             var checks = 0
             val refused = async {
@@ -2638,7 +2639,6 @@ class LightningRepoTest : BaseUnitTest() {
             whenever(lightningService.listPayments())
                 .thenReturn(listOf(nodeSend("bolt11", PaymentStatus.SUCCEEDED, updatedAt = completeAt)))
             whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-            stubSparkSend()
             sut.payInvoice("other", 1_000uL)
             val listedAt = assertNotNull(store.data.first().ldkSendHashesCompleteAt)
             assertNotEquals(known.ldkSendHashesCompleteAt, listedAt)
