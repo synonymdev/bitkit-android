@@ -115,16 +115,20 @@ class PaykitSharedReadTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment that began leaves the rest waiting for what arrived since`() = test {
+    fun `the rest goes on once a pass began its last payment, but for one that arrived since`() = test {
         val first = CompletableDeferred<Unit>()
         awaited.expectAutomatic()
         val pass = launch { awaited.duringPass { first.await() } }
         runCurrent()
-        awaited.endPassing()
+        awaited.noteMoreInPass(true)
+        awaited.onBeganInPass()
+        assertTrue(awaited.isAutomaticFirst, "Another payment of the pass follows")
+        awaited.noteMoreInPass(false)
+        awaited.onBeganInPass()
         assertFalse(awaited.isAutomaticFirst)
 
         awaited.expectAutomatic()
-        awaited.endPassing()
+        awaited.onBeganInPass()
         assertTrue(awaited.isAutomaticFirst)
 
         awaited.endAutomatic()

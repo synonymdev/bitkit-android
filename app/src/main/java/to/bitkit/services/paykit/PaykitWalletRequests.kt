@@ -540,6 +540,12 @@ class PaykitWalletRequests internal constructor(
      */
     val putOffEnds: SharedFlow<Unit> = _putOffEnds.asSharedFlow()
 
+    private fun putOffForReads() {
+        isPutOff.set(true)
+        // They can have ended just now.
+        endPutOff()
+    }
+
     private fun endPutOff() {
         if (reads.value.underWay == 0 && isPutOff.getAndSet(false)) _putOffEnds.tryEmit(Unit)
     }
@@ -587,10 +593,10 @@ class PaykitWalletRequests internal constructor(
 
     private val awaited = PaykitAwaitedPayments(scope)
 
-    // Nobody waits for a payment under an Allowance. Once it began, what else asks the wallet doesn't delay it.
+    // Nobody waits for a payment under an Allowance.
     private val automaticScreen = object : PaykitPaymentScreen {
         override fun isShown() = false
-        override fun onBegan(attemptId: String) = awaited.endPassing()
+        override fun onBegan(attemptId: String) = awaited.onBeganInPass()
     }
 
     // Moves on with everything that can change what the wallet lists.
@@ -763,6 +769,9 @@ class PaykitWalletRequests internal constructor(
 
     /** The pass found something an Allowance can pay now, see [PaykitAwaitedPayments.expectInPass]. */
     fun expectPaymentInPass() = awaited.expectInPass()
+
+    /** Whether the pass has more to pay after its next payment, see [PaykitAwaitedPayments.onBeganInPass]. */
+    fun noteMoreInPass(hasMore: Boolean) = awaited.noteMoreInPass(hasMore)
 
     /**
      * Has the lists wait, see [readingForList], for a request or Billing Period just opened to pay, while the app is
@@ -1764,6 +1773,8 @@ class PaykitWalletRequests internal constructor(
                     stopBeforeTry(key, wallet, isAppOnScreen)?.let { return@counted it }
                     payOnNewRead(request, allowanceId, sats, wallet, isStillCovered)?.let { return@counted it }
                 }
+                // Another read came between each time. The last one's end may start no pass by itself.
+                if (reads.value.underWay > 0) putOffForReads()
                 PaykitAutomaticPayResult.WAITING
             } finally {
                 release(key)
@@ -1791,11 +1802,7 @@ class PaykitWalletRequests internal constructor(
             // One by hand can also have begun since.
             isTimeUp || awaited.hasByHand.first() -> {
                 if (reads.value.underWay > 0) logWait("read-under-way")
-                if (isTimeUp) {
-                    isPutOff.set(true)
-                    // They can have ended just now.
-                    endPutOff()
-                }
+                if (isTimeUp) putOffForReads()
                 PaykitAutomaticPayResult.WAITING
             }
 

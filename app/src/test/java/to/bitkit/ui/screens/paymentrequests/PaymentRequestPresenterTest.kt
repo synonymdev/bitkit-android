@@ -497,7 +497,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         assertEquals(emptyList(), shown)
 
         whenever(requests.recurringRequests())
-            .thenReturn(listOf(subscribed(*periods.toTypedArray(), due(3uL))))
+            .thenAnswer { listOf(subscribed(*periods.toTypedArray(), due(3uL))) }
         check()
         assertEquals(listOf(due(3uL).key), shown)
     }

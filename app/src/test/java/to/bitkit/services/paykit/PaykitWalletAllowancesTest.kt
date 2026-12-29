@@ -2677,10 +2677,11 @@ class PaykitWalletAllowancesTest {
                 (accepted to { sut.propose(CONTACT, TERMS, LIMITS, listOf(RECORD.toHex())).getOrThrow() }),
             "an allowance accepted" to (asked to { sut.accept(RECORD.toHex()).getOrThrow() }),
             "an allowance rejected" to (asked to { sut.reject(RECORD.toHex()).getOrThrow() }),
-            "an allowance ended" to (accepted to { sut.end(RECORD.toHex()).getOrThrow() }),
             "an allowance resumed" to (paused to { sut.resumeAutomaticPayments(shownPause()).getOrThrow() }),
             "an offer accepted" to (offer() to { sut.afterReceive(wallet) }),
             "an executor resumed" to (accepted to { sut.afterReceive(wallet) }),
+            // Last, as an allowance the user ended is shown for nothing else.
+            "an allowance ended" to (accepted to { sut.end(RECORD.toHex()).getOrThrow() }),
         )
         val madeByFeed = setOf("an offer accepted", "an executor resumed")
         for ((name, change) in changes) {

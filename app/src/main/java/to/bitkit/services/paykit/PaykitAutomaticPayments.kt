@@ -465,9 +465,8 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     private suspend fun hasPayable(paying: List<PaykitAllowance>): Boolean {
-        val ready = paying.filter { it.isReadyToPay }
         val kept = journal.read()
-        return coveredBy(paying).any { it.sats?.let(::canPay) == true && ready.anyCovers(it, kept) }
+        return coveredBy(paying).any { request -> request.sats?.let { canPay(request, it, paying, kept) } == true }
     }
 
     /**
@@ -879,7 +878,8 @@ class PaykitAutomaticPayments internal constructor(
         val unanswered = unanswered(received, atStart)
             .mapNotNull { request -> request.sats?.let { request to it } }
         var hasStarted = false
-        for ((request, sats) in unanswered) {
+        for ((index, asked) in unanswered.withIndex()) {
+            val (request, sats) = asked
             requests().awaitPaymentsByHand()
             // A payment can take a while, and Allowances can end, pause or be turned off meanwhile. All by one read, as
             // one whose check ends between two would be in neither.
@@ -888,6 +888,8 @@ class PaykitAutomaticPayments internal constructor(
             val kept = journal.read()
             val payers = paying.filter { kept.covers(it, request) }
             val fitting = (payers + checkedAgain(request, kept, listed)).filter { it.fits(sats) }
+            val rest = unanswered.drop(index + 1)
+            requests().noteMoreInPass(rest.any { (next, nextSats) -> canPay(next, nextSats, paying, kept) })
             when {
                 payers.isEmpty() -> Unit
                 !isStillUnanswered(request, paying) -> Unit
@@ -909,6 +911,13 @@ class PaykitAutomaticPayments internal constructor(
         requests().awaitPaymentsByHand()
         allowances.refresh()
     }
+
+    private fun canPay(
+        request: PaykitIncomingRequest,
+        sats: ULong,
+        paying: List<PaykitAllowance>,
+        kept: PaykitAllowanceState,
+    ): Boolean = canPay(sats) && paying.any { it.isReadyToPay && it.fits(sats) && kept.covers(it, request) }
 
     // The user can have begun to pay by hand during the checks. That goes first, and what it left is looked at anew.
     // All of that is asked again right before a payment goes out, see [stillPays].
