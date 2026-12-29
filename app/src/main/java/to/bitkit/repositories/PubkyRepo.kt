@@ -3563,10 +3563,10 @@ class PubkyRepo @Inject constructor(
                     }
                     clearPendingImportState()
                 }
+                // Those not found yet are looked up as any contact is. Before a removal can begin, which ends that.
+                refreshContactProfiles(signIn, synchronized(contactsLock) { contactsToLookUp(signIn) })
                 imported
             }
-            // Those not found yet are looked up as any contact is.
-            refreshContactProfiles(signIn, synchronized(contactsLock) { contactsToLookUp(signIn) })
             markContactsLoaded(signIn)
             Logger.info("Imported '${imported.size}' contacts", context = TAG)
         }
@@ -3576,7 +3576,7 @@ class PubkyRepo @Inject constructor(
     private fun contactsToLookUp(signIn: PubkySignIn): List<SavedContact> {
         val left = contactProfileRefresh?.takeIf { it.owner == signIn }?.left().orEmpty()
         val unresolved = _contacts.value.filter { it == PubkyProfile.placeholder(it.publicKey) }
-            .map { SavedContact(it, label = null, needsRefresh = true) }
+            .map { SavedContact(it, label = null, needsRefresh = true, showsLabelOnly = true) }
         return (left + unresolved).distinctBy { it.profile.publicKey }
     }
 
@@ -3614,6 +3614,8 @@ class PubkyRepo @Inject constructor(
                 check(ownProfile != null || contactKeys.isEmpty()) { "Failed to load your profile for the import" }
                 _pendingImportProfile.update { ownProfile }
                 _pendingImportContacts.update { contactKeys.sorted().map(PubkyProfile::placeholder) }
+                // Another preparation can have ended meanwhile.
+                followLookups?.cancel()
                 scope.launch(start = CoroutineStart.LAZY) { resolveFollows(contactKeys, signIn) }
                     .also { followLookups = it }
             }

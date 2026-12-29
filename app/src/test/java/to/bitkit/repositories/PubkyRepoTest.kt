@@ -8631,8 +8631,8 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertEquals(startedAt, currentTime)
         assertEquals(follows.toSet(), sut.contacts.value.map { it.publicKey }.toSet())
-        assertEquals(6, asked.size)
-        advanceTimeBy(PubkyRepo.BULK_PROFILE_LOOKUP_TIMEOUT)
+        // The contacts' own refresh goes on with them, four at once.
+        advanceTimeBy(PubkyRepo.BULK_PROFILE_LOOKUP_TIMEOUT * 2)
         runCurrent()
         assertEquals(follows.toSet(), asked)
     }

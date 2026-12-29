@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.models.PubkyProfile
@@ -44,7 +45,10 @@ class ContactImportSelectViewModel @Inject constructor(
                     }.toImmutableList(),
                 )
             }
-            pubkyRepo.pendingImportContacts.collect(::showFound)
+            // Those of another identity are no longer this import's.
+            pubkyRepo.pendingImportContacts
+                .filter { pubkyRepo.pendingImportProfile.value?.publicKey == profile?.publicKey }
+                .collect(::showFound)
         }
         viewModelScope.launch {
             pubkyRepo.isImportingContacts.collect { isImporting ->
