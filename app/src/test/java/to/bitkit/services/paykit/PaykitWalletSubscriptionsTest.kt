@@ -2282,6 +2282,29 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `each step of subscribing counts once it is over`() = runTest {
+        withDays {
+            val subject: Subject = Subject.Subscription(REQUEST_KEY)
+            val before = mutableMapOf<String, Int?>()
+            fun note(step: String) = before.putIfAbsent(step, underWay.steps.value[subject])
+            val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+            whenever(wallet.receive()).thenAnswer { report.also { note("feed") } }
+            whenever(wallet.periodDestinationPreview(any(), any(), any()))
+                .thenAnswer { listOf(shown()).also { note("ways") } }
+            whenever(wallet.acceptSubscription(any(), anyOrNull())).thenAnswer { null.also { note("acceptance") } }
+            whenever(wallet.recurringRequests())
+                .thenAnswer { recurringRequestList(subscription()).also { note("list") } }
+
+            underWay.run(Action.ACCEPT, subject, isListed = { note("end").let { true } }) {
+                sut.subscribe(proposal(day(0)))
+            }
+
+            val expected = mapOf<String, Int?>("feed" to 1, "ways" to 2, "acceptance" to 3, "list" to 4, "end" to 5)
+            assertEquals(expected, before)
+        }
+    }
+
+    @Test
     fun `a cancel at the payer counts as answered before it is noted, and not while Paykit keeps it`() = runTest {
         val kept = keptError()
         val subject: Subject = Subject.Subscription("id")

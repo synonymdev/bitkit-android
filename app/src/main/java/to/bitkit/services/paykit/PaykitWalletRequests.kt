@@ -46,6 +46,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -1536,17 +1537,21 @@ class PaykitWalletRequests internal constructor(
     suspend fun periodDestinations(request: PaykitIncomingRequest): List<PaykitDestination> =
         periodDestinations(request, isReviewed = true)
 
-    private suspend fun periodDestinations(request: PaykitIncomingRequest, isReviewed: Boolean) =
-        withContext(ioDispatcher) {
-            val period = request.period ?: throw PaykitRequestsError.NoDestination()
-            val wallet = openWallet()
-            if (!isAnsweredBeforePayment(wallet)) throw PaykitRequestsError.NoAnswer()
-            val review = PaykitPreview(hasRates = request.conversion != null, paysFor = request.key)
-            val reviewedIn = wallet.takeIf { isReviewed }
-            preview(review, isPublic = false, confirmed = listOfNotNull(request.held), reviewedIn = reviewedIn) {
-                wallet.periodDestinationPreview(request.id, period, it)
-            }
+    private suspend fun periodDestinations(
+        request: PaykitIncomingRequest,
+        isReviewed: Boolean,
+        onRead: suspend () -> Unit = {},
+    ): List<PaykitDestination> = withContext(ioDispatcher) {
+        val period = request.period ?: throw PaykitRequestsError.NoDestination()
+        val wallet = openWallet()
+        if (!isAnsweredBeforePayment(wallet)) throw PaykitRequestsError.NoAnswer()
+        onRead()
+        val review = PaykitPreview(hasRates = request.conversion != null, paysFor = request.key)
+        val reviewedIn = wallet.takeIf { isReviewed }
+        preview(review, isPublic = false, confirmed = listOfNotNull(request.held), reviewedIn = reviewedIn) {
+            wallet.periodDestinationPreview(request.id, period, it)
         }
+    }
 
     /**
      * The ways a contact can be paid [amount] now without a request: at the details it keeps for this wallet, or at its
@@ -2170,6 +2175,7 @@ class PaykitWalletRequests internal constructor(
         val payment = UnansweredPayment(screen)
         var result: PaykitPayResult? = null
         var wasTold = true
+        var telling: Job? = null
         // A call that gives no answer, or whose caller left, decided nothing.
         var end: (PaykitPaymentNews) -> PaykitPaymentNews = { it.ended(isDecided = false, payment.attemptId) }
         journal.note { it.begun() }
@@ -2179,6 +2185,9 @@ class PaykitWalletRequests internal constructor(
                     payment.attemptId = attemptId
                     journal.note { it.began(attemptId) }
                     screen.onBegan(attemptId)
+                    if (screen === automaticScreen) {
+                        telling = scope.launch { tellPaidAutomatically(attemptId, plan.payee, wallet) }
+                    }
                 }
                 plans.during(plan, onBegan) {
                     unanswered += payment
@@ -2207,6 +2216,9 @@ class PaykitWalletRequests internal constructor(
             wasTold = false
             throw error
         } finally {
+            // From here on Paykit's outcome tells it. A notice on its way goes first: a sign-out waits for this payment
+            // before it empties the notices, and the next identity would see one that came after that.
+            withContext(NonCancellable) { telling?.cancelAndJoin() }
             // Whatever its answer, Paykit may have kept the payment.
             if (wasTold) if (screen === automaticScreen) onStoreChanged() else onChangedByUser()
             val keeping = scope.async(start = CoroutineStart.UNDISPATCHED) {
@@ -2225,6 +2237,14 @@ class PaykitWalletRequests internal constructor(
             if (!isShownAtOnce) withContext(NonCancellable) { keeping.join() }
             journal.note(end)
         }
+    }
+
+    // As soon as the payment method knows, as for a payment by hand: Paykit still writes its records then.
+    // Not once the user signed out, when [wallet] can stay open for a while: the next identity would hear of it.
+    private suspend fun tellPaidAutomatically(attemptId: String, payee: String?, wallet: NativeWallet) {
+        val attempt = endOf(attemptId)?.takeIf { it.state == PaykitMethodAttempt.State.PAID } ?: return
+        if (listedWallet() !== wallet) return
+        effects()?.tellPaidAutomatically(attempt, payee ?: return)
     }
 
     // The method can still be told to pay it, by then beside another payment to the same contact.
@@ -2550,8 +2570,11 @@ class PaykitWalletRequests internal constructor(
      * subscription is accepted without an Allowance, so nothing pays the later periods by itself.
      */
     suspend fun subscribe(request: PaykitIncomingRequest): PaykitSubscriptionAcceptance = withContext(ioDispatcher) {
+        val subject = PaykitActionsUnderWay.Subject.Subscription(PaykitIncomingRequest.key(request.id))
         val wallet = openWallet()
-        val destinations = proposedDestinations(request)
+        underWay.onStep(subject)
+        val destinations = proposedDestinations(request, onRead = { underWay.onStep(subject) })
+        underWay.onStep(subject)
         // The screen says what a held one means before the user answers, so only that refusal is confirmed here.
         val held = request.held?.let { AcceptOptions(possiblyCancelledConfirmed = it, blockedConfirmed = null) }
         val sent = runSuspendCatching { wallet.acceptSubscription(request.id, held) }.onFailure {
@@ -2571,7 +2594,7 @@ class PaykitWalletRequests internal constructor(
             onMessageLeft(true)
             return@withContext PaykitSubscriptionAcceptance.Kept
         }
-        underWay.onAnswered(PaykitActionsUnderWay.Subject.Subscription(PaykitIncomingRequest.key(request.id)))
+        underWay.onAnswered(subject)
         notifyChanged()
         onChangedByUser()
         // The acceptance went out: a caller gone meanwhile still gets the subscription's reminders.
@@ -2583,8 +2606,8 @@ class PaykitWalletRequests internal constructor(
                 context = TAG,
             )
         }.getOrNull() ?: return@withContext PaykitSubscriptionAcceptance.Sent(null)
-        val key = PaykitIncomingRequest.key(request.id)
-        val subscription = requests.firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+        underWay.onStep(subject)
+        val subscription = requests.firstOrNull { PaykitIncomingRequest.key(it.id) == subject.id }
         // As last read, it doesn't show the acceptance yet.
         if (subscription?.isUnread == true) return@withContext PaykitSubscriptionAcceptance.Sent(null)
         // One Paykit pays nothing of is no success.
@@ -2596,12 +2619,16 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The ways the first period of the proposal [request] can go now; null before it starts or while none is known. One
-     * that may be paid already has none, so that its payment gets a review of its own, which says so.
+     * that may be paid already has none, so that its payment gets a review of its own, which says so. [onRead] is for
+     * the end of the feed's read before that.
      */
-    private suspend fun proposedDestinations(request: PaykitIncomingRequest): List<PaykitDestination>? {
+    private suspend fun proposedDestinations(
+        request: PaykitIncomingRequest,
+        onRead: suspend () -> Unit,
+    ): List<PaykitDestination>? {
         val startsAt = request.period?.startsAt?.toLong() ?: return null
         if (startsAt > clock.nowMs()) return null
-        return runSuspendCatching { periodDestinations(request, isReviewed = false) }
+        return runSuspendCatching { periodDestinations(request, isReviewed = false, onRead = onRead) }
             .onFailure { Logger.info("Can't tell yet where a subscription is paid: '${it.message}'", context = TAG) }
             .getOrNull()
     }
@@ -4334,6 +4361,9 @@ interface PaykitOutcomeEffects {
 
     /** Tells that [attempt], whose screen closed, went through, unless it was told before. */
     suspend fun tellPaid(attempt: PaykitMethodAttempt)
+
+    /** Tells that [attempt], made under an Allowance, paid [publicKey], unless it was told before. */
+    fun tellPaidAutomatically(attempt: PaykitMethodAttempt, publicKey: String)
 }
 
 sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : AppError(message, cause) {
