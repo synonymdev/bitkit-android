@@ -170,6 +170,12 @@ internal val SendUiState.paykitRail: Rail
         else -> Rail.LIGHTNING
     }
 
+/** The invoice the request under review is paid with from Spending over Lightning, null when it is paid another way. */
+internal val SendUiState.requestInvoice: LightningInvoice?
+    get() = decodedInvoice?.takeIf {
+        isPaymentRequest && lnurl == null && hardwareWalletId == null && paykitRail == Rail.LIGHTNING
+    }
+
 internal fun LnurlParams.LnurlPay.accepts(sats: ULong): Boolean =
     sats >= data.minSendableSat() && sats <= data.maxSendableSat()
 

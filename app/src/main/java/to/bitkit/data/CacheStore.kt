@@ -7,6 +7,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.data.serializers.AppCacheSerializer
@@ -48,6 +50,13 @@ internal const val MAX_SPARK_OWN_INVOICES = 2_000
  * shorter, so twice that cap leaves room for slow blocks.
  */
 internal const val UNLISTED_SEND_SETTLE_SECS = 14L * 24 * 60 * 60
+
+/**
+ * The pending and paid sends in a listing of the node's payments that began at [listedAt], by payment hash, oldest
+ * first, with their invoices' expiry where known, both in epoch seconds: all of them when [isWhole], else only those
+ * since the last listing that left the kept ones complete.
+ */
+data class ListedLdkSends(val expiries: Map<String, Long?>, val listedAt: Long, val isWhole: Boolean)
 
 private val Context.appCacheDataStore: DataStore<AppCacheData> by dataStore(
     fileName = "app_cache.json",
@@ -358,11 +367,14 @@ class CacheStore internal constructor(
     private fun Map<String, Long>.with(hash: String, expiresAt: Long?) =
         if (expiresAt == null) this else this + (hash to expiresAt)
 
-    /** Keeps [paymentHashes], the node's pending and paid sends, once, ahead of the hashes kept since. */
-    suspend fun seedLdkSendHashes(paymentHashes: List<String>) {
+    /**
+     * Keeps [paymentHashes], the node's pending and paid sends, once, ahead of the hashes kept since. Keeps nothing
+     * unless [isWalletCurrent], so the list of a wiped wallet never stands in for the next one's.
+     */
+    suspend fun seedLdkSendHashes(paymentHashes: List<String>, isWalletCurrent: () -> Boolean) {
         if (store.data.first().ldkSendHashesSeeded) return
         store.updateData { data ->
-            if (data.ldkSendHashesSeeded) return@updateData data
+            if (data.ldkSendHashesSeeded || !isWalletCurrent()) return@updateData data
             val seeded = paymentHashes.map { it.lowercase() }.distinct() - data.ldkSendHashes.toSet()
             data.copy(
                 ldkSendHashes = seeded + data.ldkSendHashes,
@@ -395,11 +407,19 @@ class CacheStore internal constructor(
         }
     }
 
-    /** After a restore, keeps [paymentHashes], the node's pending and paid sends from its own list, once. */
-    suspend fun seedRestoredLdkSendHashes(paymentHashes: List<String>) {
+    /** Keeps how many channels the node listed, unless [isCurrent] says no, as after its wallet was wiped. */
+    suspend fun setKnownChannelCount(count: Int, isCurrent: () -> Boolean) {
+        store.updateData { if (isCurrent()) it.copy(knownChannelCount = count) else it }
+    }
+
+    /**
+     * After a restore, keeps [paymentHashes], the node's pending and paid sends from its own list, once, and nothing
+     * unless [isWalletCurrent], as [seedLdkSendHashes] does.
+     */
+    suspend fun seedRestoredLdkSendHashes(paymentHashes: List<String>, isWalletCurrent: () -> Boolean) {
         if (store.data.first().ldkHistoryUnseededSince == null) return
         store.updateData { data ->
-            if (data.ldkHistoryUnseededSince == null) return@updateData data
+            if (data.ldkHistoryUnseededSince == null || !isWalletCurrent()) return@updateData data
             val seeded = paymentHashes.map { it.lowercase() }.distinct() - data.ldkSendHashes.toSet()
             data.copy(ldkSendHashes = seeded + data.ldkSendHashes, ldkHistoryUnseededSince = null)
         }
@@ -409,28 +429,46 @@ class CacheStore internal constructor(
      * Drops the node's sends a listing showed as [failed] only, or as [paid] with an expired invoice, ones it didn't
      * show ([listed] is every hash it shows) whose invoice expired past [UNLISTED_SEND_SETTLE_SECS], and past the cap
      * the oldest paid or unlisted ones with no known expiry. A send that may be pending ([live], or [isLive] inside
-     * the write, as for one recorded since the listing) always stays.
+     * the write, as for one recorded since the listing) always stays. Writes nothing unless [isWalletCurrent], as
+     * [seedLdkSendHashes] does.
+     *
+     * The listing's [sends] that aren't kept are kept first, in the same write. The kept ones are complete as of then,
+     * [AppCacheData.ldkSendHashesCompleteAt], unless the cap drops one, or [sends] aren't whole and one was lost since.
      */
     suspend fun trimLdkSendHashes(
         paid: Set<String>,
         failed: Set<String>,
         listed: Set<String>,
         live: Set<String>,
+        sends: ListedLdkSends? = null,
+        isWalletCurrent: () -> Boolean = { true },
         isLive: (String) -> Boolean = { false },
     ) {
-        store.updateData {
-            val listing = SendListing(paid, failed, listed, live + it.ldkSendHashes.filter(isLive))
-            val (hashes, expiries) = withoutSettled(it.ldkSendHashes, it.ldkSendExpiries, listing)
-            it.copy(ldkSendHashes = hashes, ldkSendExpiries = expiries)
+        store.updateData { data ->
+            if (!isWalletCurrent()) return@updateData data
+            val shown = sends?.expiries.orEmpty().mapKeys { (hash, _) -> hash.lowercase() }
+            val hashes = (shown.keys - data.ldkSendHashes.toSet()) + data.ldkSendHashes
+            val expiries = shown.mapNotNull { (hash, at) -> at?.let { hash to it } }.toMap() + data.ldkSendExpiries
+            val listing = SendListing(paid, failed, listed, live + hashes.filter(isLive))
+            val kept = withoutSettled(hashes.toList(), expiries, listing)
+            val completeAt = data.ldkSendHashesCompleteAt
+            data.copy(
+                ldkSendHashes = kept.hashes,
+                ldkSendExpiries = kept.expiries,
+                ldkSendHashesCompleteAt = when {
+                    kept.isCut -> null
+                    sends == null -> completeAt
+                    else -> sends.listedAt.takeIf { sends.isWhole || completeAt != null }
+                },
+            )
         }
     }
 
     /** Drops Spark's sends as [trimLdkSendHashes] drops the node's. */
     suspend fun trimSparkSendHashes(paid: Set<String>, failed: Set<String>, listed: Set<String>, live: Set<String>) {
         store.updateData {
-            val (hashes, expiries) =
-                withoutSettled(it.sparkSendHashes, it.sparkSendExpiries, SendListing(paid, failed, listed, live))
-            it.copy(sparkSendHashes = hashes, sparkSendExpiries = expiries)
+            val kept = withoutSettled(it.sparkSendHashes, it.sparkSendExpiries, SendListing(paid, failed, listed, live))
+            it.copy(sparkSendHashes = kept.hashes, sparkSendExpiries = kept.expiries)
         }
     }
 
@@ -443,11 +481,14 @@ class CacheStore internal constructor(
         private fun Set<String>.lowercased() = mapTo(mutableSetOf()) { it.lowercase() }
     }
 
+    /** The sends a trim keeps, and whether it dropped any for the cap alone. */
+    private class KeptSends(val hashes: List<String>, val expiries: Map<String, Long>, val isCut: Boolean)
+
     private fun withoutSettled(
         hashes: List<String>,
         expiries: Map<String, Long>,
         listing: SendListing,
-    ): Pair<List<String>, Map<String, Long>> {
+    ): KeptSends {
         val now = clock.now().epochSeconds
 
         // Compared against now minus the window, as an invoice that never expires is kept at Long.MAX_VALUE.
@@ -462,15 +503,18 @@ class CacheStore internal constructor(
         val unsettled = hashes.filterNot(::isSettled)
         var excess = unsettled.size - MAX_SPARK_SEND_HASHES
         val kept = unsettled.filterNot { hash -> (excess > 0 && isAged(hash)).also { if (it) excess-- } }
-        return kept to expiries.filterKeys { it in kept }
+        return KeptSends(kept, expiries.filterKeys { it in kept }, isCut = kept.size < unsettled.size)
     }
 
-    /** Drops the node's send of [paymentHash] unless [isKept] holds inside the write, as for a send recorded since. */
-    suspend fun removeLdkSendHash(paymentHash: String, isKept: () -> Boolean = { false }) {
+    /**
+     * Drops the node's send of [paymentHash] unless [isKept] holds for the cache inside the write, as for a send
+     * recorded since.
+     */
+    suspend fun removeLdkSendHash(paymentHash: String, isKept: (AppCacheData) -> Boolean = { false }) {
         val hash = paymentHash.lowercase()
         if (hash !in store.data.first().ldkSendHashes) return
         store.updateData {
-            if (isKept()) return@updateData it
+            if (isKept(it)) return@updateData it
             it.copy(ldkSendHashes = it.ldkSendHashes - hash, ldkSendExpiries = it.ldkSendExpiries - hash)
         }
     }
@@ -489,6 +533,7 @@ class CacheStore internal constructor(
     }
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class AppCacheData(
     val cachedRates: List<FxRate> = listOf(),
@@ -607,6 +652,21 @@ data class AppCacheData(
      * unless the Spark operators show it unsent.
      */
     val sparkRestoredAt: Long? = null,
+    /**
+     * How many channels the node listed last on this install, unusable and closing ones too. Null while that isn't
+     * known, as before the node first ran, after a wipe and after a restore. Written only when known, as the backup,
+     * which leaves it out, never held it.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val knownChannelCount: Int? = null,
+    /**
+     * When the last listing began, in epoch seconds, that left [ldkSendHashes] with every send the node shows as
+     * pending or paid whose invoice can still be paid. Null while one can be missing: on an install that kept them
+     * before this was known, once the cap dropped one, after a wipe and after a restore. Written only when known, as
+     * the backup, which leaves it out, never held it.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val ldkSendHashesCompleteAt: Long? = null,
 ) {
     fun isContactDetached(activityId: String, walletId: String): Boolean =
         scopedActivityId(walletId, activityId) in detachedActivityContacts
@@ -620,9 +680,10 @@ data class AppCacheData(
 
     /**
      * The cache without what only means something on this phone, which the backup leaves out and whose changes
-     * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers and the
-     * deposits this install sent. The receive address stays, since a restore keeps it out of reuse, and so does the
-     * Spark withdrawal in flight, which a restored install needs to record and settle it.
+     * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers, the
+     * number of channels, when the node's sends were complete and the deposits this install sent. The receive address
+     * stays, since a restore keeps it out of reuse, and so does the Spark withdrawal in flight, which a restored
+     * install needs to record and settle it.
      */
     fun withoutDeviceOnlyFields() = copy(
         cachedRates = listOf(),
@@ -637,6 +698,8 @@ data class AppCacheData(
         sparkHistoryUnseededSince = null,
         ldkHistoryUnseededSince = null,
         sparkRestoredAt = null,
+        knownChannelCount = null,
+        ldkSendHashesCompleteAt = null,
     )
 
     fun resetBip21() = copy(bip21 = "", bolt11 = "", bolt11PaymentHash = "", onchainAddress = "")

@@ -1725,7 +1725,7 @@ class PaykitWalletRequestsTest {
         whenever(rails.stagedPlan()).thenAnswer { stage.current }
         whenever(rails.began(any(), any())).thenAnswer { stage.began(it.getArgument(0), it.getArgument<String>(1)) }
         whenever(rails.paymentHash(any())).thenAnswer { it.getArgument<String>(0) }
-        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any()))
+        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any(), any()))
             .thenAnswer { paid += it.getArgument<String>(0) }
         val scope = appScope(Dispatchers.Unconfined, "PaykitWalletRequestsTest")
         return PaykitWalletPaymentMethod(rails, usdt = null, sut.journal, scope, lightningWait = Duration.ZERO)
@@ -3400,6 +3400,7 @@ class PaykitWalletRequestsTest {
             "waiting_for_list" to PaykitAutomaticPayResult.WAITING,
             "no_destination" to PaykitAutomaticPayResult.REFUSED,
             "unsupported_endpoint" to PaykitAutomaticPayResult.REFUSED,
+            "method_not_submitted" to PaykitAutomaticPayResult.NOT_SUBMITTED,
         )
 
         for ((code, end) in ends) {
@@ -3410,7 +3411,7 @@ class PaykitWalletRequestsTest {
         }
 
         // It takes no options, so nothing can confirm public endpoints to it.
-        verify(wallet, times(6)).payUnderAllowance(id, "0303".fromHex(), PaykitBitcoin.LIGHTNING_BOLT11)
+        verify(wallet, times(8)).payUnderAllowance(id, "0303".fromHex(), PaykitBitcoin.LIGHTNING_BOLT11)
         verify(wallet, never()).payRequest(any(), any())
         verify(wallet, never()).payWithoutRequest(any(), any(), any())
         verify(wallet, never()).contactDestinationPreview(any(), any(), any())
