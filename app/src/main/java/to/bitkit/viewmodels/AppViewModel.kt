@@ -3842,12 +3842,15 @@ class AppViewModel @Inject constructor(
         if (_sendUiState.value.hardwareWalletId == null) setSendEffect(SendEffect.ReviewAgain)
     }
 
+    private fun logReviewChanged() = Logger.info("Asking to swipe again on a review that changed", context = TAG)
+
     private fun goesAsSwiped(payment: ContactPaymentContext, state: SendUiState): Boolean {
         val (session, way) = swipedContactWay ?: return true
         val isAsSwiped = way == payment.reviewedWay(state) && !state.differsFromSwiped()
         if (session != sendSession || isAsSwiped) return true
         // Its warnings and PIN were for the way shown then, so what came in since is approved with another swipe.
         _sendUiState.update { it.copy(confirmedWarnings = persistentListOf()) }
+        logReviewChanged()
         setSendEffect(SendEffect.ReviewAgain)
         return false
     }
@@ -4330,7 +4333,10 @@ class AppViewModel @Inject constructor(
             }
 
             isReviewChanged -> setSendEffect(SendEffect.ShowPaykitConfirmation(step))
-            step == SendRoute.Confirm -> setSendEffect(SendEffect.ReviewAgain)
+            step == SendRoute.Confirm -> {
+                logReviewChanged()
+                setSendEffect(SendEffect.ReviewAgain)
+            }
         }
         refreshOnchainSendIfNeeded()
         estimateLightningRoutingFeesIfNeeded()
@@ -6467,7 +6473,11 @@ class AppViewModel @Inject constructor(
         Logger.debug("Swipe to pay event, checking send confirmation conditions", context = TAG)
         // A payment link can open another send at any time, and a swipe pays only the one it was made on.
         if (session != sendSession) return
-        if (!_sendUiState.value.isAmountInputValid || !_sendUiState.value.isHardwareReviewReady) return
+        if (!_sendUiState.value.isAmountInputValid || !_sendUiState.value.isHardwareReviewReady) {
+            // Its circle waits at the end, so it goes back rather than staying there with nothing running.
+            setSendEffect(SendEffect.ReviewAgain)
+            return
+        }
         swipedSend = approved ?: _sendUiState.value.let {
             SwipedSend(session, it.amount, it.selectedFundingSource(), it.onchainFeeUi)
         }
@@ -6737,7 +6747,7 @@ class AppViewModel @Inject constructor(
     /** Asks to review [send] again when it isn't what the swipe approved. Returns whether it did. */
     private fun asksToReviewAgain(send: SendUiState): Boolean {
         if (!send.differsFromSwiped()) return false
-        Logger.info("Asking to review a send whose amount or balance changed", context = TAG)
+        logReviewChanged()
         returnToReview()
         return true
     }
@@ -8679,8 +8689,10 @@ class AppViewModel @Inject constructor(
         Logger.debug("Payment checks confirmed, proceeding…", context = TAG)
         val session = swipedSend?.session ?: sendSession
         // The PIN or biometrics were for the send that was swiped, once its warnings were accepted.
-        if (isSwipeUnchecked || isSwipeOfEarlierSend() || _sendUiState.value.differsFromSwiped()) {
+        val isReviewChanged = _sendUiState.value.differsFromSwiped()
+        if (isSwipeUnchecked || isSwipeOfEarlierSend() || isReviewChanged) {
             _sendUiState.update { it.copy(shouldConfirmPay = false) }
+            if (isReviewChanged) logReviewChanged()
             setSendEffect(SendEffect.ReviewAgain)
             return
         }
