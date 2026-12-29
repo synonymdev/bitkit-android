@@ -187,6 +187,8 @@ class PaykitWalletSubscriptionsTest {
         whenever { wallet.requests() }.thenReturn(requestList())
         whenever { wallet.recurringRequests() }.thenReturn(recurringRequestList())
         whenever { wallet.blockedCounterparties() }.thenReturn(emptyList())
+        whenever { wallet.acceptSubscription(any(), anyOrNull()) }
+            .thenReturn(SentMessage("message", MessageDelivery.Queued(0uL, null)))
         whenever { orderPayments.find(any()) }.thenReturn(emptyMap())
         sut = createSut()
     }
@@ -2132,13 +2134,18 @@ class PaykitWalletSubscriptionsTest {
         }
 
     @Test
-    fun `a subscription accepted earlier, as on another device, is subscribed to all the same`() = runTest {
+    fun `one accepted earlier, as on another device, is subscribed to without approving what is due`() = runTest {
         withDays {
+            nowMs = DAY + 1
             whenever(wallet.acceptSubscription(any(), anyOrNull()))
                 .thenAnswer { throw WalletException.Permanent(failure("subscribed")) }
-            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
+            whenever(wallet.periodDestinationPreview(any(), any(), any())).thenReturn(listOf(shown()))
 
-            assertEquals(day(0), sut.subscribed(proposal(day(0)))?.request?.period)
+            val due = sut.subscribed(proposal(day(1)))
+
+            assertEquals(day(1), due?.request?.period)
+            assertNull(due?.destinations)
         }
     }
 
