@@ -5,7 +5,10 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -37,6 +40,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -66,8 +70,9 @@ private val Padding = 8.dp
  * the swipe is refused and the circle goes back.
  *
  * [confirms] is what the swipe approves, as shown. With it, a button that goes off and on again leaves a swipe under
- * way alone: at its end it counts if the button is on and [confirms] is what it was as the swipe began, else the circle
- * goes back. Without it, nothing tells whether the same is still shown, so the circle goes back as the button goes off.
+ * way alone: at its end it counts if the button is on and [confirms] is what it was as the finger touched the circle,
+ * else the circle goes back. Without it, nothing tells whether the same is still shown, so the circle goes back as the
+ * button goes off.
  */
 @Composable
 fun SwipeToConfirm(
@@ -113,7 +118,7 @@ fun SwipeToConfirm(
         )
     }
 
-    LaunchedEffect(isReady) {
+    LaunchedEffect(isReady, confirmed) {
         if (isReady || !isSwiping || !confirmed && confirms != null) return@LaunchedEffect
         isSwiping = false
         // Not in this effect, which ends as the button goes on again
@@ -180,45 +185,47 @@ fun SwipeToConfirm(
                     .offset { IntOffset(x = (panX.value.toDp() - InvisibleBorder).toPx().roundToInt(), y = 0) }
                     .size(GrabSize)
                     .pointerInput(Unit) {
-                        var swiped: Any? = null
-                        detectHorizontalDragGestures(
-                            onDragStart = {
-                                swiped = currentConfirms
-                                isSwiping = currentIsReady && !isConfirming
-                            },
-                            onHorizontalDrag = { _, dragAmount ->
+                        // This starts anew with another display density, without the end of a swipe under way
+                        isSwiping = false
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (!currentIsReady || isSwiping || isConfirming) return@awaitEachGesture
+                            isSwiping = true
+                            val touched = currentConfirms
+                            // Touched on its way back, the circle has still to be swiped all the way from there
+                            var startX = 0f
+                            fun move(dragAmount: Float) {
                                 scope.launch {
                                     if (!isSwiping) return@launch
-                                    val newValue = (panX.value + dragAmount).coerceIn(0f, currentMaxPanX)
-                                    panX.snapTo(newValue)
+                                    panX.snapTo((panX.value + dragAmount).coerceIn(0f, currentMaxPanX))
                                 }
-                            },
-                            onDragEnd = {
-                                // What the payer released on, even if the screen changes before this is launched
-                                val release = currentOnRelease
-                                val confirm = currentOnConfirm
-                                val isSame = currentIsReady && currentConfirms == swiped
-                                scope.launch {
-                                    if (!isSwiping) return@launch
-                                    isSwiping = false
-                                    if (isSame && panX.value > currentMaxPanX * 0.8f && release()) {
-                                        isConfirming = true
-                                        panX.animateTo(currentMaxPanX, spring())
-                                        confirm()
-                                        isConfirming = false
-                                    } else {
-                                        panX.animateTo(0f, spring())
-                                    }
-                                }
-                            },
-                            onDragCancel = {
-                                scope.launch {
-                                    if (!isSwiping) return@launch
-                                    isSwiping = false
+                            }
+                            val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
+                                change.consume()
+                                startX = panX.value
+                                move(overSlop)
+                            }
+                            val isReleased = drag != null && horizontalDrag(drag.id) {
+                                move(it.positionChange().x)
+                                it.consume()
+                            }
+                            // What the payer released on, even if the screen changes before this is launched
+                            val release = currentOnRelease
+                            val confirm = currentOnConfirm
+                            val isSame = isReleased && currentIsReady && currentConfirms == touched
+                            scope.launch {
+                                if (!isSwiping) return@launch
+                                isSwiping = false
+                                if (isSame && panX.value - startX > currentMaxPanX * 0.8f && release()) {
+                                    isConfirming = true
+                                    panX.animateTo(currentMaxPanX, spring())
+                                    confirm()
+                                    isConfirming = false
+                                } else {
                                     panX.animateTo(0f, spring())
                                 }
-                            },
-                        )
+                            }
+                        }
                     }
                     .testTag("GRAB")
             ) {

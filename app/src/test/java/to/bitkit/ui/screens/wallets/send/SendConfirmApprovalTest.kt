@@ -262,7 +262,7 @@ class SendConfirmApprovalTest {
     }
 
     @Test
-    fun `a swipe refused as soon as it is handled goes back`() {
+    fun `a swipe refused as soon as it is handled goes back and takes another one`() {
         val handle = SavedStateHandle()
         onEvent = { handle.resetSendConfirm() }
         renderSend(handle = handle)
@@ -273,6 +273,36 @@ class SendConfirmApprovalTest {
         composeRule.waitForIdle()
 
         assertEquals(false, isLocked)
+        assertEquals(start, composeRule.onNodeWithTag("GRAB").getBoundsInRoot().left)
+
+        dragPastThreshold()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitUntil { events.size == 2 }
+        assertEquals(listOf(reviewed, reviewed), released)
+    }
+
+    @Test
+    fun `a circle caught as it goes back for a prepared fee does not approve that fee`() {
+        renderSend()
+        val start = composeRule.onNodeWithTag("GRAB").getBoundsInRoot().left
+        swipeToTheEnd()
+        composeRule.waitForIdle()
+        val end = composeRule.onNodeWithTag("GRAB").getBoundsInRoot().left
+        composeRule.mainClock.autoAdvance = false
+
+        composeRule.runOnUiThread {
+            shown = reviewed.copy(onchainFeeUi = OnchainFeeUi(sats = 500L), isPreparedFeeReview = true)
+        }
+        composeRule.mainClock.advanceTimeUntil { composeRule.onNodeWithTag("GRAB").getBoundsInRoot().left < end }
+        composeRule.onNodeWithTag("GRAB").performTouchInput {
+            down(center)
+            moveBy(Offset(x = viewConfiguration.touchSlop + 1f, y = 0f))
+            up()
+        }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(reviewed), released)
         assertEquals(start, composeRule.onNodeWithTag("GRAB").getBoundsInRoot().left)
     }
 

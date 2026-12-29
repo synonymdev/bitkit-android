@@ -20,6 +20,11 @@ import to.bitkit.ui.theme.AppThemeSurface
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
+private val WIDTH = 300.dp
+
+/** What the circle travels: the width without the padding and the circle itself. */
+private val TRACK = WIDTH - 16.dp - 60.dp
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
 class SwipeToConfirmTest {
@@ -185,6 +190,120 @@ class SwipeToConfirmTest {
         assertEquals(emptyList(), calls)
     }
 
+    @Test
+    fun `a swipe confirms only what was shown as the finger touched the circle`() {
+        render(isAccepted = true)
+        val changes = listOf({ confirms = "20 to Ann" }, { isEnabled = true })
+        for ((index, change) in changes.withIndex()) {
+            confirms = "10 to Ann"
+            isEnabled = index == 0
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("GRAB").performTouchInput { down(center) }
+            change()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("GRAB").performTouchInput {
+                repeat(10) { moveBy(Offset(x = 21.dp.toPx(), y = 0f)) }
+                up()
+            }
+            composeRule.waitForIdle()
+
+            assertEquals(0f, progress.floatValue)
+        }
+        assertEquals(emptyList(), calls)
+    }
+
+    @Test
+    fun `a circle caught on its way back has to be swiped all the way again`() {
+        confirms = "10 to Ann"
+        render(isAccepted = true)
+        refuseAndCatchOnWayBack()
+
+        // To the end, though from where it was caught
+        val rest = TRACK * (1.1f - progress.floatValue)
+        composeRule.onNodeWithTag("GRAB").performTouchInput {
+            down(center)
+            moveBy(Offset(x = viewConfiguration.touchSlop + 1f, y = 0f))
+            repeat(5) { moveBy(Offset(x = rest.toPx() / 5, y = 0f)) }
+            up()
+        }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        assertEquals(emptyList(), calls)
+        assertEquals(0f, progress.floatValue)
+
+        swipe()
+        composeRule.waitForIdle()
+        assertEquals(listOf("release", "confirm"), calls)
+    }
+
+    @Test
+    fun `a circle touched on its way back still goes back and takes another swipe`() {
+        confirms = "10 to Ann"
+        render(isAccepted = true)
+        refuseAndCatchOnWayBack()
+
+        composeRule.onNodeWithTag("GRAB").performTouchInput {
+            down(center)
+            up()
+        }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        assertEquals(0f, progress.floatValue)
+
+        swipe()
+        composeRule.waitForIdle()
+        assertEquals(listOf("release", "confirm"), calls)
+    }
+
+    @Test
+    fun `a circle left at the end goes back at the next touch and confirms nothing`() {
+        render(isAccepted = true)
+        swipe()
+        composeRule.waitForIdle()
+        assertEquals(1f, progress.floatValue)
+
+        composeRule.onNodeWithTag("GRAB").performTouchInput {
+            down(center)
+            repeat(3) { moveBy(Offset(x = -10.dp.toPx(), y = 0f)) }
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("release", "confirm"), calls)
+        assertEquals(0f, progress.floatValue)
+    }
+
+    @Test
+    fun `a swipe under way ends as something else confirms while its button is off`() {
+        confirms = "10 to Ann"
+        render(isAccepted = true)
+        drag()
+
+        isEnabled = false
+        composeRule.waitForIdle()
+        isConfirmed = true
+        composeRule.waitForIdle()
+        isConfirmed = false
+        isEnabled = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitForIdle()
+
+        assertEquals(emptyList(), calls)
+    }
+
+    /** Ends a swipe on another payment than it began on, and stops the clock while its circle goes back. */
+    private fun refuseAndCatchOnWayBack() {
+        drag()
+        confirms = "20 to Ann"
+        composeRule.waitForIdle()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.mainClock.advanceTimeUntil { progress.floatValue < 0.8f }
+        assertTrue(progress.floatValue > 0.4f)
+    }
+
     /** Past the threshold, with the finger still down. */
     private fun drag() {
         composeRule.onNodeWithTag("GRAB").performTouchInput {
@@ -209,7 +328,7 @@ class SwipeToConfirmTest {
             AppThemeSurface {
                 SwipeToConfirm(
                     onConfirm = { calls += "confirm" },
-                    modifier = Modifier.width(300.dp),
+                    modifier = Modifier.width(WIDTH),
                     onRelease = {
                         calls += "release"
                         isAccepted
