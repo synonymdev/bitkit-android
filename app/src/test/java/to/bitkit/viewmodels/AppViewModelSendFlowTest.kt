@@ -3582,6 +3582,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 sut.setSendEvent(SendEvent.PayConfirmed)
                 advanceUntilIdle()
                 assertFalse(sut.sendUiState.value.shouldConfirmPay)
+                assertEquals(SendEffect.ReviewAgain, awaitItem())
                 expectNoEvents()
 
                 sut.setSendEvent(SendEvent.SpeedAndFee)
@@ -4671,7 +4672,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `swipe and confirm do nothing while the retained record check is pending`() = test {
+    fun `swipe and confirm pay nothing while the retained record check is pending`() = test {
         stubRetainedReviewFiatValue()
         setSendState(retainedReviewState())
         assertTrue(sut.sendUiState.value.isRetainedSendCheckPending)
@@ -4682,6 +4683,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
             assertFalse(sut.sendUiState.value.shouldConfirmPay)
             assertNull(sut.sendUiState.value.showSanityWarningDialog)
+            assertEquals(SendEffect.ReviewAgain, awaitItem())
 
             setSendState(sut.sendUiState.value.copy(shouldConfirmPay = true))
             sut.setSendEvent(SendEvent.PayConfirmed)
@@ -11301,7 +11303,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val txid = "ab".repeat(32)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         stubOnchainSend(address, 1_000u, Result.success(OnchainSendOutcome.Rejected(txid, "broadcast refused")))
-        setSendState(SendUiState(address = address, amount = 1_000u, payMethod = SendMethod.ONCHAIN))
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            )
+        )
 
         sut.sendEffect.test {
             confirmCurrentPayment()
@@ -11319,7 +11328,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val txid = "cd".repeat(32)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         stubOnchainSend(address, 1_000u, Result.success(OnchainSendOutcome.Unknown(txid)))
-        setSendState(SendUiState(address = address, amount = 1_000u, payMethod = SendMethod.ONCHAIN))
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            )
+        )
 
         sut.sendEffect.test {
             confirmCurrentPayment()
@@ -11334,7 +11350,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val txid = "ab".repeat(32)
         balanceState.value = BalanceState(maxSendOnchainSats = 1_000uL)
         stubOnchainSend(address, 1_000uL, Result.success(OnchainSendOutcome.Accepted(txid, 900uL)))
-        setSendState(SendUiState(address = address, amount = 1_000uL, payMethod = SendMethod.ONCHAIN))
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = 1_000uL,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            )
+        )
         sut.sendEffect.test {
             confirmCurrentPayment()
             awaitItem()
@@ -11348,7 +11371,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val address = "bcrt1qoutererror"
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         stubOnchainSend(address, 1_000u, Result.failure(IllegalStateException("outcome unknown")))
-        setSendState(SendUiState(address = address, amount = 1_000u, payMethod = SendMethod.ONCHAIN))
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            )
+        )
 
         sut.sendEffect.test {
             confirmCurrentPayment()
@@ -11423,7 +11453,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             originalInputs = listOf(to.bitkit.repositories.OnchainSendInput("11".repeat(32), 0u)),
         )
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
-        setSendState(SendUiState(address = "bcrt1qdifferentrecipient", amount = 2_000u, payMethod = SendMethod.ONCHAIN))
+        setSendState(
+            SendUiState(
+                address = "bcrt1qdifferentrecipient",
+                amount = 2_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            )
+        )
         stubOnchainSend("bcrt1qdifferentrecipient", 2_000u, Result.failure(OnchainSendBlockedError(previous)))
         whenever(lightningRepo.completeAcceptedOrdinaryFollowup(txid))
             .doSuspendableAnswer { Unit }
@@ -13219,6 +13256,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         } finally {
             Dispatchers.setMain(testDispatcher)
         }
+    }
+
+    @Test
+    fun `a swipe on an amount that no longer holds as it is handled goes back`() = test {
+        showReviewPayableBothWays()
+        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+        setSendState(sut.sendUiState.value.copy(isAmountInputValid = false))
+
+        sut.sendEffect.test {
+            swipeToPay()
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
     }
 
     @Test
