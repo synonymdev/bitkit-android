@@ -911,7 +911,9 @@ class PaykitAutomaticPayments internal constructor(
             val payers = paying.filter { kept.covers(it, request) }
             val fitting = (payers + checkedAgain(request, kept, listed)).filter { it.fits(sats) }
             val rest = unanswered.subList(index + 1, unanswered.size)
-            requests().noteMoreInPass { rest.any { (next, nextSats) -> canPay(next, nextSats, paying, kept) } }
+            requests().noteMoreInPass {
+                rest.any { (next, nextSats) -> !isHeldBack(next) && canPay(next, nextSats, paying, kept) }
+            }
             when {
                 payers.isEmpty() -> Unit
                 !isStillUnanswered(request, paying) -> Unit
@@ -934,12 +936,15 @@ class PaykitAutomaticPayments internal constructor(
         allowances.refresh()
     }
 
+    // Not one the user has open, nor one that waits for the node: nothing has to wait for those.
     private fun canPay(
         request: PaykitIncomingRequest,
         sats: ULong,
         paying: List<PaykitAllowance>,
         kept: PaykitAllowanceState,
-    ): Boolean = canPay(sats) && paying.any { it.isReadyToPay && it.fits(sats) && kept.covers(it, request) }
+    ): Boolean = canPay(sats) && request.key != openRequest.value &&
+        (request.key !in awaitingNode || lightning.isNodeRunning()) &&
+        paying.any { it.isReadyToPay && it.fits(sats) && kept.covers(it, request) }
 
     // The user can have begun to pay by hand during the checks. That goes first, and what it left is looked at anew.
     // All of that is asked again right before a payment goes out, see [stillPays].

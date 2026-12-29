@@ -3556,6 +3556,26 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `the rest doesn't wait for a request of the pass that the user has open`() = runTest {
+        startPaying()
+        val waits = mutableListOf<Boolean>()
+        pay = {
+            plans.began(attemptId)
+            waits += requests.isAutomaticPaymentFirst
+            paidResult(it)
+        }
+        val covered = listOf(receive(1), receive(2))
+        sut.setOpenRequest(covered[1])
+        arrive()
+
+        sut.onReceived(isAtEnd = true, mayStart = true)
+        sut.pay()
+
+        assertEquals(covered.take(1), paid.map { it.first })
+        assertEquals(listOf(false), waits)
+    }
+
+    @Test
     fun `the rest also waits for a payment of the pass that could be made only as the one before it began`() = runTest {
         startPaying()
         val waits = mutableListOf<Boolean>()
