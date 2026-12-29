@@ -19,6 +19,7 @@ import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -267,7 +268,7 @@ class CacheStoreTest : BaseUnitTest() {
     @Test
     fun `a pending node send behind the cap of paid ones stays kept`() = test {
         val paid = settledHashes()
-        sut.seedLdkSendHashes(listOf("pending") + paid)
+        sut.seedLdkSendHashes(listOf("pending") + paid) { true }
 
         sut.trimLdkSendHashes(
             paid = paid.toSet(),
@@ -422,11 +423,11 @@ class CacheStoreTest : BaseUnitTest() {
 
         store.trimListed(sends.associateWith { null })
         assertEquals(sends.drop(1), store.data.first().ldkSendHashes)
-        assertFalse(store.data.first().ldkSendHashesComplete, "The cap dropped the oldest one")
+        assertNull(store.data.first().ldkSendHashesCompleteAt, "The cap dropped the oldest one")
 
         store.trimListed(sends.associateWith { NOW + 3_600 })
         assertEquals(sends, store.data.first().ldkSendHashes)
-        assertTrue(store.data.first().ldkSendHashesComplete)
+        assertEquals(NOW, store.data.first().ldkSendHashesCompleteAt)
     }
 
     @Test
@@ -440,7 +441,7 @@ class CacheStoreTest : BaseUnitTest() {
         val data = store.data.first()
         assertEquals(listOf("unexpired", "unknown"), data.ldkSendHashes)
         assertEquals(mapOf("unexpired" to NOW + 1), data.ldkSendExpiries)
-        assertTrue(data.ldkSendHashesComplete)
+        assertEquals(NOW, data.ldkSendHashesCompleteAt)
     }
 
     @Test
@@ -456,14 +457,39 @@ class CacheStoreTest : BaseUnitTest() {
             live = emptySet(),
         )
         assertEquals(listOf("unknown"), store.data.first().ldkSendHashes)
-        assertTrue(store.data.first().ldkSendHashesComplete)
+        assertEquals(NOW, store.data.first().ldkSendHashesCompleteAt)
 
         val paid = settledHashes()
         paid.forEach { store.addLdkSendHash(it) }
         val listed = paid.toSet() + "unknown"
         store.trimLdkSendHashes(paid = listed, failed = emptySet(), listed = listed, live = emptySet())
         assertEquals(paid, store.data.first().ldkSendHashes)
-        assertFalse(store.data.first().ldkSendHashesComplete)
+        assertNull(store.data.first().ldkSendHashesCompleteAt)
+    }
+
+    @Test
+    fun `a listing of the later sends alone keeps a node's sends complete but never makes them so`() = test {
+        val store = expiringStore()
+        store.trimListed(mapOf("later" to null), isWhole = false)
+        assertEquals(listOf("later"), store.data.first().ldkSendHashes)
+        assertNull(store.data.first().ldkSendHashesCompleteAt)
+
+        store.trimListed(mapOf("earlier" to null, "later" to null))
+        store.trimListed(mapOf("latest" to null), listedAt = NOW + 60, isWhole = false)
+        assertEquals(setOf("earlier", "later", "latest"), store.data.first().ldkSendHashes.toSet())
+        assertEquals(NOW + 60, store.data.first().ldkSendHashesCompleteAt)
+    }
+
+    @Test
+    fun `a dropped send leaves the others complete only if they were when it was recorded`() = test {
+        for (wereComplete in listOf(true, false)) {
+            val store = expiringStore(AppCacheData(ldkSendHashes = listOf("h"), ldkSendHashesCompleteAt = NOW))
+
+            store.removeLdkSendHash("h", wereComplete)
+
+            assertEquals(emptyList(), store.data.first().ldkSendHashes)
+            assertEquals(NOW.takeIf { wereComplete }, store.data.first().ldkSendHashesCompleteAt)
+        }
     }
 
     @Test
@@ -472,12 +498,21 @@ class CacheStoreTest : BaseUnitTest() {
 
         sut.trimLdkSendHashes(paid = setOf("paid"), failed = emptySet(), listed = setOf("paid"), live = emptySet())
 
-        assertFalse(sut.data.first().ldkSendHashesComplete)
+        assertNull(sut.data.first().ldkSendHashesCompleteAt)
     }
 
     /** A listing that shows [sends] as paid, with their invoices' expiries. */
-    private suspend fun CacheStore.trimListed(sends: Map<String, Long?>) =
-        trimLdkSendHashes(paid = sends.keys, failed = emptySet(), listed = sends.keys, live = emptySet(), sends = sends)
+    private suspend fun CacheStore.trimListed(
+        sends: Map<String, Long?>,
+        listedAt: Long = NOW,
+        isWhole: Boolean = true,
+    ) = trimLdkSendHashes(
+        paid = sends.keys,
+        failed = emptySet(),
+        listed = sends.keys,
+        live = emptySet(),
+        sends = ListedLdkSends(sends, listedAt, isWhole),
+    )
 
     private fun expiringStore(data: AppCacheData = AppCacheData()) = CacheStore(
         InMemoryDataStore(data),

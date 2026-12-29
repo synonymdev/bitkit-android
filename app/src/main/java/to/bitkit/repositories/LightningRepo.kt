@@ -75,6 +75,7 @@ import org.lightningdevkit.ldknode.Txid
 import to.bitkit.async.appScope
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
+import to.bitkit.data.ListedLdkSends
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
@@ -2083,7 +2084,7 @@ class LightningRepo @Inject constructor(
         val isNodeRunning = _lightningState.value.nodeLifecycleState.isRunning()
         if (isWiping || isNodeRunning || !sparkRepo.canSend(amountSats)) return false
         val cache = cached.value ?: return false
-        val isHistoryKnown = cache.ldkSendHashesComplete && cache.ldkHistoryUnseededSince == null
+        val isHistoryKnown = cache.ldkSendHashesCompleteAt != null && cache.ldkHistoryUnseededSince == null
         if (cache.knownChannelCount != 0 || !isHistoryKnown) return false
         val key = bolt11?.let { ldkSendKey(it, paymentHash(it)) } ?: return true
         return key !in cache.ldkSendHashes && !ldkSendsInFlight.containsKey(key)
@@ -2440,7 +2441,7 @@ class LightningRepo @Inject constructor(
                 Logger.warn("Refused a Spark send of '$key' until the node lists its earlier send", context = TAG)
                 throw ServiceError.NodeNotStarted()
             }
-            val isHistoryKnown = if (waitsForNode) cache.ldkSendHashesSeeded else cache.ldkSendHashesComplete
+            val isHistoryKnown = if (waitsForNode) cache.ldkSendHashesSeeded else cache.ldkSendHashesCompleteAt != null
             if (!isHistoryKnown) {
                 Logger.warn("Refused a Spark send until the node lists its earlier payments once", context = TAG)
                 throw ServiceError.NodeNotStarted()
@@ -2545,7 +2546,8 @@ class LightningRepo @Inject constructor(
         try {
             ldkSendsInFlight.merge(key, 1, Int::plus)
             isCounted = true
-            val wasRecorded = key in cacheStore.data.first().ldkSendHashes
+            val cacheBefore = cacheStore.data.first()
+            val wasRecorded = key in cacheBefore.ldkSendHashes
             val recordedAt = ldkSendRecords.incrementAndGet()
             val recordedAtBefore = ldkSendRecordedAt.put(key, recordedAt)
             cacheStore.addLdkSendHash(key, invoiceExpiresAt(bolt11))
@@ -2579,7 +2581,8 @@ class LightningRepo @Inject constructor(
                 if (!wasRecorded && recordedAtBefore == null) {
                     // The refusal reaches the caller even when this write fails: a hash left behind only holds a
                     // Spark retry until the node's payments show no send.
-                    runSuspendCatching { cacheStore.removeLdkSendHash(key, isKept = isHeldElsewhere) }
+                    val wereComplete = cacheBefore.ldkSendHashesCompleteAt != null
+                    runSuspendCatching { cacheStore.removeLdkSendHash(key, wereComplete, isKept = isHeldElsewhere) }
                         .onFailure { Logger.warn("Failed to drop refused node send '$key'", it, context = TAG) }
                 }
                 return@executeWhenNodeRunning Result.failure(ServiceError.PaymentStoppedAtSubmission())
@@ -2622,26 +2625,36 @@ class LightningRepo @Inject constructor(
         // Read after the records, as a send counts as in flight before it is recorded, so one of the two shows it.
         val recordsBefore = ldkSendRecords.get()
         val inFlightBefore = ldkSendsInFlight.keys.toSet()
-        return listPaymentsOrNull()?.also { keepLdkSendHashes(it, recordsBefore, inFlightBefore) }
+        val wipesBefore = wipeCount.get()
+        // A wipe under way was counted already, and the node still lists the wiped wallet's payments until it stops.
+        val wasWiping = isWiping
+        val listedAt = nowMillis().milliseconds.inWholeSeconds
+        return listPaymentsOrNull()?.also {
+            keepLdkSendHashes(it, listedAt, recordsBefore, inFlightBefore) {
+                !wasWiping && !isWiping && wipeCount.get() == wipesBefore
+            }
+        }
     }
 
     /**
-     * Keeps the node's pending and paid sends once, so those made before sends were kept hold Spark too, and again
-     * while some may be missing, then trims the ones listed failed only or paid with an expired invoice. A send that
-     * may still be pending always holds Spark: one in flight, also one in flight before the listing ([inFlightBefore])
-     * that ended while it was read, or recorded after [recordsBefore] meanwhile, can show an earlier failed attempt.
+     * Keeps the node's pending and paid sends once, so those made before sends were kept hold Spark too, and then any
+     * that aren't kept, as one made with the wallet on another phone, and trims the ones listed failed only or paid
+     * with an expired invoice. A send that may still be pending always holds Spark: one in flight, also one in flight
+     * before the listing ([inFlightBefore]) that ended while it was read, or recorded after [recordsBefore] meanwhile,
+     * can show an earlier failed attempt. Keeps nothing unless [isWalletCurrent].
      */
     private suspend fun keepLdkSendHashes(
         payments: List<PaymentDetails>,
+        listedAt: Long,
         recordsBefore: Long,
         inFlightBefore: Set<String>,
+        isWalletCurrent: () -> Boolean,
     ) {
         val outbound = payments.filter { it.direction == PaymentDirection.OUTBOUND }
         val sends = outbound.filter { it.status != PaymentStatus.FAILED }.sortedBy { it.latestUpdateTimestamp }
-        val invoices = sends.mapNotNull { it.kind as? PaymentKind.Bolt11 }
-        val sendHashes = invoices.map { it.hash }
-        cacheStore.seedLdkSendHashes(sendHashes)
-        cacheStore.seedRestoredLdkSendHashes(sendHashes)
+        val sendHashes = sends.mapNotNull { (it.kind as? PaymentKind.Bolt11)?.hash }
+        cacheStore.seedLdkSendHashes(sendHashes, isWalletCurrent)
+        cacheStore.seedRestoredLdkSendHashes(sendHashes, isWalletCurrent)
         val hashes = { status: PaymentStatus ->
             outbound.filter { it.status == status }
                 .mapNotNullTo(mutableSetOf()) { (it.kind as? PaymentKind.Bolt11)?.hash?.lowercase() }
@@ -2651,16 +2664,21 @@ class LightningRepo @Inject constructor(
         val paid = hashes(PaymentStatus.SUCCEEDED)
         val failed = hashes(PaymentStatus.FAILED) - paid - live
         val listed = outbound.mapNotNullTo(mutableSetOf()) { (it.kind as? PaymentKind.Bolt11)?.hash?.lowercase() }
-        // The invoices are read only while a kept send may be missing, as the list can be long.
-        val missing = invoices.takeUnless { cacheStore.data.first().ldkSendHashesComplete }
-            ?.associate { it.hash.lowercase() to it.bolt11?.let(::invoiceExpiresAt) }
+        // Once the kept sends were complete only a later one can be missing, so no older invoice is read again.
+        val completeAt = cacheStore.data.first().ldkSendHashesCompleteAt
+        val newSince = completeAt?.let { it - LISTED_AGAIN_SECS } ?: 0L
+        val expiries = sends
+            .filter { it.latestUpdateTimestamp.toEpochSeconds() >= newSince }
+            .mapNotNull { it.kind as? PaymentKind.Bolt11 }
+            .associate { it.hash.lowercase() to it.bolt11?.let(::invoiceExpiresAt) }
         // A send recorded while the listing was read or trimmed keeps its hash and its record.
         cacheStore.trimLdkSendHashes(
             paid = paid - live,
             failed = failed,
             listed = listed,
             live = live,
-            sends = missing,
+            sends = ListedLdkSends(expiries, listedAt, isWhole = completeAt == null),
+            isWalletCurrent = isWalletCurrent,
         ) {
             ldkSendsInFlight.containsKey(it) || (ldkSendRecordedAt[it] ?: 0L) > recordsBefore
         }
@@ -4394,6 +4412,12 @@ class LightningRepo @Inject constructor(
         /** Max time an operation waits for a starting node to run. */
         private val NODE_RUN_WAIT_TIMEOUT = 1.minutes
         private val NODE_LISTING_POLL_DELAY = 500.milliseconds
+
+        /**
+         * How long before the last complete listing began a send counts as new to the next one, as another phone's
+         * clock, which dated it, can be behind.
+         */
+        private const val LISTED_AGAIN_SECS = 24L * 60 * 60
 
         /** How often the node is asked to watch an address type it doesn't take, as during another change of them. */
         private const val WATCH_TYPES_ATTEMPTS = 3
