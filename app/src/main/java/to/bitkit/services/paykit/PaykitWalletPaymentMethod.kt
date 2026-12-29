@@ -651,6 +651,7 @@ class PaykitWalletPaymentMethod(
     // Started at once, so its attempt is saved before Paykit can ask for it.
     override suspend fun pay(payment: MethodPayment): MethodOutcome =
         scope.async(start = CoroutineStart.UNDISPATCHED) {
+            Logger.info("Paykit's payment method began", context = TAG)
             runSuspendCatching { payToTheEnd(payment) }.also {
                 Logger.info("Paykit's payment method ended with '${logName(it)}'", context = TAG)
             }.getOrThrow()
