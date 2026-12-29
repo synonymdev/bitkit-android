@@ -15,8 +15,10 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -28,6 +30,7 @@ import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.TransferRepo
+import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.GivenAddressFixture
@@ -50,6 +53,7 @@ class TransferViewModelTest : BaseUnitTest() {
     private val clock = mock<Clock>()
     private val sparkState = MutableStateFlow(SparkState())
     private val sparkRepo = mock<SparkRepo>()
+    private val walletRepo = mock<WalletRepo>()
     private val addressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
 
     @Before
@@ -72,6 +76,7 @@ class TransferViewModelTest : BaseUnitTest() {
         transferRepo = transferRepo,
         clock = clock,
         sparkRepo = sparkRepo,
+        walletRepo = walletRepo,
         addressReservationRepo = reservations,
     ).apply { sharesNodeChain = { true } }
 
@@ -250,6 +255,26 @@ class TransferViewModelTest : BaseUnitTest() {
 
         sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
         assertFalse(sut.isSparkWithdrawFailed.value)
+    }
+
+    @Test
+    fun `the balance forgets spark's part before a withdrawal and once it ended, however it ended`() = test {
+        for (result in listOf(Result.success(Unit), Result.failure(AppError(PAY_ERROR)))) {
+            clearInvocations(walletRepo, sparkRepo)
+            sparkState.value = SparkState(balanceSats = SPARK_SATS)
+            whenever { sparkRepo.withdrawAll(any(), any()) }.thenReturn(result)
+            sut.beginSavingsTransfer()
+            sut.loadSparkWithdrawFee(SPARK_SATS)
+            advanceUntilIdle()
+            sut.onTransferToSavingsConfirm(channels = emptyList(), withdrawSpark = true)
+            sut.closeSelectedChannels()
+
+            inOrder(walletRepo, sparkRepo) {
+                verify(walletRepo).forgetSparkSplit()
+                verify(sparkRepo).withdrawAll(any(), any())
+                verify(walletRepo).forgetSparkSplit()
+            }
+        }
     }
 
     @Test
