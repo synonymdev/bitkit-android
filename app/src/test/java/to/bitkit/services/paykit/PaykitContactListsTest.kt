@@ -2048,6 +2048,31 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `no list goes out while a call the user waits for has the wallet, and all go after it`() = test {
+        val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        val publishing = CompletableDeferred<Unit>()
+        var isFirst = true
+        whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer {
+            if (isFirst) publishing.also { isFirst = false }.await()
+            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to it.getArgument(1)
+        }
+        open(wallet = wallet)
+
+        val duringCall = sut.withoutLists {
+            publishing.complete(Unit)
+            runCurrent()
+            read()
+            seen().map { it.first }
+        }
+
+        assertEquals(listOf(ALICE), duringCall, "Only the one already on its way")
+        runCurrent()
+        assertEquals(listOf(bob), seen().map { it.first })
+    }
+
+    @Test
     fun `a deletion of all contacts takes each list back once, before the first of them goes`() = test {
         val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)

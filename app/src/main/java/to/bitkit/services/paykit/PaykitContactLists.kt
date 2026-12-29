@@ -213,6 +213,10 @@ class PaykitContactLists internal constructor(
     @Volatile
     private var isDeletingAll = false
 
+    // While a call the user waits for has the wallet, see [withoutLists].
+    @Volatile
+    private var isMakingRoom = false
+
     /** A contact being added in [wallet], and whether the save ended. */
     private class AddedContact(val wallet: NativeWallet, val isSaved: Boolean)
 
@@ -326,6 +330,20 @@ class PaykitContactLists internal constructor(
             if (hasWithdrawn) onQueued()
             sendPauses.remove(contact)
             contactsVersion.incrementAndGet()
+        }
+    }
+
+    /**
+     * Runs [ask], which the user waits for, while no list goes out: the wallet makes one call at a time, and with many
+     * contacts it would come behind all of theirs. What is due goes out after it.
+     */
+    suspend fun <T> withoutLists(ask: suspend () -> T): T {
+        isMakingRoom = true
+        try {
+            return ask()
+        } finally {
+            isMakingRoom = false
+            passes.update { it?.plus(1) }
         }
     }
 
@@ -521,7 +539,8 @@ class PaykitContactLists internal constructor(
 
     // A restore brings the addresses given before back late, and a wipe or a deletion of all contacts withdraws the
     // lists.
-    private fun isHalted() = isDeletingAll || backupRepo.get().run { isWiping.value || isRestoreInProgress() }
+    private fun isHalted() = isDeletingAll || isMakingRoom ||
+        backupRepo.get().run { isWiping.value || isRestoreInProgress() }
 
     /** [contacts] are to be noted as deleted, and removed then. Once that ended, [onDeletionEnded] has to follow. */
     fun onDeletionBegins(contacts: List<String>) = contacts.forEach { deletions.merge(it, 1, Int::plus) }

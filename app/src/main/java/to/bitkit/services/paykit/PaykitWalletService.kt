@@ -2159,8 +2159,9 @@ class PaykitWalletService @Inject constructor(
             val wallet = openWallet()
             // All of it, as the wallet answers nothing else before the read it is at ends, also once nobody waits for
             // that.
-            val found = withTimeoutOrNull(DELETION_LIMIT) { checkDeletableProfile(wallet) }
-                ?: throw PaykitRequestsError.NotUpToDate()
+            val found = withTimeoutOrNull(DELETION_LIMIT) {
+                contactLists.get().withoutLists { checkDeletableProfile(wallet) }
+            } ?: throw PaykitRequestsError.NotUpToDate()
             if (requests.get().hasUnansweredPayment) throw PaykitRequestsError.PaymentUnderWay()
             if (found.toEnd.isNotEmpty() && !endsSubscriptions) throw PubkyContactError.SubscriptionsToEnd
             if (found.toEnd.isNotEmpty() || found.hasCancelOnItsWay) endBeforeDeletion(wallet, found)

@@ -320,6 +320,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val leftRecords = mock<PaykitLeftRecords>()
     private val contactLists = mock<PaykitContactLists> {
         on { whileDeletingAll<Any?>(any()) } doSuspendableAnswer { it.getArgument<suspend () -> Any?>(0)() }
+        on { withoutLists<Any?>(any()) } doSuspendableAnswer { it.getArgument<suspend () -> Any?>(0)() }
         on { allowList(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).allowList() }
         on { removing<Any?>(any(), any(), any()) } doSuspendableAnswer {
             it.getArgument<suspend () -> Any?>(2)()
@@ -11679,6 +11680,24 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertTrue(asked.isCompleted)
         assertFalse(asked.await())
+    }
+
+    @Test
+    fun `the check before a profile deletion has the wallet to itself, without the contacts' lists`() = test {
+        val steps = mutableListOf<String>()
+        whenever(contactLists.withoutLists<Any?>(any())).doSuspendableAnswer {
+            steps += "no lists"
+            it.getArgument<suspend () -> Any?>(0)().also { steps += "lists" }
+        }
+        whenever(requests.bringUpToDate(any())).thenAnswer {
+            steps += "read"
+            PaykitFeedReadEnd.COMPLETE
+        }
+        runningWallet()
+
+        sut.requireDeletableProfile()
+
+        assertEquals(listOf("no lists", "read", "lists"), steps)
     }
 
     @Test
