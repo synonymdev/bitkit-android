@@ -2175,7 +2175,7 @@ class PaykitWalletRequests internal constructor(
                     journal.note { it.began(attemptId) }
                     screen.onBegan(attemptId)
                     if (screen === automaticScreen) {
-                        telling = scope.launch { tellPaidAutomatically(attemptId, plan.payee) }
+                        telling = scope.launch { tellPaidAutomatically(attemptId, plan.payee, wallet) }
                     }
                 }
                 plans.during(plan, onBegan) {
@@ -2228,8 +2228,10 @@ class PaykitWalletRequests internal constructor(
     }
 
     // As soon as the payment method knows, as for a payment by hand: Paykit still writes its records then.
-    private suspend fun tellPaidAutomatically(attemptId: String, payee: String?) {
+    // Not once [wallet] closed, as after a sign-out: the next identity would hear of it.
+    private suspend fun tellPaidAutomatically(attemptId: String, payee: String?, wallet: NativeWallet) {
         val attempt = endOf(attemptId)?.takeIf { it.state == PaykitMethodAttempt.State.PAID } ?: return
+        if (!isOpen(wallet)) return
         effects()?.tellPaidAutomatically(attempt, payee ?: return)
     }
 
