@@ -16834,7 +16834,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a request waits for the node while something could still pay it`() = test {
         val lightning = lightningDestination("lnbcrt1maybe")
-        val transfer = TransferEntity("transfer", TransferType.TO_SPENDING, amountSats = 50_000L, createdAt = 1L)
         usdtState.value = UsdtWalletState(balance = 0uL)
         val cases = mapOf<String, suspend () -> List<PaykitDestination>>(
             "Spending isn't known to be short" to {
@@ -16842,7 +16841,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 listOf(lightning)
             },
             "a transfer runs" to {
-                whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(transfer)))
+                whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(activeTransfer())))
                 listOf(lightning)
             },
             "it takes an address" to { listOf(lightning, onchainDestination(2_000u)) },
@@ -16861,6 +16860,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
         }
     }
+
+    @Test
+    fun `a request that waits as a transfer runs says that spending is too low once that is over`() = test {
+        val lightning = lightningDestination("lnbcrt1transfer")
+        val transfers = MutableStateFlow(listOf(activeTransfer()))
+        stubShortSpending(lightning.payload)
+        whenever(transferRepo.activeTransfers).thenReturn(transfers)
+        openRequest(incomingRequest(), lightning)
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+
+        transfers.value = emptyList()
+        advanceUntilIdle()
+
+        assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+        assertTrue(sut.isRequestShortWithoutNode.value)
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
+    }
+
+    private fun activeTransfer() =
+        TransferEntity("transfer", TransferType.TO_SPENDING, amountSats = 50_000L, createdAt = 1L)
 
     /** A wallet without a channel, whose node starts and whose Spark is known not to cover the 2,000 sats asked. */
     private suspend fun stubShortSpending(bolt11: String) {

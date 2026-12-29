@@ -80,6 +80,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -449,6 +450,9 @@ class AppViewModel @Inject constructor(
         .map { it > 0 }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    /** Emits at first, and whenever what is known of a request without the node may have changed. */
+    private val withoutNodeChanges get() = merge(lightningRepo.sparkAloneChanges, transferRepo.activeTransfers)
+
     /** Whether Spending is surely too low for the request under review, so that it doesn't wait for the node. */
     @OptIn(ExperimentalCoroutinesApi::class)
     val isRequestShortWithoutNode: StateFlow<Boolean> = _sendUiState
@@ -456,7 +460,7 @@ class AppViewModel @Inject constructor(
         .distinctUntilChanged()
         .flatMapLatest { route ->
             if (route == null) return@flatMapLatest flowOf(false)
-            lightningRepo.sparkAloneChanges.map { isShortWithoutNode(route) }
+            withoutNodeChanges.map { isShortWithoutNode(route) }
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
@@ -3534,7 +3538,7 @@ class AppViewModel @Inject constructor(
         val paysAlone = coroutineScope {
             val waiting = async { wait() }
             val paying = launch {
-                lightningRepo.sparkAloneChanges.first {
+                withoutNodeChanges.first {
                     lightningRepo.canPayWithSparkAlone(sats, bolt11) || isShortWithoutNode(route)
                 }
             }
