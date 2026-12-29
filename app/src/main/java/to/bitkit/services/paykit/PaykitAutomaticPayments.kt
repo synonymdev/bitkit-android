@@ -447,10 +447,12 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * Before the lists show what a read brought. They go on waiting for the payment of [onArrived] only if a pass
-     * follows the read, see [onReceived], and an Allowance can pay something now. This asks the wallet for what the
-     * pass asks for too.
+     * [follows], see [onReceived], as it does once the parts of the feed end, and an Allowance can pay something now.
+     * This asks the wallet for what the pass asks for too.
      */
-    suspend fun onListed(isAtEnd: Boolean) = requests().checkExpectedPayment { isAtEnd && canPayNow() }
+    suspend fun onListed(follows: Boolean) = requests().checkExpectedPayment {
+        (follows && canPayNow()).also { hasArrived = hasArrived && it }
+    }
 
     private suspend fun canPayNow(): Boolean = withContext(ioDispatcher) {
         runSuspendCatching { coveredBy(payingAllowances()).any { it.sats?.let(::canPay) == true } }.getOrDefault(false)

@@ -6279,7 +6279,7 @@ class PaykitWalletRequestsTest {
             sut.endAutomaticPayment()
             screens.awaitAll()
             reminders.await()
-            assertEquals(lists.toSet(), reads.toSet())
+            assertEquals(lists.sorted(), reads.sorted())
 
             // Another store's lists were never read either.
             sut.onStoreReplaced()

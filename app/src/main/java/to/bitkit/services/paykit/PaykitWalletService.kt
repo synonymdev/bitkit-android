@@ -4370,7 +4370,10 @@ class PaykitWalletService @Inject constructor(
             // Not left for the last part, as the payment could go out before that.
             requests.get().stopEndedPayments(wallet)
             parts.add(read, bringsEvents = report.events.isNotEmpty())
-            if (parts.isUnshownForLong()) requests.get().showRead(wallet, hasEvents = parts.show())
+            if (parts.isUnshownForLong()) {
+                requests.get().showRead(wallet, hasEvents = parts.show())
+                automaticPayments.get().onListed(follows = true)
+            }
             return false
         }
         val wasReconciled = isReconciled(wallet)
@@ -4385,7 +4388,7 @@ class PaykitWalletService @Inject constructor(
             requests.get().onSynced()
             contactLists.get().afterReceive()
         }
-        automaticPayments.get().onListed(isAtEnd)
+        automaticPayments.get().onListed(follows = isAtEnd)
         // The screens ask for what this brought right now, and the next read would take the wallet before them.
         if (hasEvents) withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) }
         wasRead(read)

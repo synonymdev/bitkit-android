@@ -919,7 +919,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 verify(automaticPayments).onArrived(report)
                 verify(requests).onRead(wallet, report)
                 verifyBlocking(requests) { showRead(wallet, hasEvents = true) }
-                verifyBlocking(automaticPayments) { onListed(isAtEnd = true) }
+                verifyBlocking(automaticPayments) { onListed(follows = true) }
                 verifyBlocking(requests) { readLists(wallet) }
             }
         }
@@ -8910,8 +8910,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verifyBlocking(requests, never()) { showRead(any(), any()) }
             advanceTimeBy(8.seconds)
 
-            inOrder(requests) {
+            inOrder(requests, automaticPayments) {
                 verifyBlocking(requests) { showRead(wallet, hasEvents = true) }
+                // Or a request no Allowance pays would wait for the end of the feed.
+                verifyBlocking(automaticPayments) { onListed(follows = true) }
                 verifyBlocking(requests) { showRead(wallet, hasEvents = false) }
             }
             verifyBlocking(wallet, times(7)) { receive() }

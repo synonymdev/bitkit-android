@@ -3476,9 +3476,9 @@ class PaykitAutomaticPaymentsTest {
         calls.clear()
         val request = receive(1, isTold = false)
 
-        sut.onArrived(report(message(), more = true))
+        arriveInPart(report(message(), more = true))
         val waiting = askForTheRest()
-        repeat(2) { sut.onArrived(report(more = true)) }
+        repeat(2) { arriveInPart(report(more = true)) }
         arrive(report())
         assertEquals(emptySet(), REST.intersect(calls.toSet()))
         sut.onReceived(isAtEnd = true, mayStart = true)
@@ -3491,7 +3491,7 @@ class PaykitAutomaticPaymentsTest {
     fun `a pass between two parts of the feed that can't pay yet leaves the rest waiting for the next one`() = runTest {
         startPaying()
         val request = receive(1)
-        sut.onArrived(report(message(), more = true))
+        arriveInPart(report(message(), more = true))
         pay = { refused(WalletException.RetryLater(failure("read_again"))) }
         sut.pay()
         assertFalse(requests.isAutomaticPaymentFirst)
@@ -3587,22 +3587,49 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `a long feed keeps what can wait waiting only once before a pass`() = runTest {
+    fun `a long feed in parts keeps what can wait waiting only once before each pass`() = runTest {
         requestsDispatcher = UnconfinedTestDispatcher(testScheduler)
         startPaying()
-        receive(1)
-        arrive()
-        advanceTimeBy(11.seconds)
-        assertFalse(requests.isAutomaticPaymentFirst)
-
-        arrive()
-        assertFalse(requests.isAutomaticPaymentFirst)
         pay = { refused(WalletException.NotSent(failure("no_destination"))) }
-        sut.pay()
-        receive(2)
-        arrive()
-        assertTrue(requests.isAutomaticPaymentFirst)
+        for (seed in 1..2) {
+            nowMs += MINUTE
+            val request = receive(seed)
+            arriveInPart(report(message(), more = true))
+            assertTrue(requests.isAutomaticPaymentFirst, "$seed")
+            advanceTimeBy(11.seconds)
+            assertFalse(requests.isAutomaticPaymentFirst, "$seed")
+
+            arriveInPart(report(message(), more = true))
+            arrive()
+            assertFalse(requests.isAutomaticPaymentFirst, "$seed")
+            sut.onReceived(isAtEnd = true, mayStart = true)
+            sut.pay()
+            assertEquals(request, paid.last().first)
+        }
+        assertEquals(2, paid.size)
     }
+
+    @Test
+    fun `a request no allowance pays shows while a long feed goes on, and one that is paid keeps the rest waiting`() =
+        runTest {
+            startPaying()
+            suspend fun arriveAndShow(isShown: Boolean) {
+                arriveInPart(report(message(), more = true))
+                assertTrue(requests.isAutomaticPaymentFirst)
+                requests.showRead(nativeWallet, hasEvents = true)
+                sut.onListed(follows = true)
+                assertEquals(!isShown, requests.isAutomaticPaymentFirst)
+            }
+            receive(1, sats = PER_PAYMENT + 1uL)
+            arriveAndShow(isShown = true)
+            arriveInPart(report(more = true))
+            assertFalse(requests.isAutomaticPaymentFirst)
+
+            receive(2)
+            arriveAndShow(isShown = false)
+            arrive(report())
+            assertTrue(requests.isAutomaticPaymentFirst)
+        }
 
     @Test
     fun `nothing waits for a payment under an allowance any more once its wallet closes`() = runTest {
@@ -3655,7 +3682,7 @@ class PaykitAutomaticPaymentsTest {
             val report = read()
             sut.onArrived(report)
             assertTrue(requests.isAutomaticPaymentFirst, case)
-            sut.onListed(isAtEnd = !report.stopped)
+            sut.onListed(follows = !report.stopped)
             assertFalse(requests.isAutomaticPaymentFirst, case)
         }
 
@@ -6012,10 +6039,11 @@ class PaykitAutomaticPaymentsTest {
             .doSuspendableAnswer { called("recurringRequests") { recurringRequestList() } }
         whenever(nativeWallet.payments()).doSuspendableAnswer { called("payments") { payments.toList() } }
         whenever(nativeWallet.resumePayments()).doSuspendableAnswer { called("resumePayments") { emptyList() } }
-        pay = {
-            calls += "payUnderAllowance"
-            plans.began(attemptId)
-            paidResult(it)
+        pay = { id ->
+            called("payUnderAllowance") {
+                plans.began(attemptId)
+                paidResult(id)
+            }
         }
         return calls
     }
@@ -6046,12 +6074,18 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(REST, REST.intersect(calls.toSet()))
     }
 
-    /** The end of the feed, by default with a message of the payee, up to where the lists are read. */
-    private suspend fun arrive(report: WalletReceiveReport = report(message())) {
+    /** A part of the feed, whose rest is read at once. */
+    private suspend fun arriveInPart(report: WalletReceiveReport) {
         sut.onRead()
         sut.onArrived(report)
+        requests.onRead(nativeWallet, report)
+    }
+
+    /** The end of the feed, by default with a message of the payee, up to where the lists are read. */
+    private suspend fun arrive(report: WalletReceiveReport = report(message())) {
+        arriveInPart(report)
         requests.showRead(nativeWallet, hasEvents = true)
-        sut.onListed(isAtEnd = true)
+        sut.onListed(follows = true)
     }
 
     /** A read of the feed, which must not wait for a payment. */
