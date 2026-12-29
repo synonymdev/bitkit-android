@@ -767,6 +767,22 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `of two listed spark sends with one payment hash the later expiry is kept`() = test {
+        val store = CacheStore(InMemoryDataStore(AppCacheData(sparkHistoryUnseededSince = now.epochSeconds)), clock)
+        whenever(sparkService.isConnected).thenReturn(true)
+        val send = sentPayment(fees = 2).withHash("paid0")
+        whenever { sparkService.listPayments() }
+            .thenReturn(listOf(send.copy(id = "older", timestamp = 1uL), send.copy(id = "newer", timestamp = 2uL)))
+        // The older one's invoice expires later.
+        whenever { sparkService.invoiceExpiresAt(any()) }
+            .thenReturn(now.epochSeconds.toULong() + 3_600uL, now.epochSeconds.toULong() + 60uL)
+
+        createSut(store).start(0).getOrThrow()
+
+        assertEquals(mapOf("paid0" to now.epochSeconds + 3_600), store.data.first().sparkSendExpiries)
+    }
+
+    @Test
     fun `a list read before spark's first sync seeds no hashes`() = test {
         val store = CacheStore(InMemoryDataStore(AppCacheData(sparkHistoryUnseededSince = now.epochSeconds)), clock)
         whenever(sparkService.isConnected).thenReturn(true)

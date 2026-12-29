@@ -2738,7 +2738,8 @@ class LightningRepo @Inject constructor(
         val expiries = sends
             .filter { it.latestUpdateTimestamp.toEpochSeconds() >= newSince }
             .mapNotNull { it.kind as? PaymentKind.Bolt11 }
-            .associate { it.hash.lowercase() to it.bolt11?.let(::invoiceExpiresAt) }
+            .groupBy({ it.hash.lowercase() }, { it.bolt11?.let(::invoiceExpiresAt) })
+            .mapValues { (_, expiresAt) -> expiresAt.filterNotNull().maxOrNull() }
         // A send recorded while the listing was read or trimmed keeps its hash and its record.
         cacheStore.trimLdkSendHashes(
             paid = paid - live,

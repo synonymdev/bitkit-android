@@ -2800,12 +2800,12 @@ class SparkRepo @Inject constructor(
         val sends = payments
             .filter { it.status != PaymentStatus.FAILED && it.sendHash() != null }
             .sortedBy { it.timestamp }
-        // A seeded send keeps its invoice's expiry, so it is held until then.
+        // A seeded send keeps its invoice's expiry, of several the latest, so it is held until then.
         val expiries = sends.mapNotNull { send ->
             val invoice = (send.details as PaymentDetails.Lightning).invoice
             val expiresAt = runSuspendCatching { sparkService.invoiceExpiresAt(invoice) }.getOrNull()
             expiresAt?.let { requireNotNull(send.sendHash()) to it.coerceAtMost(Long.MAX_VALUE.toULong()).toLong() }
-        }.toMap()
+        }.sortedBy { (_, expiresAt) -> expiresAt }.toMap()
         cacheStore.seedSparkSendHashes(sends.mapNotNull { it.sendHash() }, expiries) {
             connectionRecovery.isCurrentGeneration(walletGeneration)
         }
