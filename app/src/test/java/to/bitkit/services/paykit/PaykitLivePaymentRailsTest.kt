@@ -783,6 +783,35 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a payment is checked with the current send limit`() = runTest {
+        // Shown is Spark's part alone, as an older read can publish it again right after the refresh.
+        val wallet = walletShowing(sats = 1_000uL, current = 50_000uL)
+        val stage = PaykitPaymentPlanStage()
+        val sut = rails(runningNode(), sparkWithoutBalance(), wallet = wallet, stage = stage)
+
+        val plan = PaykitPaymentPlan(rail = PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 20_000uL)
+        assertEquals(50_000uL, stage.plans.during(plan) { sut.spendableSats().lightning })
+    }
+
+    @Test
+    fun `without a payment the shown send limit is read and stays`() = runTest {
+        val wallet = walletShowing(sats = 50_000uL, current = 0uL)
+        val stage = PaykitPaymentPlanStage()
+        val sut = rails(runningNode(), sparkWithoutBalance(), wallet = wallet, stage = stage)
+
+        assertEquals(50_000uL, stage.plans.previewing(PaykitPreview()) { sut.spendableSats().lightning })
+        assertEquals(50_000uL, sut.lightningSpendableSats())
+        verify(wallet, never()).refreshMaxSendLightning()
+    }
+
+    private fun sparkWithoutBalance() = mock<SparkRepo> { on { state } doReturn MutableStateFlow(SparkState()) }
+
+    private fun walletShowing(sats: ULong, current: ULong) = mock<WalletRepo> {
+        on { balanceState } doReturn MutableStateFlow(BalanceState(maxSendLightningSats = sats))
+        on { refreshMaxSendLightning() } doReturn BalanceState(maxSendLightningSats = current)
+    }
+
+    @Test
     fun `a payment for spark alone is sent with that limit`() = runTest {
         val repo = mock<LightningRepo>()
         stubPayInvoice(repo)
@@ -2084,7 +2113,10 @@ class PaykitLivePaymentRailsTest {
             repo = repo,
             spark = spark,
             store = store,
-            wallet = mock { on { balanceState } doReturn MutableStateFlow(BalanceState()) },
+            wallet = mock {
+                on { balanceState } doReturn MutableStateFlow(BalanceState())
+                on { refreshMaxSendLightning() } doReturn BalanceState()
+            },
             trezor = trezor,
             swaps = swaps,
             stage = stage,

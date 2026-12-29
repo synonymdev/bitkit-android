@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -207,7 +208,14 @@ class WalletRepo @Inject constructor(
             // Retry refreshes walletState after a keychain failure. Observe it so recovery also
             // refreshes Spending when the Spark and exit balances have not changed again.
             val hasWallet = walletState.map { it.walletExists }.distinctUntilChanged()
-            combine(spark, exit, hasWallet) { _, _, exists -> exists }.collect { exists ->
+            val changes = combine(spark, exit, hasWallet) { _, _, exists -> exists }
+            // Beside the syncs, as each one waits for the node while that starts.
+            launch {
+                changes.collect { exists ->
+                    if (exists) coroutineScope { launch { showSparkBalanceBeforeNode() } }
+                }
+            }
+            changes.collect { exists ->
                 if (exists) coroutineScope { launch { syncBalances() } }
             }
         }
@@ -561,21 +569,20 @@ class WalletRepo @Inject constructor(
 
     /**
      * Re-derives the Spending limit from the published channels and Spark, without the balances call of
-     * [syncBalances]. While the node isn't running only Spark tells what it is, once it is ready.
+     * [syncBalances]. While the node isn't running only Spark tells what it is, once it is ready. Returns the balances
+     * with that limit, as a full read that began earlier can publish an older one right after.
      */
-    fun refreshMaxSendLightning() {
-        _balanceState.update {
-            val state = lightningRepo.lightningState.value
-            val spark = sparkRepo.state.value
-            val maxSendSats = when {
-                state.nodeLifecycleState.isRunning() ->
-                    maxOf(state.channels.totalNextOutboundHtlcLimitSats(), spark.sendableSats)
+    fun refreshMaxSendLightning(): BalanceState = _balanceState.updateAndGet {
+        val state = lightningRepo.lightningState.value
+        val spark = sparkRepo.state.value
+        val maxSendSats = when {
+            state.nodeLifecycleState.isRunning() ->
+                maxOf(state.channels.totalNextOutboundHtlcLimitSats(), spark.sendableSats)
 
-                spark.isReady -> spark.sendableSats
-                else -> return@update it
-            }
-            it.copy(maxSendLightningSats = maxSendSats)
+            spark.isReady -> spark.sendableSats
+            else -> return@updateAndGet it
         }
+        it.copy(maxSendLightningSats = maxSendSats)
     }
 
     /**
@@ -605,6 +612,23 @@ class WalletRepo @Inject constructor(
                     hasLiveBalance = hasLiveBalance || hasAggregate
                 }
             }
+        }
+    }
+
+    /**
+     * Shows Spark's balance at once while the node isn't running, which [syncBalances] can wait for. Only where the
+     * shown balance is known to include Spark's part and no exit moves that to savings, and once Spark synced, as it
+     * can read 0 before. The hardware balances stay as shown, as they can be unread this early.
+     */
+    private suspend fun showSparkBalanceBeforeNode() = vssClients.withWallet {
+        balanceMutex.withLock {
+            if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return@withLock
+            if (!sparkRepo.state.value.hasSynced) return@withLock
+            val shown = _balanceState.value
+            val updated = updateSparkBalance(shown)?.takeIf { it.sparkBalanceSats != null } ?: return@withLock
+            if (updated == shown) return@withLock
+            cacheBalance(updated)
+            publishBalance(updated, previousChannels = null, keepsShownHardware = true)
         }
     }
 
@@ -660,9 +684,10 @@ class WalletRepo @Inject constructor(
         balance: BalanceState,
         previousChannels: List<ChannelDetails>?,
         refreshHardware: Boolean = true,
+        keepsShownHardware: Boolean = false,
     ) {
         currentCoroutineContext().ensureActive()
-        _balanceState.update {
+        _balanceState.update { shown ->
             val node = lightningRepo.lightningState.value
             val spark = sparkRepo.state.value
             val maxSend = when {
@@ -673,10 +698,10 @@ class WalletRepo @Inject constructor(
             }
             balance.copy(
                 maxSendLightningSats = maxSend,
-                hardwareWallets = if (refreshHardware) {
-                    hwWalletRepo.wallets.value.map { it.toBalance() }
-                } else {
-                    balance.hardwareWallets
+                hardwareWallets = when {
+                    keepsShownHardware -> shown.hardwareWallets
+                    refreshHardware -> hwWalletRepo.wallets.value.map { it.toBalance() }
+                    else -> balance.hardwareWallets
                 },
             )
         }

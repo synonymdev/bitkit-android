@@ -77,6 +77,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -16776,7 +16777,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         balanceState.update { it.copy(maxSendLightningSats = 3_000u) }
         var sendableSats = onReview
         whenever(walletRepo.refreshMaxSendLightning()).thenAnswer {
-            balanceState.update { it.copy(maxSendLightningSats = sendableSats) }
+            balanceState.updateAndGet { it.copy(maxSendLightningSats = sendableSats) }
         }
         openRequest(incomingRequest(), lightningDestination(bolt11))
         assertEquals(onReview, balanceState.value.maxSendLightningSats, "on the review")
@@ -17094,7 +17095,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         whenever(walletRepo.refreshMaxSendLightning()).thenAnswer {
             val sats = state.value.channels.totalNextOutboundHtlcLimitSats()
-            balanceState.update { it.copy(maxSendLightningSats = sats) }
+            balanceState.updateAndGet { it.copy(maxSendLightningSats = sats) }
         }
         return state
     }
