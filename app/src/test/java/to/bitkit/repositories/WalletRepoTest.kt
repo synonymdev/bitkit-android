@@ -2386,13 +2386,19 @@ class WalletRepoTest : BaseUnitTest() {
         testScheduler.runCurrent()
         assertEquals(9_000uL, sut.balanceState.value.maxSendLightningSats)
 
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).doSuspendableAnswer {
-            node.update { it.copy(channels = listOf(channelWith(20_000uL)).toImmutableList()) }
-            Result.success(BalanceState(maxSendLightningSats = 9_000uL))
-        }
-        sut.syncBalances()
+        // The channels change while the balances are read: what was published last counts, whether more or less.
+        listOf(20_000uL, 2_000uL).forEach { published ->
+            whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).doSuspendableAnswer {
+                node.update { it.copy(channels = listOf(channelWith(published)).toImmutableList()) }
+                Result.success(BalanceState(maxSendLightningSats = 9_000uL))
+            }
+            sut.syncBalances()
+            assertEquals(published, sut.balanceState.value.maxSendLightningSats)
 
-        assertEquals(20_000uL, sut.balanceState.value.maxSendLightningSats)
+            sut.loadFromCache()
+            testScheduler.runCurrent()
+            assertEquals(published, sut.balanceState.value.maxSendLightningSats)
+        }
     }
 
     @Test
