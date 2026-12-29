@@ -1589,16 +1589,19 @@ class PaykitWalletRequestsTest {
         assertEquals(listOf(started, "read", "look", "pay"), payAfter(5_000L))
         assertEquals(listOf(started, "read", "look", "pay"), payAfter(1L) { sut.onReturn() }, "The app was left")
         val failing: () -> WalletReceiveReport = { throw WalletException.RetryLater(failure("transport")) }
-        fun readMeanwhile(answer: () -> WalletReceiveReport) {
-            read = answer
-            launch(start = CoroutineStart.UNDISPATCHED) { runCatching { sut.receive(wallet) } }
+        fun readMeanwhile() = launch(start = CoroutineStart.UNDISPATCHED) { sut.receive(wallet) }
+        fun failMeanwhile() {
+            read = failing
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                assertFailsWith<WalletException.RetryLater> { sut.receive(wallet) }
+            }
             read = { end }
         }
-        val afterFailed = payAfter(1L) { readMeanwhile(failing) }
+        val afterFailed = payAfter(1L) { failMeanwhile() }
         assertEquals(listOf(started, "read", "read", "look", "pay"), afterFailed)
         val afterBoth = payAfter(1L) {
-            readMeanwhile { end }
-            readMeanwhile(failing)
+            readMeanwhile()
+            failMeanwhile()
         }
         assertEquals(listOf(started, "read", "read", "read", "look", "pay"), afterBoth)
         val stopped = payAfter(5_000L, isCovered = false)
@@ -2068,14 +2071,15 @@ class PaykitWalletRequestsTest {
     fun `a payment under an allowance is tried no more once one by hand began`() = runTest {
         val sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
         sut.readFeedAs(receiveReport())
+        val byHandEnds = CompletableDeferred<PaymentResult>()
         whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
             stage.began("by hand")
-            awaitCancellation()
+            byHandEnds.await()
         }
         var seen = 0
-        // Asked once more when the wait before the next try is over.
+        // Asked twice before each try, the second time when the wait before it is over.
         val isAppOnScreen = flow {
-            if (seen++ == 1) {
+            if (seen++ == 3) {
                 backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     sut.pay(RequestId(PAYER_BYTES, OTHER_HASH), byHand)
                 }
@@ -2091,9 +2095,48 @@ class PaykitWalletRequestsTest {
             }
         }
 
+        byHandEnds.complete(pending("by hand"))
         assertEquals(PaykitAutomaticPayResult.WAITING, result)
         assertEquals(1, looks)
         verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+    }
+
+    @Test
+    fun `a payment under an allowance leaves its request after five seconds behind a slow read`() = runTest {
+        val sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        val answer = CompletableDeferred<WalletReceiveReport>()
+        whenever(wallet.receive()).doSuspendableAnswer { answer.await() }
+        val reading = launch(start = CoroutineStart.UNDISPATCHED) { sut.receive(wallet) }
+
+        val paying = async(start = CoroutineStart.UNDISPATCHED) {
+            sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true }
+        }
+        assertEquals(1, sut.paying.value.size)
+        advanceTimeBy(5.seconds + 1.milliseconds)
+
+        assertTrue(paying.isCompleted)
+        assertEquals(PaykitAutomaticPayResult.WAITING, paying.await())
+        assertEquals(emptySet(), sut.paying.value)
+        verify(wallet, times(1)).receive()
+        verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+        answer.complete(receiveReport())
+        reading.join()
+    }
+
+    @Test
+    fun `an outcome of an earlier payment ends no wait for an allowance's, but what the user does ends it`() = runTest {
+        sut.readFeedAs(receiveReport())
+        whenever(wallet.payments()).thenReturn(emptyList())
+        sut.expectAutomaticPayment()
+        assertTrue(sut.isAutomaticPaymentFirst)
+
+        val before = storeChanges
+        sut.handleOutcomes(listOf(PaymentOutcome.Failed("earlier", "refused")), wallet)
+        assertEquals(before + 1, storeChanges)
+        assertTrue(sut.isAutomaticPaymentFirst)
+
+        sut.decline(RequestId(PAYER_BYTES, HASH))
+        assertFalse(sut.isAutomaticPaymentFirst)
     }
 
     @Test
@@ -2113,6 +2156,10 @@ class PaykitWalletRequestsTest {
 
     @Test
     fun `a payment under an allowance reads again when a later read failed before its own was noted`() = runTest {
+        val clock = object : Clock {
+            override fun now() = Instant.fromEpochMilliseconds(0L)
+        }
+        val sut = createSut(clock = clock)
         whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).thenReturn(pending("automatic"))
         val end = receiveReport()
         var reads = 0

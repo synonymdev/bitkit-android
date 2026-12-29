@@ -3994,6 +3994,58 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `another payment that holds the same amount is looked up as well`() = runTest {
+        startPaying()
+        entries.value = unfinished(700uL)
+        for ((index, attempt) in listOf("first", "second").withIndex()) {
+            attemptId = attempt
+            val earlier = RequestId(PAYEE_BYTES, ByteArray(32) { (index + 7).toByte() })
+            attempt(earlier, PaykitMethodAttempt.State.SUBMITTING)
+            receive(index + 1)
+            attemptId = "paid$index"
+            repeat(2) { sut.afterReceive() }
+            assertEquals(index + 1, lookUps, attempt)
+        }
+        assertEquals(2, paid.size)
+    }
+
+    @Test
+    fun `a look the node stopped during is made again once it runs`() = runTest {
+        startPaying()
+        entries.value = unfinished(700uL)
+        onLookUp = {
+            payingWallet.nodeRuns = false
+            true
+        }
+        receive(1)
+        sut.afterReceive()
+        assertEquals(1, lookUps)
+
+        onLookUp = { true }
+        payingWallet.nodeRuns = true
+        for (seed in 2..3) {
+            attemptId = "attempt$seed"
+            receive(seed)
+            sut.afterReceive()
+        }
+        assertEquals(2, lookUps)
+    }
+
+    @Test
+    fun `the next identity waits for no message the last one's feed brought`() = runTest {
+        startPaying()
+        receive(1)
+        arriveInPart(report(message(), more = true))
+        assertTrue(requests.isAutomaticPaymentFirst)
+        requests.endAutomaticPayment()
+
+        sut.reset()
+
+        sut.onArrived(report(message(OTHER_PAYEE_BYTES)))
+        assertFalse(requests.isAutomaticPaymentFirst)
+    }
+
+    @Test
     fun `a payment held also after the look at earlier ones is made twice at most, then its request is the user's`() =
         runTest {
             startPaying()
@@ -6732,7 +6784,6 @@ class PaykitAutomaticPaymentsTest {
         onReading = { wallet, isAlone -> sut.onReading(wallet, isAlone) },
         onReadAnswered = { sut.onRead() },
         leaveToUser = { key, canWrite -> sut.leaveToUser(key, canWrite) },
-        onStoreChanged = { requests.endAutomaticPayment() },
     )
 
     private fun file(name: String) = File(folder.root, "$name.json")

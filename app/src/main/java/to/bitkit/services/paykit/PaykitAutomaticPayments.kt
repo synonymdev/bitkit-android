@@ -42,6 +42,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.utils.Logger
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -290,13 +291,17 @@ class PaykitAutomaticPayments internal constructor(
     private val heldAfter = ConcurrentHashMap<String, Long>()
 
     // What was still unfinished after [endEarlier]. Only used under [passMutex].
-    private var lookedUp = emptySet<Unfinished>()
+    private var lookedUp: LookedUp? = null
 
+    // Of [wallet] alone, which it doesn't keep once that closed.
+    private class LookedUp(val wallet: WeakReference<NativeWallet>, val unfinished: Set<Unfinished>)
+
+    // By the attempts as well, as another one can hold the same amount.
     private data class Unfinished(
-        val wallet: NativeWallet,
         val isNodeRunning: Boolean,
         val allowanceId: String,
         val sats: ULong,
+        val attempts: Set<String>,
     )
 
     // The requests nothing was paid for while the node was off, by key, as only that can tell how an earlier payment
@@ -522,16 +527,24 @@ class PaykitAutomaticPayments internal constructor(
     // until Paykit looks it up. So that goes first, once for what is unfinished as long as the wallet is open, and
     // again once the node runs, as only that can tell of some. Answers with the Allowances as they are after it.
     private suspend fun endEarlier(wallet: NativeWallet, paying: List<PaykitAllowance>): List<PaykitAllowance> {
-        val isNodeRunning = lightning.isNodeRunning()
-        fun PaykitAllowance.unfinished() = Unfinished(wallet, isNodeRunning, id, unfinishedSats)
-        val unfinished = paying.filter { it.unfinishedSats > 0uL && it.unfinished() !in lookedUp }
+        val wasNodeRunning = lightning.isNodeRunning()
+        val known = lookedUp?.takeIf { it.wallet.get() === wallet }?.unfinished.orEmpty()
+        val unfinished = paying.filter { it.unfinishedSats > 0uL && it.unfinished(wasNodeRunning) !in known }
         if (unfinished.isEmpty() && heldAfter.isEmpty()) return paying
         val kept = journal.read()
         val isOwed = coveredBy(paying).filter { it.sats?.let(::canPay) == true }
             .any { unfinished.anyCovers(it, kept) || heldAfter.containsKey(it.key) && !isHeldBack(it) }
         if (!isOwed || !lookUpPayments(wallet)) return paying
-        return payingAllowances(allowances.allowances()).also { now -> lookedUp = now.map { it.unfinished() }.toSet() }
+        return payingAllowances(allowances.allowances()).also { now ->
+            // The node can have stopped meanwhile, and then told of none.
+            val isNodeRunning = wasNodeRunning && lightning.isNodeRunning()
+            val left = now.filter { it.unfinishedSats > 0uL }.map { it.unfinished(isNodeRunning) }
+            lookedUp = LookedUp(WeakReference(wallet), left.toSet())
+        }
     }
+
+    private fun PaykitAllowance.unfinished(isNodeRunning: Boolean) =
+        Unfinished(isNodeRunning, id, unfinishedSats, requests().openAttemptsUnder(id))
 
     // Paykit holds it back until another read brings what it lacks, so no try before that tells more.
     private fun isHeldBack(request: PaykitIncomingRequest): Boolean =
@@ -1144,6 +1157,7 @@ class PaykitAutomaticPayments internal constructor(
      */
     fun reset() {
         heldBack = emptySet()
+        hasArrived = false
         loggedForUser.clear()
         while (_events.tryReceive().isSuccess) Unit
     }
