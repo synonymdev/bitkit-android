@@ -2407,15 +2407,16 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a metadata backup has no trace of the known channel count`() = test {
+    fun `a metadata backup has no trace of what is known of the node on this phone`() = test {
         stubMetadataBackupReads()
-        cacheData.update { it.copy(knownChannelCount = 0) }
+        cacheData.update { it.copy(knownChannelCount = 0, ldkSendHashesComplete = true) }
         val dataCaptor = argumentCaptor<ByteArray>()
 
         sut.triggerBackup(BackupCategory.METADATA)
 
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), dataCaptor.capture()) }
         assertFalse("knownChannelCount" in dataCaptor.firstValue.decodeToString())
+        assertFalse("ldkSendHashesComplete" in dataCaptor.firstValue.decodeToString())
     }
 
     @Test
@@ -2465,7 +2466,7 @@ class BackupRepoTest : BaseUnitTest() {
             cacheData.update(it.getArgument<(AppCacheData) -> AppCacheData>(0))
         }
 
-        cacheData.update { it.copy(knownChannelCount = 0) }
+        cacheData.update { it.copy(knownChannelCount = 0, ldkSendHashesComplete = true) }
 
         sut.performFullRestoreFromLatestBackup().getOrThrow()
 
@@ -2473,6 +2474,7 @@ class BackupRepoTest : BaseUnitTest() {
         assertNotNull(cacheData.value.ldkHistoryUnseededSince)
         assertNotNull(cacheData.value.sparkRestoredAt)
         assertNull(cacheData.value.knownChannelCount)
+        assertFalse(cacheData.value.ldkSendHashesComplete)
     }
 
     @Test
@@ -8899,21 +8901,26 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a metadata restore leaves the known channel count unknown`() = test {
+    fun `a metadata restore leaves unknown what the node has yet to tell this phone`() = test {
         val publicAddress = "bcrt1qpublic"
         stubPublicAddressRestore(publicAddress)
         stubMetadataRestore(
             envelope = metadataEnvelope(
                 metadata = listOf(preActivityMetadata()),
-                cache = AppCacheData(onchainAddress = publicAddress, knownChannelCount = 0),
+                cache = AppCacheData(
+                    onchainAddress = publicAddress,
+                    knownChannelCount = 0,
+                    ldkSendHashesComplete = true,
+                ),
             ),
         )
-        cacheData.update { it.copy(knownChannelCount = 1) }
+        cacheData.update { it.copy(knownChannelCount = 1, ldkSendHashesComplete = true) }
 
         sut.performFullRestoreFromLatestBackup().getOrThrow()
 
         assertNotNull(cacheData.value.sparkRestoredAt, "the metadata restore ran")
         assertNull(cacheData.value.knownChannelCount)
+        assertFalse(cacheData.value.ldkSendHashesComplete)
     }
 
     @Test
