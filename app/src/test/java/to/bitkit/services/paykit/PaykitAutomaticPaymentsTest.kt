@@ -2453,6 +2453,32 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `nothing is paid automatically after a payment by hand during which the restore check came due`() = runTest {
+        startPaying()
+        val request = receive(1)
+        val look = CompletableDeferred<Unit>()
+        whenever(allowances.current()).doSuspendableAnswer {
+            look.await()
+            entries.value.orEmpty()
+        }
+        val pass = startPass()
+        val answer = CompletableDeferred<Unit>()
+        val byHand = payOtherByHand { answer.await() }
+        look.complete(Unit)
+        assertTrue(pass.isActive)
+
+        isReconciled = false
+        answer.complete(Unit)
+        byHand.join()
+        pass.join()
+        assertEquals(emptyList(), paid)
+
+        isReconciled = true
+        sut.pay()
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
     fun `a pass that waits for a payment by hand ends with its wallet, and the next one pays`() = runTest {
         startPaying()
         val request = receive(1)

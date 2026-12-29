@@ -753,6 +753,23 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `whether a cancel shows in the list is read at once, also while a payment by hand comes first`() = test {
+        stubLoaded()
+        val sut = createSut()
+        advanceUntilIdle()
+        whenever(requests.recurringRequests()).doSuspendableAnswer {
+            if (isReadingForList()) awaitCancellation()
+            emptyList()
+        }
+
+        val canceling = backgroundScope.launch { sut.cancel(sut.subscription(running.key)) }
+        advanceUntilIdle()
+
+        assertTrue(canceling.isCompleted)
+        assertEquals(listOf(sentSubscription.id), sut.uiState.value.subscriptions.map { it.id })
+    }
+
+    @Test
     fun `a cancel that fails once its identity signed out tells the next one nothing`() = test {
         stubLoaded()
         val answer = CompletableDeferred<Unit>()

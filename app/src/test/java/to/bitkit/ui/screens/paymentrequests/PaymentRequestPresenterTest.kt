@@ -9,6 +9,7 @@ import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -165,28 +166,29 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a look for the next request reads the lists only to show them, and nothing it starts counts as that`() = test {
+    fun `a look for the next request that began waits for no payment by hand, so a wipe doesn't either`() = test {
         whenever(requests.isSynced).thenReturn(true)
         posted = setOf(1)
-        val forLists = mutableMapOf<String, Boolean>()
-        suspend fun <T> asked(name: String, answer: T): T = answer.also { forLists[name] = isReadingForList() }
-        whenever(requests.incomingRequests()).doSuspendableAnswer { asked("requests", listOf(payable())) }
-        whenever(requests.duePayments()).doSuspendableAnswer { asked("periods", emptyList()) }
-        whenever(requests.recurringRequests()).doSuspendableAnswer { asked("subscriptions", emptyList()) }
-        whenever(requests.listedKeys()).doSuspendableAnswer { asked("keys", emptySet()) }
-        whenever(requests.receivedRequests(any())).doSuspendableAnswer { asked("of deleted contacts", emptyList()) }
-        whenever(requests.destinations(any(), anyOrNull())).doSuspendableAnswer { asked("ways to pay", emptyList()) }
+        // As a read for a list does once the user pays by hand.
+        suspend fun <T> asked(answer: T): T = answer.also { if (isReadingForList()) awaitCancellation() }
+        whenever(requests.incomingRequests()).doSuspendableAnswer { asked(listOf(payable())) }
+        whenever(requests.duePayments()).doSuspendableAnswer { asked(emptyList()) }
+        whenever(requests.recurringRequests()).doSuspendableAnswer { asked(emptyList()) }
+        whenever(requests.listedKeys()).doSuspendableAnswer { asked(emptySet()) }
+        whenever(requests.destinations(any(), anyOrNull())).doSuspendableAnswer { asked(emptyList()) }
         val shown = mutableListOf<String>()
         val sut = presenter()
 
-        sut.presentNextSubscription({ true }) {}
-        sut.presentNext({ asked("opens", true) }) { request, _ -> shown += request.key }
-        sut.markRequestsShown(setOf(BOB))
-
+        for (look in listOf<suspend () -> Unit>(
+            { sut.presentNextSubscription({ true }) {} },
+            { sut.presentNext({ true }) { request, _ -> shown += request.key } },
+        )) {
+            val looking = launch { look() }
+            val wipe = launch { sut.resetForWipe() }
+            assertTrue(looking.isCompleted)
+            assertTrue(wipe.isCompleted)
+        }
         assertEquals(listOf(payable().key), shown)
-        val decides = setOf("ways to pay", "opens", "of deleted contacts")
-        val shows = setOf("requests", "periods", "subscriptions", "keys")
-        assertEquals(shows.associateWith { true } + decides.associateWith { false }, forLists)
     }
 
     @Test

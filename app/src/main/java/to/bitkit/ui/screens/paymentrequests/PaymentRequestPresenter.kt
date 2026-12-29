@@ -37,7 +37,6 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.destinationsOf
-import to.bitkit.services.paykit.readingForList
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.utils.Logger
 import to.bitkit.viewmodels.ContactPaymentContext
@@ -174,7 +173,7 @@ class PaymentRequestPresenter internal constructor(
                 incoming.filter { it.status == PaykitIncomingRequest.Status.EXPIRED && it.key in unopened }
             }
             if (expired.isNotEmpty()) _expired.tryEmit(expired)
-            if (isSynced && notified.isNotEmpty() && runSuspendCatching { listedKeys() }.getOrNull() != null) {
+            if (isSynced && notified.isNotEmpty() && runSuspendCatching { requests.listedKeys() }.getOrNull() != null) {
                 notifications.removeSettled(notified, unpaid)
             }
             if (presentRequested(unpaid, isSynced, started, canPresent, present)) return
@@ -200,7 +199,8 @@ class PaymentRequestPresenter internal constructor(
         }
     }
 
-    // Nothing opens over a payment by hand the user waits for, whose answer would wait for what is read here.
+    // Nothing opens over a payment by hand the user waits for, whose answer would wait for what is read here. A check
+    // that has the lock waits for no payment, as a wipe waits for that check.
     private suspend inline fun <T> checking(check: () -> T): T {
         requests.awaitPaymentsByHand()
         return checkMutex.withLock(action = check)
@@ -221,17 +221,15 @@ class PaymentRequestPresenter internal constructor(
      * back also when Paykit lists it as open, and none opens while the warnings can't be read.
      */
     private suspend fun readIncoming(): Pair<List<PaykitIncomingRequest>, List<PaykitIncomingRequest>> {
-        val incoming = readingForList { requests.duePayments() + requests.incomingRequests() }
+        val incoming = requests.duePayments() + requests.incomingRequests()
         val open = checks()
         return incoming to incoming.filterNot { request -> open.any { it.isFor(request) } }
     }
 
-    private suspend fun listedKeys(): Set<String>? = readingForList { requests.listedKeys() }
-
     // One of a blocked payee is off the list only until the user unblocks them, so it stays shown.
     private suspend fun forgetGone(identity: String, started: Int, unlisted: List<String>) {
         if (unlisted.isEmpty()) return
-        val kept = runSuspendCatching { listedKeys() }.getOrElse {
+        val kept = runSuspendCatching { requests.listedKeys() }.getOrElse {
             Logger.warn("Failed to read which shown payment requests are left", it, context = TAG)
             return
         } ?: return
@@ -256,8 +254,7 @@ class PaymentRequestPresenter internal constructor(
         present: (PaykitSubscription) -> Unit,
     ): Boolean = presentNextProposal(PaykitWalletBackup::presentedSubscriptions, canPresent, { it.id }, present) {
         val now = clock.now()
-        readingForList { requests.recurringRequests() }.mapNotNull { it.toSubscription() }
-            .filter { it.isProposalActionable(now) }
+        requests.recurringRequests().mapNotNull { it.toSubscription() }.filter { it.isProposalActionable(now) }
     }
 
     private suspend fun <T> presentNextProposal(

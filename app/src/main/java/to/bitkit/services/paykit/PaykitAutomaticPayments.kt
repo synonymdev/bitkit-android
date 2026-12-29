@@ -420,7 +420,9 @@ class PaykitAutomaticPayments internal constructor(
                 requests().awaitPaymentsByHand()
                 val wallet = wallet() ?: return@logged
                 val paying = startNew(wallet)
-                if (paying.isNotEmpty() && isReconciled(wallet)) payCovered(paying)
+                if (paying.isEmpty()) return@logged
+                requests().awaitPaymentsByHand()
+                if (isReconciled(wallet)) payCovered(paying)
             }
         }
     }
@@ -743,7 +745,6 @@ class PaykitAutomaticPayments internal constructor(
     private val List<PaykitIncomingRequest>.keys: Set<String> get() = map { it.key }.toSet()
 
     private suspend fun payCovered(atStart: List<PaykitAllowance>) {
-        requests().awaitPaymentsByHand()
         val received = requests().receivedRequests()
         val keptAtStart = journal.read()
         received.forEach { logLeftToUser(it, atStart, keptAtStart) }
