@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -568,21 +569,20 @@ class WalletRepo @Inject constructor(
 
     /**
      * Re-derives the Spending limit from the published channels and Spark, without the balances call of
-     * [syncBalances]. While the node isn't running only Spark tells what it is, once it is ready.
+     * [syncBalances]. While the node isn't running only Spark tells what it is, once it is ready. Returns the balances
+     * with that limit, as a full read that began earlier can publish an older one right after.
      */
-    fun refreshMaxSendLightning() {
-        _balanceState.update {
-            val state = lightningRepo.lightningState.value
-            val spark = sparkRepo.state.value
-            val maxSendSats = when {
-                state.nodeLifecycleState.isRunning() ->
-                    maxOf(state.channels.totalNextOutboundHtlcLimitSats(), spark.sendableSats)
+    fun refreshMaxSendLightning(): BalanceState = _balanceState.updateAndGet {
+        val state = lightningRepo.lightningState.value
+        val spark = sparkRepo.state.value
+        val maxSendSats = when {
+            state.nodeLifecycleState.isRunning() ->
+                maxOf(state.channels.totalNextOutboundHtlcLimitSats(), spark.sendableSats)
 
-                spark.isReady -> spark.sendableSats
-                else -> return@update it
-            }
-            it.copy(maxSendLightningSats = maxSendSats)
+            spark.isReady -> spark.sendableSats
+            else -> return@updateAndGet it
         }
+        it.copy(maxSendLightningSats = maxSendSats)
     }
 
     /**

@@ -280,8 +280,8 @@ class PaykitLivePaymentRails @Inject constructor(
     override fun spendableSats(): PaykitSpendable {
         // Only while a payment is made: right after the node's start, a look ahead would lower the shown limit before
         // the channels are published.
-        if (stagedPlan() != null) walletRepo.get().refreshMaxSendLightning()
-        val balances = walletRepo.get().balanceState.value
+        val wallet = walletRepo.get()
+        val balances = if (stagedPlan() != null) wallet.refreshMaxSendLightning() else wallet.balanceState.value
         val withdrawable = sparkRepo.get().state.value.run { if (isUsable) balanceSats else 0uL }
         return PaykitSpendable(
             lightning = balances.maxSendLightningSats,

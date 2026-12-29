@@ -784,7 +784,7 @@ class PaykitLivePaymentRailsTest {
 
     @Test
     fun `a payment is checked with the current send limit`() = runTest {
-        // Spark's part alone, as shown before the node ran.
+        // Shown is Spark's part alone, as an older read can publish it again right after the refresh.
         val wallet = walletShowing(sats = 1_000uL, current = 50_000uL)
         val stage = PaykitPaymentPlanStage()
         val sut = rails(runningNode(), sparkWithoutBalance(), wallet = wallet, stage = stage)
@@ -806,14 +806,9 @@ class PaykitLivePaymentRailsTest {
 
     private fun sparkWithoutBalance() = mock<SparkRepo> { on { state } doReturn MutableStateFlow(SparkState()) }
 
-    private fun walletShowing(sats: ULong, current: ULong): WalletRepo {
-        val balances = MutableStateFlow(BalanceState(maxSendLightningSats = sats))
-        return mock {
-            on { balanceState } doReturn balances
-            on { refreshMaxSendLightning() } doAnswer {
-                balances.value = BalanceState(maxSendLightningSats = current)
-            }
-        }
+    private fun walletShowing(sats: ULong, current: ULong) = mock<WalletRepo> {
+        on { balanceState } doReturn MutableStateFlow(BalanceState(maxSendLightningSats = sats))
+        on { refreshMaxSendLightning() } doReturn BalanceState(maxSendLightningSats = current)
     }
 
     @Test
@@ -2118,7 +2113,10 @@ class PaykitLivePaymentRailsTest {
             repo = repo,
             spark = spark,
             store = store,
-            wallet = mock { on { balanceState } doReturn MutableStateFlow(BalanceState()) },
+            wallet = mock {
+                on { balanceState } doReturn MutableStateFlow(BalanceState())
+                on { refreshMaxSendLightning() } doReturn BalanceState()
+            },
             trezor = trezor,
             swaps = swaps,
             stage = stage,

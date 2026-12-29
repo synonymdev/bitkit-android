@@ -2358,8 +2358,9 @@ class WalletRepoTest : BaseUnitTest() {
         )
         whenever(lightningRepo.getChannels()).thenThrow(IllegalStateException("read failed"))
 
-        sut.refreshMaxSendLightning()
+        val refreshed = sut.refreshMaxSendLightning()
 
+        assertEquals(sut.balanceState.value, refreshed)
         assertEquals(2_000u, sut.balanceState.value.maxSendLightningSats)
         assertEquals(100_000u, sut.balanceState.value.totalOnchainSats)
         verify(lightningRepo, never()).getChannels()
