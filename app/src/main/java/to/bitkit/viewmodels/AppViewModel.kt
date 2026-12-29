@@ -2977,16 +2977,30 @@ class AppViewModel @Inject constructor(
      * Pays what a subscription accepted in the sheet [from] starts with, in that sheet's place. The swipe there
      * approved it too, so it goes out by itself at the price the subscription said. Anything else is reviewed first,
      * and so is one that failed. Once that sheet closed, or another took its place, the payment opens for review like
-     * every other due one, when no sheet is open.
+     * every other due one, when no sheet is open. The same goes once [isWanted], asked last before it takes that place,
+     * says that the sheet gave up on it, and [onNotOpened] tells the sheet when it can't take it.
      */
-    fun openFirstPayment(payment: PaykitFirstPayment, from: Sheet.Subscription) {
+    fun openFirstPayment(
+        payment: PaykitFirstPayment,
+        from: Sheet.Subscription,
+        isWanted: () -> Boolean = { true },
+        onNotOpened: () -> Unit = {},
+    ) {
         if (currentSheet.value !== from) return
-        openPaymentRequest(payment.request, persistentListOf(), payment.destinations, isFirstPayment = true)
+        openPaymentRequest(
+            request = payment.request,
+            tags = persistentListOf(),
+            known = payment.destinations,
+            isFirstPayment = true,
+            isWanted = isWanted,
+            onNotOpened = onNotOpened,
+        )
     }
 
     /**
      * Opens [request] with the ways [known] already, or once Paykit has them. One that [opensByItself] doesn't while
-     * the user has a profile deletion open: it wasn't shown then, so it comes up once that is over.
+     * the user has a profile deletion open: it wasn't shown then, so it comes up once that is over. For [isWanted] and
+     * [onNotOpened] see [openFirstPayment].
      */
     @VisibleForTesting
     internal fun openPaymentRequest(
@@ -2995,6 +3009,8 @@ class AppViewModel @Inject constructor(
         known: List<PaykitDestination>?,
         isFirstPayment: Boolean = false,
         opensByItself: Boolean = false,
+        isWanted: () -> Boolean = { true },
+        onNotOpened: () -> Unit = {},
     ) {
         val sheet = Sheet.Send(
             route = SendRoute.Confirm,
@@ -3006,8 +3022,8 @@ class AppViewModel @Inject constructor(
         paymentRequestJob?.cancel()
         paymentRequestJob = viewModelScope.launch {
             showSheet(sheet) {
-                // The deletion last, as the user can tap Delete while the wallet is asked.
-                isWalletReadyForSend(walletGeneration) && !(opensByItself && isProfileDeletionOpen)
+                // The deletion and the sheet before it last, as they can change while the wallet is asked.
+                isWalletReadyForSend(walletGeneration) && !(opensByItself && isProfileDeletionOpen) && isWanted()
             }
             // From now on no read that only fills a list stands in front of this payment.
             viewModelScope.launch {
@@ -3015,7 +3031,7 @@ class AppViewModel @Inject constructor(
                 paykitRequests.whileOpen(currentSheet, onScreen) { isSendShowing(request.key) }
             }
             sheetTransitionJob?.join()
-            if (currentSheet.value !== sheet) return@launch
+            if (currentSheet.value !== sheet) return@launch onNotOpened()
             val destinations = known ?: awaitDestinations(sheet, request) ?: return@launch
             // The subscription's approval said nothing of a payment that may be made already, nor of a destination it
             // couldn't show, so the user reviews those.

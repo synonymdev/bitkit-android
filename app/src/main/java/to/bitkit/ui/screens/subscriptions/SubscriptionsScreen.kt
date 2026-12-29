@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -119,6 +120,7 @@ import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.scaffold.rememberChromeHazeStyle
 import to.bitkit.ui.screens.paymentrequests.colors
+import to.bitkit.ui.screens.subscriptions.SubscriptionsViewModel.FirstPayment
 import to.bitkit.ui.screens.wallets.activity.components.CircularIcon
 import to.bitkit.ui.screens.wallets.activity.components.CustomTabRowWithSpacing
 import to.bitkit.ui.screens.wallets.activity.components.TabItem
@@ -825,15 +827,18 @@ fun SubscriptionSheet(
     var previousRoute by remember(initialRoute) { mutableStateOf<SubscriptionRoute?>(null) }
     // The answer given in this sheet, which can be closed meanwhile: it then goes on without it.
     var isAnswering by remember(initialRoute) { mutableStateOf(false) }
-    // It closes already, or the payment's sheet takes its place: closing it again would close the next sheet.
+    // It closes already: closing it again would close the next sheet.
     var isLeaving by remember(initialRoute) { mutableStateOf(false) }
     // A swipe that did nothing goes back, so the next one is a whole one again.
     var failures by remember(initialRoute) { mutableIntStateOf(0) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val underWay by viewModel.underWay.collectAsStateWithLifecycle()
+    val firstPayment by viewModel.firstPayment.collectAsStateWithLifecycle()
     val subject = Subject.Subscription(initialRoute.id)
+    // Until its answer is here, and then until it is clear what becomes of the first payment. As it is right now.
+    val isLoading = { isAnswering || viewModel.firstPayment.value != null }
     // Also one from a sheet closed before this one.
-    val isWorking = isAnswering || isLeaving || subject in underWay
+    val isWorking = isLoading() || firstPayment != null || isLeaving || subject in underWay
     val subscription = uiState.subscriptions.firstOrNull { it.id == route.id }
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val now = rememberSubscriptionNow(listOfNotNull(subscription).toImmutableList())
@@ -846,22 +851,34 @@ fun SubscriptionSheet(
         }
     }
     val isShown = { isShown(scope, isLeaving, isClosing()) }
-
-    LaunchedEffect(route, subscription, isAnswering, uiState.hasLoaded, now) {
-        if (!isAnswering && route.isGone(uiState, now)) leave()
+    val onAccepted: (PaykitFirstPayment?) -> Unit = { due ->
+        val success = SubscriptionRoute.Success(initialRoute.id)
+        // The payment of a sheet that gave up, or that the user closes already, opens later, to be reviewed. Asked
+        // right now, as the sheet can close before this is drawn again.
+        if (!isShown() || success.isGone(viewModel.uiState.value, Clock.System.now())) {
+            leave()
+        } else if (due != null && viewModel.openFirstPayment()) {
+            onPay(due)
+        } else {
+            route = success
+        }
     }
+
+    LaunchedEffect(route, subscription, isLoading(), uiState.hasLoaded, now) {
+        if (route.isGone(uiState, now, isLoading())) leave()
+    }
+    FirstPaymentLeft(viewModel, onLeft = { onAccepted(null) }, onSignedOut = leave)
     LaunchedEffect(viewModel, initialRoute) {
         viewModel.awaitDone(initialRoute) {
             // An acceptance made in this sheet says itself what comes next.
-            route is SubscriptionRoute.Cancel || !isAnswering && route !is SubscriptionRoute.Success
+            route is SubscriptionRoute.Cancel || !isLoading() && route !is SubscriptionRoute.Success
         }
         leave()
     }
     CloseUnanswered(
-        awaited = subject.takeIf {
-            (route is SubscriptionRoute.Review || route is SubscriptionRoute.Cancel) && it in underWay
-        },
-        isUnderWay = { it in viewModel.underWay.value },
+        viewModel = viewModel,
+        route = route,
+        isLoading = isLoading,
         onClose = {
             viewModel.tellUnconfirmed(it, isShown)
             leave()
@@ -901,24 +918,12 @@ fun SubscriptionSheet(
                         isAnswering = true
                         scope.launch {
                             val result = viewModel.subscribe(subscription, isShown)
-                            val success = SubscriptionRoute.Success(subscription.id)
                             result?.onSuccess { acceptance ->
                                 when (acceptance) {
                                     // Nothing says yet that the subscription runs, so its proposal stays in the list.
                                     PaykitSubscriptionAcceptance.Kept -> leave()
 
-                                    // The payment of a sheet the user closes already opens later, to be reviewed.
-                                    // Asked right now, as the sheet can close before this is drawn again.
-                                    is PaykitSubscriptionAcceptance.Sent -> if (
-                                        isClosing() || success.isGone(viewModel.uiState.value, Clock.System.now())
-                                    ) {
-                                        leave()
-                                    } else if (acceptance.due != null) {
-                                        isLeaving = true
-                                        onPay(acceptance.due)
-                                    } else {
-                                        route = success
-                                    }
+                                    is PaykitSubscriptionAcceptance.Sent -> onAccepted(acceptance.due)
                                 }
                             }?.onFailure {
                                 if (it is PaykitRequestsError.Unavailable || it is PaykitRequestsError.Expired) leave()
@@ -966,11 +971,18 @@ fun SubscriptionSheet(
     }
 }
 
-/** Whether [list] tells that what a sheet at this route shows is over, so that it closes. */
-private fun SubscriptionRoute.isGone(list: SubscriptionsUiState, now: Instant): Boolean {
+/**
+ * Whether [list] tells that what a sheet at this route shows is over, so that it closes. While the review [isLoading],
+ * a proposal gone from the list can be the one accepted there.
+ */
+private fun SubscriptionRoute.isGone(
+    list: SubscriptionsUiState,
+    now: Instant,
+    isLoading: Boolean = false,
+): Boolean {
     val subscription = list.subscriptions.firstOrNull { it.id == id }
     return list.hasLoaded && when (this) {
-        is SubscriptionRoute.Review -> subscription?.isProposalVisible(now) != true
+        is SubscriptionRoute.Review -> !isLoading && subscription?.isProposalVisible(now) != true
         // Its payee can cancel it before the user sees that screen, as while the system asks for notifications.
         is SubscriptionRoute.Success -> subscription?.hasEnded(now) == true
         is SubscriptionRoute.Details, is SubscriptionRoute.Cancel -> false
@@ -995,8 +1007,62 @@ private suspend fun SubscriptionsViewModel.awaitDone(route: SubscriptionRoute, c
 }
 
 /**
+ * Says once the first payment is given up, with [onSignedOut] when the user signed out since the swipe, else with
+ * [onLeft]. It is given up too when the sheet that was swiped goes, as with a recreated activity.
+ */
+@Composable
+private fun FirstPaymentLeft(viewModel: SubscriptionsViewModel, onLeft: () -> Unit, onSignedOut: () -> Unit) {
+    val firstPayment by viewModel.firstPayment.collectAsStateWithLifecycle()
+    LaunchedEffect(firstPayment) {
+        if (firstPayment != FirstPayment.LEFT) return@LaunchedEffect
+        if (viewModel.isSignedInAsSwiped()) onLeft() else onSignedOut()
+    }
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.onSheetGone() }
+    }
+}
+
+/**
+ * Closes the sheet at [route] when it takes too long: its own answer and the first payment after it, for as long as it
+ * [isLoading], or an answer from a sheet closed before it. The swipe that accepts pays too, so it isn't given up while
+ * it gets on. Once Paykit accepted, only the first payment is given up instead.
+ */
+@Composable
+private fun CloseUnanswered(
+    viewModel: SubscriptionsViewModel,
+    route: SubscriptionRoute,
+    isLoading: () -> Boolean,
+    onClose: suspend (Subject) -> Unit,
+) {
+    val subject = Subject.Subscription(route.id)
+    val underWay by viewModel.underWay.collectAsStateWithLifecycle()
+    val allSteps by viewModel.steps.collectAsStateWithLifecycle()
+    val firstPayment by viewModel.firstPayment.collectAsStateWithLifecycle()
+    val step = (allSteps[subject] to firstPayment).takeIf { route is SubscriptionRoute.Review }
+    val isAwaited = isLoading() || subject in underWay
+    CloseUnanswered(
+        awaited = subject.takeIf {
+            (route is SubscriptionRoute.Review || route is SubscriptionRoute.Cancel) && isAwaited
+        },
+        isUnderWay = {
+            val isWaiting = isLoading() || it in viewModel.underWay.value
+            isWaiting && (step == null || step == viewModel.steps.value[it] to viewModel.firstPayment.value)
+        },
+        onClose = {
+            if (route is SubscriptionRoute.Review && viewModel.isAccepted(it)) {
+                viewModel.leaveFirstPayment()
+            } else {
+                onClose(it)
+            }
+        },
+        step = step,
+    )
+}
+
+/**
  * Closes a sheet that shows [awaited] as under way for as long as [after]: Paykit's call takes 40 seconds and more
- * while its server doesn't answer. The call goes on, and the list shows what it is about as it is.
+ * while its server doesn't answer. The call goes on, and the list shows what it is about as it is. Each new [step]
+ * begins that time anew.
  */
 @Composable
 internal fun CloseUnanswered(
@@ -1004,9 +1070,10 @@ internal fun CloseUnanswered(
     isUnderWay: (Subject) -> Boolean,
     onClose: suspend (Subject) -> Unit,
     after: Duration = ANSWER_WAIT,
+    step: Any? = null,
 ) {
     val close by rememberUpdatedState(onClose)
-    LaunchedEffect(awaited) {
+    LaunchedEffect(awaited, step) {
         if (awaited == null) return@LaunchedEffect
         delay(after)
         // The answer can have come just now.

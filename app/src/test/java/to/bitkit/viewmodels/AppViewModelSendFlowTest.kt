@@ -16594,6 +16594,42 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the first payment tells the sheet that accepted its subscription when it can't take its place`() = test {
+        val accepted = Sheet.Subscription(SubscriptionRoute.Review("subscription"))
+        var isWanted = true
+        var notOpened = 0
+        val cases = mapOf<String, suspend () -> Boolean>(
+            "the wallet isn't ready" to { true },
+            "the sheet gave up on it meanwhile" to { false.also { isWanted = false } },
+        )
+        for ((name, hasPendingRestore) in cases) {
+            sut.showSheet(accepted)
+            advanceUntilIdle()
+            isWanted = true
+            notOpened = 0
+            val answer = CompletableDeferred<Unit>()
+            whenever { backupRepo.hasPendingWalletRestore() }.doSuspendableAnswer {
+                answer.await()
+                hasPendingRestore()
+            }
+
+            sut.openFirstPayment(
+                payment = PaykitFirstPayment(incomingRequest()),
+                from = accepted,
+                isWanted = { isWanted },
+                onNotOpened = { notOpened++ },
+            )
+            runCurrent()
+            assertEquals(0, notOpened, name)
+            answer.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(1, notOpened, name)
+            assertSame(accepted, sut.currentSheet.value, name)
+        }
+    }
+
+    @Test
     fun `the first payment leaves a sheet that came up meanwhile, or a closed one closed`() = test {
         val accepted = Sheet.Subscription(SubscriptionRoute.Review("subscription"))
         // Another review of the same subscription is a sheet of its own.
