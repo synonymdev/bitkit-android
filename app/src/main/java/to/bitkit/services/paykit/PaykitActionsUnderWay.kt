@@ -103,6 +103,11 @@ class PaykitActionsUnderWay(
     // Those whose [run] isn't over, also when [feedWasRead] ended the action while [run] still reads the list.
     private val running = mutableMapOf<Subject, Entry>()
 
+    /** Counts the sign-ins, so that what one began can tell that it is over, see [reset]. */
+    @Volatile
+    var signIn = 0
+        private set
+
     // Numbers the reads of the feed and the calls that went through in the order they came.
     private var order = 0L
 
@@ -239,6 +244,7 @@ class PaykitActionsUnderWay(
 
     /** The identity they were for signed out. */
     fun reset() = synchronized(lock) {
+        signIn++
         entries.clear()
         running.clear()
         publish()

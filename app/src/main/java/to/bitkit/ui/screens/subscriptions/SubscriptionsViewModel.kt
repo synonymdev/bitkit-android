@@ -70,6 +70,23 @@ class SubscriptionsViewModel @Inject constructor(
     /** See [PaykitActionsUnderWay.steps]. */
     val steps: StateFlow<ImmutableMap<Subject, Int>> = actions.steps
 
+    /** Where the first payment of the subscription accepted in this sheet is. */
+    enum class FirstPayment {
+        /** The sheet for it takes this one's place as soon as it can. */
+        OPENING,
+
+        /** This sheet gave up on it, so it stays in the list and is paid with a swipe of its own. */
+        LEFT,
+    }
+
+    private val _firstPayment = MutableStateFlow<FirstPayment?>(null)
+
+    /** Kept here, as this sheet can be drawn anew before the payment's sheet is there. */
+    val firstPayment: StateFlow<FirstPayment?> = _firstPayment.asStateFlow()
+
+    /** The sign-in of the last swipe, see [PaykitActionsUnderWay.signIn]. */
+    private var swipedIn = 0
+
     /** Tells of an action that went through. */
     val wentThrough: SharedFlow<Done> = actions.wentThrough
 
@@ -168,20 +185,35 @@ class SubscriptionsViewModel @Inject constructor(
     /**
      * Subscribes to [subscription], proposed by a contact. Null while another action on it is under way. The user is
      * told that Paykit kept it for later only while its sheet [isShown]. It fails while the profile or that contact is
-     * being deleted, and until the contact's removal arrived.
+     * being deleted, and until the contact's removal arrived. What a sign-in accepted that ended meanwhile is no longer
+     * available.
      */
     suspend fun subscribe(
         subscription: PaykitSubscription,
         isShown: () -> Boolean = { true },
-    ): Result<PaykitSubscriptionAcceptance>? = finish(Action.ACCEPT, subscription) {
-        // Under way already, so a deletion that begins now sees it: see [PaykitWalletRequests.runningSubscriptions]
-        // and [PaykitWalletRequests.activeSubscriptions].
-        val isDeleting = pubkyRepo.isDeletingProfile() || pubkyRepo.isDeletingContact(subscription.counterparty)
-        if (isDeleting) throw PaykitWalletClosedError()
-        requests.subscribe(received(subscription)).also {
-            if (it == PaykitSubscriptionAcceptance.Kept) tellUnconfirmed(subscription, isShown)
+    ): Result<PaykitSubscriptionAcceptance>? {
+        swipedIn = actions.signIn
+        val result = finish(Action.ACCEPT, subscription) {
+            // Under way already, so a deletion that begins now sees it: see [PaykitWalletRequests.runningSubscriptions]
+            // and [PaykitWalletRequests.activeSubscriptions].
+            val isDeleting = pubkyRepo.isDeletingProfile() || pubkyRepo.isDeletingContact(subscription.counterparty)
+            if (isDeleting) throw PaykitWalletClosedError()
+            requests.subscribe(received(subscription)).also {
+                if (it == PaykitSubscriptionAcceptance.Kept) tellUnconfirmed(subscription, isShown)
+            }
         }
+        return if (swipedIn == actions.signIn) result else Result.failure(PaykitRequestsError.Unavailable())
     }
+
+    /** The first payment's sheet is to open. False once this sheet gave up on it. */
+    fun openFirstPayment(): Boolean = _firstPayment.compareAndSet(null, FirstPayment.OPENING)
+
+    /** Whether the first payment's sheet may still take this one's place: asked right before it does. */
+    fun isFirstPaymentWanted(): Boolean =
+        _firstPayment.value == FirstPayment.OPENING && swipedIn == actions.signIn
+
+    /** Gives up on the first payment, as its sheet couldn't open or takes too long. */
+    fun leaveFirstPayment() = _firstPayment.update { FirstPayment.LEFT }
 
     /**
      * Ends a subscription the user pays, or withdraws one they created: no later period is due. Null while another
@@ -207,8 +239,8 @@ class SubscriptionsViewModel @Inject constructor(
         if (isShown() && actions.tellsUnconfirmed(subject)) ToastEventBus.sendUnconfirmed(context)
     }
 
-    /** See [PaykitActionsUnderWay.isAccepted]. */
-    fun isAccepted(subject: Subject): Boolean = actions.isAccepted(subject)
+    /** Whether Paykit accepted [subject], see [PaykitActionsUnderWay.isAccepted], also once its lists were read. */
+    fun isAccepted(subject: Subject): Boolean = isFirstPaymentWanted() || actions.isAccepted(subject)
 
     private fun received(subscription: PaykitSubscription) =
         received[subscription.id] ?: throw PaykitRequestsError.UnknownRequest()

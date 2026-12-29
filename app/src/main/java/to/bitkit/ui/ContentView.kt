@@ -148,6 +148,7 @@ import to.bitkit.ui.screens.subscriptions.CreateSubscriptionSheet
 import to.bitkit.ui.screens.subscriptions.SubscriptionDetailScreen
 import to.bitkit.ui.screens.subscriptions.SubscriptionSheet
 import to.bitkit.ui.screens.subscriptions.SubscriptionsScreen
+import to.bitkit.ui.screens.subscriptions.SubscriptionsViewModel
 import to.bitkit.ui.screens.transfer.FundingScreen
 import to.bitkit.ui.screens.transfer.SavingsAdvancedScreen
 import to.bitkit.ui.screens.transfer.SavingsAvailabilityScreen
@@ -722,15 +723,26 @@ fun ContentView(
                             )
                         }
 
-                        is Sheet.Subscription -> SubscriptionSheet(
-                            viewModel = hiltViewModel(
+                        is Sheet.Subscription -> {
+                            val viewModel: SubscriptionsViewModel = hiltViewModel(
                                 viewModelStoreOwner = rememberViewModelStoreOwner(subscriptionStoreKey(sheet)),
-                            ),
-                            initialRoute = sheet.route,
-                            onClose = { appViewModel.hideSheet() },
-                            onPay = { appViewModel.openFirstPayment(it, from = sheet) },
-                            isClosing = { isSheetClosing },
-                        )
+                            )
+                            SubscriptionSheet(
+                                viewModel = viewModel,
+                                initialRoute = sheet.route,
+                                onClose = { appViewModel.hideSheet() },
+                                onPay = {
+                                    appViewModel.openFirstPayment(
+                                        payment = it,
+                                        from = sheet,
+                                        // Nothing is paid by itself after the user closed the review.
+                                        isWanted = { !isSheetClosing && viewModel.isFirstPaymentWanted() },
+                                        onNotOpened = viewModel::leaveFirstPayment,
+                                    )
+                                },
+                                isClosing = { isSheetClosing },
+                            )
+                        }
 
                         is Sheet.Allowance -> AllowanceSheet(
                             route = sheet.route,
