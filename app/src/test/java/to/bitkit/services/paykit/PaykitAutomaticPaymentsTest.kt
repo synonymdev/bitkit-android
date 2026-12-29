@@ -3532,6 +3532,48 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `nothing comes between the payments of a pass, and the rest goes on as the last one begins`() = runTest {
+        startPaying()
+        val waits = mutableListOf<Boolean>()
+        pay = {
+            plans.began(attemptId)
+            waits += requests.isAutomaticPaymentFirst
+            paidResult(it).also { attemptId = "attempt${waits.size}" }
+        }
+        val covered = listOf(receive(1), receive(2))
+        receive(3, sats = PER_PAYMENT + 1uL)
+        arrive()
+
+        sut.onReceived(isAtEnd = true, mayStart = true)
+        sut.pay()
+
+        assertEquals(covered, paid.map { it.first })
+        assertEquals(listOf(true, false), waits)
+        assertFalse(requests.isAutomaticPaymentFirst)
+    }
+
+    @Test
+    fun `the rest also waits for a payment of the pass that could be made only as the one before it began`() = runTest {
+        startPaying()
+        val waits = mutableListOf<Boolean>()
+        pay = {
+            payingWallet.funds = 500uL
+            plans.began(attemptId)
+            waits += requests.isAutomaticPaymentFirst
+            paidResult(it).also { attemptId = "attempt${waits.size}" }
+        }
+        val covered = listOf(receive(1, sats = 100uL), receive(2, sats = 500uL))
+        payingWallet.funds = 100uL
+        arrive()
+
+        sut.onReceived(isAtEnd = true, mayStart = true)
+        sut.pay()
+
+        assertEquals(covered, paid.map { it.first })
+        assertEquals(listOf(true, false), waits)
+    }
+
+    @Test
     fun `what can wait goes on once nothing is paid under an allowance after all`() = runTest {
         startPaying()
         pay = { refused(WalletException.NotSent(failure("no_destination"))) }
@@ -3632,6 +3674,67 @@ class PaykitAutomaticPaymentsTest {
             arrive(report())
             assertTrue(requests.isAutomaticPaymentFirst)
         }
+
+    @Test
+    fun `the rest doesn't wait for a pass while it finds nothing to pay`() = runTest {
+        startPaying()
+        val reasons = mapOf<String, () -> Unit>(
+            "a request above the limit" to { receive(1, sats = PER_PAYMENT + 1uL) },
+            "a request the node can't pay yet" to {
+                receive(2)
+                payingWallet.isReady = false
+            },
+            "an allowance that can't pay yet" to {
+                payingWallet.isReady = true
+                entries.value = listOf(allowance().copy(isReadyToPay = false))
+            },
+            "nothing asked for" to { received.clear() },
+        )
+        for ((reason, happens) in reasons) {
+            happens()
+            arrive()
+            sut.onReceived(isAtEnd = true, mayStart = true)
+            assertFalse(requests.isAutomaticPaymentFirst, reason)
+            val review = CompletableDeferred<Unit>()
+            whenever(nativeWallet.keptPeer(PAYEE_BYTES)).doSuspendableAnswer {
+                review.await()
+                keptPeer
+            }
+
+            val pass = startPass()
+            assertTrue(pass.isActive, reason)
+            assertFalse(requests.isAutomaticPaymentFirst, reason)
+            review.complete(Unit)
+            pass.join()
+            assertFalse(requests.isAutomaticPaymentFirst, reason)
+        }
+        assertEquals(emptyList(), paid)
+    }
+
+    @Test
+    fun `the rest waits again for no pass that the user's own payment went before`() = runTest {
+        startPaying()
+        receive(1)
+        val waits = mutableListOf<Boolean>()
+        pay = {
+            waits += requests.isAutomaticPaymentFirst
+            paidResult(it)
+        }
+        val review = CompletableDeferred<Unit>()
+        whenever(nativeWallet.keptPeer(PAYEE_BYTES)).doSuspendableAnswer {
+            review.await()
+            keptPeer
+        }
+
+        val pass = startPass()
+        assertFalse(requests.isAutomaticPaymentFirst)
+        requests.endAutomaticPayment()
+        review.complete(Unit)
+        pass.join()
+
+        assertEquals(1, paid.size)
+        assertEquals(listOf(false), waits)
+    }
 
     @Test
     fun `nothing waits for a payment under an allowance any more once its wallet closes`() = runTest {
@@ -3762,6 +3865,26 @@ class PaykitAutomaticPaymentsTest {
         }
     }
 
+    /** The feed is read, start to end, whenever a payment of [request] asks the wallet, until that is put off. */
+    private suspend fun TestScope.readWithinChecks(request: () -> String?) {
+        requestsDispatcher = UnconfinedTestDispatcher(testScheduler)
+        ioDispatcher = requestsDispatcher
+        var isReading = false
+        fun Set<String>.hasIt() = request()?.let { it in this } == true
+        val tries = launchNow {
+            requests.paying.first { it.hasIt() }
+            requests.paying.first { !it.hasIt() }
+        }
+        whenever(nativeWallet.keptPeer(PAYEE_BYTES)).doSuspendableAnswer {
+            if (tries.isActive && requests.paying.value.hasIt() && !isReading) {
+                isReading = true
+                requests.receive(nativeWallet)
+                isReading = false
+            }
+            keptPeer
+        }
+    }
+
     @Test
     fun `a request whose last check meets a read of the feed is paid right after that, before the next one`() =
         runTest {
@@ -3822,18 +3945,38 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `a request whose checks all meet a read waits for the next pass, and the others go on`() = runTest {
+    fun `a request whose checks all meet a read is paid once the last one ends, and the others go on`() = runTest {
         readAtChecks(3)
         startPaying()
+        val following = launchNow { sut.follow() }
         val request = receive(1)
         val other = receive(2)
-
-        sut.pay()
-        assertEquals(listOf(other), paid.map { it.first })
+        sut.onReceived(isAtEnd = true, mayStart = true)
         assertPaidByAllowance(request)
 
-        sut.pay()
+        advanceTimeBy(13.seconds)
+        runCurrent()
+
         assertEquals(listOf(other, request), paid.map { it.first })
+        following.cancel()
+    }
+
+    @Test
+    fun `a request whose checks all had a read within them is taken up again at once`() = runTest {
+        var request: String? = null
+        readWithinChecks { request }
+        startPaying()
+        val following = launchNow { sut.follow() }
+        advanceTimeBy(1.seconds)
+
+        request = receive(1)
+        val other = receive(2)
+        sut.onReceived(isAtEnd = true, mayStart = true)
+        advanceTimeBy(1.seconds)
+        runCurrent()
+
+        assertEquals(listOf(other, request), paid.map { it.first })
+        following.cancel()
     }
 
     @Test
@@ -3935,6 +4078,58 @@ class PaykitAutomaticPaymentsTest {
         }
         assertEquals(3, lookUps, "Another one is unfinished")
         assertEquals(8, paid.size)
+    }
+
+    @Test
+    fun `another payment that holds the same amount is looked up as well`() = runTest {
+        startPaying()
+        entries.value = unfinished(700uL)
+        for ((index, attempt) in listOf("first", "second").withIndex()) {
+            attemptId = attempt
+            val earlier = RequestId(PAYEE_BYTES, ByteArray(32) { (index + 7).toByte() })
+            attempt(earlier, PaykitMethodAttempt.State.SUBMITTING)
+            receive(index + 1)
+            attemptId = "paid$index"
+            repeat(2) { sut.afterReceive() }
+            assertEquals(index + 1, lookUps, attempt)
+        }
+        assertEquals(2, paid.size)
+    }
+
+    @Test
+    fun `a look the node stopped during is made again once it runs`() = runTest {
+        startPaying()
+        entries.value = unfinished(700uL)
+        onLookUp = {
+            payingWallet.nodeRuns = false
+            true
+        }
+        receive(1)
+        sut.afterReceive()
+        assertEquals(1, lookUps)
+
+        onLookUp = { true }
+        payingWallet.nodeRuns = true
+        for (seed in 2..3) {
+            attemptId = "attempt$seed"
+            receive(seed)
+            sut.afterReceive()
+        }
+        assertEquals(2, lookUps)
+    }
+
+    @Test
+    fun `the next identity waits for no message the last one's feed brought`() = runTest {
+        startPaying()
+        receive(1)
+        arriveInPart(report(message(), more = true))
+        assertTrue(requests.isAutomaticPaymentFirst)
+        requests.endAutomaticPayment()
+
+        sut.reset()
+
+        sut.onArrived(report(message(OTHER_PAYEE_BYTES)))
+        assertFalse(requests.isAutomaticPaymentFirst)
     }
 
     @Test
@@ -6676,7 +6871,6 @@ class PaykitAutomaticPaymentsTest {
         onReading = { wallet, isAlone -> sut.onReading(wallet, isAlone) },
         onReadAnswered = { sut.onRead() },
         leaveToUser = { key, canWrite -> sut.leaveToUser(key, canWrite) },
-        onStoreChanged = { requests.endAutomaticPayment() },
     )
 
     private fun file(name: String) = File(folder.root, "$name.json")

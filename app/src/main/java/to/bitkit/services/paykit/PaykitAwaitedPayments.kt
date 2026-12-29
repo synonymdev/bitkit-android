@@ -41,6 +41,10 @@ internal class PaykitAwaitedPayments(private val scope: CoroutineScope) {
     private val expected = AtomicReference<Job?>()
     private val passing = AtomicReference<Job?>()
 
+    // Whether the pass that runs has another payment to make after the one it is at.
+    @Volatile
+    private var hasMoreInPass: () -> Boolean = { false }
+
     private val automatic: Job?
         get() = listOf(passing, expected).firstNotNullOfOrNull { it.get()?.takeIf(Job::isActive) }
 
@@ -105,17 +109,40 @@ internal class PaykitAwaitedPayments(private val scope: CoroutineScope) {
         expected.getAndSet(null)?.cancel()
     }
 
-    /** Runs a [pass] of the automatic payments. The rest waits for it until it ended, or [endAutomatic]. */
+    /**
+     * Runs a [pass] of the automatic payments. The rest waits for it until it ended, or [endAutomatic]: from the start
+     * if a payment was expected, or else from [expectInPass] on, as most passes find nothing to pay.
+     */
     suspend fun duringPass(pass: suspend () -> Unit) {
-        val time = expected.get() ?: automaticFirst().apply { start() }
+        val time = expected.get() ?: automaticFirst()
+        hasMoreInPass = { false }
         // In this order, so that nothing comes between. What arrives from now on is the next pass's.
         passing.set(time)
         expected.compareAndSet(time, null)
         try {
             pass()
         } finally {
+            hasMoreInPass = { false }
             time.cancel()
         }
+    }
+
+    /** The pass that runs found something to pay. This does nothing once the rest waited for it. */
+    fun expectInPass() {
+        passing.get()?.start()
+    }
+
+    /** [hasMore] says, as the pass's next payment begins, whether there is more to pay after that. */
+    fun noteMoreInPass(hasMore: () -> Boolean) {
+        hasMoreInPass = hasMore
+    }
+
+    /**
+     * The payment of the pass that runs began, so nothing delays it any more. The rest goes on now, unless that would
+     * come before the pass's next payment, or before one that arrived since.
+     */
+    fun onBeganInPass() {
+        if (!hasMoreInPass()) passing.get()?.cancel()
     }
 
     /** The rest waits for no payment under an Allowance any more. */
