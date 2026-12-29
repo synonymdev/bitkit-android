@@ -948,7 +948,8 @@ class PaykitWalletRequests internal constructor(
         val askedAt = news.get()
         val read = recurringRead.timed(wallet)
         val nowMs = clock.nowMs()
-        PaykitRecurringRead(recurringOf(read, wallet, askedAt, nowMs), minOf(read.atMs, nowMs))
+        val soFar = PaykitRecurringRead(recurringOf(read, wallet, askedAt, nowMs), minOf(read.atMs, nowMs))
+        if (isWithoutPaidWith()) soFar.withPaidWaysOf(lastRecurring.value) else soFar
     }
 
     private suspend fun recurringOf(

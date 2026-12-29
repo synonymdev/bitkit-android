@@ -3182,6 +3182,12 @@ class PaykitWalletSubscriptionsTest {
             val last = assertNotNull(sut.lastSubscriptions()).first.requests.single()
             assertEquals("Pool", last.paymentReference)
             assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, last.paidPayments().single().paidWith)
+
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(renamed, complete = false))
+            sut.notifyChanged()
+            val soFar = withoutPaidWith { sut.recurringSoFar() }.requests.single()
+            assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, soFar.paidPayments().single().paidWith)
+            verify(wallet, never()).payments()
         }
     }
 
