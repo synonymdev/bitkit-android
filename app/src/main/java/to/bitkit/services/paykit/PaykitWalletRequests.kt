@@ -1923,7 +1923,10 @@ class PaykitWalletRequests internal constructor(
         val began = CompletableDeferred<String>()
         val isTold = MutableStateFlow(false)
         val watched = object : PaykitPaymentScreen by screen {
-            override fun onTold() = isTold.update { true }
+            override fun onTold() {
+                screen.onTold()
+                isTold.update { true }
+            }
 
             override fun onBegan(attemptId: String) {
                 screen.onBegan(attemptId)

@@ -1,6 +1,8 @@
 package to.bitkit.services.paykit
 
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import to.bitkit.utils.Logger
 import kotlin.time.Duration.Companion.seconds
 
@@ -25,6 +27,8 @@ internal suspend fun stopDispatchWaits(
         delay(1.seconds)
         if (!isShown()) return
         waited = if (isPaying()) 0 else waited + 1
+        // The wait can have ended while that was asked, and one more stop would end another call's.
+        currentCoroutineContext().ensureActive()
         if (waited < PATIENCE_SECONDS) continue
         Logger.info("Stopping what waits for Dispatch after '$waited' seconds", context = TAG)
         runCatching(stop).onFailure {
