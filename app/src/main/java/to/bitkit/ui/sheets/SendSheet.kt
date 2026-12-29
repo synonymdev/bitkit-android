@@ -496,7 +496,7 @@ fun SendSheet(
     // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
     val isPastReview = entry?.destination?.isPastReview() == true
     val isOverlayExempt = showsReviewWhilePreparing(preparingRequest != null, lightningState.nodeLifecycleState) ||
-        sendUiState.paykitUsesUsdt || sendUiState.hardwareWalletId != null ||
+        sendUiState.paykitUsesUsdt || sendUiState.hardwareWalletId != null || sendUiState.isRefusedWithoutNode ||
         isPastSubmission(isPastReview, isSendSwipeRunning)
     val isWaitingForSavingsSync = !isOverlayExempt && waitsForSavingsSync(
         isConfirmStep = isConfirmStep,
@@ -711,8 +711,9 @@ fun SendSheet(
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
                     // Spark takes an amountless invoice's or a withdrawal's amount without the node, as a hardware
-                    // wallet does
-                    val isWithoutNode = uiState.hardwareWalletId != null || sparkTakesAmount || sparkTakesWithdraw
+                    // wallet does, and the node changes nothing for a request that Spending is too low for
+                    val isWithoutNode = uiState.hardwareWalletId != null || sparkTakesAmount || sparkTakesWithdraw ||
+                        uiState.isRefusedWithoutNode
                     SendAmountScreen(
                         uiState = uiState,
                         nodeLifecycleState = if (isWithoutNode) {

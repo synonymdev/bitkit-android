@@ -55,7 +55,8 @@ import kotlin.time.Instant
 
 /** What the user hears of a request an Allowance covers. */
 sealed interface PaykitAllowanceEvent {
-    data class PaidAutomatically(val counterparty: String, val amountSats: ULong) : PaykitAllowanceEvent
+    data class PaidAutomatically(val attemptId: String, val counterparty: String, val amountSats: ULong) :
+        PaykitAllowanceEvent
 
     /** The request is above what the Allowance still pays, so it asks. */
     data class LimitReached(val counterparty: String, val amountSats: ULong) : PaykitAllowanceEvent
@@ -281,6 +282,9 @@ class PaykitAutomaticPayments internal constructor(
 
     // The requests that the log names as left to the user, by key: once for each until the app restarts or signs out.
     private val loggedForUser = ConcurrentHashMap.newKeySet<String>()
+
+    // The attempts [onPaid] was called for.
+    private val paidAttempts = ConcurrentHashMap.newKeySet<String>()
 
     // The Allowances that paid when a request was refused, by its key: it is tried once more when those change.
     private val refusedUnder = ConcurrentHashMap<String, Set<String>>()
@@ -1188,9 +1192,20 @@ class PaykitAutomaticPayments internal constructor(
         journal.update(canWrite) { it.copy(manualRequests = it.manualRequests + key) }
     }
 
-    /** An automatic payment of [sats] to [counterparty] went through. */
-    fun onPaid(counterparty: String, sats: ULong) {
-        _events.trySend(PaykitAllowanceEvent.PaidAutomatically(counterparty, sats))
+    /** The automatic payment [attemptId] of [sats] to [counterparty] went through. Only the first call counts. */
+    fun onPaid(attemptId: String, counterparty: String, sats: ULong) {
+        if (!paidAttempts.add(attemptId)) return
+        _events.trySend(PaykitAllowanceEvent.PaidAutomatically(attemptId, counterparty, sats))
+    }
+
+    /**
+     * Saves that the user was told of [attemptId], so nobody tells it after a restart. Only once they were: when the
+     * app closes before that, Paykit's outcome still tells it.
+     */
+    suspend fun onPaidTold(attemptId: String) = withContext(ioDispatcher) {
+        runSuspendCatching { requests().journal.noteToldPaid(attemptId) }
+            .onFailure { Logger.warn("Failed to save that an automatic payment was told", it, context = TAG) }
+        Unit
     }
 
     /**
@@ -1202,6 +1217,7 @@ class PaykitAutomaticPayments internal constructor(
         heldBack = emptySet()
         hasArrived = false
         loggedForUser.clear()
+        paidAttempts.clear()
         while (_events.tryReceive().isSuccess) Unit
     }
 

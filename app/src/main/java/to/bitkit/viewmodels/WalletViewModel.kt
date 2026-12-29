@@ -95,7 +95,7 @@ class WalletViewModel @Inject constructor(
     private val wipeCoordinator: WipeCoordinator,
     private val nodeServiceFgState: NodeServiceFgState,
     private val paykitWalletStarter: PaykitWalletStarter,
-    sparkRepo: SparkRepo,
+    private val sparkRepo: SparkRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "WalletViewModel"
@@ -796,6 +796,8 @@ class WalletViewModel @Inject constructor(
         // Cancel before the guards: a start that short-circuits never reaches LightningRepo.start,
         // so a stop deferred by an earlier background would fire while the app is foregrounded.
         lightningRepo.cancelPendingStop()
+        // Also before them: a start that waits for one under way asks Spark for its balance only later.
+        sparkRepo.expectSync()
 
         launchStart(walletIndex)
     }

@@ -122,7 +122,7 @@ class PaykitWalletAllowances internal constructor(
     /** The user ends the Allowance with this ID, so a payment under it that is being prepared stops. */
     private val onEnding: (String) -> Unit = {},
     /** Paykit answered what the user did about the Allowance with this ID. */
-    private val onAnswered: (String) -> Unit = {},
+    private val onAnswered: suspend (String) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "PaykitWalletAllowances"

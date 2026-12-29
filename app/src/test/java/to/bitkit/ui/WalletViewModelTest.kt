@@ -1559,6 +1559,25 @@ class WalletViewModelTest : BaseUnitTest() {
         verifyNodeStarts(2)
     }
 
+    @Test
+    fun `spark's balance stops being current as the app comes back while a start runs`() = test {
+        stubWalletExists()
+        val startEntered = CompletableDeferred<Unit>()
+        whenever(lightningRepo.startAny()).doSuspendableAnswer {
+            startEntered.complete(Unit)
+            awaitCancellation()
+        }
+        sut.start()
+        startEntered.await()
+        sut.stop()
+        clearInvocations(sparkRepo)
+
+        sut.start()
+
+        verify(sparkRepo).expectSync()
+        verifyNodeStarts(1)
+    }
+
     // The network is up, so nothing else would start the node until the next foreground
     @Test
     fun `a foreground start asked for during a start that fails runs after it`() = test {

@@ -25,13 +25,19 @@ class PaykitActionsUnderWayTest {
     private val sut = PaykitActionsUnderWay()
     private val subjects = listOf<Subject>(Subject.Subscription("1"), Subject.Allowance("1"), Subject.Contact("1"))
 
-    /** Starts [action] with a call that ends as [answer] says, as while the server doesn't answer. */
+    /** Starts [action] with a call that does [before] and ends as [answer] says, as while the server doesn't answer. */
     private fun TestScope.start(
         action: Action,
         on: Subject,
         answer: Deferred<Unit>,
         isListed: Boolean = true,
-    ) = async(start = CoroutineStart.UNDISPATCHED) { sut.run(action, on, { isListed }) { answer.await() } }
+        before: suspend () -> Unit = {},
+    ) = async(start = CoroutineStart.UNDISPATCHED) {
+        sut.run(action, on, { isListed }) {
+            before()
+            answer.await()
+        }
+    }
 
     private fun TestScope.told() = mutableListOf<Done>().also { told ->
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.wentThrough.collect { told += it } }
@@ -69,8 +75,7 @@ class PaykitActionsUnderWayTest {
                 assertEquals(listOf(true, false), isTold)
             }
             val reads = CompletableDeferred<Unit>()
-            val answered = start(Action.ACCEPT, subject, reads, isListed = false)
-            sut.onAnswered(subject)
+            val answered = start(Action.ACCEPT, subject, reads, isListed = false) { sut.onAnswered(subject) }
             val isUnconfirmed = sut.tellsUnconfirmed(subject)
             val isUnderWay = subject in sut.actions.value
             reads.complete(Unit)
@@ -80,6 +85,83 @@ class PaykitActionsUnderWayTest {
             assertTrue(subject in sut.actions.value)
             assertFalse(sut.tellsUnconfirmed(subject), "It went through")
         }
+    }
+
+    @Test
+    fun `the steps of an acceptance are counted as its own call tells, until its list was read`() = runTest {
+        for (subject in subjects) {
+            val step = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Unit>()
+            val list = CompletableDeferred<Unit>()
+            val accepting = async(start = CoroutineStart.UNDISPATCHED) {
+                sut.run(Action.ACCEPT, subject, { list.await().let { true } }) {
+                    step.await()
+                    sut.onStep(subject)
+                    answer.await()
+                    sut.onAnswered(subject)
+                }
+            }
+            sut.onStep(subject)
+            sut.onAnswered(subject)
+            assertEquals(mapOf(subject to 0), sut.steps.value, "Another one tells nothing of it")
+
+            step.complete(Unit)
+            testScheduler.runCurrent()
+            assertEquals(mapOf(subject to 1), sut.steps.value)
+            assertFalse(sut.isAccepted(subject))
+
+            answer.complete(Unit)
+            testScheduler.runCurrent()
+            sut.feedWasRead(sut.feedReadBegins())
+            assertTrue(sut.actions.value.isEmpty())
+            assertEquals(mapOf(subject to 2), sut.steps.value)
+            assertTrue(sut.isAccepted(subject))
+
+            list.complete(Unit)
+            accepting.await()
+            assertTrue(sut.steps.value.isEmpty())
+            assertFalse(sut.isAccepted(subject))
+        }
+    }
+
+    @Test
+    fun `an answer to anything but an acceptance counts no step and accepts nothing`() = runTest {
+        val subject = subjects.first()
+        for (action in Action.entries - Action.ACCEPT) {
+            val answer = CompletableDeferred<Unit>()
+            val call = start(action, subject, answer) { sut.onAnswered(subject) }
+
+            assertTrue(sut.steps.value.isEmpty(), "$action")
+            assertFalse(sut.isAccepted(subject), "$action")
+            assertFalse(sut.tellsUnconfirmed(subject), "$action")
+            answer.complete(Unit)
+            call.await()
+        }
+    }
+
+    @Test
+    fun `an acceptance from before a sign-out counts nothing for a later one`() = runTest {
+        val subject = subjects.first()
+        val earlierAnswer = CompletableDeferred<Unit>()
+        val earlier = async(start = CoroutineStart.UNDISPATCHED) {
+            sut.run(Action.ACCEPT, subject) {
+                earlierAnswer.await()
+                sut.onStep(subject)
+                sut.onAnswered(subject)
+            }
+        }
+        sut.reset()
+        val laterAnswer = CompletableDeferred<Unit>()
+        val later = start(Action.ACCEPT, subject, laterAnswer)
+
+        earlierAnswer.complete(Unit)
+        earlier.await()
+
+        assertEquals(mapOf(subject to 0), sut.steps.value)
+        assertFalse(sut.isAccepted(subject))
+        assertTrue(sut.tellsUnconfirmed(subject))
+        laterAnswer.complete(Unit)
+        later.await()
     }
 
     @Test
