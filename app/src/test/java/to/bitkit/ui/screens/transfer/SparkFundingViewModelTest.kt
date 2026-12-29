@@ -20,6 +20,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -277,17 +278,22 @@ class SparkFundingViewModelTest : BaseUnitTest() {
 
         val toasts = collectToasts { sut.onConfirm() }
 
-        verify(lightningRepo).sendOnChain(
-            any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
-            any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
-            paymentDeadlineAt = anyOrNull(),
-            contactPublicKey = anyOrNull(),
-            approvedMiningFeeSats = eq(500uL),
-            reviewHigherFee = anyOrNull(),
-            recheckBeforeSubmission = any(),
-            onPrepared = any(),
-            paykitAttemptId = anyOrNull(),
-        )
+        // Before the money leaves Savings and once the send ended, the balance forgets Spark's part.
+        inOrder(walletRepo, lightningRepo) {
+            verify(walletRepo).forgetSparkSplit()
+            verify(lightningRepo).sendOnChain(
+                any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
+                any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                paymentDeadlineAt = anyOrNull(),
+                contactPublicKey = anyOrNull(),
+                approvedMiningFeeSats = eq(500uL),
+                reviewHigherFee = anyOrNull(),
+                recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
+            )
+            verify(walletRepo).forgetSparkSplit()
+        }
         assertEquals("Changed", toasts.single().title)
         assertTrue(toasts.single().description.orEmpty().startsWith("rose "), "${toasts.single().description}")
         assertEquals(50_700L, sut.uiState.value.quote?.totalSats, "the new quote shows the fee that was refused")
@@ -415,17 +421,22 @@ class SparkFundingViewModelTest : BaseUnitTest() {
         sut.onConfirm()
         advanceUntilIdle()
 
-        verify(lightningRepo).sendOnChain(
-            eq("bcrt1qspark"), eq(50_000uL), eq(TransactionSpeed.Fast), anyOrNull(), eq(feeRates), eq(true),
-            anyOrNull(), eq(false), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
-            paymentDeadlineAt = anyOrNull(),
-            contactPublicKey = anyOrNull(),
-            approvedMiningFeeSats = anyOrNull(),
-            reviewHigherFee = anyOrNull(),
-            recheckBeforeSubmission = any(),
-            onPrepared = any(),
-            paykitAttemptId = anyOrNull(),
-        )
+        // Before the money leaves Savings and once the send ended, the balance forgets Spark's part.
+        inOrder(walletRepo, lightningRepo) {
+            verify(walletRepo).forgetSparkSplit()
+            verify(lightningRepo).sendOnChain(
+                eq("bcrt1qspark"), eq(50_000uL), eq(TransactionSpeed.Fast), anyOrNull(), eq(feeRates), eq(true),
+                anyOrNull(), eq(false), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                paymentDeadlineAt = anyOrNull(),
+                contactPublicKey = anyOrNull(),
+                approvedMiningFeeSats = anyOrNull(),
+                reviewHigherFee = anyOrNull(),
+                recheckBeforeSubmission = any(),
+                onPrepared = any(),
+                paykitAttemptId = anyOrNull(),
+            )
+            verify(walletRepo).forgetSparkSplit()
+        }
         verify(sparkRepo).onDepositBroadcast("txid", 50_000uL)
         verify(sparkRepo).followDepositClaim("txid", SparkClaimSpeed.Later, 1_350uL)
         assertEquals("txid", sut.uiState.value.txid)

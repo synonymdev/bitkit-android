@@ -83,6 +83,7 @@ import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
 import to.bitkit.services.OnchainService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.idleSparkRepo
 import to.bitkit.ui.screens.wallets.receive.ReceiveTab
@@ -217,13 +218,14 @@ class WalletRepoTest : BaseUnitTest() {
         reservationRepo: PrivatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
         spark: SparkRepo = sparkRepo,
         balances: DeriveBalanceStateUseCase = deriveBalanceStateUseCase,
+        cache: CacheStore = cacheStore,
     ) = WalletRepo(
         bgDispatcher = dispatcher,
         keychain = keychain,
         coreService = coreService,
         settingsStore = settingsStore,
         lightningRepo = lightningRepo,
-        cacheStore = cacheStore,
+        cacheStore = cache,
         preActivityMetadataRepo = preActivityMetadataRepo,
         deriveBalanceStateUseCase = balances,
         wipeWalletUseCase = wipeWalletUseCase,
@@ -814,6 +816,30 @@ class WalletRepoTest : BaseUnitTest() {
         sparkState.update { it.copy(balanceSats = 80_000uL) }
         testScheduler.runCurrent()
         assertEquals(BalanceState(), sut.balanceState.value)
+    }
+
+    @Test
+    fun `the last total stays, also after a relaunch, once money moves between Savings and Spark`() = test {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(deriveBalanceStateUseCase.invoke())
+            .thenReturn(Result.failure(NodeNotRunningError("getBalancesAsync", NodeLifecycleState.Stopped)))
+        for ((sparkSats, pendingSats) in listOf(0uL to 0uL, 100_000uL to 40_000uL)) {
+            val store = CacheStore(InMemoryDataStore(AppCacheData(balance = balanceWithSpark)))
+            val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
+            sut = createSut(spark = sparkRepoWith(sparkState), cache = store)
+            sut.loadFromCache()
+            testScheduler.runCurrent()
+
+            sut.forgetSparkSplit()
+            sparkState.update { it.copy(isReady = true, balanceSats = sparkSats, pendingDepositSats = pendingSats) }
+            testScheduler.runCurrent()
+            assertEquals(balanceWithSpark.totalSats, sut.balanceState.value.totalSats)
+
+            sut = createSut(spark = sparkRepoWith(sparkState), cache = store)
+            sut.loadFromCache()
+            testScheduler.runCurrent()
+            assertEquals(balanceWithSpark.totalSats, sut.balanceState.value.totalSats)
+        }
     }
 
     private val balanceWithSpark = BalanceState(

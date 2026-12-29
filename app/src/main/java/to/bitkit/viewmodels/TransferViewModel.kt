@@ -30,6 +30,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.TransferRepo
+import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.SparkError
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
@@ -48,6 +49,7 @@ class TransferViewModel @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val transferRepo: TransferRepo,
     private val sparkRepo: SparkRepo,
+    private val walletRepo: WalletRepo,
     private val addressReservationRepo: PrivatePaykitAddressReservationRepo,
     private val clock: Clock,
 ) : ViewModel() {
@@ -226,7 +228,13 @@ class TransferViewModel @Inject constructor(
             _isSparkWithdrawFailed.update { true }
             return
         }
-        sparkRepo.withdrawAll(address, confirmedFeeSats)
+        walletRepo.forgetSparkSplit()
+        val result = try {
+            sparkRepo.withdrawAll(address, confirmedFeeSats)
+        } finally {
+            walletRepo.forgetSparkSplit()
+        }
+        result
             .onSuccess {
                 sparkAddress = null
                 sparkFeeBalanceSats = null
