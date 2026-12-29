@@ -1995,7 +1995,10 @@ class PaykitWalletRequestsTest {
     @Test
     fun `nothing is paid under an allowance while the feed is still being read, which it waits for only so long`() =
         runTest {
-            val sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+            val clock = object : Clock {
+                override fun now() = Instant.fromEpochMilliseconds(testScheduler.currentTime)
+            }
+            val sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler), clock = clock)
             whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
                 .thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
             val id = RequestId(PAYER_BYTES, HASH)
@@ -2003,12 +2006,16 @@ class PaykitWalletRequestsTest {
             sut.readFeedAs(receiveReport())
             whenever(wallet.receive()).doSuspendableAnswer { report.await() }
 
-            val result = sut.payUnderAllowance(id, "0303", 5uL) {
-                backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { sut.readFeed(wallet) }
-                true
+            val result = withTimeoutOrNull(20.seconds) {
+                sut.payUnderAllowance(id, "0303", 5uL) {
+                    backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { sut.readFeed(wallet) }
+                    true
+                }
             }
             assertEquals(PaykitAutomaticPayResult.WAITING, result)
-            assertEquals(10.seconds.inWholeMilliseconds, currentTime)
+            assertEquals(5.seconds.inWholeMilliseconds, currentTime)
+            // The first one, and the one under way: none is begun behind that.
+            verify(wallet, times(2)).receive()
             verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
 
             report.complete(receiveReport())

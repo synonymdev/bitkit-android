@@ -1742,23 +1742,28 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    // Nothing is paid during a read of the feed, and the user's own payment goes first, so the next try waits for both,
-    // but not for long. Null when there may be one. A payment by hand of the same request waits for this to end.
+    // Nothing is paid during a read of the feed, and the user's own payment goes first, so the next try waits for both.
+    // When that takes long there is none, as it would only read the feed again behind the read under way. Null when
+    // there may be one. A payment by hand of the same request waits for this to end.
     private suspend fun stopBetweenTries(
         key: String,
         wallet: NativeWallet,
         isAppOnScreen: Flow<Boolean>,
     ): PaykitAutomaticPayResult? {
-        withTimeoutOrNull(NEXT_TRY_WAIT) {
+        val isTimeUp = withTimeoutOrNull(NEXT_TRY_WAIT) {
             combine(reads, awaited.hasByHand, answeredByHand, isAppOnScreen) { reads, hasByHand, answered, isOnScreen ->
                 reads.underWay == 0 && !hasByHand || key in answered || !isOnScreen
             }.first { it }
-        }
+        } == null
         return when {
             wallet() !== wallet || key in answeredByHand.value || !isAppOnScreen.first() ->
                 PaykitAutomaticPayResult.STOPPED
 
-            awaited.hasByHand.first() -> PaykitAutomaticPayResult.WAITING
+            isTimeUp -> {
+                if (reads.value.underWay > 0) logWait("read-under-way")
+                PaykitAutomaticPayResult.WAITING
+            }
+
             else -> null
         }
     }
