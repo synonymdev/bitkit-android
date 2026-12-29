@@ -48,6 +48,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -104,6 +105,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
@@ -683,6 +685,15 @@ class PaykitWalletRequests internal constructor(
     /** Waits until no screen waits for a payment by hand, for what asks the wallet and can as well come after it. */
     suspend fun awaitPaymentsByHand() = awaited.awaitNone()
 
+    /** Returns once no request is open to pay and nobody waits for a payment by hand. */
+    suspend fun awaitNothingToPay() = awaited.awaitMayReadLists()
+
+    /**
+     * Has the lists wait, see [readingForList], for a request or Billing Period just opened to pay, for as long as
+     * [screen] [isShown] it.
+     */
+    suspend fun whileOpen(screen: StateFlow<*>, isShown: () -> Boolean) = awaited.whileOpen(screen, isShown)
+
     private fun requireProfileStays(onRefused: () -> Unit = {}) {
         if (!isDeletingProfile()) return
         onRefused()
@@ -749,6 +760,7 @@ class PaykitWalletRequests internal constructor(
 
     // Only the icon of a paid request needs how it was paid, so whoever decides something by the requests doesn't ask.
     private suspend fun withRails(read: suspend () -> List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {
+        if (isWithoutPaidWith()) return read()
         // Before the requests, as each call may wait for the wallet, and one that Paykit says is paid is shown at once.
         val rails = readPaymentRails(openWallet())
         return read().map {
@@ -895,8 +907,11 @@ class PaykitWalletRequests internal constructor(
     suspend fun recurringRequests(): List<PaykitIncomingRequest> = recurringForLists().requests
 
     /** What [recurringRequests] gives, with when that was read. */
-    suspend fun recurringForLists(): PaykitRecurringRead =
-        lastRecurring.keep { dueChange.reading(::readRecurringRequests) }
+    suspend fun recurringForLists(): PaykitRecurringRead {
+        suspend fun read() = dueChange.reading(::readRecurringRequests)
+        // One without the way each period was paid isn't kept, as a screen shows the kept one.
+        return if (isWithoutPaidWith()) read() else lastRecurring.keep { read() }
+    }
 
     private suspend fun readRecurringRequests(): PaykitRecurringRead {
         val wallet = openWallet()
@@ -945,7 +960,11 @@ class PaykitWalletRequests internal constructor(
         if (listed.entries.isEmpty()) return emptyList()
         val blocked = blockedRead.of(wallet)
         val dismissedPeriods = dismissedPeriods(wallet)
-        val rails = paymentRails(paymentsRead.of(wallet).filter { it.period != null })
+        val rails = if (isWithoutPaidWith()) {
+            emptyMap()
+        } else {
+            paymentRails(paymentsRead.of(wallet).filter { it.period != null })
+        }
         val beingPaid = synchronized(sentOutLock) { sentOut + _paying.value }
         val read = list.entries.map { PaykitIncomingRequest.key(it.id) }
         if (list.complete) forgetSentEnds(read, askedAt)
@@ -1247,7 +1266,7 @@ class PaykitWalletRequests internal constructor(
      */
     suspend fun listedKeys(): Set<String>? = withContext(ioDispatcher) {
         val wallet = openWallet()
-        val due = duePayments().map { it.key }
+        val due = withoutPaidWith { duePayments() }.map { it.key }
         val blocked = blockedRead.of(wallet)
         val recurring = recurringRead.of(wallet).whole(wallet)
         val oneTime = oneTimeRead.of(wallet).whole(wallet)
@@ -3273,14 +3292,16 @@ class PaykitWalletRequests internal constructor(
         }
 
     /**
-     * Reads what the lists show since the last news, unless one of them did already. While a screen waits for a payment
-     * by hand it reads nothing more, and doesn't wait either: the lists follow that payment by themselves.
+     * Reads what the lists show since the last news, unless one of them did already. While a request is open to pay or
+     * a screen waits for a payment by hand it reads nothing more, and doesn't wait either: the lists follow by
+     * themselves.
      */
     suspend fun readLists(wallet: NativeWallet) {
         blockedRead.prepare(wallet)
-        paymentsRead.prepare(wallet)
         oneTimeRead.prepare(wallet)
         recurringRead.prepare(wallet)
+        // Last, as a request that arrived can open meanwhile, and only the rows need the payments.
+        paymentsRead.prepare(wallet)
     }
 
     /**
@@ -4173,12 +4194,25 @@ suspend fun PaykitWalletRequests.payRequest(
     pay(request, plan, destination, screen)
 }
 
-/** [request] as it is now, null when the wallet lists it no more. */
-suspend fun PaykitWalletRequests.current(request: PaykitIncomingRequest): PaykitIncomingRequest? {
-    if (!request.isDuePeriod) return incomingRequests().firstOrNull { it.key == request.key }
+private object WithoutPaidWith : CoroutineContext.Element, CoroutineContext.Key<WithoutPaidWith> {
+    override val key: CoroutineContext.Key<*> get() = this
+}
+
+/**
+ * Runs a [read] of the requests for who shows no row of them: the payments, which only say which way each paid one was
+ * paid, aren't read before it.
+ */
+suspend fun <T> withoutPaidWith(read: suspend () -> T): T = withContext(WithoutPaidWith) { read() }
+
+internal suspend fun isWithoutPaidWith(): Boolean = currentCoroutineContext()[WithoutPaidWith] != null
+
+/** [request] as it is now, without the way it was paid, null when the wallet lists it no more. */
+suspend fun PaykitWalletRequests.current(request: PaykitIncomingRequest): PaykitIncomingRequest? = withoutPaidWith {
+    if (!request.isDuePeriod) return@withoutPaidWith incomingRequests().firstOrNull { it.key == request.key }
     val key = PaykitIncomingRequest.key(request.id)
-    val subscription = recurringRequests().firstOrNull { PaykitIncomingRequest.key(it.id) == key } ?: return null
+    val subscription = recurringRequests().firstOrNull { PaykitIncomingRequest.key(it.id) == key }
+        ?: return@withoutPaidWith null
     // A period neither due nor paid was dismissed, passed its deadline or ended with its subscription.
-    return (subscription.duePayments() + subscription.paidPayments()).firstOrNull { it.key == request.key }
+    (subscription.duePayments() + subscription.paidPayments()).firstOrNull { it.key == request.key }
         ?: request.copy(status = PaykitIncomingRequest.Status.UNAVAILABLE)
 }

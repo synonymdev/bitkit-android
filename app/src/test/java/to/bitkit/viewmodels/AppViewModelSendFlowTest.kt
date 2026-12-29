@@ -17266,6 +17266,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request counts as open to pay for as long as Send shows it on screen`() = test {
+        val bolt11 = "lnbcrt1opentopay"
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        val isShown = argumentCaptor<() -> Boolean>()
+        verifyBlocking(paykitRequests) { whileOpen(eq(sut.currentSheet), isShown.capture()) }
+        assertTrue(isShown.firstValue())
+
+        App.currentActivity = CurrentActivity()
+        assertFalse(isShown.firstValue(), "The app left the screen")
+
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        sut.hideSheet()
+        advanceUntilIdle()
+        assertFalse(isShown.firstValue(), "Closed")
+    }
+
+    @Test
     fun `a billing period past its deadline closes its review as expired`() = test {
         val bolt11 = "lnbcrt1pastdeadline"
         val request = firstPeriod().copy(expiresAtMs = 1)

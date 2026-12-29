@@ -38,6 +38,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.destinationsOf
 import to.bitkit.services.paykit.toSubscription
+import to.bitkit.services.paykit.withoutPaidWith
 import to.bitkit.utils.Logger
 import to.bitkit.viewmodels.ContactPaymentContext
 import javax.inject.Inject
@@ -199,10 +200,10 @@ class PaymentRequestPresenter internal constructor(
         }
     }
 
-    // Nothing opens over a payment by hand the user waits for, whose answer would wait for what is read here. A check
-    // that has the lock waits for no payment, as a wipe waits for that check.
+    // Nothing opens over a request open to pay or a payment by hand the user waits for, whose review and answer would
+    // wait for what is read here. A check that has the lock waits for neither, as a wipe waits for that check.
     private suspend inline fun <T> checking(check: () -> T): T {
-        requests.awaitPaymentsByHand()
+        requests.awaitNothingToPay()
         return checkMutex.withLock(action = check)
     }
 
@@ -221,7 +222,8 @@ class PaymentRequestPresenter internal constructor(
      * back also when Paykit lists it as open, and none opens while the warnings can't be read.
      */
     private suspend fun readIncoming(): Pair<List<PaykitIncomingRequest>, List<PaykitIncomingRequest>> {
-        val incoming = requests.duePayments() + requests.incomingRequests()
+        // Nothing here shows how one was paid.
+        val incoming = withoutPaidWith { requests.duePayments() + requests.incomingRequests() }
         val open = checks()
         return incoming to incoming.filterNot { request -> open.any { it.isFor(request) } }
     }
@@ -254,7 +256,9 @@ class PaymentRequestPresenter internal constructor(
         present: (PaykitSubscription) -> Unit,
     ): Boolean = presentNextProposal(PaykitWalletBackup::presentedSubscriptions, canPresent, { it.id }, present) {
         val now = clock.now()
-        requests.recurringRequests().mapNotNull { it.toSubscription() }.filter { it.isProposalActionable(now) }
+        withoutPaidWith { requests.recurringRequests() }
+            .mapNotNull { it.toSubscription() }
+            .filter { it.isProposalActionable(now) }
     }
 
     private suspend fun <T> presentNextProposal(

@@ -71,6 +71,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -3118,6 +3119,28 @@ class PaykitWalletSubscriptionsTest {
             assertEquals(day(0), paid.period)
             assertEquals(PaykitIncomingRequest.Status.PAID, paid.status)
             assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, paid.paidWith)
+        }
+    }
+
+    @Test
+    fun `what only decides on a period reads no payments and leaves what the lists last showed`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
+            val payment = paymentEntry(day(0), PaymentStage.FINISHED, isPaid = true)
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+            val shown = sut.recurringRequests()
+            sut.sentRequests()
+            assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, shown.single().paidPayments().single().paidWith)
+            clearInvocations(wallet)
+            sut.notifyChanged()
+
+            val due = withoutPaidWith { sut.duePayments() }.single()
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.current(due)?.status)
+            assertNotNull(sut.listedKeys())
+
+            verify(wallet, never()).payments()
+            assertEquals(shown, sut.lastSubscriptions()?.first?.requests)
         }
     }
 
