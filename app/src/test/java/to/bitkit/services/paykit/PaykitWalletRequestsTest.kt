@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import androidx.lifecycle.viewModelScope
+import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
@@ -9042,6 +9043,23 @@ class PaykitWalletRequestsTest {
         onListsReceived = { _, _ -> throw AppError("disk full") }
         assertEquals(PaykitFeedReadEnd.COMPLETE, sut.onRead(wallet, list))
         assertEquals(mapOf(PAYER to 3), sut.receivedLists.value)
+    }
+
+    @Test
+    fun `a read tells that it brought a newer version of the identity's document`() = runTest {
+        fun account(event: AccountEvent) = WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Account(event))
+        val update = account(AccountEvent.IdentityUpdated(2uL))
+        sut.onRead(wallet, receiveReport(account(AccountEvent.RenewalSeen)))
+        sut.onRead(wallet, receiveReport())
+        assertEquals(0, sut.identityUpdates.value)
+
+        sut.onRead(wallet, receiveReport(update, account(AccountEvent.IdentityUpdated(3uL)), more = true))
+        assertEquals(1, sut.identityUpdates.value)
+
+        // Also by a read that a payment waits for.
+        whenever(wallet.receive()).thenReturn(receiveReport(update))
+        sut.readFeed(wallet)
+        assertEquals(2, sut.identityUpdates.value)
     }
 
     @Test

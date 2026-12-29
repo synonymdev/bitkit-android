@@ -56,6 +56,7 @@ import to.bitkit.services.paykit.PaykitSigner
 import to.bitkit.services.paykit.PaykitSignerRestoreUsed
 import to.bitkit.services.paykit.PaykitSigningWallet
 import to.bitkit.services.paykit.PaykitWalletClosedError
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
@@ -104,6 +105,8 @@ class PaykitAppsRepoTest : BaseUnitTest() {
 
     private val signInIds = MutableStateFlow(0L)
     private val walletService = mock<PaykitWalletService> { on { signInId } doReturn signInIds }
+    private val identityUpdates = MutableStateFlow(0L)
+    private val requests = mock<PaykitWalletRequests> { on { identityUpdates } doReturn identityUpdates }
     private val pubkyService = mock<PubkyService>()
     private val pubkyRepo = mock<PubkyRepo>()
     private val accountRepo = mock<WatchOnlyAccountRepo> {
@@ -116,7 +119,16 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     private val clock = mock<Clock>()
     private val start = Instant.fromEpochMilliseconds(1_000_000)
     private val sut by lazy {
-        PaykitAppsRepo(walletService, pubkyService, pubkyRepo, accountRepo, pubkyStore, clock, testDispatcher)
+        PaykitAppsRepo(
+            walletService = walletService,
+            requests = requests,
+            pubkyService = pubkyService,
+            pubkyRepo = pubkyRepo,
+            watchOnlyAccountRepo = accountRepo,
+            pubkyStore = pubkyStore,
+            clock = clock,
+            ioDispatcher = testDispatcher,
+        )
     }
 
     @Before
@@ -1131,6 +1143,169 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an open list hears at once that another app signs for the pubky, and that bitkit does again`() = test {
+        signer.listed = listOf(app(SHOP.appId))
+        sut.resumeOnce()
+        assertFalse(sut.isResumeDue())
+
+        sut.listChanges.test {
+            signer.isTakenOver = true
+            assertEquals(1, sut.loadApps().getOrThrow().size)
+            expectNoEvents()
+
+            identityUpdates.value++
+            runCurrent()
+            awaitItem()
+            assertIs<WalletException.NotSigner>(sut.loadApps().exceptionOrNull())
+
+            // Whatever else the other app changes is no news to the list.
+            identityUpdates.value++
+            advanceTimeBy(61.seconds)
+            assertEquals(3, signer.resumes)
+            expectNoEvents()
+
+            signer.takeOver()
+            identityUpdates.value++
+            advanceTimeBy(61.seconds)
+            awaitItem()
+            assertEquals(1, sut.loadApps().getOrThrow().size)
+        }
+    }
+
+    @Test
+    fun `a list hears that another app signs also when another call found it first`() = test {
+        sut.resumeOnce()
+        signer.failures += WalletException.NotSigner()
+
+        sut.listChanges.test {
+            identityUpdates.value++
+            runCurrent()
+            awaitItem()
+            assertEquals(2, signer.resumes)
+        }
+    }
+
+    @Test
+    fun `a list opened after the pubky's document changed knows that another app signs`() = test {
+        signer.listed = listOf(app(SHOP.appId))
+        signer.isTakenOver = true
+        // Nothing here was needed when it changed.
+        identityUpdates.value = 1
+
+        assertTrue(sut.outcomes.isEmpty())
+        runCurrent()
+
+        assertEquals(1, signer.resumes)
+        assertIs<WalletException.NotSigner>(sut.loadApps().exceptionOrNull())
+    }
+
+    @Test
+    fun `a change of the pubky's document is looked at once, and more of them once a minute`() = test {
+        sut.resumeOnce()
+
+        identityUpdates.value++
+        runCurrent()
+        assertEquals(2, signer.resumes)
+
+        repeat(3) {
+            identityUpdates.value++
+            advanceTimeBy(15.seconds)
+        }
+        assertEquals(2, signer.resumes)
+        advanceTimeBy(16.seconds)
+        assertEquals(3, signer.resumes)
+
+        advanceTimeBy(3.hours)
+        assertEquals(3, signer.resumes)
+    }
+
+    @Test
+    fun `a change bitkit itself makes to the pubky's document is looked at once more, and that ends it`() = test {
+        sut.resumeOnce()
+        // As when an app's certificate is due: what is published then isn't due again.
+        signer.onResume = { if (signer.resumes == 2) identityUpdates.value++ }
+
+        sut.listChanges.test {
+            identityUpdates.value++
+            advanceTimeBy(3.hours)
+
+            assertEquals(3, signer.resumes)
+            expectNoEvents()
+        }
+        assertEquals(2, identityUpdates.value)
+    }
+
+    @Test
+    fun `a change of the pubky's document that can't be looked at stays due for the next return`() = test {
+        class Hindrance(val begin: suspend () -> Unit, val end: suspend () -> Unit)
+        val hindrances = listOf(
+            // The wallet closed, as in the background.
+            Hindrance(
+                begin = { whenever(walletService.signingWallet()).thenAnswer { throw PaykitWalletClosedError() } },
+                end = { openWallet() },
+            ),
+            Hindrance(
+                begin = { whenever(walletService.mayBeSessionRefused()).thenReturn(true) },
+                end = { whenever(walletService.mayBeSessionRefused()).thenReturn(false) },
+            ),
+        )
+        for ((index, hindrance) in hindrances.withIndex()) {
+            sut.resumeOnce()
+            assertFalse(sut.isResumeDue(), "$index")
+            val resumesBefore = signer.resumes
+
+            hindrance.begin()
+            identityUpdates.value++
+            advanceTimeBy(5.minutes)
+            assertEquals(resumesBefore, signer.resumes, "$index")
+            assertTrue(sut.isResumeDue(), "$index")
+
+            hindrance.end()
+            sut.resumeIfDue()
+            runCurrent()
+            assertEquals(resumesBefore + 1, signer.resumes, "$index")
+            assertFalse(sut.isResumeDue(), "$index")
+        }
+    }
+
+    @Test
+    fun `a change of the pubky's document waits while bitkit takes it over or starts its account again`() = test {
+        sut.resumeOnce()
+        signer.isTakenOver = true
+        // Paykit runs one call of the signer at a time and does nothing for another one meanwhile.
+        signer.busy = CompletableDeferred()
+
+        sut.listChanges.test {
+            identityUpdates.value++
+            advanceTimeBy(30.seconds)
+            assertEquals(1, signer.resumes)
+            expectNoEvents()
+
+            signer.takeOver()
+            signer.busy?.complete(Unit)
+            advanceTimeBy(2.seconds)
+            assertEquals(2, signer.resumes)
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun `a change of the pubky's document waits while the profile is deleted`() = test {
+        sut.resumeOnce()
+        val isDeleted = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.awaitProfileDeletion() }.doSuspendableAnswer { isDeleted.await() }
+
+        identityUpdates.value++
+        advanceTimeBy(5.minutes)
+        assertEquals(1, signer.resumes)
+
+        // It failed, so the pubky is still here.
+        isDeleted.complete(Unit)
+        runCurrent()
+        assertEquals(2, signer.resumes)
+    }
+
+    @Test
     fun `an approval left open goes on at the next return, however short after the last resume`() = test {
         resume(AppApprovalOutcome.COMPLETED)
         signer.outcome = AppApprovalOutcome.PENDING
@@ -1919,9 +2094,24 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         var grantsFailure: Exception? = null
         var endGrantsGate: CompletableDeferred<Unit>? = null
         val disconnects = mutableListOf<String>()
+        var onResume = {}
+
+        /** Set while another call of the signer runs, for which Paykit does nothing of a second one. */
+        var busy: CompletableDeferred<Unit>? = null
+
+        /** Whether another app signs by now, which only a resume finds out. */
+        var isTakenOver = false
+        private var knowsTakeover = false
+
+        /** Has this device sign again. */
+        fun takeOver() {
+            isTakenOver = false
+            knowsTakeover = false
+        }
 
         override suspend fun apps(): List<AppSummaryView> {
             listGate?.await()
+            if (knowsTakeover) throw WalletException.NotSigner()
             failures.removeFirstOrNull()?.let { throw it }
             return listed
         }
@@ -1960,9 +2150,16 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         }
 
         override suspend fun resumeAppApprovals(): ResumedAppApprovals {
+            if (busy?.isCompleted == false) throw WalletException.Storage(StorageException.InUse())
             resumes++
             resumeGate?.await()
+            onResume()
             failures.removeFirstOrNull()?.let { throw it }
+            if (knowsTakeover) throw WalletException.NotSigner()
+            if (isTakenOver) {
+                knowsTakeover = true
+                return resumed.copy(periodicWorkError = WalletException.NotSigner())
+            }
             return resumedFirst.removeFirstOrNull() ?: resumed
         }
     }

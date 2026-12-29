@@ -6,6 +6,7 @@ import com.synonym.paykit.WalletException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
@@ -198,6 +199,33 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a list that is out of date while bitkit takes the pubky over is loaded once that ended`() = test {
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.NotSigner()))
+        whenever { paykitAppsRepo.canManageHere() }.thenReturn(true)
+        val isManaged = CompletableDeferred<Unit>()
+        whenever { paykitAppsRepo.manageHere() }.doSuspendableAnswer {
+            isManaged.await()
+            Result.success(Unit)
+        }
+        val sut = createSut()
+        sut.onClickManageHere()
+        sut.onAuthSuccess()
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.RuntimeUnavailable()))
+
+        launch { listChanges.emit(Unit) }
+        runCurrent()
+
+        assertEquals(AuthorizedAppsLoadState.OTHER_SIGNER, sut.uiState.value.loadState)
+        verifyBlocking(paykitAppsRepo, times(1)) { loadApps() }
+
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.success(listOf(OWN, SHOP)))
+        isManaged.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(OWN, SHOP), sut.uiState.value.apps)
+        verifyBlocking(paykitAppsRepo, times(3)) { loadApps() }
+    }
+
+    @Test
     fun `a pubky that couldn't be managed in bitkit is told, and only the next tap tries again`() = test {
         whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.NotSigner()))
         whenever { paykitAppsRepo.canManageHere() }.thenReturn(true)
@@ -376,6 +404,24 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         assertEquals(AuthorizedAppsLoadState.LOADED, sut.uiState.value.loadState)
         assertEquals(listOf(OWN, SHOP), sut.uiState.value.apps)
+    }
+
+    @Test
+    fun `an open list gives way to who manages the pubky once ring took it over, with no return to the app`() = test {
+        val sut = createSut(listOf(OWN, SHOP))
+        sut.showDetails(SHOP)
+        sut.askToDisconnect()
+        whenever { paykitAppsRepo.isManagedByRing() }.thenReturn(true)
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.NotSigner()))
+
+        listChanges.emit(Unit)
+        advanceUntilIdle()
+
+        val state = sut.uiState.value
+        assertEquals(AuthorizedAppsLoadState.OTHER_SIGNER, state.loadState)
+        assertTrue(state.canOpenRing)
+        assertNull(state.selectedApp)
+        assertFalse(state.isConfirmingDisconnect)
     }
 
     @Test

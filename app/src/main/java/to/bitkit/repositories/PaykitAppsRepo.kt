@@ -51,6 +51,7 @@ import to.bitkit.services.paykit.PaykitSigner
 import to.bitkit.services.paykit.PaykitSignerRestoreUsed
 import to.bitkit.services.paykit.PaykitSigningWallet
 import to.bitkit.services.paykit.PaykitWalletClosedError
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -72,6 +73,7 @@ private class TakeoverCutOffError(val unavailable: WalletException) : AppError(u
 @Singleton
 class PaykitAppsRepo @Inject constructor(
     private val walletService: PaykitWalletService,
+    private val requests: PaykitWalletRequests,
     private val pubkyService: PubkyService,
     private val pubkyRepo: PubkyRepo,
     private val watchOnlyAccountRepo: WatchOnlyAccountRepo,
@@ -89,6 +91,9 @@ class PaykitAppsRepo @Inject constructor(
 
         /** How long a pending approval waits before Bitkit goes on with it again. */
         private val PENDING_INTERVAL = 1.minutes
+
+        /** How long Bitkit waits after a change of the identity's document before it looks at the next one. */
+        private val UPDATE_INTERVAL = 1.minutes
     }
 
     /**
@@ -115,6 +120,8 @@ class PaykitAppsRepo @Inject constructor(
         val open: Map<String, Int>? = null,
         // Whether Paykit may go on with an approval [last] doesn't show as pending, as an earlier one of an app.
         val isUnfinished: Boolean = false,
+        // Whether another installation signs for the identity, as the last resume that could tell found.
+        val isSignedElsewhere: Boolean = false,
         // The apps whose approval ended and whose user wasn't told yet.
         val untold: Set<String> = emptySet(),
         // The apps in [following], once for each call.
@@ -225,7 +232,10 @@ class PaykitAppsRepo @Inject constructor(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 
-    /** Each time an app joined or a disconnect was finished here, so that an open list of the apps is out of date. */
+    /**
+     * Each time an app joined or a disconnect was finished here, or another installation began or ceased to sign for
+     * the identity, so that an open list of the apps is out of date.
+     */
     val listChanges = _listChanges.asSharedFlow()
 
     init {
@@ -234,6 +244,16 @@ class PaykitAppsRepo @Inject constructor(
         scope.launch {
             walletService.signInId.collectLatest {
                 resumeRequests.receiveAsFlow().collect { scope.launch { resumeOnce() }.join() }
+            }
+        }
+        // Another installation may sign for the identity since its document changed, and only the signer's own work in
+        // a resume finds that out. That work can change the document too, so the next look waits. A resume that finds
+        // the wallet closed stays due for the next return to the app.
+        scope.launch {
+            requests.identityUpdates.filter { it > 0 }.collect {
+                pubkyRepo.awaitProfileDeletion()
+                resume()
+                delay(UPDATE_INTERVAL)
             }
         }
     }
@@ -599,7 +619,12 @@ class PaykitAppsRepo @Inject constructor(
     private suspend fun finishApprovals(): Boolean {
         val wallet = walletService.signingWallet()
         return signerTurn(wallet).withLock {
-            val resumed = resumeApprovals(wallet) { pubkyService.republishIdentityIfNeeded() }
+            val resumed = try {
+                resumeApprovals(wallet) { pubkyService.republishIdentityIfNeeded() }
+            } catch (e: WalletException.NotSigner) {
+                noteSigner(wallet, isElsewhere = true)
+                throw e
+            }
             report(wallet, resumed)
             recordUnnamed(wallet, resumed)
             updateApprovals(wallet.signInId) { it.counting(resumed) }
@@ -711,9 +736,12 @@ class PaykitAppsRepo @Inject constructor(
         link: String? = null,
         superseded: String? = null,
     ) {
-        resumed.periodicWorkError?.let {
-            Logger.warn("Failed to keep apps up to date: '${PaykitWalletService.describe(it)}'", context = TAG)
+        val error = resumed.periodicWorkError
+        if (error != null) {
+            Logger.warn("Failed to keep apps up to date: '${PaykitWalletService.describe(error)}'", context = TAG)
         }
+        // Any other error, as without a connection, tells nothing of who signs.
+        if (error == null || error is WalletException.NotSigner) noteSigner(wallet, isElsewhere = error != null)
         updateApprovals(wallet.signInId) { it.settled(resumed.approvals) }
         // Paykit goes on with each link of an app and names them in the order the user accepted them. Only the last one
         // is shown and told, because the user started anew with it.
@@ -730,6 +758,11 @@ class PaykitAppsRepo @Inject constructor(
             val isNews = outcome != last?.outcome
             record(wallet, appId, LastApproval(last?.links.orEmpty(), outcome), isNews)
         }
+    }
+
+    private fun noteSigner(wallet: PaykitSigningWallet, isElsewhere: Boolean) {
+        val before = updateApprovals(wallet.signInId) { it.copy(isSignedElsewhere = isElsewhere) }
+        if (before.isSignedElsewhere != isElsewhere) _listChanges.tryEmit(Unit)
     }
 
     // The app [appId] joined by its last approval or an earlier one, and has what was shared for that.

@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.AcceptOptions
+import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
@@ -481,6 +482,14 @@ class PaykitWalletRequests internal constructor(
 
     /** How many private payment lists each contact sent since the app started. */
     val receivedLists = _receivedLists.asStateFlow()
+
+    private val _identityUpdates = MutableStateFlow(0L)
+
+    /**
+     * How many reads brought a newer version of the identity's document since the app started. Another app or device
+     * may sign for the identity since then.
+     */
+    val identityUpdates = _identityUpdates.asStateFlow()
 
     /** Whether [publicKey] ever sent this wallet a private payment list, which may be used up or expired by now. */
     suspend fun hasSentList(publicKey: String): Boolean = withContext(ioDispatcher) {
@@ -3457,6 +3466,7 @@ class PaykitWalletRequests internal constructor(
             expireReads()
             beforeLoss.set(BeforeLoss(wallet))
             noteReceivedLists(wallet, report)
+            noteIdentityUpdate(report)
         }
 
     private fun noteReceivedLists(wallet: NativeWallet, report: WalletReceiveReport) {
@@ -3470,6 +3480,13 @@ class PaykitWalletRequests internal constructor(
             Logger.warn("Failed to remember who sent a private payment list", it, context = TAG)
         }
         _receivedLists.update { lists -> lists + senders.associateWith { lists.getOrDefault(it, 0) + 1 } }
+    }
+
+    private fun noteIdentityUpdate(report: WalletReceiveReport) {
+        val isUpdated = report.events.any {
+            (it.data as? WalletEventData.Account)?.event is AccountEvent.IdentityUpdated
+        }
+        if (isUpdated) _identityUpdates.update { it + 1 }
     }
 
     /** Whether the last feed read of [wallet] brought all there is, see [PaykitFeedReadEnd.COMPLETE]. */
