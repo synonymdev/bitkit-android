@@ -1231,11 +1231,12 @@ class ActivityService(
 
     /**
      * Links the payment [activityId] to [contact], whom it paid through Paykit or another device on the same wallet
-     * backed up for it, unless it has a contact. Read and written in one Core-queue step as in [setStoredNoteIfEmpty],
-     * so whatever else was written on the row meanwhile stays. Returns whether it did.
+     * backed up for it, unless it has a contact or the user removed that. Read and written in one Core-queue step as in
+     * [setStoredNoteIfEmpty], so whatever else was written on the row meanwhile stays. Returns whether it did.
      */
     suspend fun setStoredContactIfNone(activityId: String, walletId: String, contact: String): Boolean =
         ServiceQueue.CORE.background {
+            if (cacheStore.data.first().isContactDetached(activityId, walletId)) return@background false
             val updated = when (val existing = getActivityById(walletId = walletId, activityId = activityId)) {
                 is Activity.Lightning -> Activity.Lightning(existing.v1.copy(contact = contact))
                     .takeIf { existing.v1.contact == null }

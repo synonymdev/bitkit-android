@@ -963,9 +963,10 @@ class ActivityRepoTest : BaseUnitTest() {
         whenever(coreService.activity.setStoredContactIfNone("ldk-payment-id", WalletScope.default, contact))
             .thenReturn(true)
 
-        sut.setPaymentContact(contact, "txid").getOrThrow()
+        sut.setPaymentContact(contact.removePrefix("pubky"), "txid").getOrThrow()
 
         verify(cacheStore).addPaykitPaymentContact("txid", contact)
+        verify(cacheStore, never()).removePaykitPaymentContacts(any())
         verify(coreService.activity).setStoredContactIfNone("ldk-payment-id", WalletScope.default, contact)
         verify(cacheStore).setActivityContact("ldk-payment-id", WalletScope.default, contact)
         assertTrue(sut.activitiesChanged.value > 0L)
@@ -1029,6 +1030,64 @@ class ActivityRepoTest : BaseUnitTest() {
         sut.setPaymentContact("contact", "hash").getOrThrow()
 
         verify(cacheStore).addPaykitPaymentContact("hash", "contact")
+    }
+
+    @Test
+    fun `the contacts kept for paykit payments go once their activities have one or had it removed`() = test {
+        val linked = LightningActivity.create(
+            id = "linked",
+            txType = PaymentType.SENT,
+            status = PaymentState.SUCCEEDED,
+            value = 1_000uL,
+            invoice = "invoice",
+            timestamp = 100uL,
+            contact = PAYEE,
+        )
+        val others = listOf(linked.copy(id = "removed", contact = null), linked.copy(id = "unlinked", contact = null))
+        whenever(coreService.activity.getActivity(any(), any())).thenReturn(null)
+        for (row in others + linked) {
+            whenever(coreService.activity.getActivity(row.id, WalletScope.default)).thenReturn(Activity.Lightning(row))
+        }
+        val sent = createOnchainActivity(id = "ldk-payment-id", txId = "txid").v1.copy(contact = "other")
+        whenever(coreService.activity.getOnchainActivityByTxId("txid", WalletScope.default)).thenReturn(sent)
+        // A hardware wallet's activities can go and come back.
+        val signed = sent.copy(id = "row", txId = "signed", walletId = HARDWARE_WALLET_ID)
+        whenever(coreService.activity.getOnchainActivityByTxId("signed", HARDWARE_WALLET_ID)).thenReturn(signed)
+        val ids = listOf("linked", "removed", "unlinked", "txid", "signed", "unrecorded")
+        val cache = AppCacheData(
+            paykitPaymentContacts = ids.associateWith { PAYEE },
+            detachedActivityContacts = setOf(scopedActivityId(WalletScope.default, "removed")),
+        )
+        whenever(cacheStore.data).thenReturn(flowOf(cache))
+
+        sut.dropSettledPaymentContacts()
+
+        verify(cacheStore).removePaykitPaymentContacts(setOf("linked", "removed", "txid"))
+    }
+
+    @Test
+    fun `a paykit payment's contact leaves the one the user set or removed on its replacement`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        val original = createOnchainActivity(id = "original", txId = "txid", doesExist = false)
+        val replacements = listOf("removed" to null, "changed" to "other", "new" to null).map { (id, contact) ->
+            createOnchainActivity(id = id, txId = "$id-tx", boostTxIds = listOf("txid"), contact = contact)
+        }
+        whenever(coreService.activity.getActivity("txid", WalletScope.default)).thenReturn(original)
+        whenever(
+            coreService.activity.get(
+                any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            )
+        ).thenReturn(replacements + original)
+        whenever(coreService.activity.setStoredContactIfNone(any(), any(), any())).thenReturn(false)
+        for (id in listOf("original", "new")) {
+            whenever(coreService.activity.setStoredContactIfNone(id, WalletScope.default, PAYEE)).thenReturn(true)
+        }
+
+        sut.setPaymentContact(PAYEE, "txid").getOrThrow()
+
+        verify(coreService.activity, never()).update(any(), any())
+        verify(coreService.activity).setStoredContactIfNone("new", WalletScope.default, PAYEE)
     }
 
     @Test

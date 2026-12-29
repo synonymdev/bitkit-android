@@ -25,6 +25,7 @@ import to.bitkit.async.ServiceQueue
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.ext.create
+import to.bitkit.ext.scopedActivityId
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import kotlin.test.assertEquals
@@ -153,10 +154,14 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact goes onto the row as it is by then, and only where it has none`() = coreTest {
+    fun `a contact goes onto the row as it is by then, and only where it has none and none was removed`() = coreTest {
         val paid = sent(status = PaymentState.SUCCEEDED, message = COMMENT, fee = 1uL, preimage = "pre")
         row = Activity.Lightning(paid)
+        val detached = AppCacheData(detachedActivityContacts = setOf(scopedActivityId(paid.walletId, HASH)))
+        whenever(cacheStore.data).thenReturn(flowOf(detached), flowOf(AppCacheData()))
 
+        assertFalse(sut().setStoredContactIfNone(HASH, paid.walletId, "payee"))
+        assertEquals(paid, (row as Activity.Lightning).v1)
         assertTrue(sut().setStoredContactIfNone(HASH, paid.walletId, "payee"))
         assertFalse(sut().setStoredContactIfNone(HASH, paid.walletId, "other"))
 

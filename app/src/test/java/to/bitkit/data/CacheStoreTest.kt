@@ -12,7 +12,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.di.json
 import to.bitkit.ext.scopedActivityId
+import to.bitkit.models.BackupCategory
+import to.bitkit.models.BackupItemStatus
+import to.bitkit.models.contactRowIds
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import java.io.IOException
@@ -98,6 +102,42 @@ class CacheStoreTest : BaseUnitTest() {
         sut.setActivityContact("other", "trezor:wallet", contact = "mine")
 
         assertEquals(mapOf(kept to "mine"), sut.data.first().hwActivityContacts)
+    }
+
+    @Test
+    fun `the contacts kept for paykit payments stay until a first metadata backup told what is held`() = test {
+        for (id in listOf("HASH", "txid")) sut.addPaykitPaymentContact(id, "contact")
+
+        val neverBackedUp = sut.data.first()
+        sut.removePaykitPaymentContacts(setOf("hash", "txid"))
+        assertEquals(mapOf("hash" to "contact", "txid" to "contact"), neverBackedUp.paykitPaymentContacts)
+        assertEquals(neverBackedUp, sut.data.first())
+
+        sut.updateBackupStatus(BackupCategory.METADATA) { it.copy(required = 5) }
+        val unknown = sut.data.first()
+        sut.removePaykitPaymentContacts(setOf("hash", "txid"))
+        assertEquals(unknown, sut.data.first())
+    }
+
+    @Test
+    fun `dropping a kept contact holds it for the next metadata backup`() = test {
+        sut.updateBackupStatus(BackupCategory.METADATA) { it.copy(synced = 5, heldRowIds = setOf("wallet0/tagged")) }
+        for (id in listOf("HASH", "txid", "other")) sut.addPaykitPaymentContact(id, "contact")
+
+        sut.removePaykitPaymentContacts(setOf("hash", "txid"))
+
+        assertEquals(mapOf("other" to "contact"), sut.data.first().paykitPaymentContacts)
+        assertEquals(
+            BackupItemStatus(synced = 5, heldRowIds = setOf("wallet0/tagged") + setOf("hash", "txid").contactRowIds()),
+            sut.data.first().backupStatuses[BackupCategory.METADATA],
+        )
+    }
+
+    @Test
+    fun `the held rows of an older version are read`() {
+        val status = json.decodeFromString<BackupItemStatus>("""{"heldTagRowIds":["wallet0/tagged"]}""")
+
+        assertEquals(setOf("wallet0/tagged"), status.heldRowIds)
     }
 
     @Test

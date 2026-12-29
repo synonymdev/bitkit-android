@@ -5,6 +5,7 @@ import breez_sdk_spark.Bolt11Invoice
 import breez_sdk_spark.Bolt11InvoiceDetails
 import breez_sdk_spark.Bolt11RouteHint
 import breez_sdk_spark.Bolt11RouteHintHop
+import breez_sdk_spark.BreezSdk
 import breez_sdk_spark.ChainApiType
 import breez_sdk_spark.Config
 import breez_sdk_spark.LeafOptimizationConfig
@@ -14,6 +15,11 @@ import breez_sdk_spark.SendPaymentOptions
 import breez_sdk_spark.SparkConfig
 import breez_sdk_spark.TokenOptimizationConfig
 import breez_sdk_spark.parseSparkConfig
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Rule
 import org.junit.Test
@@ -43,6 +49,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class SparkServiceTest {
     private companion object {
         const val SPARK_IDENTITY = "02698b27ac308b275671b3ca25436346469d04a5bba578ae39feba1d65897a6abc"
@@ -90,6 +97,34 @@ class SparkServiceTest {
 
         assertFalse(sut.isConnected)
         verifyNoInteractions(keychain)
+    }
+
+    @Test
+    fun `spark connects only after what runs while it is disconnected`() = runTest {
+        val sut = SparkService(mock(), ProfileRemovalStore.inMemoryForTesting()).apply { isWiping = true }
+        val release = CompletableDeferred<Unit>()
+        val running = launch { sut.runWhileDisconnected { release.await() } }
+        runCurrent()
+
+        val connecting = async { runCatching { sut.connect(0) } }
+        runCurrent()
+        assertFalse(connecting.isCompleted)
+
+        release.complete(Unit)
+        assertIs<SparkError.WipeInProgress>(connecting.await().exceptionOrNull())
+        assertTrue(running.isCompleted)
+    }
+
+    @Test
+    fun `what runs while spark is disconnected doesn't run once it is connected`() = runTest {
+        val sut = SparkService(mock(), ProfileRemovalStore.inMemoryForTesting())
+        SparkService::class.java.getDeclaredField("sdk").apply { isAccessible = true }.set(sut, mock<BreezSdk>())
+        assertTrue(sut.isConnected)
+        var hasRun = false
+
+        sut.runWhileDisconnected { hasRun = true }
+
+        assertFalse(hasRun)
     }
 
     @Test

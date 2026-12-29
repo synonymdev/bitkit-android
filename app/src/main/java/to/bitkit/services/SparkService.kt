@@ -265,6 +265,9 @@ class SparkService @Inject constructor(
         true
     }
 
+    /** Runs [block] unless the Spark wallet is connected, which can connect only after it. */
+    suspend fun runWhileDisconnected(block: suspend () -> Unit) = mutex.withLock { if (sdk == null) block() }
+
     suspend fun disconnect() = mutex.withLock {
         val current = sdk ?: return@withLock
         try {

@@ -21,6 +21,7 @@ import to.bitkit.models.FxRate
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.QuickPayLedger
 import to.bitkit.models.WalletScope
+import to.bitkit.models.contactRowIds
 import to.bitkit.repositories.PendingSparkWithdrawal
 import to.bitkit.repositories.PendingUsdtSpendingSend
 import to.bitkit.repositories.SentSparkWithdrawal
@@ -235,6 +236,23 @@ class CacheStore internal constructor(
     suspend fun addPaykitPaymentContact(paymentId: String, publicKey: String) {
         store.updateData {
             it.copy(paykitPaymentContacts = it.paykitPaymentContacts + (paymentId.lowercase() to publicKey))
+        }
+    }
+
+    /**
+     * Drops the contacts kept for [paymentIds], as [AppCacheData.paykitPaymentContacts] has them. The next metadata
+     * backup, the first without them, then backs up the activities before, see [BackupItemStatus.heldRowIds]. While
+     * those are unknown, as before the first metadata backup, the contacts stay.
+     */
+    suspend fun removePaykitPaymentContacts(paymentIds: Set<String>) {
+        store.updateData {
+            val metadata = it.backupStatuses[BackupCategory.METADATA]
+            val held = metadata?.heldRowIds ?: return@updateData it
+            val updated = metadata.copy(heldRowIds = held + paymentIds.contactRowIds())
+            it.copy(
+                paykitPaymentContacts = it.paykitPaymentContacts - paymentIds,
+                backupStatuses = it.backupStatuses + (BackupCategory.METADATA to updated),
+            )
         }
     }
 
@@ -564,7 +582,7 @@ data class AppCacheData(
     val paykitSwapHolds: Map<String, PaykitSwapHold> = mapOf(),
     /** Notes of payment requests, sent or paid, whose invoice has no description, by lowercase payment hash. */
     val paykitRequestNotes: Map<String, String> = mapOf(),
-    /** Contacts of Paykit payments whose activity was not recorded yet, by lowercase payment hash or txid. */
+    /** Contacts of Paykit payments, by lowercase payment hash or txid, kept until their activity has them for good. */
     val paykitPaymentContacts: Map<String, String> = mapOf(),
     /**
      * When a Spark leaf optimization last ran or was cut short, in epoch milliseconds; cleared once it completed or

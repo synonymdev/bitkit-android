@@ -2,6 +2,7 @@ package to.bitkit.models
 
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import to.bitkit.R
 
@@ -76,8 +77,9 @@ enum class BackupCategory(
  * merge copies another device on the same wallet stored
  * @property mergedDigest SHA-256 of that copy's bytes in hex, which tells it from another device's copy at the same
  * version; null when unknown
- * @property heldTagRowIds For [BackupCategory.METADATA], the tag rows a stored copy may still hold that no activity
- * backup started since covers, as [tagRowIds] lists them; null when unknown
+ * @property heldRowIds For [BackupCategory.METADATA], the tag rows a stored copy may still hold, as [tagRowIds] lists
+ * them, and the kept payment contacts dropped here, as [contactRowIds] does, that no activity backup started since
+ * covers; null when unknown
  */
 @Serializable
 data class BackupItemStatus(
@@ -86,7 +88,8 @@ data class BackupItemStatus(
     val required: Long = 0,
     val mergedVersion: Long = 0,
     val mergedDigest: String? = null,
-    val heldTagRowIds: Set<String>? = null,
+    @SerialName("heldTagRowIds")
+    val heldRowIds: Set<String>? = null,
 ) {
     val isRequired: Boolean get() = synced < required
 }

@@ -3899,17 +3899,21 @@ class PaykitWalletService @Inject constructor(
         lightningRepo.get().lightningState
             .map { it.nodeLifecycleState.isRunning() }
             .distinctUntilChanged()
-            .collectLatest { isNodeRunning ->
-                if (isNodeRunning) {
-                    resumes.run(key, { readPayments(wallet) }, wholeReads) { resumePayments(wallet, it) }
+            .collectLatest { isRunning ->
+                if (isRunning) {
+                    resumes.run(key, { readPayments(wallet) }, wholeReads) {
+                        // The payment method tells nothing once the node stopped under it.
+                        resumePayments(wallet, it).takeIf { isNodeRunning() }
+                    }
                 } else {
                     resumePaid(wallet)
                 }
             }
     }
 
-    // One learnt as paid while the node is off, as over Spark, doesn't wait for it: Paykit is asked once for each. Not
-    // while another one is open, as the payment method can tell nothing of that.
+    // One learnt as paid while the node is off, as over Spark, doesn't wait for it: Paykit is asked once for each, or
+    // with the next news again when that failed. Not while another one is open, as the payment method can tell nothing
+    // of that.
     private suspend fun resumePaid(wallet: NativeWallet) {
         var asked = emptySet<String>()
         requests.get().paymentNews.collect { news ->
@@ -3919,8 +3923,7 @@ class PaykitWalletService @Inject constructor(
                 .filter { it.isOpen || it.attemptId in paid && it.isBehind(PaykitMethodAttempt.State.PAID) }
                 .map { it.attemptId }
             if (asked.containsAll(behind) || !paid.containsAll(behind)) return@collect
-            asked = asked + behind
-            resumePayments(wallet)
+            if (resumePayments(wallet) != null) asked = asked + behind
         }
     }
 
@@ -4146,8 +4149,6 @@ class PaykitWalletService @Inject constructor(
         return resumed
             ?.takeIf { isHandled || it.attemptIds.isNotEmpty() }
             ?.let { it.copy(attemptIds = it.attemptIds + (requests.get().uncertainPayments() ?: known)) }
-            // The payment method tells nothing once the node stopped under it.
-            ?.takeIf { isNodeRunning() }
     }
 
     /**

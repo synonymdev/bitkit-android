@@ -606,7 +606,7 @@ class ActivityRepo @Inject constructor(
 
     /**
      * Sets the contact as [setContact] says. With [isOnlyIfNone] it goes onto the row as that is then, as Spark or the
-     * node can settle the payment since it was read, and only where it has none.
+     * node can settle the payment since it was read, and only where it has none, as onto each of its replacements.
      */
     private suspend fun writeContact(
         contactPublicKey: String,
@@ -644,7 +644,7 @@ class ActivityRepo @Inject constructor(
                 }
             }
             cacheStore.setActivityContact(activity.rawId(), walletId, normalizedKey)
-            updateReplacementContactIfNeeded(updatedActivity, normalizedKey, updatedAt, walletId)
+            updateReplacementContactIfNeeded(updatedActivity, normalizedKey, updatedAt, walletId, isOnlyIfNone)
             notifyHardwareContactChanged(walletId)
         }.onFailure {
             Logger.error("Failed to set contact for payment '$forPaymentId'", it, context = TAG)
@@ -692,6 +692,7 @@ class ActivityRepo @Inject constructor(
         normalizedKey: String?,
         updatedAt: ULong,
         walletId: String = WalletScope.default,
+        isOnlyIfNone: Boolean = false,
     ) {
         if (activity !is Activity.Onchain || activity.v1.doesExist || activity.v1.txType != PaymentType.SENT) return
 
@@ -700,6 +701,12 @@ class ActivityRepo @Inject constructor(
             .filter { activity.v1.txId in it.v1.boostTxIds }
             .filterNot { PubkyPublicKeyFormat.matches(it.v1.contact, normalizedKey) }
             .forEach {
+                if (isOnlyIfNone && normalizedKey != null) {
+                    if (coreService.activity.setStoredContactIfNone(it.rawId(), walletId, normalizedKey)) {
+                        notifyActivitiesChanged()
+                    }
+                    return@forEach
+                }
                 val updatedReplacement = Activity.Onchain(it.v1.copy(contact = normalizedKey, updatedAt = updatedAt))
                 updateActivity(updatedReplacement.rawId(), updatedReplacement).getOrThrow()
             }
@@ -771,7 +778,7 @@ class ActivityRepo @Inject constructor(
     suspend fun setPaymentContact(publicKey: String, paymentId: String): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
             // Kept before the row is read, so one written from then on has its contact either way.
-            cacheStore.addPaykitPaymentContact(paymentId, publicKey)
+            cacheStore.addPaykitPaymentContact(paymentId, PubkyPublicKeyFormat.normalized(publicKey) ?: publicKey)
             val activity = getActivityByPaymentId(paymentId) ?: getHardwareActivityByPaymentId(paymentId)
             if (activity != null && (activity.contact() != null || isContactDetached(activity))) {
                 return@runSuspendCatching
@@ -785,6 +792,25 @@ class ActivityRepo @Inject constructor(
                 walletId = walletId,
                 isOnlyIfNone = true,
             ).getOrThrow()
+        }
+    }
+
+    /**
+     * Drops the contacts kept for Paykit payments whose activity has one or had it removed by the user. Only for before
+     * Spark connects, as it writes an activity from what it read before, which may have had no contact yet. Those of a
+     * hardware wallet's payments stay, as its activities can go and come back.
+     */
+    suspend fun dropSettledPaymentContacts(): Unit = withContext(bgDispatcher) {
+        runSuspendCatching {
+            val cache = cacheStore.data.first()
+            if (cache.paykitPaymentContacts.isEmpty()) return@runSuspendCatching
+            val settled = cache.paykitPaymentContacts.keys.filterTo(mutableSetOf()) { paymentId ->
+                val activity = getActivityByPaymentId(paymentId) ?: return@filterTo false
+                activity.contact() != null || cache.isContactDetached(activity.rawId(), activity.walletId())
+            }
+            if (settled.isNotEmpty()) cacheStore.removePaykitPaymentContacts(settled)
+        }.onFailure {
+            Logger.warn("Failed to drop kept payment contacts", it, context = TAG)
         }
     }
 
