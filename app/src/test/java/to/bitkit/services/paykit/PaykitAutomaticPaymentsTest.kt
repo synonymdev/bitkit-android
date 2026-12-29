@@ -3275,6 +3275,43 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(listOf(request), paid.map { it.first })
     }
 
+    @Test
+    fun `a covered request canceled while it waits for spark is never paid, and one beside it is paid once`() =
+        runTest {
+            val contactLists = mock<PaykitContactLists> { onBlocking { contacts(any()) } doReturn listOf(PAYEE) }
+            whenever(nativeWallet.identity()).thenReturn(ByteArray(32) { 3 })
+            val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
+            val sparkAlone = MutableStateFlow(0uL)
+            running = Running { createInjected(contactLists, node = node, sparkAlone = sparkAlone) }
+            App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock()) }
+            startPaying()
+            nowMs += MINUTE
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
+            val canceled = List(2) { receive(it) }
+            val open = receive(canceled.size)
+            fun cancel(index: Int) {
+                received[index] = received[index].copy(status = OneTimeRequestStatus.CANCELLED)
+            }
+            sut.afterReceive()
+            (canceled + open).forEach { assertAwaited(it) }
+
+            cancel(0)
+            sut.afterReceive()
+            assertEquals(PaykitIncomingRequest.Status.CANCELLED, status(canceled.first()))
+            assertAwaited(open)
+
+            // That the other one is canceled comes only with the read made before a payment.
+            nowMs += MINUTE
+            onReceive = { report().also { cancel(1) } }
+            sparkAlone.value = 5_000uL
+            assertEquals(listOf(open), paid.map { it.first })
+
+            node.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+            repeat(2) { sut.afterReceive() }
+            assertEquals(listOf(open), paid.map { it.first })
+            assertEquals(canceled.map { PaykitIncomingRequest.Status.CANCELLED }, canceled.map { status(it) })
+        }
+
     /** As Paykit answers while it can't tell how an earlier payment under the Allowance ended. */
     private val heldByEarlier get() = refused(WalletException.NeedsUser(failure("allowance_execution_held")))
 
