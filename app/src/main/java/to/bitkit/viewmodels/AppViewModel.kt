@@ -4507,16 +4507,19 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun handlePaykitAllowanceEvent(event: PaykitAllowanceEvent) {
+    private suspend fun handlePaykitAllowanceEvent(event: PaykitAllowanceEvent) {
         when (event) {
-            is PaykitAllowanceEvent.PaidAutomatically -> notifyAllowanceEvent(
-                type = Toast.ToastType.LIGHTNING,
-                title = context.getString(R.string.subscriptions__allowance_executed_title),
-                description = context.getString(R.string.subscriptions__allowance_executed_description)
-                    .replace("{amount}", allowanceFiatAmount(event.amountSats))
-                    .replace("{name}", allowanceContactName(event.counterparty)),
-                testTag = "AllowancePaidToast",
-            )
+            is PaykitAllowanceEvent.PaidAutomatically -> {
+                notifyAllowanceEvent(
+                    type = Toast.ToastType.LIGHTNING,
+                    title = context.getString(R.string.subscriptions__allowance_executed_title),
+                    description = context.getString(R.string.subscriptions__allowance_executed_description)
+                        .replace("{amount}", allowanceFiatAmount(event.amountSats))
+                        .replace("{name}", allowanceContactName(event.counterparty)),
+                    testTag = "AllowancePaidToast",
+                )
+                automaticPayments.onPaidTold(event.attemptId)
+            }
 
             is PaykitAllowanceEvent.LimitReached -> {
                 // Unlocked in the foreground, the request sheet already shows the request.

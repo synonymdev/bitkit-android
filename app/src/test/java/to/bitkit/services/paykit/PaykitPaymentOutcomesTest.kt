@@ -485,7 +485,7 @@ class PaykitPaymentOutcomesTest {
             checks,
             linkContact = { _, _ -> },
             notify = { notice, _ -> notices += notice },
-            onPaidAutomatically = { publicKey, sats -> paid += publicKey to sats },
+            onPaidAutomatically = { _, publicKey, sats -> paid += publicKey to sats },
         )
         val attempt = PaykitMethodAttempt(
             attemptId = "a1",
@@ -505,6 +505,36 @@ class PaykitPaymentOutcomesTest {
 
         assertEquals(listOf(PubkyPublicKeyFormat.fromBytes(payee) to 1_000uL), paid)
         assertEquals(emptyList(), notices)
+    }
+
+    @Test
+    fun `an automatic payment saved as told is told no more`() = runTest {
+        val payee = ByteArray(32) { 2 }
+        val payment = mock<PaymentEntry> { on { this.payee } doReturn payee }
+        val told = mutableListOf<String>()
+        val effects = PaykitAppOutcomeEffects(
+            mock(),
+            linkContact = { _, _ -> },
+            notify = { _, _ -> },
+            onPaidAutomatically = { attemptId, _, _ -> told += attemptId },
+        )
+        val attempt = PaykitMethodAttempt(
+            attemptId = "a1",
+            endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+            payload = "lnbcrt1",
+            amountValue = "0.00001",
+            rail = PaykitMethodAttempt.Rail.LIGHTNING,
+            createdAtMs = 1,
+            allowance = "0303",
+        )
+        val publicKey = requireNotNull(PubkyPublicKeyFormat.fromBytes(payee))
+
+        listOf(attempt.copy(isToldPaid = true), attempt).forEach {
+            effects.tellPaidAutomatically(it, publicKey)
+            effects.apply(PaymentOutcome.Paid("a1", "proof"), payment, it)
+        }
+
+        assertEquals(listOf("a1", "a1"), told, "By both ways, while it isn't saved")
     }
 
     @Test

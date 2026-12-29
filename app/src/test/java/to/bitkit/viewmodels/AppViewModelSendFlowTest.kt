@@ -10136,13 +10136,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .thenReturn(Result.failure(IllegalStateException("No rate")))
         runCurrent()
 
-        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically(testPublicKey, 4_000uL))
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
         runCurrent()
 
         val name = PubkyPublicKeyFormat.display(testPublicKey)
-        verify(toastManager).enqueue(
-            argThat { testTag == "AllowancePaidToast" && description == "4000 sats to $name" }
-        )
+        inOrder(toastManager, automaticPayments) {
+            verify(toastManager).enqueue(
+                argThat { testTag == "AllowancePaidToast" && description == "4000 sats to $name" }
+            )
+            verifyBlocking(automaticPayments) { onPaidTold("a1") }
+        }
     }
 
     @Test
@@ -10158,7 +10161,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
 
         assertEquals(contact, sut.contactProfile(testPublicKey))
-        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically(testPublicKey, 4_000uL))
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
         runCurrent()
 
         verify(toastManager).enqueue(argThat { description == "4000 sats to Carol" })

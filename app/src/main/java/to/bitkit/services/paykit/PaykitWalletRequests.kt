@@ -46,6 +46,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -2172,6 +2173,7 @@ class PaykitWalletRequests internal constructor(
         val payment = UnansweredPayment(screen)
         var result: PaykitPayResult? = null
         var wasTold = true
+        var telling: Job? = null
         // A call that gives no answer, or whose caller left, decided nothing.
         var end: (PaykitPaymentNews) -> PaykitPaymentNews = { it.ended(isDecided = false, payment.attemptId) }
         journal.note { it.begun() }
@@ -2181,6 +2183,9 @@ class PaykitWalletRequests internal constructor(
                     payment.attemptId = attemptId
                     journal.note { it.began(attemptId) }
                     screen.onBegan(attemptId)
+                    if (screen === automaticScreen) {
+                        telling = scope.launch { tellPaidAutomatically(attemptId, plan.payee, wallet) }
+                    }
                 }
                 plans.during(plan, onBegan) {
                     unanswered += payment
@@ -2209,6 +2214,9 @@ class PaykitWalletRequests internal constructor(
             wasTold = false
             throw error
         } finally {
+            // From here on Paykit's outcome tells it. A notice on its way goes first: a sign-out waits for this payment
+            // before it empties the notices, and the next identity would see one that came after that.
+            withContext(NonCancellable) { telling?.cancelAndJoin() }
             // Whatever its answer, Paykit may have kept the payment.
             if (wasTold) if (screen === automaticScreen) onStoreChanged() else onChangedByUser()
             val keeping = scope.async(start = CoroutineStart.UNDISPATCHED) {
@@ -2227,6 +2235,14 @@ class PaykitWalletRequests internal constructor(
             if (!isShownAtOnce) withContext(NonCancellable) { keeping.join() }
             journal.note(end)
         }
+    }
+
+    // As soon as the payment method knows, as for a payment by hand: Paykit still writes its records then.
+    // Not once the user signed out, when [wallet] can stay open for a while: the next identity would hear of it.
+    private suspend fun tellPaidAutomatically(attemptId: String, payee: String?, wallet: NativeWallet) {
+        val attempt = endOf(attemptId)?.takeIf { it.state == PaykitMethodAttempt.State.PAID } ?: return
+        if (listedWallet() !== wallet) return
+        effects()?.tellPaidAutomatically(attempt, payee ?: return)
     }
 
     // The method can still be told to pay it, by then beside another payment to the same contact.
@@ -4343,6 +4359,9 @@ interface PaykitOutcomeEffects {
 
     /** Tells that [attempt], whose screen closed, went through, unless it was told before. */
     suspend fun tellPaid(attempt: PaykitMethodAttempt)
+
+    /** Tells that [attempt], made under an Allowance, paid [publicKey], unless it was told before. */
+    fun tellPaidAutomatically(attempt: PaykitMethodAttempt, publicKey: String)
 }
 
 sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : AppError(message, cause) {
