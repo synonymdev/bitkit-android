@@ -2028,13 +2028,16 @@ class PaykitWalletRequestsTest {
     fun `a payment under an allowance reads on by itself when a read left more of the feed`() = runTest {
         whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).thenReturn(pending("automatic"))
         val (more, end) = receiveReport(more = true) to receiveReport()
-        whenever(wallet.receive()).thenReturn(more, end)
+        // One more than each try reads.
+        val reports = List(20) { more } + end
+        var reads = 0
+        whenever(wallet.receive()).thenAnswer { reports[reads++] }
 
         val result = sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true }
 
         assertEquals(PaykitAutomaticPayResult.STARTED, result)
         inOrder(wallet) {
-            verify(wallet, times(2)).receive()
+            verify(wallet, times(reports.size)).receive()
             verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
         }
     }
