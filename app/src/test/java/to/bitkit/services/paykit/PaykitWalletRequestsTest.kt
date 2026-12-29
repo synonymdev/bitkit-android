@@ -4103,6 +4103,26 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `an automatic payment that ends once its wallet closed is told to nobody`() = runTest {
+        val told = mutableListOf<String>()
+        val effects = recordingEffects(onPaidAutomatically = { attempt, _ -> told += attempt.attemptId }) { _, _ -> }
+        var open: NativeWallet? = wallet
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), effects = effects, openWallet = { open })
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
+            sut.journal.begin(lightningAttempt().copy(allowance = "0303"))
+            stage.began("attempt")
+            open = null
+            sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.PAID) }
+            delay(4.seconds)
+            paid
+        }
+
+        runCatching { sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true } }
+
+        assertEquals(emptyList(), told)
+    }
+
+    @Test
     fun `an automatic payment that ends after Paykit answered is left to its outcome`() = runTest {
         val told = mutableListOf<String>()
         val effects = recordingEffects(onPaidAutomatically = { attempt, _ -> told += attempt.attemptId }) { _, _ -> }
