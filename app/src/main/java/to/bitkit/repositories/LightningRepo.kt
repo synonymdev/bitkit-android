@@ -2466,7 +2466,7 @@ class LightningRepo @Inject constructor(
         if (send == null || send.status == PaymentStatus.FAILED) {
             if (isRetried()) return EarlierSend.Pending(key)
             // Checked again inside the release and after it, so a node send recorded meanwhile keeps its hash.
-            cacheStore.removeLdkSendHash(key, isKept = isRetried)
+            cacheStore.removeLdkSendHash(key) { isRetried() }
             if (isRetried()) return EarlierSend.Pending(key)
         }
         if (send == null) return null
@@ -2577,12 +2577,17 @@ class LightningRepo @Inject constructor(
                 }
                 // This send's record is gone by now, so a record left is another send's, whatever its order.
                 val isHeldElsewhere = { (ldkSendsInFlight[key] ?: 0) > 1 || ldkSendRecordedAt.containsKey(key) }
-                if (!wasRecorded && recordedAtBefore == null) {
+                // The invoice has no earlier send only if the kept sends were complete before, and no listing since
+                // can have shown one. Else the hash stays.
+                val completeAt = cacheBefore.ldkSendHashesCompleteAt
+                if (!wasRecorded && recordedAtBefore == null && completeAt != null) {
                     // The refusal reaches the caller even when this write fails: a hash left behind only holds a
                     // Spark retry until the node's payments show no send.
-                    val isStillComplete = { completeAt: Long -> completeAt == cacheBefore.ldkSendHashesCompleteAt }
-                    runSuspendCatching { cacheStore.removeLdkSendHash(key, isStillComplete, isHeldElsewhere) }
-                        .onFailure { Logger.warn("Failed to drop refused node send '$key'", it, context = TAG) }
+                    runSuspendCatching {
+                        cacheStore.removeLdkSendHash(key) {
+                            isHeldElsewhere() || it.ldkSendHashesCompleteAt != completeAt
+                        }
+                    }.onFailure { Logger.warn("Failed to drop refused node send '$key'", it, context = TAG) }
                 }
                 return@executeWhenNodeRunning Result.failure(ServiceError.PaymentStoppedAtSubmission())
             }
