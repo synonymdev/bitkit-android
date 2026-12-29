@@ -1449,12 +1449,14 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         val wallet = wallet()
         open(wallet = wallet)
         seen()
+        keptPeer = { KeptPeer.NOT_KEPT }
 
         sut.contactsSaving(wallet, listOf(BOB))
         runCurrent()
         sut.contactsSaved()
         read()
         assertEquals(emptyList(), seen())
+        assertFalse("withdraw" in steps, "Bob got none")
 
         sut.contactsSaving(wallet, listOf(BOB))
         save(wallet, BOB_BYTES)

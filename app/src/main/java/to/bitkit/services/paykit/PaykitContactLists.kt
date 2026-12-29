@@ -216,6 +216,9 @@ class PaykitContactLists internal constructor(
     // Until a pass sent their list, for which it needn't read the contacts.
     private val added = ConcurrentHashMap<String, AddedContact>()
 
+    // Whose save failed since the app started: the list made for it stays for the next save.
+    private val unsaved = ConcurrentHashMap.newKeySet<String>()
+
     // The contacts whose list the open wallet couldn't send, so one nobody can reach isn't tried at each pass.
     private val sendPauses = ConcurrentHashMap<String, SendPause>()
 
@@ -290,11 +293,13 @@ class PaykitContactLists internal constructor(
     /** One of the contacts of a save that goes on was saved. */
     fun contactSaved(wallet: NativeWallet, contact: String) {
         removedLater.remove(contact)
+        unsaved.remove(contact)
         added[contact] = AddedContact(wallet, isSaved = true)
     }
 
     /** A save of contacts ended, also when it failed. Those it saved hold no list yet. */
     fun contactsSaved() {
+        unsaved += added.filterValues { !it.isSaved }.keys
         added.values.removeIf { !it.isSaved }
         contactsVersion.incrementAndGet()
         passes.update { it?.plus(1) }
@@ -848,8 +853,8 @@ class PaykitContactLists internal constructor(
     // Paykit goes on renewing the list of a contact another app of the user removed or blocked. What was read can lack
     // one who still is a contact, so the wallet has to say it too. Whether Paykit took any withdrawal.
     private suspend fun takeBackFromRemoved(open: OpenWallet, contacts: List<String>): Boolean {
-        val others = record().lists.keys - contacts.toSet()
-        return others.count { contact ->
+        val others = record().lists.filter { (contact, list) -> list.isSent || contact !in unsaved } - contacts.toSet()
+        return others.keys.count { contact ->
             mutex.withLock {
                 !isHalted() && contact in record().lists && !added.containsKey(contact) &&
                     isRemoved(open.native, contact) && withdraw(open.native, contact)
