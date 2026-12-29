@@ -1705,8 +1705,8 @@ class PaykitWalletRequests internal constructor(
                 }
             }
         } finally {
-            // A payment whose caller is gone still moves the subscription's reminders, and nobody waits for them.
-            scope.launch { rescheduleReminders { withoutPaidWith { readingForReminders { recurringRequests() } } } }
+            // Also for a payment whose caller is gone.
+            moveReminders()
         }
     }
 
@@ -2553,7 +2553,7 @@ class PaykitWalletRequests internal constructor(
      * subscription goes on; any other request is declined.
      */
     suspend fun dismiss(request: PaykitIncomingRequest) {
-        // The reminders wait for it with the lock this needs, and the user mustn't.
+        // The list waits for it, and the user mustn't.
         endAutomaticPayment()
         val period = request.period
         if (!request.isSubscribed || period == null) {
@@ -2570,8 +2570,13 @@ class PaykitWalletRequests internal constructor(
                 it.withDismissedPeriod(identity, key, period.startsAt)
             }
             notifyChanged()
-            rescheduleReminders()
+            moveReminders()
         }
+    }
+
+    // Nobody waits for the reminders, as they can wait for a payment under an Allowance.
+    private fun moveReminders() = scope.launch {
+        rescheduleReminders { withoutPaidWith { readingForReminders { recurringRequests() } } }
     }
 
     // Before the call, so no Allowance pays it either when the app closes before Paykit keeps the decline.

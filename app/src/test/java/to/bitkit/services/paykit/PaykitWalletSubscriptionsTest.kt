@@ -60,6 +60,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
@@ -1732,6 +1733,41 @@ class PaykitWalletSubscriptionsTest {
             assertFalse(sut.isAutomaticPaymentFirst)
             refresh.join()
             assertEquals(listOf(day(3)), sut.duePayments().map { it.period })
+        }
+    }
+
+    @Test
+    fun `dismissing a period waits for no reminders, also as another payment begins meanwhile`() = runTest {
+        withDays {
+            nowMs = 3 * DAY + 1
+            // As the reminders move one after the other.
+            val moving = Mutex()
+            var moved = 0
+            val sut = createSut(
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+                scheduleReminders = { read -> moving.withLock { read().also { moved++ } } },
+            )
+            val subscribed = subscription(paid = listOf(day(1)), acceptedAtMs = day(1).startsAt.toLong())
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscribed))
+            val due = sut.duePayments().first()
+            sut.notifyChanged()
+            sut.expectAutomaticPayment()
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                moving.withLock { readingForReminders { sut.recurringRequests() } }
+            }
+            assertTrue(moving.isLocked)
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                sut.changes.first()
+                sut.expectAutomaticPayment()
+            }
+
+            sut.dismiss(due)
+
+            assertEquals(0, currentTime)
+            assertTrue(sut.isAutomaticPaymentFirst)
+            assertEquals(0, moved)
+            advanceTimeBy(11.seconds)
+            assertEquals(1, moved)
         }
     }
 
