@@ -11479,6 +11479,68 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment that ends as paid while the node is off is told to paykit once, and no other`() = feedTest {
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val resumedAt = mutableListOf<Long>()
+        val payment = paymentEntry { PaymentStage.PAYING }
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(wallet.resumePayments()).doSuspendableAnswer {
+            resumedAt += testScheduler.currentTime / 1_000
+            emptyList()
+        }
+        fun learn(vararg results: Pair<String, PaykitMethodAttempt.State>) =
+            paymentNews.update { it.copy(results = it.results + results) }
+        service.runWallet(wallet)
+        advanceTimeBy(1.minutes)
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+
+        learn("another" to PaykitMethodAttempt.State.PAID, "failed" to PaykitMethodAttempt.State.FAILED)
+        advanceTimeBy(1.minutes)
+        assertEquals(emptyList(), resumedAt, "Paykit lacks nothing of these")
+
+        learn("first" to PaykitMethodAttempt.State.PAID)
+        advanceTimeBy(1.minutes)
+        learn("later" to PaykitMethodAttempt.State.FAILED)
+        advanceTimeBy(1.hours)
+        assertEquals(listOf(120L), resumedAt)
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceTimeBy(1.seconds)
+        assertEquals(2, resumedAt.size)
+        service.shutdown()
+    }
+
+    @Test
+    fun `paykit isn't asked without the node while another payment is open, which nothing can tell of`() = feedTest {
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        service.runWallet(wallet)
+        advanceTimeBy(1.minutes)
+        var others = PaymentStage.PAYING
+        val other = mock<PaymentEntry> {
+            on { attemptId } doReturn "other"
+            on { stage } doAnswer { others }
+        }
+        val payments = listOf(paymentEntry { PaymentStage.PAYING }, other)
+        whenever(wallet.payments()).thenReturn(payments)
+
+        paymentNews.update { it.copy(results = mapOf("first" to PaykitMethodAttempt.State.PAID)) }
+        advanceTimeBy(1.minutes)
+        verify(wallet, never()).resumePayments()
+
+        others = PaymentStage.FINISHED
+        paymentNews.update { it.begun().ended(isDecided = true) }
+        advanceTimeBy(1.minutes)
+        verify(wallet).resumePayments()
+        service.shutdown()
+    }
+
+    @Test
     fun `with none open the payments resume exactly once, when the node runs`() = feedTest {
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
         val service = createSut(StandardTestDispatcher(testScheduler))

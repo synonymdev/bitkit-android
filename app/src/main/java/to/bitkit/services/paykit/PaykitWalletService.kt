@@ -3889,8 +3889,26 @@ class PaykitWalletService @Inject constructor(
             .collectLatest { isNodeRunning ->
                 if (isNodeRunning) {
                     resumes.run(key, { readPayments(wallet) }, wholeReads) { resumePayments(wallet, it) }
+                } else {
+                    resumePaid(wallet)
                 }
             }
+    }
+
+    // One learnt as paid while the node is off, as over Spark, doesn't wait for it: Paykit is asked once for each. Not
+    // while another one is open, as the payment method can tell nothing of that.
+    private suspend fun resumePaid(wallet: NativeWallet) {
+        var asked = emptySet<String>()
+        requests.get().paymentNews.collect { news ->
+            val paid = news.lateResults.filterValues { it == PaykitMethodAttempt.State.PAID }.keys
+            if (asked.containsAll(paid)) return@collect
+            val behind = readPayments(wallet).orEmpty()
+                .filter { it.isOpen || it.attemptId in paid && it.isBehind(PaykitMethodAttempt.State.PAID) }
+                .map { it.attemptId }
+            if (asked.containsAll(behind) || !paid.containsAll(behind)) return@collect
+            asked = asked + behind
+            resumePayments(wallet)
+        }
     }
 
     private suspend fun readPayments(wallet: NativeWallet): List<PaymentEntry>? =
