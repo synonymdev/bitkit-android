@@ -209,9 +209,9 @@ class PaykitContactLists internal constructor(
     // How many deletions under way here each contact is in, from before they are noted as deleted.
     private val deletions = ConcurrentHashMap<String, Int>()
 
-    // Whether the deletion under way takes every list back before it removes the first contact, see [takeAllBack].
+    // While every contact is deleted, see [whileDeletingAll].
     @Volatile
-    private var isTakingAllBack = false
+    private var isDeletingAll = false
 
     /** A contact being added in [wallet], and whether the save ended. */
     private class AddedContact(val wallet: NativeWallet, val isSaved: Boolean)
@@ -313,8 +313,8 @@ class PaykitContactLists internal constructor(
         var hasWithdrawn = false
         var mayArriveLater = false
         try {
-            val isTakenBack = isTakingAllBack && record().run { contact !in lists && contact !in withdrawing }
-            hasWithdrawn = !isTakenBack && withdraw(wallet, contact)
+            // Taken back already with all the others.
+            if (isDeletingAll) forget(contact) else hasWithdrawn = withdraw(wallet, contact)
             // One cancelled on the way tells nothing of its end.
             mayArriveLater = true
             runSuspendCatching { remove() }
@@ -330,15 +330,25 @@ class PaykitContactLists internal constructor(
     }
 
     /**
-     * Takes back the list of each of the [contacts], and of everybody else who may hold one, before a deletion that
-     * [onDeletionBegins] was called for removes the first of them: what isn't sent goes with the store. Each goes in
-     * a [step] of its own. This fails once something that can pass kept one from being taken back. The contacts get
-     * lists again if the deletion ends there. One that Paykit refuses for good holds up nothing.
+     * Runs [delete], which takes every list back with [takeAllBack] before it removes the first contact. Nobody gets
+     * a list meanwhile. Whoever is still a contact after that gets one again.
+     */
+    suspend fun <T> whileDeletingAll(delete: suspend () -> T): T {
+        isDeletingAll = true
+        try {
+            return delete()
+        } finally {
+            isDeletingAll = false
+            passes.update { it?.plus(1) }
+        }
+    }
+
+    /**
+     * Takes back the list of each of the [contacts], and of everybody else who may hold one, each in a [step] of its
+     * own. This fails once something that can pass kept one from being taken back. One that Paykit refuses for good
+     * holds up nothing.
      */
     suspend fun takeAllBack(wallet: NativeWallet, contacts: List<String>, step: suspend (suspend () -> Unit) -> Unit) {
-        isTakingAllBack = true
-        // Ends what a pass under way still wants to make for them.
-        contactsVersion.incrementAndGet()
         val holders = contacts + record().run { lists.keys + withdrawing }
         holders.distinct().forEach { contact ->
             step {
@@ -415,7 +425,7 @@ class PaykitContactLists internal constructor(
         // The end of the save starts the next pass, which sends the list just made.
         if (isAdding(open)) return
         val allowed = currentAllowList(open.native)
-        val contacts = allowed.list.contacts() - awaitingRemoval(open.native) - deletions.keys
+        val contacts = allowed.list.contacts() - awaitingRemoval(open.native)
         val activities = activityRepo.get().activitiesChanged.value
         val renewal = renewLists(
             open,
@@ -492,21 +502,16 @@ class PaykitContactLists internal constructor(
         else -> copy(appId = appId, lists = emptyMap(), withdrawing = emptySet(), senders = emptySet())
     }
 
-    // A restore brings the addresses given before back late, and a wipe withdraws the lists.
-    private fun isHalted() = backupRepo.get().run { isWiping.value || isRestoreInProgress() }
+    // A restore brings the addresses given before back late, and a wipe or a deletion of all contacts withdraws the
+    // lists.
+    private fun isHalted() = isDeletingAll || backupRepo.get().run { isWiping.value || isRestoreInProgress() }
 
     /** [contacts] are to be noted as deleted, and removed then. Once that ended, [onDeletionEnded] has to follow. */
     fun onDeletionBegins(contacts: List<String>) = contacts.forEach { deletions.merge(it, 1, Int::plus) }
 
     /** A deletion of [contacts] that [onDeletionBegins] was called for ended, also when it failed. */
-    fun onDeletionEnded(contacts: List<String>) {
-        contacts.forEach { contact ->
-            deletions.computeIfPresent(contact) { _, underWay -> (underWay - 1).takeIf { it > 0 } }
-        }
-        if (!isTakingAllBack) return
-        isTakingAllBack = false
-        // Whoever is still a contact gets a list again.
-        passes.update { it?.plus(1) }
+    fun onDeletionEnded(contacts: List<String>) = contacts.forEach { contact ->
+        deletions.computeIfPresent(contact) { _, underWay -> (underWay - 1).takeIf { it > 0 } }
     }
 
     /** Whether [contact] is being deleted here now. */
@@ -872,7 +877,8 @@ class PaykitContactLists internal constructor(
     private suspend fun repeatWithdrawals(open: OpenWallet, contacts: List<String>): Boolean =
         (record().withdrawing - contacts.toSet()).filterNot { isPaused(it) }.count { contact ->
             mutex.withLock {
-                contact in record().withdrawing && !added.containsKey(contact) && withdraw(open.native, contact)
+                val isOwed = contact in record().withdrawing && !added.containsKey(contact) && !isHalted()
+                isOwed && withdraw(open.native, contact)
             }
         } > 0
 

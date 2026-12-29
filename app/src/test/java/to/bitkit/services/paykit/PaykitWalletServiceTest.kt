@@ -319,6 +319,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val backedUpRecords = mock<PaykitBackedUpRecords>()
     private val leftRecords = mock<PaykitLeftRecords>()
     private val contactLists = mock<PaykitContactLists> {
+        on { whileDeletingAll<Any?>(any()) } doSuspendableAnswer { it.getArgument<suspend () -> Any?>(0)() }
         on { allowList(any()) } doSuspendableAnswer { it.getArgument<NativeWallet>(0).allowList() }
         on { removing<Any?>(any(), any(), any()) } doSuspendableAnswer {
             it.getArgument<suspend () -> Any?>(2)()
@@ -12080,10 +12081,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val unanswered = WalletException.RetryLater(failure("transport"))
         val begun = mutableSetOf<String>()
 
-        whenever(wallet.flush()).thenAnswer { throw unanswered }
+        var fails = true
+        whenever(contactLists.takeAllBack(any(), any(), any())).thenAnswer { if (fails) throw unanswered }
         assertEquals(unanswered, assertFails { sut.deleteAllContacts { begun += it } })
-        whenever(contactLists.takeAllBack(any(), any(), any())).thenAnswer { throw unanswered }
-        assertEquals(unanswered, assertFails { sut.deleteAllContacts { begun += it } })
+        fails = false
+        for (failure in listOf(unanswered, WalletException.RuntimeUnavailable())) {
+            whenever(wallet.flush()).thenAnswer { throw failure }
+            assertEquals(failure, assertFails { sut.deleteAllContacts { begun += it } })
+        }
 
         assertEquals(emptySet(), begun)
         verify(wallet, never()).removeKeptPeer(any())
@@ -12112,11 +12117,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             assertTrue(deletion.isCompleted)
             assertIs<PaykitRequestsError.DeletionTimeout>(deletion.await().exceptionOrNull())
         }
-        whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
-        assertTimesOut()
+        var step: suspend () -> Unit = { awaitCancellation() }
         whenever(contactLists.takeAllBack(any(), any(), any())).doSuspendableAnswer {
-            it.getArgument<suspend (suspend () -> Unit) -> Unit>(2)(suspend { awaitCancellation() })
+            it.getArgument<suspend (suspend () -> Unit) -> Unit>(2)(step)
         }
+        assertTimesOut()
+        step = {}
+        whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
         assertTimesOut()
 
         verify(wallet, never()).removeKeptPeer(any())

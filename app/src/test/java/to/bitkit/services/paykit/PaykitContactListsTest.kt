@@ -149,7 +149,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     /** A list Paykit kept although it can't send it: it refuses another with the same address or invoice. */
     private var held: List<PrivateListEndpoint>? = null
-    private val withdrawalRefusals = ArrayDeque<String>()
+    private val withdrawalRefusals = ArrayDeque<String?>()
     private var addresses = 0
     private var invoices = 0
 
@@ -2025,15 +2025,49 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         seen()
         steps.clear()
 
-        sut.onDeletionBegins(listOf(ALICE, bob))
-        sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() }
-        // Neither has a list, and both are still contacts.
-        read()
-        assertEquals(emptyList(), seen())
-        listOf(ALICE, bob).forEach { contact -> sut.removing(wallet, contact) { steps += "remove" } }
+        sut.whileDeletingAll {
+            sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() }
+            // Neither has a list, and both are still contacts, one of them just added.
+            sut.contactSaved(wallet, bob)
+            sut.contactsSaved()
+            read()
+            assertEquals(emptyList(), seen())
+            // Another deletion that ends meanwhile changes nothing.
+            sut.onDeletionBegins(listOf(ALICE))
+            sut.onDeletionEnded(listOf(ALICE))
+            read()
+            listOf(ALICE, bob).forEach { contact -> sut.removing(wallet, contact) { steps += "remove" } }
+        }
 
         assertEquals(listOf("withdraw", "withdraw", "remove", "remove"), steps)
         assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
+    fun `a pass under way sends no list once a deletion of all contacts began`() = test {
+        val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        // Alice's list is on its way out while the deletion begins, and Bob's comes after it.
+        val answer = CompletableDeferred<Unit>()
+        whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer {
+            answer.await()
+            val endpoints = it.getArgument<List<PrivateListEndpoint>>(1)
+            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to endpoints
+        }
+        open(wallet = wallet)
+        val deletion = launch {
+            sut.whileDeletingAll {
+                sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() }
+                listOf(ALICE, bob).forEach { contact -> sut.removing(wallet, contact) { peers.removeAt(0) } }
+            }
+        }
+        runCurrent()
+        answer.complete(Unit)
+        deletion.join()
+
+        assertEquals(listOf(ALICE), seen().map { it.first })
+        assertEquals(List(2) { "withdraw" }, steps.filter { it == "withdraw" })
     }
 
     @Test
@@ -2044,17 +2078,19 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         open(wallet = wallet)
         seen()
         steps.clear()
-        withdrawalRefusals += "transport"
+        withdrawalRefusals += listOf(null, "transport")
 
-        sut.onDeletionBegins(listOf(ALICE, bob))
-        assertFailsWith<WalletException.NotSent> { sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() } }
-        assertEquals(listOf("withdraw"), steps)
-        sut.onDeletionEnded(listOf(ALICE, bob))
+        assertFailsWith<WalletException.NotSent> {
+            sut.whileDeletingAll { sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() } }
+        }
+        runCurrent()
+
+        // His waits like any that couldn't be sent.
+        assertEquals(listOf(ALICE), seen().map { it.first }, "At once, without another read")
         now += 1.hours
         read()
-
-        assertEquals(listOf(ALICE), seen().map { it.first }, "Bob still has his")
-        assertEquals(1, steps.count { it == "withdraw" }, "Her new list takes the place of the one before")
+        assertEquals(listOf(bob), seen().map { it.first })
+        assertEquals(2, steps.count { it == "withdraw" }, "The new lists take the place of the ones before")
     }
 
     @Test
@@ -2065,8 +2101,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         open(wallet = wallet)
         withdrawalRefusals += "dispatch_not_admitted"
 
-        sut.onDeletionBegins(listOf(ALICE, bob))
-        sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() }
+        sut.whileDeletingAll {
+            sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() }
+            // Nor is it tried again at the removal, after all was sent.
+            sut.removing(wallet, ALICE) { peers.removeAt(0) }
+        }
 
         verify(wallet).withdrawListFrom(ALICE_BYTES)
         verify(wallet).withdrawListFrom(BOB_BYTES)

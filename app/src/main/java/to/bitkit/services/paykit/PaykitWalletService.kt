@@ -302,11 +302,10 @@ class PaykitWalletService @Inject constructor(
 
         /** Whether what made a call fail can pass, so it is worth making again. Otherwise Paykit's answer stays. */
         fun canPass(error: Throwable): Boolean = when (error) {
-            is WalletException.RetryLater, is WalletException.OutcomeUnknown, is WalletException.Recovery,
-            is WalletException.Closed, is WalletException.Storage,
-            -> true
+            is WalletException.NotSent, is WalletException.Permanent, is WalletException.NeedsUser,
+            is WalletException.InvalidInput,
+            -> isUnreachable(error) || isFromPause(error)
 
-            is WalletException -> isUnreachable(error) || isFromPause(error)
             else -> true
         }
 
@@ -2318,10 +2317,12 @@ class PaykitWalletService @Inject constructor(
         whileOpen {
             val wallet = openWallet()
             val peers = deleting { allowList(wallet) }.peers.filter { it.kept }.map { it.pubky }
-            takeListsBack(wallet, peers)
-            withTimeoutOrNull(MARKING_LIMIT) { markRequestsShown(peers) }
-                ?: Logger.warn("Gave up marking the requests of deleted contacts as shown", context = TAG)
-            removePeers(peers) { deleting { removePeer(wallet, it, onRemoving) } }
+            contactLists.get().whileDeletingAll {
+                takeListsBack(wallet, peers)
+                withTimeoutOrNull(MARKING_LIMIT) { markRequestsShown(peers) }
+                    ?: Logger.warn("Gave up marking the requests of deleted contacts as shown", context = TAG)
+                removePeers(peers) { deleting { removePeer(wallet, it, onRemoving) } }
+            }
         }
     }
 
