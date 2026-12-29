@@ -809,6 +809,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(wallet) { receive() }
     }
 
+    @Test
+    fun `back in the app the feed is read at once, as the lists still show what they had`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque())
+        whenever(requests.hasReadLists).thenReturn(true)
+        whenever(requests.readLists(wallet)).doSuspendableAnswer { awaitCancellation() }
+
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+
+        verifyBlocking(wallet) { receive() }
+    }
+
     /** An Allowance is about to pay while this is true. */
     private suspend fun stubAutomaticPayment() = MutableStateFlow(true).also { isFirst ->
         whenever(requests.isAutomaticPaymentFirst).thenAnswer { isFirst.value }
@@ -868,6 +882,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val wallet = mock<NativeWallet>()
             val report = report(events = listOf(mock()))
             stubReads(wallet, ArrayDeque(listOf(report)))
+            whenever(requests.hasReadLists).thenReturn(true)
             service.runIfCurrent(wallet, isCurrent = true)
             runCurrent()
 

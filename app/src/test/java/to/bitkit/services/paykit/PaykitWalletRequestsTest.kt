@@ -6259,9 +6259,11 @@ class PaykitWalletRequestsTest {
             val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
             val reads = listReads()
             val lists = listOf("requests", "recurringRequests", "payments")
+            assertFalse(sut.hasReadLists)
             sut.expectAutomaticPayment()
             sut.readLists(wallet)
             assertEquals(lists, reads)
+            assertTrue(sut.hasReadLists)
 
             reads.clear()
             val screens = showNews(sut)
@@ -6281,6 +6283,7 @@ class PaykitWalletRequestsTest {
 
             // Another store's lists were never read either.
             sut.onStoreReplaced()
+            assertFalse(sut.hasReadLists)
             sut.notifyChanged()
             reads.clear()
             sut.expectAutomaticPayment()

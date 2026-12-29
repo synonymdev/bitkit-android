@@ -3335,6 +3335,9 @@ class PaykitWalletRequests internal constructor(
 
     private val listReads get() = listOf(blockedRead, oneTimeRead, recurringRead, paymentsRead)
 
+    /** Whether [readLists] read them all from this store since the app started, so that the screens show something. */
+    val hasReadLists: Boolean get() = listReads.all { it.wasRead }
+
     /**
      * Reads what the lists show since the last news, unless one of them did already. While they wait for a payment it
      * reads nothing more, and doesn't wait either: the lists follow by themselves.

@@ -3592,10 +3592,11 @@ class PaykitWalletService @Inject constructor(
             }
             launch { reads.filterNotNull().collect { besideFeed(wallet, "publish endpoints") { publish(wallet, it) } } }
         }
-        // The wallet takes one call at a time, and the first read of the feed can take long. At launch the contacts are
-        // read with the sign-in, which is on its way when there is a connection.
+        // The wallet takes one call at a time, and the first read of the feed can take long. Back in the app the lists
+        // show what they had. At launch the contacts are read with the sign-in, which is on its way when there is a
+        // connection.
         withTimeoutOrNull(LISTS_FIRST) {
-            readLists(wallet)
+            if (!requests.get().hasReadLists) readLists(wallet)
             if (pubkyRepo.get().publicKey.value == null) unreadOpen.first { it == 0L }
         }
         val signIn = launch { noteUnreachedSession() }
