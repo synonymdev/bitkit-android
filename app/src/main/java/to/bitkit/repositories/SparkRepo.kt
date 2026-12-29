@@ -198,6 +198,9 @@ class SparkRepo @Inject constructor(
     /** Payments whose activity failed to save, written again at the next refresh. */
     private val unsavedPayments = ConcurrentHashMap.newKeySet<String>()
 
+    /** The payment hashes of the Lightning sends Spark told as paid in this launch, see [isRecordedPaid]. */
+    private val toldPaid = ConcurrentHashMap.newKeySet<String>()
+
     private val isCollectingEvents = AtomicBoolean(false)
     private val eventsSubscribed = CompletableDeferred<Unit>()
 
@@ -383,6 +386,7 @@ class SparkRepo @Inject constructor(
         broadcastDeposits.clear()
         sendsRecordedWithoutFee.clear()
         unsavedPayments.clear()
+        toldPaid.clear()
         sendsInFlight.clear()
         uncertainSends.clear()
         restoredAtStart.clear()
@@ -854,6 +858,8 @@ class SparkRepo @Inject constructor(
      * transfer it returned for the key again. A failed one is refused.
      */
     private suspend fun settleSentResult(paymentHash: String, payment: Payment, wasHeld: Boolean) {
+        // Noted before the hold ends: until its event, the list can still show only an earlier try.
+        if (payment.status == PaymentStatus.COMPLETED) toldPaid.add(paymentHash.lowercase())
         uncertainSends.remove(paymentHash.lowercase())
         bestEffort("end the hold of Spark send '$paymentHash'") {
             cacheStore.removeSparkUncertainSend(paymentHash)
@@ -2486,10 +2492,11 @@ class SparkRepo @Inject constructor(
     }
 
     /**
-     * Whether the activity list has the send of [paymentHash] as paid, or can't tell. Spark's success event can come
-     * before its list shows the payment, which then must not read as failed or never sent.
+     * Whether Spark told the send of [paymentHash] as paid, or the activity list has it so, or can't tell. Spark's
+     * success event can come before its list shows the payment, which then must not read as failed or never sent.
      */
     private suspend fun isRecordedPaid(paymentHash: String): Boolean {
+        if (paymentHash.lowercase() in toldPaid) return true
         val stored = activityRepo.get().getActivity(paymentHash).getOrElse { return true }
         val activity = (stored as? Activity.Lightning)?.v1
         return activity?.txType == PaymentType.SENT && activity.status == PaymentState.SUCCEEDED
@@ -3054,6 +3061,10 @@ class SparkRepo @Inject constructor(
             return true
         }
         val id = lightning.htlcDetails.paymentHash
+        // Noted before anyone hears of it: the list can still show only an earlier try, and the row may not save.
+        if (payment.status == PaymentStatus.COMPLETED && payment.paymentType == SparkPaymentType.SEND) {
+            toldPaid.add(id.lowercase())
+        }
         val isOwn = payment.status == PaymentStatus.FAILED &&
             (isOwnAttempt || payment.id in cacheStore.data.first().sparkUnsavedOwnFailures)
         // A send in doubt or in Spark's send call shows as pending until Spark settles it, whatever another attempt on

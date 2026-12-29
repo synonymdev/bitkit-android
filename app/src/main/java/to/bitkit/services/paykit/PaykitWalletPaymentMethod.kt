@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -426,6 +427,7 @@ class PaykitWalletPaymentMethod(
     /** How long `pay` waits for a Lightning payment to settle before answering `Pending`, as Send does. */
     private val lightningWait: Duration = LightningRepo.SEND_LN_TIMEOUT,
     private val lightningPoll: Duration = LIGHTNING_POLL,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
     private val isUsdtEnabled: suspend () -> Boolean = { true },
     /**
      * Told of each USDT transfer to this wallet that [verify] finds signed by the proof's payer, also one of another
@@ -804,29 +806,53 @@ class PaykitWalletPaymentMethod(
         if (bolt11 == null) return markFailed(attempt, "no invoice of the LNURL")
         val paymentHash = rails.paymentHash(bolt11)
             ?: return markFailed(attempt, "invalid invoice", PaykitPaymentFailure.ENDPOINT_UNUSABLE)
-        runSuspendCatching {
-            rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats, attempt.tags, sparkOnly) { submission ->
-                ensurePayable(plan.request)
-                claimInvoice(attempt.attemptId, bolt11, paymentHash, submission)
+        // Heard from before the send, so no news of its end is missed.
+        return hearingPayments { changed ->
+            runSuspendCatching {
+                rails.payLightning(bolt11, msats, attempt.lightningFeeCapMsats, attempt.tags, sparkOnly) { submission ->
+                    ensurePayable(plan.request)
+                    claimInvoice(attempt.attemptId, bolt11, paymentHash, submission)
+                }
+            }.onFailure {
+                if (it is PaykitRailNotSent) return@hearingPayments markFailed(attempt, it.reason, it.failure)
+                throw it as? MethodException ?: MethodException.Unknown("lightning send unanswered")
             }
-        }.onFailure {
-            if (it is PaykitRailNotSent) return markFailed(attempt, it.reason, it.failure)
-            throw it as? MethodException ?: MethodException.Unknown("lightning send unanswered")
+            // The node replaced its record of an earlier try, so a failure is this send's now, also in the same second.
+            saveAfterSend(attempt.attemptId) { it.copy(earlierNodeRecordMs = null) }
+            awaitLightning(attempt.attemptId, changed)
         }
-        // The node replaced its record of an earlier try, so a failure is this send's now, also in the same second.
-        saveAfterSend(attempt.attemptId) { it.copy(earlierNodeRecordMs = null) }
-        val deadline = TimeSource.Monotonic.markNow() + lightningWait
+    }
+
+    /** How the Lightning payment just sent ended, looked at again once a payment [changed], or after a while. */
+    private suspend fun awaitLightning(attemptId: String, changed: ReceiveChannel<Unit>): MethodOutcome {
+        val deadline = timeSource.markNow() + lightningWait
         while (deadline.hasNotPassedNow()) {
             val since = running.events()
-            val current = runSuspendCatching { journal.attempt(attempt.attemptId) }.getOrNull()
+            val current = runSuspendCatching { journal.attempt(attemptId) }.getOrNull()
             if (current != null) {
                 // This call's own send has ended; only another call still sending keeps it open.
                 val outcome = outcome(current, since, ownMarks = 1)
                 if (outcome != MethodOutcome.Pending) return outcome
             }
-            delay(lightningPoll)
+            // Never past the end of the wait.
+            withTimeoutOrNull(minOf(lightningPoll, -deadline.elapsedNow())) { changed.receive() }
         }
         return MethodOutcome.Pending
+    }
+
+    /** Runs [block] with news of each payment that changes from now on; news not yet taken up counts once. */
+    private suspend fun <T> hearingPayments(block: suspend (ReceiveChannel<Unit>) -> T): T = coroutineScope {
+        val changed = Channel<Unit>(Channel.CONFLATED)
+        val listening = launch(start = CoroutineStart.UNDISPATCHED) {
+            // Without the news the payment is looked at all the same, so this never fails it.
+            runSuspendCatching { rails.paymentChanges.collect { changed.trySend(Unit) } }
+                .onFailure { Logger.warn("Failed to hear of payments that changed", it, context = TAG) }
+        }
+        try {
+            block(changed)
+        } finally {
+            listening.cancel()
+        }
     }
 
     private suspend fun payOnchain(
