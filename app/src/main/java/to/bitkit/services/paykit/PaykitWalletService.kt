@@ -166,6 +166,9 @@ class PaykitWalletService @Inject constructor(
         private const val NO_ANSWER_CODE = "transport_no_answer"
         private const val READ_OWED_CODE = "record_read_owed"
 
+        // Of a call that sent nothing, these are for what it asked: made again as it was, it gets the same answer.
+        private val REFUSED_CODES = setOf("usage", "client_usage", "invalid_input", "dispatch_not_admitted")
+
         // A wake reads a few pages at most; the app's open reads the rest.
         private const val WAKE_READS = 5
         private val RETRY_DELAY = 30.seconds
@@ -302,10 +305,8 @@ class PaykitWalletService @Inject constructor(
 
         /** Whether what made a call fail can pass, so it is worth making again. Otherwise Paykit's answer stays. */
         fun canPass(error: Throwable): Boolean = when (error) {
-            is WalletException.NotSent, is WalletException.Permanent, is WalletException.NeedsUser,
-            is WalletException.InvalidInput,
-            -> isUnreachable(error) || isFromPause(error)
-
+            is WalletException.NotSent -> error.failure.code() !in REFUSED_CODES
+            is WalletException.Permanent, is WalletException.NeedsUser, is WalletException.InvalidInput -> false
             else -> true
         }
 

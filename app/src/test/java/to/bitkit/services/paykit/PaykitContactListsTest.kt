@@ -2188,6 +2188,20 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a deletion of all contacts ends while an earlier write still has to go before a withdrawal`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+
+        for (code in listOf("kept_batches_ahead", "dispatch_unavailable", "dispatch_stale_epoch")) {
+            withdrawalRefusals += code
+            val error = assertFailsWith<WalletException.NotSent> {
+                sut.whileDeletingAll { sut.takeAllBack(wallet, listOf(ALICE)) { it() } }
+            }
+            assertEquals(code, error.failure.code())
+        }
+    }
+
+    @Test
     fun `a contact paykit refuses for good holds up no deletion of all contacts`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
         val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
