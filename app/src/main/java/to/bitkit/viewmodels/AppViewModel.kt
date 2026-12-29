@@ -9429,7 +9429,6 @@ data class SendUiState(
     val isRetainedHardwarePayment: Boolean = false,
     val hardwareWalletName: String? = null,
     val hardwareAvailableSats: ULong = 0uL,
-    val isSubscriptionPayment: Boolean = false,
     val isInitialSubscriptionPayment: Boolean = false,
     val initialSubscriptionPaymentAutoStartPending: Boolean = false,
     val requiresAmountReview: Boolean = false,
@@ -9442,6 +9441,10 @@ data class SendUiState(
     val retainedRetryAmountSats: ULong? = null,
     val paykitRoute: PaykitRouteUi? = null,
 ) {
+    /** Whether it pays a period of a subscription. */
+    val isSubscriptionPayment: Boolean
+        get() = contactPaymentId?.let { PaykitIncomingRequest.isPeriod(it) } == true
+
     /** What reaching the payee's on-chain endpoint from Spending costs, while the payment goes that way. */
     val spendingOnchain: PaykitRouteUi.SpendingOnchain?
         get() = paykitRoute?.spendingOnchain?.takeIf { payMethod == SendMethod.LIGHTNING && !paykitUsesUsdt }
