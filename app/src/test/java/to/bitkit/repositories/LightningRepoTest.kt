@@ -100,6 +100,7 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
+import to.bitkit.data.MAX_SPARK_SEND_HASHES
 import to.bitkit.data.ProfileRemovalPending
 import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
@@ -3336,10 +3337,12 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(0, store.data.first().knownChannelCount)
     }
 
+    /** What an install knows whose node ran before and listed no channel and no send. */
+    private val knownNode =
+        AppCacheData(ldkSendHashesSeeded = true, ldkSendHashesComplete = true, knownChannelCount = 0)
+
     /** The app right after its launch: the node starts, and Spark is ready with 1,000 sats to send. */
-    private suspend fun launchWhileNodeStarts(
-        cache: AppCacheData = AppCacheData(ldkSendHashesSeeded = true, knownChannelCount = 0),
-    ) {
+    private suspend fun launchWhileNodeStarts(cache: AppCacheData = knownNode) {
         sut = repoWith(CacheStore(InMemoryDataStore(cache)))
         sut.setInitNodeLifecycleState()
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
@@ -3377,7 +3380,7 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `spark alone pays nothing while the wallet has a channel or their number isn't known`() = test {
         for (count in listOf(null, 1, 2)) {
-            launchWhileNodeStarts(AppCacheData(ldkSendHashesSeeded = true, knownChannelCount = count))
+            launchWhileNodeStarts(knownNode.copy(knownChannelCount = count))
 
             assertFalse(sut.canPayWithSparkAlone(1_000uL, "bolt11"), "with $count channels")
         }
@@ -3385,17 +3388,37 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Test
     fun `spark alone pays nothing the node may have sent before`() = test {
-        val known = AppCacheData(ldkSendHashesSeeded = true, knownChannelCount = 0)
-
-        launchWhileNodeStarts(known.copy(ldkSendHashes = listOf("bolt11")))
+        launchWhileNodeStarts(knownNode.copy(ldkSendHashes = listOf("bolt11")))
         assertFalse(sut.canPayWithSparkAlone(1_000uL, "BOLT11"), "the node sent it")
         assertTrue(sut.canPayWithSparkAlone(1_000uL, "another"))
 
-        launchWhileNodeStarts(known.copy(ldkSendHashesSeeded = false))
-        assertFalse(sut.canPayWithSparkAlone(1_000uL, "bolt11"), "the node never listed its sends")
+        launchWhileNodeStarts(knownNode.copy(ldkSendHashesComplete = false))
+        assertFalse(sut.canPayWithSparkAlone(1_000uL, "bolt11"), "a send of the node can be missing")
 
-        launchWhileNodeStarts(known.copy(ldkHistoryUnseededSince = restoredAt))
+        launchWhileNodeStarts(knownNode.copy(ldkHistoryUnseededSince = restoredAt))
         assertFalse(sut.canPayWithSparkAlone(1_000uL, "bolt11"), "not listed since the restore")
+    }
+
+    @Test
+    fun `spark alone pays after an update once the node listed all its sends, but none of those`() = test {
+        for (count in listOf(2, MAX_SPARK_SEND_HASHES + 1)) {
+            // An older version kept that the node listed its sends, not whether it dropped some of them since.
+            val older = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true, knownChannelCount = 0)))
+            sut = repoWith(older)
+            sut.setInitNodeLifecycleState()
+            whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+            assertFalse(sut.canPayWithSparkAlone(1_000uL, "another"), "$count sends, not listed since")
+
+            // None of the invoices tells when it expires, so only so many of them are kept.
+            val sends = List(count) { nodeSend("paid$it", PaymentStatus.SUCCEEDED) }
+            whenever(lightningService.listPayments()).thenReturn(sends)
+            startNodeForTesting()
+            sut = repoWith(older)
+            sut.setInitNodeLifecycleState()
+
+            assertFalse(sut.canPayWithSparkAlone(1_000uL, "paid0"), "the node paid it, of $count")
+            assertEquals(count <= MAX_SPARK_SEND_HASHES, sut.canPayWithSparkAlone(1_000uL, "another"), "$count sends")
+        }
     }
 
     @Test
@@ -3429,9 +3452,9 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Test
     fun `a spark only send of an invoice the node may have sent is refused at once`() = test {
-        val known = AppCacheData(ldkSendHashesSeeded = true, knownChannelCount = 0)
         holdNodeListing()
-        val unclear = listOf(known.copy(ldkSendHashes = listOf("bolt11")), known.copy(ldkSendHashesSeeded = false))
+        val unclear =
+            listOf(knownNode.copy(ldkSendHashes = listOf("bolt11")), knownNode.copy(ldkSendHashesComplete = false))
         for (cache in unclear) {
             launchWhileNodeStarts(cache)
 
@@ -4213,6 +4236,7 @@ class LightningRepoTest : BaseUnitTest() {
                 failed = eq(setOf("failed")),
                 listed = eq(setOf("pending", "paid", "failed")),
                 live = eq(setOf("pending")),
+                sends = eq(mapOf("pending" to null, "paid" to null)),
                 isLive = any(),
             )
         }

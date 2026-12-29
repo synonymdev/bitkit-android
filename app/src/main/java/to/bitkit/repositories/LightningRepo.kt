@@ -2079,7 +2079,7 @@ class LightningRepo @Inject constructor(
         val isNodeRunning = _lightningState.value.nodeLifecycleState.isRunning()
         if (isWiping || isNodeRunning || !sparkRepo.canSend(amountSats)) return false
         val cache = cached.value ?: return false
-        val isHistoryKnown = cache.ldkSendHashesSeeded && cache.ldkHistoryUnseededSince == null
+        val isHistoryKnown = cache.ldkSendHashesComplete && cache.ldkHistoryUnseededSince == null
         if (cache.knownChannelCount != 0 || !isHistoryKnown) return false
         val key = bolt11?.let { ldkSendKey(it, paymentHash(it)) } ?: return true
         return key !in cache.ldkSendHashes && !ldkSendsInFlight.containsKey(key)
@@ -2413,7 +2413,8 @@ class LightningRepo @Inject constructor(
      * a send it started for the invoice may be live or paid, and its event may never come, so the node not started yet
      * is thrown rather than a Pending nothing resolves. Before the node first listed its payments, the sends it made
      * earlier are unknown, so the same is thrown, as it is after a restore, until the node lists them, for an invoice
-     * created before the restore. A starting node answers only once it runs, so without [waitsForNode] it isn't asked.
+     * created before the restore. A starting node answers only once it runs, so without [waitsForNode] it isn't asked,
+     * and the kept sends have to be complete.
      */
     private suspend fun earlierNodeSend(bolt11: String, paymentHash: String?, waitsForNode: Boolean): EarlierSend? {
         val key = ldkSendKey(bolt11, paymentHash)
@@ -2429,7 +2430,8 @@ class LightningRepo @Inject constructor(
                 Logger.warn("Refused a Spark send of '$key' until the node lists its earlier send", context = TAG)
                 throw ServiceError.NodeNotStarted()
             }
-            if (!cache.ldkSendHashesSeeded) {
+            val isHistoryKnown = if (waitsForNode) cache.ldkSendHashesSeeded else cache.ldkSendHashesComplete
+            if (!isHistoryKnown) {
                 Logger.warn("Refused a Spark send until the node lists its earlier payments once", context = TAG)
                 throw ServiceError.NodeNotStarted()
             }
@@ -2614,10 +2616,10 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * Keeps the node's pending and paid sends once, so those made before sends were kept hold Spark too, then trims
-     * the ones listed failed only or paid with an expired invoice. A send that may still be pending always holds Spark:
-     * one in flight, also one in flight before the listing ([inFlightBefore]) that ended while it was read, or recorded
-     * after [recordsBefore] meanwhile, can show an earlier failed attempt.
+     * Keeps the node's pending and paid sends once, so those made before sends were kept hold Spark too, and again
+     * while some may be missing, then trims the ones listed failed only or paid with an expired invoice. A send that
+     * may still be pending always holds Spark: one in flight, also one in flight before the listing ([inFlightBefore])
+     * that ended while it was read, or recorded after [recordsBefore] meanwhile, can show an earlier failed attempt.
      */
     private suspend fun keepLdkSendHashes(
         payments: List<PaymentDetails>,
@@ -2626,7 +2628,8 @@ class LightningRepo @Inject constructor(
     ) {
         val outbound = payments.filter { it.direction == PaymentDirection.OUTBOUND }
         val sends = outbound.filter { it.status != PaymentStatus.FAILED }.sortedBy { it.latestUpdateTimestamp }
-        val sendHashes = sends.mapNotNull { (it.kind as? PaymentKind.Bolt11)?.hash }
+        val invoices = sends.mapNotNull { it.kind as? PaymentKind.Bolt11 }
+        val sendHashes = invoices.map { it.hash }
         cacheStore.seedLdkSendHashes(sendHashes)
         cacheStore.seedRestoredLdkSendHashes(sendHashes)
         val hashes = { status: PaymentStatus ->
@@ -2638,8 +2641,17 @@ class LightningRepo @Inject constructor(
         val paid = hashes(PaymentStatus.SUCCEEDED)
         val failed = hashes(PaymentStatus.FAILED) - paid - live
         val listed = outbound.mapNotNullTo(mutableSetOf()) { (it.kind as? PaymentKind.Bolt11)?.hash?.lowercase() }
+        // The invoices are read only while a kept send may be missing, as the list can be long.
+        val missing = invoices.takeUnless { cacheStore.data.first().ldkSendHashesComplete }
+            ?.associate { it.hash.lowercase() to it.bolt11?.let(::invoiceExpiresAt) }
         // A send recorded while the listing was read or trimmed keeps its hash and its record.
-        cacheStore.trimLdkSendHashes(paid = paid - live, failed = failed, listed = listed, live = live) {
+        cacheStore.trimLdkSendHashes(
+            paid = paid - live,
+            failed = failed,
+            listed = listed,
+            live = live,
+            sends = missing,
+        ) {
             ldkSendsInFlight.containsKey(it) || (ldkSendRecordedAt[it] ?: 0L) > recordsBefore
         }
         failed.forEach { hash ->

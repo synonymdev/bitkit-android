@@ -2270,6 +2270,7 @@ class BackupRepo @Inject constructor(
                         ldkHistoryUnseededSince = restoredAt,
                         sparkRestoredAt = restoredAt,
                         knownChannelCount = null,
+                        ldkSendHashesComplete = false,
                     )
                 }
                 var metadataReceived = false

@@ -417,27 +417,38 @@ class CacheStore internal constructor(
      * show ([listed] is every hash it shows) whose invoice expired past [UNLISTED_SEND_SETTLE_SECS], and past the cap
      * the oldest paid or unlisted ones with no known expiry. A send that may be pending ([live], or [isLive] inside
      * the write, as for one recorded since the listing) always stays.
+     *
+     * [sends] are all the pending and paid ones the listing shows, oldest first, with their invoices' expiry in epoch
+     * seconds where known. While [AppCacheData.ldkSendHashesComplete] isn't set they are kept again first, in the same
+     * write, and it is set unless the cap drops one.
      */
     suspend fun trimLdkSendHashes(
         paid: Set<String>,
         failed: Set<String>,
         listed: Set<String>,
         live: Set<String>,
+        sends: Map<String, Long?>? = null,
         isLive: (String) -> Boolean = { false },
     ) {
-        store.updateData {
-            val listing = SendListing(paid, failed, listed, live + it.ldkSendHashes.filter(isLive))
-            val (hashes, expiries) = withoutSettled(it.ldkSendHashes, it.ldkSendExpiries, listing)
-            it.copy(ldkSendHashes = hashes, ldkSendExpiries = expiries)
+        store.updateData { data ->
+            val missing = sends.takeUnless { data.ldkSendHashesComplete }.orEmpty()
+            val hashes = (missing.keys - data.ldkSendHashes.toSet()) + data.ldkSendHashes
+            val expiries = missing.mapNotNull { (hash, at) -> at?.let { hash to it } }.toMap() + data.ldkSendExpiries
+            val listing = SendListing(paid, failed, listed, live + hashes.filter(isLive))
+            val kept = withoutSettled(hashes.toList(), expiries, listing)
+            data.copy(
+                ldkSendHashes = kept.hashes,
+                ldkSendExpiries = kept.expiries,
+                ldkSendHashesComplete = (data.ldkSendHashesComplete || sends != null) && !kept.isCut,
+            )
         }
     }
 
     /** Drops Spark's sends as [trimLdkSendHashes] drops the node's. */
     suspend fun trimSparkSendHashes(paid: Set<String>, failed: Set<String>, listed: Set<String>, live: Set<String>) {
         store.updateData {
-            val (hashes, expiries) =
-                withoutSettled(it.sparkSendHashes, it.sparkSendExpiries, SendListing(paid, failed, listed, live))
-            it.copy(sparkSendHashes = hashes, sparkSendExpiries = expiries)
+            val kept = withoutSettled(it.sparkSendHashes, it.sparkSendExpiries, SendListing(paid, failed, listed, live))
+            it.copy(sparkSendHashes = kept.hashes, sparkSendExpiries = kept.expiries)
         }
     }
 
@@ -450,11 +461,14 @@ class CacheStore internal constructor(
         private fun Set<String>.lowercased() = mapTo(mutableSetOf()) { it.lowercase() }
     }
 
+    /** The sends a trim keeps, and whether it dropped any for the cap alone. */
+    private class KeptSends(val hashes: List<String>, val expiries: Map<String, Long>, val isCut: Boolean)
+
     private fun withoutSettled(
         hashes: List<String>,
         expiries: Map<String, Long>,
         listing: SendListing,
-    ): Pair<List<String>, Map<String, Long>> {
+    ): KeptSends {
         val now = clock.now().epochSeconds
 
         // Compared against now minus the window, as an invoice that never expires is kept at Long.MAX_VALUE.
@@ -469,7 +483,7 @@ class CacheStore internal constructor(
         val unsettled = hashes.filterNot(::isSettled)
         var excess = unsettled.size - MAX_SPARK_SEND_HASHES
         val kept = unsettled.filterNot { hash -> (excess > 0 && isAged(hash)).also { if (it) excess-- } }
-        return kept to expiries.filterKeys { it in kept }
+        return KeptSends(kept, expiries.filterKeys { it in kept }, isCut = kept.size < unsettled.size)
     }
 
     /** Drops the node's send of [paymentHash] unless [isKept] holds inside the write, as for a send recorded since. */
@@ -622,6 +636,13 @@ data class AppCacheData(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val knownChannelCount: Int? = null,
+    /**
+     * Whether [ldkSendHashes] holds every send the node lists as pending or paid whose invoice can still be paid: a
+     * listing sets it, and dropping one for the cap ends it. False on an install that kept them before this was known,
+     * after a wipe and after a restore. Written only when true, as the backup, which leaves it out, never held it.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val ldkSendHashesComplete: Boolean = false,
 ) {
     fun isContactDetached(activityId: String, walletId: String): Boolean =
         scopedActivityId(walletId, activityId) in detachedActivityContacts
@@ -636,8 +657,9 @@ data class AppCacheData(
     /**
      * The cache without what only means something on this phone, which the backup leaves out and whose changes
      * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers, the
-     * number of channels and the deposits this install sent. The receive address stays, since a restore keeps it out of
-     * reuse, and so does the Spark withdrawal in flight, which a restored install needs to record and settle it.
+     * number of channels, whether the node's sends are complete and the deposits this install sent. The receive address
+     * stays, since a restore keeps it out of reuse, and so does the Spark withdrawal in flight, which a restored
+     * install needs to record and settle it.
      */
     fun withoutDeviceOnlyFields() = copy(
         cachedRates = listOf(),
@@ -653,6 +675,7 @@ data class AppCacheData(
         ldkHistoryUnseededSince = null,
         sparkRestoredAt = null,
         knownChannelCount = null,
+        ldkSendHashesComplete = false,
     )
 
     fun resetBip21() = copy(bip21 = "", bolt11 = "", bolt11PaymentHash = "", onchainAddress = "")
