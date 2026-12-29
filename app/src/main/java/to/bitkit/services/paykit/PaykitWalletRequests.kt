@@ -710,12 +710,12 @@ class PaykitWalletRequests internal constructor(
     // region Payer
 
     /**
-     * The one-time requests this identity received, as [receivedRequests] tells them. One an Allowance pays now is
-     * being paid from the start until its payment ended, as the user has nothing to decide; one it can't pay yet stays
-     * payable meanwhile.
+     * The one-time requests this identity received, as [receivedRequests] tells them, with how each was paid. One an
+     * Allowance pays now is being paid from the start until its payment ended, as the user has nothing to decide; one
+     * it can't pay yet stays payable meanwhile.
      */
     suspend fun incomingRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
-        val received = receivedRequests()
+        val received = withRails { receivedRequests() }
         runSuspendCatching { withAutomaticPayments(received) }.getOrElse {
             Logger.warn("Failed to read which requests are paid automatically", it, context = TAG)
             received
@@ -740,12 +740,22 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
+    // Only the icon of a paid request needs how it was paid, so whoever decides something by the requests doesn't ask.
+    private suspend fun withRails(read: suspend () -> List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {
+        // Before the requests, as each call may wait for the wallet, and one that Paykit says is paid is shown at once.
+        val rails = readPaymentRails(openWallet())
+        return read().map {
+            if (it.status == PaykitIncomingRequest.Status.PAID) it.copy(paidWith = rails[it.key]) else it
+        }
+    }
+
     /** The one-time requests [payee] made so far. */
     suspend fun requestsOf(payee: String): List<PaykitIncomingRequest> =
         receivedRequests(isShared = false).filter { PubkyPublicKeyFormat.matches(it.payee, payee) }
 
     /**
-     * The one-time requests, without the open, held and ended ones of payees this identity blocked, as on Bitkit 3.2.
+     * The one-time requests, without the open, held and ended ones of payees this identity blocked, as on Bitkit 3.2,
+     * and without how they were paid, which only [incomingRequests] tells.
      * One being paid, or that a payment may have gone out for, reads as being paid. An Allowance that starts asks the
      * wallet itself, not [isShared]: what a feed read still under way has brought counts for it too. So does an
      * automatic payment just before it, for its request alone, see [receivedRequest].
@@ -768,18 +778,19 @@ class PaykitWalletRequests internal constructor(
     }
 
     /**
-     * The one-time requests as [receivedRequests] tells them, also while the list isn't complete. It is only for
-     * showing them: a record still to come may say that one was paid or ended, so no other one expires meanwhile.
+     * The one-time requests as [receivedRequests] tells them, with how each was paid, also while the list isn't
+     * complete. It is only for showing them: a record still to come may say that one was paid or ended, so no other one
+     * expires meanwhile.
      */
     suspend fun receivedSoFar(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
         val wallet = openWallet()
-        readReceived(wallet, clock.nowMs()) { oneTimeRead.timed(wallet) }
+        withRails { readReceived(wallet, clock.nowMs()) { oneTimeRead.timed(wallet) } }
     }
 
     /**
-     * The one-time request [id] as [receivedRequests] tells it, but for how it was paid, or null when Paykit can't open
-     * it now: that says nothing of what became of it. It is asked of the wallet itself, without the other requests,
-     * and fails as well while some can be missing.
+     * The one-time request [id] as [receivedRequests] tells it, or null when Paykit can't open it now: that says
+     * nothing of what became of it. It is asked of the wallet itself, without the other requests, and fails as well
+     * while some can be missing.
      */
     suspend fun receivedRequest(id: RequestId): PaykitIncomingRequest? = incomingExpiry.reading {
         val startedAtMs = clock.nowMs()
@@ -818,7 +829,6 @@ class PaykitWalletRequests internal constructor(
     ): List<PaykitIncomingRequest> {
         // Before the requests, as each call may wait for the wallet, and one that Paykit says is paid is shown at once.
         val blocked = blockedRead.of(wallet)
-        val rails = readPaymentRails(wallet)
         val askedAt = news.get()
         val listRead = read()
         // The clock can be set back during the read. One that expires during it is read again.
@@ -827,9 +837,7 @@ class PaykitWalletRequests internal constructor(
         val listed = listedRequests.complete(list.entries, list.complete, list.leftOut, wallet, listRead.atMs)
         // Before anything that can be cancelled: the copies kept above are of this read, too.
         if (list.complete) forgetSentEnds(list.entries.map { PaykitIncomingRequest.key(it.id) }, askedAt)
-        return asReceived(listed, list.complete, askedAt, nowMs, blocked, wallet).map {
-            if (it.status == PaykitIncomingRequest.Status.PAID) it.copy(paidWith = rails[it.key]) else it
-        }
+        return asReceived(listed, list.complete, askedAt, nowMs, blocked, wallet)
     }
 
     /**
@@ -1241,7 +1249,7 @@ class PaykitWalletRequests internal constructor(
         (oneTime.entries.map { it.id } + hidden).mapTo(due.toMutableSet()) { PaykitIncomingRequest.key(it) }
     }
 
-    // Only the icon of a paid request needs it, so a payment ledger that can't be read doesn't empty the list.
+    // A payment ledger that can't be read doesn't empty the list.
     private suspend fun readPaymentRails(wallet: NativeWallet): Map<String, PaykitMethodAttempt.Rail> =
         runSuspendCatching { paymentRails(paymentsRead.of(wallet)) }.getOrElse {
             Logger.warn("Failed to read how requests were paid", it, context = TAG)

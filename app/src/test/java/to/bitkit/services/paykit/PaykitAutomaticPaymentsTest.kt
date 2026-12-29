@@ -60,6 +60,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
@@ -3577,6 +3578,34 @@ class PaykitAutomaticPaymentsTest {
 
             assertPaysOnlyLater(earlier, later = 2 * index + 2)
         }
+    }
+
+    @Test
+    fun `a look before a read doesn't count a paid request as open, and none that is being paid is paid again`() =
+        runTest {
+            startPaying()
+            nowMs += MINUTE
+            receive(1, status = OneTimeRequestStatus.PAID)
+            val unsettled = listOf(OneTimeRequestStatus.BEING_PAID_HERE, OneTimeRequestStatus.MAY_BE_PAID)
+                .mapIndexed { index, status -> receive(seed = index + 2, status = status) }
+
+            requests.receive(nativeWallet)
+
+            assertEquals(unsettled.toSet(), journal.read().run { coveredBefore.keys + manualRequests })
+            sut.afterReceive()
+            assertEquals(emptyList(), paid)
+        }
+
+    @Test
+    fun `neither the look before a read nor a pass after it reads the payments`() = runTest {
+        startPaying()
+        receive(1, status = OneTimeRequestStatus.PAID)
+
+        requests.receive(nativeWallet)
+        sut.afterReceive()
+
+        verify(nativeWallet, atLeastOnce()).requests()
+        verify(nativeWallet, never()).payments()
     }
 
     @Test

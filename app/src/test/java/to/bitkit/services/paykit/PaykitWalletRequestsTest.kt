@@ -4883,6 +4883,28 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, listed.paidWith)
     }
 
+    @Test
+    fun `only what shows how a request was paid reads the payments`() = runTest {
+        val id = RequestId(PAYER_BYTES, ByteArray(32) { 1 })
+        val payment = mock<PaymentEntry> {
+            on { attemptId } doReturn "attempt"
+            on { payee } doReturn id.payee
+            on { requestHash } doReturn id.requestHash
+            on { endpoint } doReturn PaykitBitcoin.LIGHTNING_BOLT11
+            on { paidByMethod } doReturn true
+        }
+        val requests = requestList(request(1, OneTimeRequestStatus.PAID))
+        whenever(wallet.requests()).thenReturn(requests)
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+
+        val decidedBy = sut.receivedRequests() + sut.requestsOf(PAYER)
+
+        assertEquals(List(2) { PaykitIncomingRequest.Status.PAID }, decidedBy.map { it.status })
+        verify(wallet, never()).payments()
+        val shown = sut.incomingRequests() + sut.receivedSoFar()
+        assertEquals(List(2) { PaykitMethodAttempt.Rail.LIGHTNING }, shown.map { it.paidWith })
+    }
+
     private fun onchainAttempt(attemptId: String, viaSpending: Boolean) = PaykitMethodAttempt(
         attemptId = attemptId,
         endpoint = PaykitBitcoin.onchainIdentifiers().first(),
