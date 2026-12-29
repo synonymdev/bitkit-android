@@ -479,6 +479,9 @@ class PubkyRepo @Inject constructor(
     // The look-ups of the follows [prepareImport] found, for as long as these are pending. Used under [contactsLock].
     private var followLookups: Job? = null
 
+    // What they found since the pending import last showed it, see [showFoundFollows].
+    private val foundFollows = mutableMapOf<String, PubkyProfile>()
+
     private val activeContactImports = MutableStateFlow(0)
     val isImportingContacts: StateFlow<Boolean> = activeContactImports.map { it > 0 }
         .stateIn(scope, SharingStarted.Eagerly, false)
@@ -594,9 +597,12 @@ class PubkyRepo @Inject constructor(
             job.complete()
         }
 
-        /** Looks up those of [contacts] it doesn't cover too, beside the ones under way. */
+        /** Looks up [contacts] too, beside the ones under way. */
         fun add(contacts: List<SavedContact>) {
-            val added = contacts.filter { keys.add(it.profile.publicKey) }.map {
+            val added = contacts.filter {
+                val key = it.profile.publicKey
+                keys.add(key) || bulkLookups[key]?.isCompleted != false
+            }.map {
                 val key = it.profile.publicKey
                 if (it.showsLabelOnly) labelOnly[key] = it else labelOnly.remove(key)
                 bulkLookup(it).also { lookup -> bulkLookups[key] = lookup }
@@ -3563,15 +3569,13 @@ class PubkyRepo @Inject constructor(
             val imported = contactWriteMutex.withLock {
                 requireContactWritable(signIn)
                 val existing = _contacts.value.mapTo(mutableSetOf()) { it.publicKey }
-                val imported = profiles.filter { existing.add(it.publicKey) }.map { it.withNameFallback() }
+                val imported = withFoundFollows(profiles.filter { existing.add(it.publicKey) })
+                    .map { it.withNameFallback() }
                 if (imported.isNotEmpty()) keepContacts(signIn, imported)
                 synchronized(contactsLock) {
                     requireCurrent(signIn)
-                    // One whose profile was found while the wallet saved it.
-                    val named = imported.map {
-                        val found = sessionContactProfile(signIn.publicKey, it.publicKey)?.profile
-                        if (found != null && it.isPlaceholder()) found.withNameFallback() else it
-                    }
+                    // Again, for those found while the wallet saved them.
+                    val named = withFoundFollows(imported)
                     cacheSessionContactProfiles(signIn, named)
                     updateContacts { current ->
                         val currentKeys = current.map { it.publicKey }.toSet()
@@ -3588,14 +3592,21 @@ class PubkyRepo @Inject constructor(
         }
     }
 
+    // The profiles the pending import has by now, for those of [profiles] that are still without one.
+    private fun withFoundFollows(profiles: List<PubkyProfile>): List<PubkyProfile> = synchronized(contactsLock) {
+        showFoundFollows()
+        val found = _pendingImportContacts.value.associateBy { it.publicKey }
+        profiles.map { if (it.isPlaceholder()) found[it.publicKey] ?: it else it }
+    }
+
     // Those shown without a profile, beside what a refresh under way looks up.
     private fun lookUpUnresolved(signIn: PubkySignIn) {
+        // What it found shows first: it isn't looked up again, and would end with a refresh that is over.
+        contactProfileRefresh?.let(::applyRefreshResults)
         val unresolved = _contacts.value.filter { it.isPlaceholder() }
             .map { SavedContact(it, label = null, needsRefresh = true, showsLabelOnly = true) }
         val running = contactProfileRefresh?.takeIf { it.owner == signIn && it.isRunning }
         if (running != null) return running.add(unresolved)
-        // What it found shows first, as that would end with it.
-        contactProfileRefresh?.let(::applyRefreshResults)
         refreshContactProfiles(signIn, unresolved)
     }
 
@@ -3633,10 +3644,10 @@ class PubkyRepo @Inject constructor(
                 requireCurrent(signIn)
                 // The overview shows the follows under the own profile and drops an import without it.
                 check(ownProfile != null || contactKeys.isEmpty()) { "Failed to load your profile for the import" }
+                // Another preparation can have ended meanwhile.
+                endFollowLookups()
                 _pendingImportProfile.update { ownProfile }
                 _pendingImportContacts.update { contactKeys.sorted().map(PubkyProfile::placeholder) }
-                // Another preparation can have ended meanwhile.
-                followLookups?.cancel()
                 scope.launch(start = CoroutineStart.LAZY) { resolveFollows(contactKeys, signIn) }
                     .also { followLookups = it }
             }
@@ -3649,48 +3660,46 @@ class PubkyRepo @Inject constructor(
      * import and with [signIn].
      */
     private suspend fun resolveFollows(keys: List<String>, signIn: PubkySignIn) {
-        val found = mutableMapOf<String, PubkyProfile>()
         runSuspendCatching {
             coroutineScope {
                 lookUpEach(keys, signIn) { key ->
-                    val isFirst = resolveFollow(key)?.let { noteFollow(it, found, signIn) } == true
+                    val isFirst = resolveFollow(key)?.let { noteFollow(it, signIn) } == true
                     if (isFirst) {
                         launch {
                             delay(CONTACT_REFRESH_BATCH_WINDOW)
-                            showFollows(found, signIn)
+                            showFollows()
                         }
                     }
                 }
                 coroutineContext.cancelChildren()
             }
-            showFollows(found, signIn)
+            showFollows()
         }.onFailure { Logger.info("Ended looking up follows with the Pubky sign-in", context = TAG) }
     }
 
-    /** Returns whether [profile] is the first one [found] since the last ones were shown. */
-    private suspend fun noteFollow(
-        profile: PubkyProfile,
-        found: MutableMap<String, PubkyProfile>,
-        signIn: PubkySignIn,
-    ): Boolean {
+    /** Returns whether [profile] is the first one found since the last ones were shown. */
+    private suspend fun noteFollow(profile: PubkyProfile, signIn: PubkySignIn): Boolean {
         val lookup = currentCoroutineContext().job
         return synchronized(contactsLock) {
             if (!isCurrent(signIn) || !lookup.isActive) return@synchronized false
             cacheSessionContactProfiles(signIn, listOf(profile))
-            found[profile.publicKey] = profile.withNameFallback()
-            found.size == 1
+            foundFollows[profile.publicKey] = profile.withNameFallback()
+            foundFollows.size == 1
         }
     }
 
-    private suspend fun showFollows(found: MutableMap<String, PubkyProfile>, signIn: PubkySignIn) {
+    private suspend fun showFollows() {
         val lookup = currentCoroutineContext().job
-        synchronized(contactsLock) {
-            if (found.isEmpty() || !isCurrent(signIn) || !lookup.isActive) return
-            _pendingImportContacts.update { pending ->
-                pending.map { found[it.publicKey] ?: it }.sortedBy { it.name.lowercase() }
-            }
-            found.clear()
+        synchronized(contactsLock) { if (lookup.isActive) showFoundFollows() }
+    }
+
+    // Under [contactsLock]. What is found always belongs to the pending import, as its look-ups end with it.
+    private fun showFoundFollows() {
+        if (foundFollows.isEmpty()) return
+        _pendingImportContacts.update { pending ->
+            pending.map { foundFollows[it.publicKey] ?: it }.sortedBy { it.name.lowercase() }
         }
+        foundFollows.clear()
     }
 
     /**
@@ -3740,6 +3749,7 @@ class PubkyRepo @Inject constructor(
     }
 
     private fun endFollowLookups() = synchronized(contactsLock) {
+        showFoundFollows()
         followLookups?.cancel()
         followLookups = null
     }

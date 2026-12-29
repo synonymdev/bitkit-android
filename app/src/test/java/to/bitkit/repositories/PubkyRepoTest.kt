@@ -8602,7 +8602,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals(startedAt, currentTime)
         assertEquals(follows.map(PubkyProfile::placeholder).toSet(), sut.pendingImportContacts.value.toSet())
 
-        advanceTimeBy(6.seconds)
+        advanceTimeBy(6.seconds + PubkyRepo.CONTACT_REFRESH_BATCH_WINDOW)
         runCurrent()
         assertEquals(6, sut.pendingImportContacts.value.count { it.name.startsWith("Name ") })
 
@@ -8649,7 +8649,6 @@ class PubkyRepoTest : BaseUnitTest() {
         }
         whenever { paykitWalletService.keepContacts(any(), any()) }.doSuspendableAnswer {
             found.getValue(VALID_CONTACT_KEY_A).complete(Unit)
-            assertTrue(sut.pendingImportContacts.value.any { it.name == "Alice" })
         }
         assertTrue(sut.prepareImport().isSuccess)
 
@@ -8661,6 +8660,50 @@ class PubkyRepoTest : BaseUnitTest() {
         found.getValue(VALID_CONTACT_KEY_B).complete(Unit)
         advanceUntilIdle()
         assertEquals(listOf("Alice", "Bob"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
+    fun `a name found just before an import or before leaving it is kept`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        stubProfileReads(VALID_CONTACT_KEY_B, { awaitCancellation() })
+        stubProfileRead(VALID_CONTACT_KEY_A, "Alice")
+        val saveEnds = CompletableDeferred<Unit>()
+        var fails = true
+        whenever { paykitWalletService.keepContacts(any(), any()) }.doSuspendableAnswer {
+            saveEnds.await()
+            if (fails) throw TestAppError("Storage unavailable")
+        }
+        assertTrue(sut.prepareImport().isSuccess)
+        assertTrue(sut.pendingImportContacts.value.none { it.name == "Alice" }, "Shown a few together")
+        val shown = sut.pendingImportContacts.value
+
+        val saving = launch { sut.importContacts(shown) }
+        sut.discardPendingImport()
+        saveEnds.complete(Unit)
+        saving.join()
+
+        assertTrue(sut.pendingImportContacts.value.any { it.name == "Alice" })
+        fails = false
+        assertTrue(sut.importContacts(shown).isSuccess)
+        assertTrue(sut.contacts.value.any { it.name == "Alice" })
+    }
+
+    @Test
+    fun `an import looks up again whom a refresh under way didn't find`() = test {
+        authenticateForTesting()
+        val slow = "pubkyy" + VALID_CONTACT_KEY_A.removePrefix("pubky").drop(1)
+        stubContacts(VALID_CONTACT_KEY_A, slow)
+        stubProfileReads(VALID_CONTACT_KEY_A, { null }, { createPubkyProfile(name = "Alice") })
+        stubProfileReads(slow, { awaitCancellation() })
+        stubProfileReads(VALID_CONTACT_KEY_B, { createPubkyProfile(name = "Bob") })
+        sut.loadContacts()
+        assertTrue(sut.contacts.value.none { it.name == "Alice" })
+
+        assertTrue(sut.importContacts(listOf(PubkyProfile.placeholder(VALID_CONTACT_KEY_B))).isSuccess)
+        advanceUntilIdle()
+
+        assertTrue(sut.contacts.value.map { it.name }.containsAll(listOf("Alice", "Bob")))
     }
 
     @Test
