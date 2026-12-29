@@ -16752,18 +16752,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `the swipe of a request spark alone pays goes by the funds spark has now`() = test {
         val questions = listOf(2_100uL to SanityWarning.OVER_HALF_BALANCE, 100_000uL to null)
         questions.forEachIndexed { index, (sendableNow, question) ->
+            val reviewedSats = if (question == null) 2_100uL else 100_000uL
+            var sendableSats = reviewedSats
             val bolt11 = "lnbcrt1sparkalonefunds$index"
             stubStartingNode(bolt11)
             whenever(lightningRepo.canSend(any())).thenReturn(true)
             whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
             isSparkAloneReady.value = true
             // As the last run left it.
-            balanceState.update { it.copy(maxSendLightningSats = 2_100u) }
+            balanceState.update { it.copy(maxSendLightningSats = 3_000u) }
             whenever(walletRepo.refreshMaxSendLightning()).thenAnswer {
-                balanceState.update { it.copy(maxSendLightningSats = sendableNow) }
+                balanceState.update { it.copy(maxSendLightningSats = sendableSats) }
             }
             openRequest(incomingRequest(id = (index + 1).toByte()), lightningDestination(bolt11))
+            assertEquals(reviewedSats, balanceState.value.maxSendLightningSats, "on the review")
 
+            // A payment under an allowance leaves, or funds arrive, while it is reviewed.
+            sendableSats = sendableNow
             swipeToPay()
             advanceUntilIdle()
 
