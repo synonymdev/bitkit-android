@@ -62,6 +62,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -82,6 +83,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -107,6 +109,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.dto.AppUpdate
+import to.bitkit.data.entities.TransferEntity
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.RECOVERY_PIN_EXHAUSTED
 import to.bitkit.data.resetPin
@@ -450,17 +453,34 @@ class AppViewModel @Inject constructor(
         .map { it > 0 }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** Emits at first, and whenever what is known of a request without the node may have changed. */
-    private val withoutNodeChanges get() = merge(lightningRepo.sparkAloneChanges, transferRepo.activeTransfers)
+    /** The transfers under way, null when they can't be read. */
+    private val knownTransfers: Flow<List<TransferEntity>?>
+        get() = transferRepo.activeTransfers.catch<List<TransferEntity>?> {
+            Logger.warn("Failed to read the transfers under way", it, context = TAG)
+            emit(null)
+        }
 
-    /** Whether Spending is surely too low for the request under review, so that it doesn't wait for the node. */
+    /** Emits at first, and whenever what is known of a request without the node may have changed. */
+    private val withoutNodeChanges get() = merge(lightningRepo.sparkAloneChanges, knownTransfers)
+
+    /**
+     * Whether the request on review was refused, as Spending is surely too low for it without the node. It doesn't wait
+     * for the node then, also not when that starts anew.
+     */
     @OptIn(ExperimentalCoroutinesApi::class)
     val isRequestShortWithoutNode: StateFlow<Boolean> = _sendUiState
-        .map { state -> state.paykitRoute?.takeIf { state.isPaymentRequest && state.hardwareWalletId == null } }
+        .map { state ->
+            state.paykitRoute?.takeIf {
+                state.isPaymentRequest && state.hardwareWalletId == null && !state.isAmountInputValid
+            }
+        }
         .distinctUntilChanged()
         .flatMapLatest { route ->
             if (route == null) return@flatMapLatest flowOf(false)
-            withoutNodeChanges.map { isShortWithoutNode(route) }
+            withoutNodeChanges.map { isShortWithoutNode(route) }.transformWhile { isShort ->
+                emit(isShort)
+                !isShort
+            }
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
@@ -3558,14 +3578,14 @@ class AppViewModel @Inject constructor(
 
     /**
      * Whether Spending doesn't cover a request that only it can pay on [route], and a running node wouldn't change
-     * that. False whenever that isn't certain, as while a transfer runs. With an address the node's sync may tell of a
-     * deposit to Savings.
+     * that. False whenever that isn't certain, as while a transfer may run. With an address the node's sync may tell of
+     * a deposit to Savings.
      */
     private suspend fun isShortWithoutNode(route: PaykitRouteUi): Boolean {
         val sats = route.lightningSats ?: return false
         val bolt11 = route.invoice?.bolt11 ?: return false
         if (route.onchainSats != null || route.usdtUnits != null && isUsdtEnabled.value) return false
-        return lightningRepo.isShortWithSparkAlone(sats, bolt11) && transferRepo.activeTransfers.first().isEmpty()
+        return lightningRepo.isShortWithSparkAlone(sats, bolt11) && knownTransfers.first()?.isEmpty() == true
     }
 
     private fun applyPaykitEndpoints(payment: ContactPaymentContext, route: PaykitRouteUi) {

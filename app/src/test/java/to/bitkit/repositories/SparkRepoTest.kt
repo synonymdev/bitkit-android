@@ -4579,6 +4579,83 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `spark's balance is current only once it was read after a sync since the app came back`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        fun synced(balanceSats: ULong) = info(balanceSats).copy(lastSyncedAt = now.epochSeconds.toULong())
+        val before = synced(900uL)
+        whenever { sparkService.getInfo() }.thenReturn(before)
+        sut.expectSync()
+        sut.start(0).getOrThrow()
+        assertTrue(sut.state.value.isBalanceCurrent)
+
+        now += 1.hours
+        sut.expectSync()
+        assertFalse(sut.state.value.isBalanceCurrent)
+        val offline = SyncError.Network("operators unreachable")
+        for ((name, info) in mapOf("it failed" to before.copy(lastSyncError = offline), "it was skipped" to before)) {
+            whenever { sparkService.getInfo() }.thenReturn(info)
+            sut.start(0).getOrThrow()
+            sparkEvents.emit(SdkEvent.Synced)
+            runCurrent()
+            assertEquals(900uL, sut.state.value.balanceSats)
+            assertTrue(sut.state.value.hasReadSinceSync)
+            assertFalse(sut.state.value.isBalanceCurrent, name)
+        }
+
+        val after = synced(5_900uL)
+        whenever { sparkService.getInfo() }.thenReturn(after)
+        sparkEvents.emit(SdkEvent.Synced)
+        runCurrent()
+        assertEquals(5_900uL, sut.state.value.balanceSats)
+        assertTrue(sut.state.value.isBalanceCurrent)
+
+        whenever { sparkService.getInfo() }.thenReturn(after.copy(lastSyncError = offline))
+        sut.refreshState().getOrThrow()
+        assertFalse(sut.state.value.isBalanceCurrent, "a later sync failed")
+        whenever { sparkService.getInfo() }.thenReturn(after)
+        sut.refreshState().getOrThrow()
+        assertTrue(sut.state.value.isBalanceCurrent)
+
+        doSuspendableAnswer { error("deposits unavailable") }.whenever(sparkService).listUnclaimedDeposits()
+        assertTrue(sut.refreshState().isFailure)
+        assertFalse(sut.state.value.isBalanceCurrent, "a later read failed")
+    }
+
+    @Test
+    fun `a read that began before the app came back doesn't make spark's balance current`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        fun synced(balanceSats: ULong) = info(balanceSats).copy(lastSyncedAt = now.epochSeconds.toULong())
+        val before = synced(900uL)
+        whenever { sparkService.getInfo() }.thenReturn(before)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val gates = List(2) { CompletableDeferred<Unit>() }
+        var reads = 0
+        doSuspendableAnswer {
+            gates[reads++].await()
+            emptyList<DepositInfo>()
+        }.whenever(sparkService).listUnclaimedDeposits()
+
+        val early = launch { sut.refreshState() }
+        runCurrent()
+        now += 1.hours
+        sut.expectSync()
+        val after = synced(5_900uL)
+        whenever { sparkService.getInfo() }.thenReturn(after)
+        sparkEvents.emit(SdkEvent.Synced)
+        gates[0].complete(Unit)
+        early.join()
+        assertEquals(900uL, sut.state.value.balanceSats)
+        assertFalse(sut.state.value.isBalanceCurrent)
+
+        gates[1].complete(Unit)
+        runCurrent()
+        assertEquals(5_900uL, sut.state.value.balanceSats)
+        assertTrue(sut.state.value.isBalanceCurrent)
+    }
+
+    @Test
     fun `a synced event before any wallet sync succeeded leaves spark's payment list unread`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         // After a connect the SDK reports no sync error until a sync ends, and no sync time until one succeeds.

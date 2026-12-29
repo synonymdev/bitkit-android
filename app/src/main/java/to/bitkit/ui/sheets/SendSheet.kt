@@ -709,8 +709,9 @@ fun SendSheet(
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
                     // Spark takes an amountless invoice's or a withdrawal's amount without the node, as a hardware
-                    // wallet does
-                    val isWithoutNode = uiState.hardwareWalletId != null || sparkTakesAmount || sparkTakesWithdraw
+                    // wallet does, and the node changes nothing for a request that Spending is too low for
+                    val isWithoutNode = uiState.hardwareWalletId != null || sparkTakesAmount || sparkTakesWithdraw ||
+                        isRequestShortWithoutNode
                     SendAmountScreen(
                         uiState = uiState,
                         nodeLifecycleState = if (isWithoutNode) {

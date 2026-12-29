@@ -86,6 +86,7 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doCallRealMethod
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -3573,7 +3574,7 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Test
     fun `spending is short without the node only when spark alone decides and nothing on its way changes it`() = test {
-        val settled = SparkState(isReady = true, hasReadSinceSync = true, balanceSats = 900uL)
+        val settled = SparkState(isReady = true, isBalanceCurrent = true, balanceSats = 900uL)
         val spark = MutableStateFlow(settled)
         whenever(sparkRepo.state).thenReturn(spark)
         launchWhileNodeStarts()
@@ -3583,7 +3584,7 @@ class LightningRepoTest : BaseUnitTest() {
         val deposit = SparkDeposit(txid = "deposit", amountSats = 5_000uL, isClaimed = false)
         val unsettled = mapOf(
             "Spark isn't ready" to settled.copy(isReady = false),
-            "its balance isn't known" to settled.copy(hasReadSinceSync = false),
+            "its balance isn't current" to settled.copy(isBalanceCurrent = false),
             "it reads less than it holds" to settled.copy(keptBalanceSats = 5_000uL),
             "a deposit is on its way" to settled.copy(pendingDepositSats = 5_000uL),
             "a deposit isn't claimed" to settled.copy(deposits = persistentListOf(deposit)),
@@ -3604,6 +3605,47 @@ class LightningRepoTest : BaseUnitTest() {
             launchWhileNodeStarts(cache)
             assertFalse(sut.isShortWithSparkAlone(1_000uL, "bolt11"), name)
         }
+    }
+
+    @Test
+    fun `spending isn't short without the node while the last listing has a channel the cache doesn't`() = test {
+        val settled = SparkState(isReady = true, isBalanceCurrent = true, balanceSats = 900uL)
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(settled))
+        for (channels in listOf(emptyList(), listOf(createChannelDetails()))) {
+            val data = InMemoryDataStore(knownNode)
+            val store = launchWhileNodeStarts(
+                data = object : DataStore<AppCacheData> by data {
+                    override suspend fun updateData(transform: suspend (AppCacheData) -> AppCacheData) =
+                        data.updateData { before ->
+                            transform(before).also { if (it.knownChannelCount != 0) throw IOException("full") }
+                        }
+                },
+            )
+            whenever(lightningService.channels).thenReturn(channels)
+            startNodeForTesting()
+            sut.stop().getOrThrow()
+            // Until it starts again, nothing asked Spark what it holds now.
+            assertFalse(sut.isShortWithSparkAlone(1_000uL, "bolt11"))
+
+            sut.setInitNodeLifecycleState()
+
+            assertEquals(0, store.data.first().knownChannelCount)
+            assertEquals(channels.isEmpty(), sut.isShortWithSparkAlone(1_000uL, "bolt11"))
+        }
+    }
+
+    @Test
+    fun `spark's balance stops being current before the node counts as starting`() = test {
+        launchWhileNodeStarts()
+        val states = mutableListOf<NodeLifecycleState>()
+        doAnswer { states.add(sut.lightningState.value.nodeLifecycleState) }.whenever(sparkRepo).expectSync()
+        startNodeForTesting()
+        sut.stop().getOrThrow()
+
+        startNodeForTesting()
+
+        assertFalse(NodeLifecycleState.Starting in states)
+        verify(sparkRepo, times(2)).expectSync()
     }
 
     @Test

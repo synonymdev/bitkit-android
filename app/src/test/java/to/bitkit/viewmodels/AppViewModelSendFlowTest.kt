@@ -16878,6 +16878,52 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
     }
 
+    @Test
+    fun `transfers that can't be read keep a request waiting until they can be`() = test {
+        val lightning = lightningDestination("lnbcrt1unreadable")
+        stubShortSpending(lightning.payload)
+        var isReadable = false
+        whenever(transferRepo.activeTransfers).thenReturn(
+            flow {
+                if (!isReadable) error("locked")
+                emit(emptyList())
+            },
+        )
+        openRequest(incomingRequest(), lightning)
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+        verify(toastManager, never()).enqueue(any())
+
+        isReadable = true
+        (lightningRepo.lightningState as MutableStateFlow).update { it.copy(hasChainSourceConnected = true) }
+        advanceUntilIdle()
+
+        assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+        assertTrue(sut.isRequestShortWithoutNode.value)
+    }
+
+    @Test
+    fun `a request refused without the node doesn't wait for one that starts anew`() = test {
+        val lightning = lightningDestination("lnbcrt1back")
+        stubShortSpending(lightning.payload)
+        openRequest(incomingRequest(), lightning)
+        assertTrue(sut.isRequestShortWithoutNode.value)
+
+        // The app was away, and Spark hasn't synced yet.
+        whenever(lightningRepo.isShortWithSparkAlone(any(), any())).thenReturn(false)
+        val node = lightningRepo.lightningState as MutableStateFlow
+        for (state in listOf(NodeLifecycleState.Stopped, NodeLifecycleState.Starting)) {
+            node.update { it.copy(nodeLifecycleState = state) }
+            advanceUntilIdle()
+            assertTrue(sut.isRequestShortWithoutNode.value, "$state")
+        }
+
+        sut.hideSheet()
+        advanceUntilIdle()
+        openRequest(incomingRequest(), lightning)
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+        assertFalse(sut.isRequestShortWithoutNode.value, "Another review waits as before")
+    }
+
     private fun activeTransfer() =
         TransferEntity("transfer", TransferType.TO_SPENDING, amountSats = 50_000L, createdAt = 1L)
 
