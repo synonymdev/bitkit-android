@@ -550,10 +550,15 @@ class PaykitContactLists internal constructor(
             passes.update { it?.plus(1) }
             return false
         }
+        // Noted first, as the app can end before Paykit answers.
+        if (!list.isGiven) {
+            list = list.copy(isGiven = true)
+            change { it.copy(lists = it.lists + (contact to list)) }
+        }
         var result = publish(open, contact, list)
-        if (list != kept && result.exceptionOrNull()?.let { isEndpointReused(it) } == true) {
+        if (list.invoice != kept.invoice && result.exceptionOrNull()?.let { isEndpointReused(it) } == true) {
             // Paykit holds the list since an earlier try, and takes it only unchanged.
-            val held = kept.copy(isHeld = true)
+            val held = kept.copy(isHeld = true, isGiven = true)
             change { it.copy(lists = it.lists + (contact to held)) }
             list = held
             result = publish(open, contact, list)
@@ -576,7 +581,6 @@ class PaykitContactLists internal constructor(
             .onFailure {
                 if (it is WalletException.Closed) throw it
                 warn("Failed to send a contact their payment list", it)
-                change { record -> record.copy(lists = record.lists + (contact to list.copy(isGiven = true))) }
                 pauseSending(contact)
                 if (isEndpointReused(it)) forget(contact)
             }
@@ -949,7 +953,7 @@ data class PaykitContactList(
     val isHeld: Boolean = false,
     /** Whether Paykit took it, and so brings it to the contact. */
     val isSent: Boolean = false,
-    /** Whether the contact may hold one all the same: the one before it, or this one after a try that failed. */
+    /** Whether the contact may hold one all the same: the one before it, or this one since the first try to send it. */
     val isGiven: Boolean = false,
 )
 

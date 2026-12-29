@@ -1458,18 +1458,33 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(emptyList(), seen())
 
         // Also when the wallet closes before the save ends.
-        sut.contactsSaving(wallet, listOf(BOB))
+        sut.contactsSaving(wallet, listOf(CAROL))
         runCurrent()
         close(following)
         sut.contactsSaved()
         open(wallet = wallet)
         assertEquals(emptyList(), seen())
-        assertFalse("withdraw" in steps, "Bob got none")
+        assertFalse("withdraw" in steps, "Neither got one")
 
-        sut.contactsSaving(wallet, listOf(BOB))
+        sut.contactsSaving(wallet, listOf(BOB, CAROL))
         save(wallet, BOB_BYTES)
-        assertEquals(listOf(BOB to list(2)), seen())
-        assertEquals(2, addresses)
+        sut.contactsSaving(wallet, listOf(CAROL))
+        save(wallet, CAROL_BYTES)
+        assertEquals(listOf(BOB to list(2), CAROL to list(3)), seen())
+        assertEquals(3, addresses)
+    }
+
+    @Test
+    fun `a contact removed in another app keeps no list the app ended on while sending it`() = test {
+        val wallet = wallet()
+        whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer { awaitCancellation() }
+        close(open(wallet = wallet))
+        peers.clear()
+        keptPeer = { KeptPeer.NOT_KEPT }
+
+        open(createSut(), wallet)
+
+        assertEquals(1, steps.count { it == "withdraw" })
     }
 
     @Test
