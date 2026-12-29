@@ -12058,6 +12058,71 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `deleting all contacts first takes every list back and sends that`() = test {
+        val list = allowList(listOf(ALICE_BYTES, BOB_BYTES).map { AllowedPeer(it, kept = true, reply = null) })
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+        clearInvocations(wallet)
+
+        sut.deleteAllContacts()
+
+        inOrder(contactLists, wallet) {
+            verify(contactLists).takeAllBack(eq(wallet), eq(listOf(ALICE, BOB)), any())
+            verify(wallet).flush()
+            verify(wallet).removeKeptPeer(ALICE_BYTES)
+            verify(wallet).removeKeptPeer(BOB_BYTES)
+        }
+    }
+
+    @Test
+    fun `no contact is deleted while the lists can't be taken back or sent`() = test {
+        val list = allowList(listOf(ALICE_BYTES, BOB_BYTES).map { AllowedPeer(it, kept = true, reply = null) })
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+        val unanswered = WalletException.RetryLater(failure("transport"))
+        val begun = mutableSetOf<String>()
+
+        whenever(wallet.flush()).thenAnswer { throw unanswered }
+        assertEquals(unanswered, assertFails { sut.deleteAllContacts { begun += it } })
+        whenever(contactLists.takeAllBack(any(), any(), any())).thenAnswer { throw unanswered }
+        assertEquals(unanswered, assertFails { sut.deleteAllContacts { begun += it } })
+
+        assertEquals(emptySet(), begun)
+        verify(wallet, never()).removeKeptPeer(any())
+    }
+
+    @Test
+    fun `a send of the withdrawals paykit refuses for good keeps no contact from being deleted`() = test {
+        val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+        whenever(wallet.flush()).thenAnswer { throw WalletException.Permanent(failure("refused")) }
+
+        sut.deleteAllContacts()
+
+        verify(wallet).removeKeptPeer(ALICE_BYTES)
+    }
+
+    @Test
+    fun `deleting all contacts ends with none deleted once taking a list back or sending gets no answer`() = feedTest {
+        val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = runningWallet(service) { whenever(it.allowList()).thenReturn(list) }
+
+        suspend fun assertTimesOut() {
+            val deletion = async { runCatching { service.deleteAllContacts() } }
+            advanceTimeBy(31.seconds)
+            assertTrue(deletion.isCompleted)
+            assertIs<PaykitRequestsError.DeletionTimeout>(deletion.await().exceptionOrNull())
+        }
+        whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
+        assertTimesOut()
+        whenever(contactLists.takeAllBack(any(), any(), any())).doSuspendableAnswer {
+            it.getArgument<suspend (suspend () -> Unit) -> Unit>(2)(suspend { awaitCancellation() })
+        }
+        assertTimesOut()
+
+        verify(wallet, never()).removeKeptPeer(any())
+    }
+
+    @Test
     fun `deleting all contacts stops once the wallet it began on is stopped`() = test {
         val list = allowList(
             peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null), AllowedPeer(BOB_BYTES, true, null)),

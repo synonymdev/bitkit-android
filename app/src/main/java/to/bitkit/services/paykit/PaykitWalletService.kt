@@ -300,6 +300,16 @@ class PaykitWalletService @Inject constructor(
             else -> false
         }
 
+        /** Whether what made a call fail can pass, so it is worth making again. Otherwise Paykit's answer stays. */
+        fun canPass(error: Throwable): Boolean = when (error) {
+            is WalletException.RetryLater, is WalletException.OutcomeUnknown, is WalletException.Recovery,
+            is WalletException.Closed, is WalletException.Storage,
+            -> true
+
+            is WalletException -> isUnreachable(error) || isFromPause(error)
+            else -> true
+        }
+
         fun isHandled(data: WalletEventData): Boolean = when (data) {
             is WalletEventData.Account -> account(data.event).second
             is WalletEventData.Inbox, is WalletEventData.Delivery, is WalletEventData.Record,
@@ -2299,17 +2309,27 @@ class PaykitWalletService @Inject constructor(
         withContext(ioDispatcher) { contactLists.get().isLeaving(openWallet(), contact) }
 
     /**
-     * Deletes every contact, as deleting the profile does. It goes on for as long as the server answers, and once that
-     * stays silent it ends with [PaykitRequestsError.DeletionTimeout]. [onRemoving] comes for each as in
-     * [deleteContact].
+     * Deletes every contact, as deleting the profile does. Every payment list is taken back and sent before the first
+     * one goes, as the wallet's store is deleted after this; while that fails, nothing is deleted. It goes on for as
+     * long as the server answers, and once that stays silent it ends with [PaykitRequestsError.DeletionTimeout].
+     * [onRemoving] comes for each as in [deleteContact].
      */
     suspend fun deleteAllContacts(onRemoving: suspend (String) -> Unit) = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
             val peers = deleting { allowList(wallet) }.peers.filter { it.kept }.map { it.pubky }
+            takeListsBack(wallet, peers)
             withTimeoutOrNull(MARKING_LIMIT) { markRequestsShown(peers) }
                 ?: Logger.warn("Gave up marking the requests of deleted contacts as shown", context = TAG)
             removePeers(peers) { deleting { removePeer(wallet, it, onRemoving) } }
+        }
+    }
+
+    private suspend fun takeListsBack(wallet: NativeWallet, peers: List<ByteArray>) {
+        contactLists.get().takeAllBack(wallet, peers.mapNotNull(PubkyPublicKeyFormat::fromBytes)) { deleting(it) }
+        runSuspendCatching { deleting { flush(wallet) } }.onFailure {
+            if (canPass(it)) throw it
+            Logger.warn("Failed to send the withdrawals before a deletion: '${describe(it)}'", context = TAG)
         }
     }
 

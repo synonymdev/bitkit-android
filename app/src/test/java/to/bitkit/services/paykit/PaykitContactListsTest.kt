@@ -2017,6 +2017,76 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a deletion of all contacts takes each list back once, before the first of them goes`() = test {
+        val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        steps.clear()
+
+        sut.onDeletionBegins(listOf(ALICE, bob))
+        sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() }
+        // Neither has a list, and both are still contacts.
+        read()
+        assertEquals(emptyList(), seen())
+        listOf(ALICE, bob).forEach { contact -> sut.removing(wallet, contact) { steps += "remove" } }
+
+        assertEquals(listOf("withdraw", "withdraw", "remove", "remove"), steps)
+        assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
+    fun `a deletion that can't take every list back for now ends there, and the contacts get lists again`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        steps.clear()
+        withdrawalRefusals += "transport"
+
+        sut.onDeletionBegins(listOf(ALICE, bob))
+        assertFailsWith<WalletException.NotSent> { sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() } }
+        assertEquals(listOf("withdraw"), steps)
+        sut.onDeletionEnded(listOf(ALICE, bob))
+        now += 1.hours
+        read()
+
+        assertEquals(listOf(ALICE), seen().map { it.first }, "Bob still has his")
+        assertEquals(1, steps.count { it == "withdraw" }, "Her new list takes the place of the one before")
+    }
+
+    @Test
+    fun `a contact paykit refuses for good holds up no deletion of all contacts`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        val wallet = wallet()
+        open(wallet = wallet)
+        withdrawalRefusals += "dispatch_not_admitted"
+
+        sut.onDeletionBegins(listOf(ALICE, bob))
+        sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() }
+
+        verify(wallet).withdrawListFrom(ALICE_BYTES)
+        verify(wallet).withdrawListFrom(BOB_BYTES)
+    }
+
+    @Test
+    fun `a deletion of all contacts also takes back what a contact removed before may still hold`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        withdrawalRefusals += "transport"
+        sut.removing(wallet, ALICE) { peers.clear() }
+        steps.clear()
+
+        sut.takeAllBack(wallet, emptyList()) { it() }
+
+        assertEquals(listOf("withdraw"), steps)
+        assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
     fun `forgetting all lists takes none back, and each contact gets a new one at the next open`() = test {
         val wallet = wallet()
         close(open(wallet = wallet))
