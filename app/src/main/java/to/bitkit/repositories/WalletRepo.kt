@@ -120,7 +120,7 @@ class WalletRepo @Inject constructor(
     private val balanceMutex = Mutex()
     private var hasLiveBalance = false
 
-    /** How often [forgetSparkSplit] ran, so that balances read before it aren't shown after it. */
+    /** How often [dropSparkSplit] ran, so that balances read before it aren't shown after it. */
     @Volatile
     private var sparkSplitForgets = 0
 
@@ -652,13 +652,13 @@ class WalletRepo @Inject constructor(
      */
     suspend fun forgetSparkSplit() = withContext(NonCancellable) {
         balanceMutex.withLock {
-            sparkSplitForgets++
             dropSparkSplit()
         }
     }
 
     /** The caller holds [balanceMutex]. */
     private suspend fun dropSparkSplit() {
+        sparkSplitForgets++
         _balanceState.update { it.withoutSparkSplit() }
         runSuspendCatching {
             cacheStore.update { it.copy(balance = it.balance?.withoutSparkSplit()) }

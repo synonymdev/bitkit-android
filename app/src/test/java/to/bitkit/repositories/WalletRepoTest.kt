@@ -862,21 +862,33 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `balances read before money moves between Savings and Spark aren't shown after it`() = test {
-        whenever(lightningRepo.lightningState)
-            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
-        val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
-        val fullRead = CompletableDeferred<BalanceState>()
-        startWithBalancesWaitingForNode(sparkState, balanceWithSpark, fullRead)
+        for (isExit in listOf(false, true)) {
+            val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+            whenever(lightningRepo.lightningState).thenReturn(node)
+            val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
+            val fullRead = CompletableDeferred<BalanceState>()
+            startWithBalancesWaitingForNode(sparkState, balanceWithSpark, fullRead)
+            val nextRead = CompletableDeferred<BalanceState>()
+            doSuspendableAnswer { Result.success(nextRead.await()) }.whenever(deriveBalanceStateUseCase).invoke()
+            clearInvocations(cacheStore)
 
-        sut.forgetSparkSplit()
-        val read = balanceWithSpark.copy(totalOnchainSats = 150_000uL)
-        fullRead.complete(read)
-        testScheduler.runCurrent()
-        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
-        verify(cacheStore, never()).cacheBalance(any())
+            if (isExit) {
+                node.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
+                sparkState.update { it.copy(isReady = true, isExiting = true) }
+                testScheduler.runCurrent()
+            } else {
+                sut.forgetSparkSplit()
+            }
+            val read = balanceWithSpark.copy(totalOnchainSats = 150_000uL)
+            fullRead.complete(read)
+            testScheduler.runCurrent()
+            assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value, "exit: $isExit")
+            verify(cacheStore, never()).cacheBalance(any())
 
-        sut.syncBalances()
-        assertEquals(read, sut.balanceState.value)
+            nextRead.complete(read)
+            sut.syncBalances()
+            assertEquals(read, sut.balanceState.value, "exit: $isExit")
+        }
     }
 
     private val balanceWithSpark = BalanceState(
