@@ -477,6 +477,9 @@ class PaykitWalletRequests internal constructor(
     @Volatile
     private var lastRead: FeedRead? = null
 
+    // How many reads of the feed failed. What came before one can miss a cancellation.
+    private val failedReads = AtomicLong()
+
     // How many [onReturn] there had been when the last read of the feed began.
     @Volatile
     private var returnsAtRead = 0L
@@ -1338,11 +1341,8 @@ class PaykitWalletRequests internal constructor(
         val isWhole: Boolean,
         val isAtEnd: Boolean,
         val wasStopped: Boolean,
-    ) {
-        /** Whether another one failed since, which can have missed a cancellation. */
-        @Volatile
-        var hasFailedSince = false
-    }
+        val failedBefore: Long,
+    )
 
     /** The latest read of the feed that a payment by hand waited for. */
     private class ReadToPay(val wallet: NativeWallet, val end: Deferred<Result<PaykitFeedReadEnd>>)
@@ -1759,7 +1759,8 @@ class PaykitWalletRequests internal constructor(
             wallet() !== wallet || key in answeredByHand.value || !isAppOnScreen.first() ->
                 PaykitAutomaticPayResult.STOPPED
 
-            isTimeUp -> {
+            // One by hand can also have begun since.
+            isTimeUp || awaited.hasByHand.first() -> {
                 if (reads.value.underWay > 0) logWait("read-under-way")
                 PaykitAutomaticPayResult.WAITING
             }
@@ -1828,7 +1829,7 @@ class PaykitWalletRequests internal constructor(
     // By the time of the read itself, as what follows it can take long. Whom the wallet keeps as a contact and what an
     // Allowance allows can have changed elsewhere since the user left.
     private fun mayPayBy(read: FeedRead): Boolean =
-        isNew(read.atMs) && !read.hasFailedSince && returnsAtRead == paymentNews.value.returns
+        isNew(read.atMs) && read.failedBefore == failedReads.get() && returnsAtRead == paymentNews.value.returns
 
     // The wallet takes one call at a time: a payment goes out right after a read under way, whatever that brings. The
     // reads are asked first, as each notes what it left before it is over.
@@ -3451,6 +3452,7 @@ class PaykitWalletRequests internal constructor(
                     isWhole = PaykitFeedReadEnd.of(report) == PaykitFeedReadEnd.COMPLETE,
                     isAtEnd = !report.more && !report.stopped,
                     wasStopped = report.stopped,
+                    failedBefore = failedReads.get(),
                 )
                 onAnswered(report)
                 // Paykit pays nothing before its records are listed.
@@ -3501,7 +3503,7 @@ class PaykitWalletRequests internal constructor(
         return try {
             wallet.receive().also { isAnswered = true }
         } finally {
-            if (!isAnswered) lastRead?.hasFailedSince = true
+            if (!isAnswered) failedReads.incrementAndGet()
             expireReads()
         }
     }

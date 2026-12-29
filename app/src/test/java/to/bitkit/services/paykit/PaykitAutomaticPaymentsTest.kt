@@ -3800,18 +3800,22 @@ class PaykitAutomaticPaymentsTest {
         changes.forEachIndexed { index, (change, undo) ->
             readAtChecks(1)
             startPaying()
+            val following = launchNow { sut.follow() }
             val request = receive(index + 1)
-            val pass = startPass()
+            sut.onReceived(isAtEnd = true, mayStart = true)
             advanceTimeBy(1.seconds)
             payOtherByHand { change() }.join()
-            assertTrue(pass.isActive, "$index")
-            pass.join()
+            assertTrue(requests.isPayingAutomatically(request), "$index")
+            advanceTimeBy(4.seconds)
+            assertFalse(requests.isPayingAutomatically(request), "$index")
             assertEquals(emptyList(), paid, "$index")
 
             undo()
-            sut.pay()
+            read()
+            runCurrent()
 
             assertEquals(listOf(request), paid.map { it.first }, "$index")
+            following.cancel()
             paid.clear()
             received.clear()
         }
