@@ -1469,25 +1469,36 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an upload of the paykit store follows the payment an allowance is about to make`() = test {
-        stubPaykitStoreObserving()
-        val payment = CompletableDeferred<Unit>()
-        whenever(paykitWalletService.awaitAutomaticPayment()).doSuspendableAnswer { payment.await() }
-        try {
-            sut.startObservingBackups()
-            runCurrent()
-            paykitStoreChanges.value = 1L
-            advanceTimeBy(20_000)
-            runCurrent()
-            verifyBlocking(paykitStoreBackups, never()) { upload() }
+    fun `an upload of the paykit store follows the payment an allowance is about to make, but never the last one`() =
+        test {
+            stubPaykitStoreObserving()
+            var payment = CompletableDeferred<Unit>()
+            whenever(paykitWalletService.awaitAutomaticPayment()).doSuspendableAnswer { payment.await() }
+            suspend fun change(number: Long) {
+                paykitStoreChanges.value = number
+                advanceTimeBy(20_000)
+                runCurrent()
+            }
+            try {
+                sut.startObservingBackups()
+                runCurrent()
+                change(1L)
+                verifyBlocking(paykitStoreBackups, never()) { upload() }
+                payment.complete(Unit)
+                runCurrent()
+                verifyBlocking(paykitStoreBackups, times(1)) { upload() }
 
-            payment.complete(Unit)
-            runCurrent()
-            verifyBlocking(paykitStoreBackups, times(1)) { upload() }
-        } finally {
-            sut.stopObservingBackups()
+                payment = CompletableDeferred()
+                change(2L)
+                verifyBlocking(paykitStoreBackups, times(1)) { upload() }
+                val last = async { sut.finishPaykitStoreBackup() }
+                runCurrent()
+                assertTrue(last.isCompleted, "It waits for the payment")
+                verifyBlocking(paykitStoreBackups, times(2)) { upload() }
+            } finally {
+                sut.stopObservingBackups()
+            }
         }
-    }
 
     @Test
     fun `a change of the paykit store during a restore is uploaded after it`() = test {

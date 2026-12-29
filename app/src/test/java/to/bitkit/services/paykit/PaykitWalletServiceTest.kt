@@ -876,6 +876,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `once an identity's lists end nothing waits for an allowance's payment any more`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val isFirst = stubAutomaticPayment()
+
+        service.endLists()
+
+        assertFalse(isFirst.value)
+    }
+
+    @Test
     fun `what the user just did goes out without waiting for an allowance's payment`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         stubAutomaticPayment()

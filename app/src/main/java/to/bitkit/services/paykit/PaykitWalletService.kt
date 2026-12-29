@@ -2887,10 +2887,12 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Empties the lists of an identity that signs out, and forgets what it had under way: the next one can sign in
-     * before the wallet is closed. That can stay open, as for the store's last backup.
+     * before the wallet is closed. That can stay open, as for the store's last backup, and nothing waits for a payment
+     * under an Allowance any more.
      */
     fun endLists() {
         hasSignedOut = true
+        requests.get().endAutomaticPayment()
         requests.get().forgetActions()
         requests.get().onStoreReplaced()
         requests.get().notifyChanged()
