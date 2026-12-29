@@ -19,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -174,6 +175,11 @@ class WalletRepo @Inject constructor(
                 .conflate()
                 // A child per read: one that a wallet change cancels leaves the collection running.
                 .collect { coroutineScope { launch { syncBalances(isAfterPayment = true) } } }
+        }
+        repoScope.launch {
+            lightningRepo.lightningState.map { it.nodeLifecycleState.isRunning() }
+                .distinctUntilChanged()
+                .collectLatest { if (it) lightningRepo.followChannelsAfterStart(::refreshMaxSendLightning) }
         }
         repoScope.launch {
             hwWalletRepo.wallets.collect { wallets ->

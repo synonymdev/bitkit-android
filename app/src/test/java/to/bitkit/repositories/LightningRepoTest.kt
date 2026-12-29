@@ -5798,6 +5798,51 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `followChannelsAfterStart tells of a usable channel within a quarter of a second and then stops`() = test {
+        val reconnecting = createChannelDetails().copy(isChannelReady = true, isUsable = false)
+        whenever(lightningService.channels).thenReturn(listOf(reconnecting))
+        startNodeForTesting()
+        clearInvocations(lightningService)
+        val told = mutableListOf<List<ChannelDetails>>()
+
+        val following = launch { sut.followChannelsAfterStart { told += sut.lightningState.value.channels } }
+        runCurrent()
+        assertEquals(listOf(listOf(reconnecting)), told)
+
+        val usable = reconnecting.copy(isUsable = true)
+        whenever(lightningService.channels).thenReturn(listOf(usable))
+        testScheduler.advanceTimeBy(250.milliseconds)
+        assertEquals(1, told.size)
+        runCurrent()
+
+        assertEquals(listOf(usable), told.last())
+        assertTrue(following.isCompleted)
+        verify(lightningService, never()).sync()
+        verify(lightningService, never()).balances
+    }
+
+    @Test
+    fun `followChannelsAfterStart ends without channels, with the node and after fifteen seconds`() = test {
+        whenever(lightningService.channels).thenReturn(emptyList())
+        startNodeForTesting()
+        val startedAt = currentTime
+        sut.followChannelsAfterStart {}
+        assertEquals(startedAt, currentTime)
+
+        val reconnecting = createChannelDetails().copy(isChannelReady = true, isUsable = false)
+        whenever(lightningService.channels).thenReturn(listOf(reconnecting))
+        sut.followChannelsAfterStart {}
+        assertEquals(startedAt + CHANNELS_USABLE_TIMEOUT.inWholeMilliseconds, currentTime)
+
+        val following = launch { sut.followChannelsAfterStart {} }
+        runCurrent()
+        assertFalse(following.isCompleted)
+        sut.stop()
+        testScheduler.advanceTimeBy(251.milliseconds)
+        assertTrue(following.isCompleted)
+    }
+
+    @Test
     fun `waitForUsableChannels waits for running state before treating empty channels as absent`() = test {
         sut.setInitNodeLifecycleState()
         val channel = createChannelDetails().copy(

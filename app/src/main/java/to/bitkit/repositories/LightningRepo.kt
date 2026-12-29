@@ -2853,6 +2853,20 @@ class LightningRepo @Inject constructor(
         _lightningState.value
     }
 
+    /**
+     * Re-reads the channels of a node that just started until one is usable. No node event tells when a peer is back,
+     * so without this it is known only after the first full sync. [onRefreshed] as in [refreshChannelsAndPeers].
+     */
+    suspend fun followChannelsAfterStart(onRefreshed: () -> Unit) {
+        withTimeoutOrNull(CHANNELS_USABLE_TIMEOUT) {
+            refreshChannelsAndPeers(onRefreshed)
+            while (!_lightningState.value.shouldStopWaitingForUsableChannels()) {
+                delay(STARTED_CHANNELS_POLL_DELAY)
+                refreshChannelsAndPeers(onRefreshed)
+            }
+        }
+    }
+
     private suspend fun waitForChannelsToLoadIfNeeded(state: LightningState): LightningState? {
         if (state.channels.isNotEmpty() || state.nodeLifecycleState.isRunning()) return state
 
@@ -4474,6 +4488,7 @@ class LightningRepo @Inject constructor(
         private const val NO_WIPE_COUNT = -1L
         private val CHANNELS_USABLE_TIMEOUT = 15.seconds
         private val CHANNELS_USABLE_POLL_DELAY = 1.seconds
+        private val STARTED_CHANNELS_POLL_DELAY = 250.milliseconds
         private val ABANDON_SYNC_TIMEOUT = 30.seconds
         private val NO_USABLE_CHANNELS_FEEDBACK_DELAY = 2_500.milliseconds
 

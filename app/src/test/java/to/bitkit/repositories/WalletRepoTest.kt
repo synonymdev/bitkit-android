@@ -2373,6 +2373,38 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the spending limit follows the channels each time the node starts, until it stops`() = test {
+        val node = MutableStateFlow(LightningState())
+        whenever(lightningRepo.lightningState).thenReturn(node)
+        var running = 0
+        whenever(lightningRepo.followChannelsAfterStart(any())).doSuspendableAnswer {
+            running++
+            val channel = mock<ChannelDetails> { on { nextOutboundHtlcLimitMsat } doReturn 9_000_000uL }
+            node.update { it.copy(channels = listOf(channel).toImmutableList()) }
+            it.getArgument<() -> Unit>(0)()
+            try {
+                awaitCancellation()
+            } finally {
+                running--
+            }
+        }
+        sut = createSut()
+        testScheduler.runCurrent()
+        assertEquals(0, running)
+
+        repeat(2) {
+            node.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+            testScheduler.runCurrent()
+            assertEquals(1, running)
+            assertEquals(9_000uL, sut.balanceState.value.maxSendLightningSats)
+
+            node.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopping)
+            testScheduler.runCurrent()
+            assertEquals(0, running)
+        }
+    }
+
+    @Test
     fun `refreshMaxSendLightning should derive the spending limit from the published channels`() = test {
         val syncedState = BalanceState(totalOnchainSats = 100_000u, maxSendLightningSats = 0u)
         whenever(deriveBalanceStateUseCase.invoke()).thenReturn(Result.success(syncedState))
