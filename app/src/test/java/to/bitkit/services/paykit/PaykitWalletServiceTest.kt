@@ -12156,6 +12156,35 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a paid payment paykit is unsure of without the node is asked for with each news or return until it is told`() =
+        feedTest {
+            nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            var resumes = 0
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet, ArrayDeque(listOf(report())))
+            whenever(wallet.resumePayments()).doSuspendableAnswer {
+                if (++resumes < 3) listOf(PaymentOutcome.Uncertain("first")) else emptyList()
+            }
+            whenever(requests.handleOutcomes(any(), any())).doSuspendableAnswer { if (resumes == 1) error("full") }
+            service.runWallet(wallet)
+            advanceTimeBy(1.minutes)
+            val payment = paymentEntry { PaymentStage.PAYING }
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+
+            paymentNews.update { it.copy(results = mapOf("first" to PaykitMethodAttempt.State.PAID)) }
+            advanceTimeBy(1.hours)
+            assertEquals(1, resumes, "It isn't asked again by itself")
+
+            for (asked in listOf(2, 3, 3)) {
+                paymentNews.update { it.copy(returns = it.returns + 1) }
+                advanceTimeBy(1.hours)
+                assertEquals(asked, resumes)
+            }
+            service.shutdown()
+        }
+
+    @Test
     fun `paykit isn't asked without the node while another payment is open, which nothing can tell of`() = feedTest {
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
         val service = createSut(StandardTestDispatcher(testScheduler))
