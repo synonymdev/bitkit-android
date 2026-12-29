@@ -572,7 +572,7 @@ class LightningRepo @Inject constructor(
                     handlerAdmitted = true
                     // Spark needs no node, so it starts alongside it and stays up while the node stops in background.
                     // Spark does not join a wallet that a pending reset keeps out.
-                    scope.launch { sparkRepo.start(walletIndex) }
+                    startSpark(walletIndex)
                     dropStoppedNode()
                     initialLifecycleState = _lightningState.value.nodeLifecycleState
                     existingNodeStartResult(
@@ -791,10 +791,14 @@ class LightningRepo @Inject constructor(
 
     /** Spark needs no node, so a start that yields to a stop still connects it, unless a pending reset keeps it out. */
     private suspend fun refuseStart(refusal: Throwable, walletIndex: Int): Result<Unit> {
-        if (refusal is NodeStartYieldedToStopError && isWalletAvailable()) {
-            scope.launch { sparkRepo.start(walletIndex) }
-        }
+        if (refusal is NodeStartYieldedToStopError && isWalletAvailable()) startSpark(walletIndex)
         return Result.failure(refusal)
+    }
+
+    private fun startSpark(walletIndex: Int) {
+        // Before the node counts as starting, as [isShortWithSparkAlone] goes by what Spark read until then.
+        sparkRepo.expectSync()
+        scope.launch { sparkRepo.start(walletIndex) }
     }
 
     private suspend fun isWalletAvailable(): Boolean =
@@ -2085,9 +2089,29 @@ class LightningRepo @Inject constructor(
      * before. Without an invoice the last only means that it could be told of one. False whenever something isn't
      * known, so that the payment waits for the node.
      */
-    fun canPayWithSparkAlone(amountSats: ULong, bolt11: String? = null): Boolean {
+    fun canPayWithSparkAlone(amountSats: ULong, bolt11: String? = null): Boolean =
+        isSparkAlone(bolt11) { sparkRepo.canSend(amountSats) }
+
+    /**
+     * Whether Spending surely can't make a Paykit payment of [amountSats], also once the node runs: the wallet is
+     * known to have no channel, Spark doesn't cover the payment with its fee and nothing on its way changes that, and
+     * the node is known not to have sent [bolt11] before. False whenever something isn't known, as in
+     * [canPayWithSparkAlone].
+     */
+    fun isShortWithSparkAlone(amountSats: ULong, bolt11: String): Boolean {
+        // As the app comes back, Spark is asked what it holds now only once the node starts again.
+        val isStopped = _lightningState.value.nodeLifecycleState.isStoppedOrStopping()
+        // The number kept can be older, when keeping the last one failed.
+        val hasListedChannel = (listedChannelCount.value?.count ?: 0) > 0
+        return !isStopped && !hasListedChannel && isSparkAlone(bolt11) {
+            sparkRepo.state.value.let { it.isBalanceSettled && !it.canSend(amountSats) }
+        }
+    }
+
+    /** Whether a payment to [bolt11] is only a matter of Spark, as [spark] answers, while the node isn't running. */
+    private inline fun isSparkAlone(bolt11: String?, spark: () -> Boolean): Boolean {
         val isNodeRunning = _lightningState.value.nodeLifecycleState.isRunning()
-        if (isWiping || isNodeRunning || !sparkRepo.canSend(amountSats)) return false
+        if (isWiping || isNodeRunning || !spark()) return false
         val cache = cached.value ?: return false
         val isHistoryKnown = cache.ldkSendHashesCompleteAt != null && cache.ldkHistoryUnseededSince == null
         if (cache.knownChannelCount != 0 || !isHistoryKnown) return false
@@ -2095,10 +2119,14 @@ class LightningRepo @Inject constructor(
         return key !in cache.ldkSendHashes && !ldkSendsInFlight.containsKey(key)
     }
 
-    /** Emits at first, and whenever [canPayWithSparkAlone] or [sparkPayableSats] may answer something else. */
+    /**
+     * Emits at first, and whenever [canPayWithSparkAlone], [isShortWithSparkAlone] or [sparkPayableSats] may answer
+     * something else.
+     */
     val sparkAloneChanges: Flow<Unit>
         get() = combine(
-            _lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged(),
+            _lightningState.map { it.nodeLifecycleState.run { isRunning() to isStoppedOrStopping() } }
+                .distinctUntilChanged(),
             sparkRepo.state,
             cached,
         ) { _, _, _ -> }

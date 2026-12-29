@@ -62,6 +62,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -80,6 +81,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -106,6 +108,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.dto.AppUpdate
+import to.bitkit.data.entities.TransferEntity
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.RECOVERY_PIN_EXHAUSTED
 import to.bitkit.data.requiresPaymentAuth
@@ -452,6 +455,13 @@ class AppViewModel @Inject constructor(
     val isSendWaitingForNode: StateFlow<Boolean> = _isSendWaitingForNode
         .map { it > 0 }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    /** The transfers under way, null when they can't be read. */
+    private val knownTransfers: Flow<List<TransferEntity>?>
+        get() = transferRepo.activeTransfers.catch<List<TransferEntity>?> {
+            Logger.warn("Failed to read the transfers under way", it, context = TAG)
+            emit(null)
+        }
 
     /**
      * Whether nothing of the request under review waits for the node, as Spark alone pays it. It stays so once the node
@@ -2982,16 +2992,30 @@ class AppViewModel @Inject constructor(
      * Pays what a subscription accepted in the sheet [from] starts with, in that sheet's place. The swipe there
      * approved it too, so it goes out by itself at the price the subscription said. Anything else is reviewed first,
      * and so is one that failed. Once that sheet closed, or another took its place, the payment opens for review like
-     * every other due one, when no sheet is open.
+     * every other due one, when no sheet is open. The same goes once [isWanted], asked last before it takes that place,
+     * says that the sheet gave up on it, and [onNotOpened] tells the sheet when it can't take it.
      */
-    fun openFirstPayment(payment: PaykitFirstPayment, from: Sheet.Subscription) {
+    fun openFirstPayment(
+        payment: PaykitFirstPayment,
+        from: Sheet.Subscription,
+        isWanted: () -> Boolean = { true },
+        onNotOpened: () -> Unit = {},
+    ) {
         if (currentSheet.value !== from) return
-        openPaymentRequest(payment.request, persistentListOf(), payment.destinations, isFirstPayment = true)
+        openPaymentRequest(
+            request = payment.request,
+            tags = persistentListOf(),
+            known = payment.destinations,
+            isFirstPayment = true,
+            isWanted = isWanted,
+            onNotOpened = onNotOpened,
+        )
     }
 
     /**
      * Opens [request] with the ways [known] already, or once Paykit has them. One that [opensByItself] doesn't while
-     * the user has a profile deletion open: it wasn't shown then, so it comes up once that is over.
+     * the user has a profile deletion open: it wasn't shown then, so it comes up once that is over. For [isWanted] and
+     * [onNotOpened] see [openFirstPayment].
      */
     @VisibleForTesting
     internal fun openPaymentRequest(
@@ -3000,6 +3024,8 @@ class AppViewModel @Inject constructor(
         known: List<PaykitDestination>?,
         isFirstPayment: Boolean = false,
         opensByItself: Boolean = false,
+        isWanted: () -> Boolean = { true },
+        onNotOpened: () -> Unit = {},
     ) {
         val sheet = Sheet.Send(
             route = SendRoute.Confirm,
@@ -3011,8 +3037,8 @@ class AppViewModel @Inject constructor(
         paymentRequestJob?.cancel()
         paymentRequestJob = viewModelScope.launch {
             showSheet(sheet) {
-                // The deletion last, as the user can tap Delete while the wallet is asked.
-                isWalletReadyForSend(walletGeneration) && !(opensByItself && isProfileDeletionOpen)
+                // The deletion and the sheet before it last, as they can change while the wallet is asked.
+                isWalletReadyForSend(walletGeneration) && !(opensByItself && isProfileDeletionOpen) && isWanted()
             }
             // From now on no read that only fills a list stands in front of this payment.
             viewModelScope.launch {
@@ -3020,7 +3046,7 @@ class AppViewModel @Inject constructor(
                 paykitRequests.whileOpen(currentSheet, onScreen) { isSendShowing(request.key) }
             }
             sheetTransitionJob?.join()
-            if (currentSheet.value !== sheet) return@launch
+            if (currentSheet.value !== sheet) return@launch onNotOpened()
             val destinations = known ?: awaitDestinations(sheet, request) ?: return@launch
             // The subscription's approval said nothing of a payment that may be made already, nor of a destination it
             // couldn't show, so the user reviews those.
@@ -3518,8 +3544,8 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Runs a [wait] for the node, which ends once Spark alone can pay the invoice of a request. A payment without a
-     * request waits for the node.
+     * Runs a [wait] for the node, which ends once Spark alone can pay the invoice of a request, or nothing can. A
+     * payment without a request waits for the node.
      */
     private suspend fun untilSparkAlonePays(
         payment: ContactPaymentContext,
@@ -3533,7 +3559,9 @@ class AppViewModel @Inject constructor(
         val paysAlone = coroutineScope {
             val waiting = async { wait() }
             val paying = launch {
-                lightningRepo.sparkAloneChanges.first { lightningRepo.canPayWithSparkAlone(sats, bolt11) }
+                merge(lightningRepo.sparkAloneChanges, knownTransfers).first {
+                    lightningRepo.canPayWithSparkAlone(sats, bolt11) || isShortWithoutNode(route)
+                }
             }
             select {
                 waiting.onAwait { false }
@@ -3548,6 +3576,21 @@ class AppViewModel @Inject constructor(
         walletRepo.refreshMaxSendLightning()
         requireCurrentPaymentPreparation(walletGeneration)
     }
+
+    /**
+     * Whether Spending doesn't cover a request that only it can pay on [route], and a running node wouldn't change
+     * that. False whenever that isn't certain, as while a transfer may run. With an address the node's sync may tell of
+     * a deposit to Savings.
+     */
+    private suspend fun isShortWithoutNode(route: PaykitRouteUi): Boolean {
+        val sats = route.lightningSats ?: return false
+        val bolt11 = route.invoice?.bolt11 ?: return false
+        if (!isPaidFromSpendingOnly(route)) return false
+        return lightningRepo.isShortWithSparkAlone(sats, bolt11) && knownTransfers.first()?.isEmpty() == true
+    }
+
+    private fun isPaidFromSpendingOnly(route: PaykitRouteUi): Boolean =
+        route.onchainSats == null && (route.usdtUnits == null || !isUsdtEnabled.value)
 
     private fun applyPaykitEndpoints(payment: ContactPaymentContext, route: PaykitRouteUi) {
         val address = payment.destinations.firstOrNull { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }?.payload
@@ -3651,6 +3694,7 @@ class AppViewModel @Inject constructor(
                 it.copy(
                     amount = requireNotNull(route.lightningSats),
                     isAmountInputValid = true,
+                    isRefusedWithoutNode = false,
                     decodedInvoice = route.invoice,
                     lnurl = route.lnurl,
                     // An earlier on-chain quote's fee would stay on Confirm until the invoice's estimate is in.
@@ -3678,11 +3722,13 @@ class AppViewModel @Inject constructor(
             return PaykitRouteOutcome.STALE
         }
         val fee = quote as? PaykitSpendingQuote.Fee
+        val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
         _sendUiState.update {
             it.copy(
                 isLoading = false,
                 amount = if (fee != null) requireNotNull(sats) else it.amount,
                 isAmountInputValid = fee != null,
+                isRefusedWithoutNode = payment.request != null && isPaidFromSpendingOnly(route) && !isNodeRunning,
                 decodedInvoice = if (fee != null) null else it.decodedInvoice,
                 lnurl = if (fee != null) null else it.lnurl,
                 lightningFeeSats = fee?.sats?.toLong(),
@@ -9501,6 +9547,8 @@ data class SendUiState(
     val isAddressInputValid: Boolean = false,
     val amount: ULong = 0u,
     val isAmountInputValid: Boolean = false,
+    /** Only Spending could pay the request, and it was refused before the node ran, so its review waits for none. */
+    val isRefusedWithoutNode: Boolean = false,
     val isMaxAmount: Boolean = false,
     /** The amount was picked with Available on a hardware wallet, so it follows that wallet's exact maximum. */
     val isHardwareMax: Boolean = false,
