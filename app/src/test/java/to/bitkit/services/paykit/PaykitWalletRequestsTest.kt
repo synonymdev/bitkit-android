@@ -9061,7 +9061,8 @@ class PaykitWalletRequestsTest {
         assertEquals(1, sut.identityUpdates.value)
 
         // Also by a read that a payment waits for.
-        whenever(wallet.receive()).thenReturn(receiveReport(update))
+        val report = receiveReport(update)
+        whenever(wallet.receive()).thenReturn(report)
         sut.readFeed(wallet)
         assertEquals(2, sut.identityUpdates.value)
     }
