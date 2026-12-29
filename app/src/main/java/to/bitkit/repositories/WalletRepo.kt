@@ -19,7 +19,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -177,9 +176,9 @@ class WalletRepo @Inject constructor(
                 .collect { coroutineScope { launch { syncBalances(isAfterPayment = true) } } }
         }
         repoScope.launch {
-            lightningRepo.lightningState.map { it.nodeLifecycleState.isRunning() }
+            lightningRepo.lightningState.map { it.channels }
                 .distinctUntilChanged()
-                .collectLatest { if (it) lightningRepo.followChannelsAfterStart(::refreshMaxSendLightning) }
+                .collect { refreshMaxSendLightning() }
         }
         repoScope.launch {
             hwWalletRepo.wallets.collect { wallets ->
@@ -602,8 +601,9 @@ class WalletRepo @Inject constructor(
             balanceSyncMutex.withLock {
                 // Both under the lock: a payment during the first read is read after it, from what that read showed.
                 if (isAfterPayment && !hasLiveBalance) return@withLock
-                val result = deriveBalanceStateUseCase(_balanceState.value.takeIf { isAfterPayment })
+                // Before the balances are read: a limit from older channels than the published ones isn't shown.
                 val channels = lightningRepo.lightningState.value.channels
+                val result = deriveBalanceStateUseCase(_balanceState.value.takeIf { isAfterPayment })
                 balanceMutex.withLock publish@{
                     val balance = result.getOrElse {
                         if (it is CancellationException) throw it

@@ -270,6 +270,7 @@ class LightningRepo @Inject constructor(
     private val configChangeMutex = Mutex()
     private val isChangingAddressType = AtomicBoolean(false)
     private val refreshFailureLogged = AtomicBoolean(false)
+    private val startedChannels = AtomicReference<Job?>()
 
     init {
         observeConnectivityForSyncRetry()
@@ -664,6 +665,8 @@ class LightningRepo @Inject constructor(
                             shouldRestartForGraphReset = true
                             return@withLock Result.success(Unit)
                         }
+
+                        followStartedChannels()
 
                         // Post-startup tasks (non-blocking)
                         disconnectIdlePeers().onFailure {
@@ -2845,26 +2848,22 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    private suspend fun awaitUsableChannels(): LightningState? = withTimeoutOrNull(CHANNELS_USABLE_TIMEOUT) {
+    private suspend fun awaitUsableChannels(
+        pollDelay: Duration = CHANNELS_USABLE_POLL_DELAY,
+    ): LightningState? = withTimeoutOrNull(CHANNELS_USABLE_TIMEOUT) {
         while (!_lightningState.value.shouldStopWaitingForUsableChannels()) {
-            delay(CHANNELS_USABLE_POLL_DELAY)
+            delay(pollDelay)
             refreshChannelsAndPeers()
         }
         _lightningState.value
     }
 
     /**
-     * Re-reads the channels of a node that just started until one is usable. No node event tells when a peer is back,
-     * so without this it is known only after the first full sync. [onRefreshed] as in [refreshChannelsAndPeers].
+     * Re-reads the channels of a node that just started, whose channels are published, until one is usable. No node
+     * event tells when a peer is back, so without this it is known only after the first full sync.
      */
-    suspend fun followChannelsAfterStart(onRefreshed: () -> Unit) {
-        withTimeoutOrNull(CHANNELS_USABLE_TIMEOUT) {
-            refreshChannelsAndPeers(onRefreshed)
-            while (!_lightningState.value.shouldStopWaitingForUsableChannels()) {
-                delay(STARTED_CHANNELS_POLL_DELAY)
-                refreshChannelsAndPeers(onRefreshed)
-            }
-        }
+    private fun followStartedChannels() {
+        startedChannels.getAndSet(scope.launch { awaitUsableChannels(STARTED_CHANNELS_POLL_DELAY) })?.cancel()
     }
 
     private suspend fun waitForChannelsToLoadIfNeeded(state: LightningState): LightningState? {

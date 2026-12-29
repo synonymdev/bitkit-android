@@ -5798,48 +5798,48 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `followChannelsAfterStart tells of a usable channel within a quarter of a second and then stops`() = test {
+    fun `a channel that is usable again after a start is known within a quarter of a second, without a sync`() = test {
         val reconnecting = createChannelDetails().copy(isChannelReady = true, isUsable = false)
         whenever(lightningService.channels).thenReturn(listOf(reconnecting))
         startNodeForTesting()
-        clearInvocations(lightningService)
-        val told = mutableListOf<List<ChannelDetails>>()
-
-        val following = launch { sut.followChannelsAfterStart { told += sut.lightningState.value.channels } }
         runCurrent()
-        assertEquals(listOf(listOf(reconnecting)), told)
-
+        clearInvocations(lightningService)
         val usable = reconnecting.copy(isUsable = true)
         whenever(lightningService.channels).thenReturn(listOf(usable))
+
         testScheduler.advanceTimeBy(250.milliseconds)
-        assertEquals(1, told.size)
+        assertEquals(listOf(reconnecting), sut.lightningState.value.channels)
         runCurrent()
 
-        assertEquals(listOf(usable), told.last())
-        assertTrue(following.isCompleted)
+        assertEquals(listOf(usable), sut.lightningState.value.channels)
         verify(lightningService, never()).sync()
         verify(lightningService, never()).balances
+        testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT)
+        verify(lightningService, times(1)).channels
     }
 
     @Test
-    fun `followChannelsAfterStart ends without channels, with the node and after fifteen seconds`() = test {
-        whenever(lightningService.channels).thenReturn(emptyList())
-        startNodeForTesting()
-        val startedAt = currentTime
-        sut.followChannelsAfterStart {}
-        assertEquals(startedAt, currentTime)
-
+    fun `the channels of a started node are looked at for fifteen seconds at most, and not once it stops`() = test {
         val reconnecting = createChannelDetails().copy(isChannelReady = true, isUsable = false)
         whenever(lightningService.channels).thenReturn(listOf(reconnecting))
-        sut.followChannelsAfterStart {}
-        assertEquals(startedAt + CHANNELS_USABLE_TIMEOUT.inWholeMilliseconds, currentTime)
-
-        val following = launch { sut.followChannelsAfterStart {} }
+        startNodeForTesting()
+        testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT)
         runCurrent()
-        assertFalse(following.isCompleted)
+        clearInvocations(lightningService)
+        testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT)
+        verify(lightningService, never()).channels
+
         sut.stop()
+        startNodeForTesting()
+        runCurrent()
         testScheduler.advanceTimeBy(251.milliseconds)
-        assertTrue(following.isCompleted)
+        clearInvocations(lightningService)
+        testScheduler.advanceTimeBy(250.milliseconds)
+        verify(lightningService, times(1)).channels
+        sut.stop()
+        clearInvocations(lightningService)
+        testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT)
+        verify(lightningService, never()).channels
     }
 
     @Test
