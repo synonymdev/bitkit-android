@@ -361,7 +361,10 @@ class PaykitAppsRepo @Inject constructor(
             }
         } catch (e: WalletException.Storage) {
             Logger.warn("Failed to save an approval: '${PaykitWalletService.describe(e)}'", context = TAG)
-            resumeAfterFailedSave(wallet, shop.appId, link) ?: throw e
+            val kept = resumeAfterFailedSave(wallet, shop.appId, link)
+            // However it ended, as this resume too can find out that another app signs.
+            _listChanges.tryEmit(Unit)
+            kept ?: throw e
         } catch (e: WalletException.Recovery) {
             // It approved nothing and used up the review.
             finishStart(wallet, e)

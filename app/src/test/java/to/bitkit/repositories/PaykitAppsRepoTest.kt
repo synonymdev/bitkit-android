@@ -1192,6 +1192,21 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an open list hears of the end of the resume after a failed save too, however it ended`() = test {
+        signer.isTakenOver = true
+        sut.listChanges.test {
+            // Paykit says that another app signs beside its answer the first time, and in place of one after that.
+            repeat(2) {
+                signer.approveFailures += WalletException.Storage(StorageException.Full())
+                assertIs<WalletException.Storage>(approve().exceptionOrNull())
+                awaitItem()
+                expectNoEvents()
+            }
+        }
+        assertEquals(2, signer.resumes)
+    }
+
+    @Test
     fun `nothing goes on while the profile is deleted, and what is pending does once that failed`() = test {
         resume(AppApprovalOutcome.PENDING)
         backgroundScope.launch { sut.followPendingApprovals() }

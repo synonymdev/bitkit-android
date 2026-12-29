@@ -203,7 +203,7 @@ class PaykitWalletStarter @Inject constructor(
                 coroutineScope {
                     if (!use.isAwaited) launch { appsRepo.get().followPendingApprovals() }
                     launch { merge(reconnects, foregrounds).collect { paykitWalletService.onReturn() } }
-                    launch { reconnects.collect { appsRepo.get().resumeIfDue() } }
+                    if (!use.isAwaited) launch { reconnects.collect { appsRepo.get().resumeIfDue() } }
                     val triggers = merge(reconnects, foregrounds, nodeStarts.map {}, merges.map {})
                     val failures = paykitWalletService.mayOpenLater.filter { it }
                     val wakes = merge(triggers.map { true }, failures.map { false })

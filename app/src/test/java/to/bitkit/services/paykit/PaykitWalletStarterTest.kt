@@ -867,6 +867,24 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `nothing that is still due goes on back online while the session is awaited`() = test {
+        awaitsSession.value = true
+        whenever(paykitWalletService.launchStart()).thenReturn(Job().apply { complete() })
+        started()
+        sut.onForeground()
+        advanceUntilIdle()
+
+        online.value = ConnectivityState.DISCONNECTED
+        advanceUntilIdle()
+        online.value = ConnectivityState.CONNECTED
+        advanceUntilIdle()
+
+        verify(paykitWalletService, times(2)).onReturn()
+        verify(appsRepo, never()).resumeIfDue()
+        verify(appsRepo, never()).resume()
+    }
+
+    @Test
     fun `a wallet that did not open opens once another phone's backup brought a signer ID`() = test {
         started()
         signerIdMerges.value = 1
