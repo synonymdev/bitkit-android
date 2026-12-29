@@ -3332,13 +3332,31 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(1, passes.value)
 
         for (isUsable in listOf(false, true)) {
-            val channel = mock<ChannelDetails> { on { this.isUsable } doReturn isUsable }
-            node.value = runs.copy(channels = persistentListOf(channel))
+            node.value = runs.copy(channels = persistentListOf(channel(isUsable)))
         }
         isLookedAt.value = true
 
-        assertEquals(3, passes.value)
+        assertEquals(2, passes.value)
     }
+
+    @Test
+    fun `each channel more that gets usable starts one pass, also one that is new`() = runTest {
+        val runs = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        val node = MutableStateFlow(runs)
+        val passes = countPasses(lightning(node, spark = MutableStateFlow(0uL)))
+        assertEquals(1, passes.value)
+
+        node.value = runs.copy(channels = persistentListOf(channel(isUsable = true)))
+        assertEquals(2, passes.value)
+        node.value = runs.copy(channels = persistentListOf(channel(isUsable = true), channel(isUsable = false)))
+        assertEquals(2, passes.value)
+        node.value = runs.copy(channels = persistentListOf(channel(isUsable = true), channel(isUsable = true)))
+        assertEquals(3, passes.value)
+        node.value = runs
+        assertEquals(3, passes.value, "Fewer start nothing")
+    }
+
+    private fun channel(isUsable: Boolean) = mock<ChannelDetails> { on { this.isUsable } doReturn isUsable }
 
     /** Counts the passes that what [lightning] can pay starts, each taken [onPass]. */
     private fun TestScope.countPasses(lightning: LightningRepo, onPass: suspend () -> Unit = {}): StateFlow<Int> {

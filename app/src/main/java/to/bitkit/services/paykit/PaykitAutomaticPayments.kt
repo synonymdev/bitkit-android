@@ -155,7 +155,7 @@ class PaykitAutomaticPayments internal constructor(
                     .runningFold(Funds() to Funds()) { (_, before), node ->
                         before to Funds(
                             isNodeRunning = node?.nodeLifecycleState?.isRunning() ?: before.isNodeRunning,
-                            canNodePay = node?.let(::canNodePay) ?: before.canNodePay,
+                            usableChannels = node?.channels?.count { it.isUsable } ?: before.usableChannels,
                             sparkSats = repo.sparkPayableSats(),
                         )
                     }
@@ -166,12 +166,12 @@ class PaykitAutomaticPayments internal constructor(
 
         private data class Funds(
             val isNodeRunning: Boolean = false,
-            val canNodePay: Boolean = false,
+            val usableChannels: Int = 0,
             val sparkSats: ULong = 0uL,
         ) {
-            // Of Spark only more than before, as a payment leaves less and mustn't start the next pass.
+            // Only more than before: a payment leaves Spark less, and mustn't start the next pass.
             fun isNews(before: Funds): Boolean = sparkSats > before.sparkSats ||
-                isNodeRunning && (!before.isNodeRunning || canNodePay != before.canNodePay)
+                isNodeRunning && (!before.isNodeRunning || usableChannels > before.usableChannels)
         }
 
         // Spark pays whenever the node can't, so it needs no usable channel. Before the node runs the payment method
