@@ -48,7 +48,7 @@ class PaykitAppOutcomeEffects internal constructor(
     private val isToldPaid: (attemptId: String) -> Boolean = { false },
     private val follow: (attemptId: String, isShown: () -> Boolean) -> Unit = { _, _ -> },
     private val onPaidAutomatically: (publicKey: String, sats: ULong) -> Unit = { _, _ -> },
-    private val noteToldPaid: (attemptId: String) -> Boolean = { true },
+    private val noteToldPaid: (attemptId: String) -> Boolean? = { true },
 ) : PaykitOutcomeEffects {
     companion object {
         private const val TAG = "PaykitAppOutcomeEffects"
@@ -220,15 +220,13 @@ class PaykitAppOutcomeEffects internal constructor(
 
     /**
      * Saved before it is told, so it is told once, also after a restart. When that can't be saved, only the outcome
-     * tells it, which [isLast] says: nothing else would.
+     * tells it, as [isLast] says: nothing else would.
      */
     private fun notifyPaidAutomatically(attempt: PaykitMethodAttempt, publicKey: String, isLast: Boolean = true) {
         val sats = attempt.sats ?: return
-        if (attempt.isToldPaid) return
-        val isFirst = runCatching { noteToldPaid(attempt.attemptId) }.getOrElse {
-            Logger.warn("Failed to save that an automatic payment is told", it, context = TAG)
-            isLast
-        }
+        val isFirst = runCatching { noteToldPaid(attempt.attemptId) }
+            .onFailure { Logger.warn("Failed to save that an automatic payment is told", it, context = TAG) }
+            .getOrNull() ?: isLast
         if (isFirst) onPaidAutomatically(publicKey, sats)
     }
 

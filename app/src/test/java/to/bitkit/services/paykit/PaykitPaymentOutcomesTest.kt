@@ -543,19 +543,24 @@ class PaykitPaymentOutcomesTest {
         effects().tellPaidAutomatically(attempts[1], publicKey)
 
         assertEquals(listOf(1_000uL, 2_000uL), paid)
+        val before = file.lastModified().also { file.setReadOnly() }
+        assertEquals(false, journal().noteToldPaid("early"))
+        assertEquals(before, file.lastModified())
+        assertEquals(null, journal().noteToldPaid("unknown"))
     }
 
     @Test
-    fun `an automatic payment that can't be noted as told is told by its outcome`() = runTest {
+    fun `an automatic payment that can't be noted as told is told by its outcome alone`() = runTest {
         val payee = ByteArray(32) { 2 }
         val payment = mock<PaymentEntry> { on { this.payee } doReturn payee }
         val paid = mutableListOf<Pair<String, ULong>>()
+        var note: () -> Boolean? = { null }
         val effects = PaykitAppOutcomeEffects(
             mock(),
             linkContact = { _, _ -> },
             notify = { _, _ -> },
             onPaidAutomatically = { publicKey, sats -> paid += publicKey to sats },
-            noteToldPaid = { throw IOException("disk full") },
+            noteToldPaid = { note() },
         )
         val attempt = PaykitMethodAttempt(
             attemptId = "a1",
@@ -568,10 +573,15 @@ class PaykitPaymentOutcomesTest {
         )
         val publicKey = requireNotNull(PubkyPublicKeyFormat.fromBytes(payee))
 
-        effects.tellPaidAutomatically(attempt, publicKey)
-        assertEquals(emptyList(), paid)
-        effects.apply(PaymentOutcome.Paid("a1", "proof"), payment, attempt)
-        assertEquals(listOf(publicKey to 1_000uL), paid)
+        // The disk is full, or the attempt is gone with its wallet.
+        listOf<() -> Boolean?>({ throw IOException("disk full") }, { null }).forEach {
+            note = it
+            effects.tellPaidAutomatically(attempt, publicKey)
+            assertEquals(emptyList(), paid)
+            effects.apply(PaymentOutcome.Paid("a1", "proof"), payment, attempt)
+            assertEquals(listOf(publicKey to 1_000uL), paid)
+            paid.clear()
+        }
     }
 
     @Test
