@@ -2501,6 +2501,8 @@ class PaykitWalletRequests internal constructor(
      * subscription goes on; any other request is declined.
      */
     suspend fun dismiss(request: PaykitIncomingRequest) {
+        // The reminders wait for it with the lock this needs, and the user mustn't.
+        endAutomaticPayment()
         val period = request.period
         if (!request.isSubscribed || period == null) {
             return decline(request.id, before = { if (!request.isRecurring) leaveDeclined(request, it) })
