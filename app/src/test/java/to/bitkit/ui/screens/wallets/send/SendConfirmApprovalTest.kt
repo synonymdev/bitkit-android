@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
@@ -55,6 +56,7 @@ class SendConfirmApprovalTest {
     private val approvals = mutableListOf<Boolean>()
     private val events = mutableListOf<SendEvent>()
     private var isLocked = false
+    private var onEvent: () -> Unit = {}
 
     @Test
     fun `a node stop during a released swipe ends its approval`() {
@@ -194,7 +196,6 @@ class SendConfirmApprovalTest {
     fun `a swipe pays the send it was made on when another opens right after it`() {
         releaseSwipe()
         composeRule.mainClock.advanceTimeUntil { isLocked }
-        assertEquals(emptyList(), events)
 
         composeRule.runOnUiThread { shown = opened }
         composeRule.mainClock.autoAdvance = true
@@ -248,6 +249,31 @@ class SendConfirmApprovalTest {
         composeRule.waitForIdle()
 
         assertEquals(true, isLocked)
+    }
+
+    @Test
+    fun `a swipe is handled as soon as its loading is on screen`() {
+        releaseSwipe()
+        composeRule.mainClock.advanceTimeUntil { isLocked }
+
+        repeat(2) { composeRule.mainClock.advanceTimeByFrame() }
+
+        assertEquals(listOf<SendEvent>(SendEvent.SwipeToPay(reviewed.session)), events)
+    }
+
+    @Test
+    fun `a swipe refused as soon as it is handled goes back`() {
+        val handle = SavedStateHandle()
+        onEvent = { handle.resetSendConfirm() }
+        renderSend(handle = handle)
+        val start = composeRule.onNodeWithTag("GRAB").getBoundsInRoot().left
+        dragPastThreshold()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitUntil { events.isNotEmpty() }
+        composeRule.waitForIdle()
+
+        assertEquals(false, isLocked)
+        assertEquals(start, composeRule.onNodeWithTag("GRAB").getBoundsInRoot().left)
     }
 
     @Test
@@ -326,7 +352,10 @@ class SendConfirmApprovalTest {
                         canAutoStart = false,
                         canGoBack = true,
                         onBack = {},
-                        onEvent = { events += it },
+                        onEvent = {
+                            events += it
+                            onEvent()
+                        },
                         onClickAddTag = {},
                         onClickTag = {},
                         onNavigateToPin = {},
