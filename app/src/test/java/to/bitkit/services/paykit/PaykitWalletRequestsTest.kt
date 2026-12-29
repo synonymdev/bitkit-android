@@ -146,6 +146,7 @@ import to.bitkit.ui.screens.paymentrequests.PaymentRequestsViewModel
 import to.bitkit.utils.AppError
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
@@ -4124,6 +4125,31 @@ class PaykitWalletRequestsTest {
         runCatching { sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true } }
 
         assertEquals(emptyList(), told)
+    }
+
+    @Test
+    fun `an automatic payment ends only once a notice on its way is told, so none comes after a sign-out`() = runTest {
+        val isTelling = CompletableDeferred<Unit>()
+        val told = CopyOnWriteArrayList<String>()
+        val effects = recordingEffects(
+            onPaidAutomatically = { attempt, _ ->
+                isTelling.complete(Unit)
+                Thread.sleep(300)
+                told += attempt.attemptId
+            },
+        ) { _, _ -> }
+        val sut = createSut(ioDispatcher = Dispatchers.IO, effects = effects)
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
+            sut.journal.begin(lightningAttempt().copy(allowance = "0303"))
+            stage.began("attempt")
+            sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.PAID) }
+            isTelling.await()
+            paid
+        }
+
+        sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true }
+
+        assertEquals(listOf("attempt"), told)
     }
 
     @Test

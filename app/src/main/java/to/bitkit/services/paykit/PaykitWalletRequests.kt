@@ -46,6 +46,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -2205,8 +2206,9 @@ class PaykitWalletRequests internal constructor(
             wasTold = false
             throw error
         } finally {
-            // From here on Paykit's outcome tells it.
-            telling?.cancel()
+            // From here on Paykit's outcome tells it. A notice on its way goes first: a sign-out waits for this payment
+            // before it empties the notices, and the next identity would see one that came after that.
+            withContext(NonCancellable) { telling?.cancelAndJoin() }
             // Whatever its answer, Paykit may have kept the payment.
             if (wasTold) if (screen === automaticScreen) onStoreChanged() else onChangedByUser()
             val keeping = scope.async(start = CoroutineStart.UNDISPATCHED) {
