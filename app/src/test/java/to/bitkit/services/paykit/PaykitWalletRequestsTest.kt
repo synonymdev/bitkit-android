@@ -2112,6 +2112,29 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment under an allowance reads again when a later read failed before its own was noted`() = runTest {
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).thenReturn(pending("automatic"))
+        val end = receiveReport()
+        var reads = 0
+        whenever(wallet.receive()).doSuspendableAnswer {
+            when (reads++) {
+                // The wallet has answered this one, and the next one is over before anyone gets to that answer.
+                0 -> assertFailsWith<WalletException.RetryLater> { sut.receive(wallet) }
+                1 -> throw WalletException.RetryLater(failure("transport"))
+            }
+            end
+        }
+
+        val result = sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true }
+
+        assertEquals(PaykitAutomaticPayResult.STARTED, result)
+        inOrder(wallet) {
+            verify(wallet, times(3)).receive()
+            verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
+        }
+    }
+
+    @Test
     fun `a payment under an allowance asks right before it goes out, and pays nothing without a yes`() = runTest {
         sut.readFeedAs(receiveReport())
         val id = RequestId(PAYER_BYTES, HASH)

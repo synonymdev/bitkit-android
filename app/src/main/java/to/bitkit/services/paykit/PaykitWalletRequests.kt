@@ -3443,6 +3443,7 @@ class PaykitWalletRequests internal constructor(
             val (ends, cancels) = synchronized(keptEndsLock) { keptEnds to keptCancels }
             val start = underWay.feedReadBegins()
             val returns = paymentNews.value.returns
+            val failedBefore = failedReads.get()
             readOnce(wallet).also { report ->
                 returnsAtRead = returns
                 // In the order of the answers: what follows this one can take longer than a later read, or fail.
@@ -3452,7 +3453,7 @@ class PaykitWalletRequests internal constructor(
                     isWhole = PaykitFeedReadEnd.of(report) == PaykitFeedReadEnd.COMPLETE,
                     isAtEnd = !report.more && !report.stopped,
                     wasStopped = report.stopped,
-                    failedBefore = failedReads.get(),
+                    failedBefore = failedBefore,
                 )
                 onAnswered(report)
                 // Paykit pays nothing before its records are listed.
