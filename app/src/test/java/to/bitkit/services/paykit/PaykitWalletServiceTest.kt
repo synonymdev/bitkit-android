@@ -12113,6 +12113,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `no contact is deleted while the wallet can't say whether another phone took over`() = feedTest {
+        val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = runningWallet(service) { whenever(it.allowList()).thenReturn(list) }
+        whenever(wallet.paused()).doSuspendableAnswer { awaitCancellation() }
+
+        val deletion = async { runCatching { service.deleteAllContacts() } }
+        advanceTimeBy(31.seconds)
+
+        assertTrue(deletion.isCompleted)
+        assertIs<PaykitRequestsError.DeletionTimeout>(deletion.await().exceptionOrNull())
+        verify(wallet, never()).removeKeptPeer(any())
+    }
+
+    @Test
     fun `a send of the withdrawals paykit refuses for good keeps no contact from being deleted`() = test {
         val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
