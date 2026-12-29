@@ -8817,8 +8817,8 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.prepareImport().isSuccess)
 
         assertEquals("Me", sut.pendingImportProfile.value?.name)
-        runCurrent()
-        assertEquals(listOf("Alice"), sut.pendingImportContacts.value.map { it.name })
+        val follows = sut.pendingImportContacts.first { follows -> follows.all { it.name == "Alice" } }
+        assertEquals(listOf(VALID_CONTACT_KEY_A), follows.map { it.publicKey })
     }
 
     @Test
