@@ -29,6 +29,7 @@ import to.bitkit.ui.LocalAppViewModel
 import to.bitkit.ui.LocalSettingsViewModel
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AppViewModel
+import to.bitkit.viewmodels.OnchainFeeUi
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
@@ -140,6 +141,40 @@ class SendConfirmApprovalTest {
         composeRule.waitForIdle()
 
         assertEquals(emptyList(), released)
+    }
+
+    @Test
+    fun `a swipe under way as the fee is estimated again counts only at the fee it began on`() {
+        shown = reviewed.copy(onchainFeeUi = OnchainFeeUi(sats = 250L))
+        renderSend()
+        for (feeSats in listOf(300L, 250L)) {
+            composeRule.runOnUiThread { shown = shown.copy(onchainFeeUi = OnchainFeeUi(sats = 250L)) }
+            composeRule.waitForIdle()
+            dragPastThreshold()
+
+            composeRule.runOnUiThread { shown = shown.copy(onchainFeeUi = shown.onchainFeeUi.copy(isLoading = true)) }
+            composeRule.waitForIdle()
+            composeRule.runOnUiThread { shown = shown.copy(onchainFeeUi = OnchainFeeUi(sats = feeSats)) }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+            composeRule.waitForIdle()
+
+            assertEquals(if (feeSats == 250L) listOf(shown) else emptyList(), released)
+        }
+    }
+
+    @Test
+    fun `a Lightning fee estimated during a swipe leaves it alone`() {
+        shown = reviewed.copy(payMethod = SendMethod.LIGHTNING)
+        renderSend()
+        dragPastThreshold()
+
+        composeRule.runOnUiThread { shown = shown.copy(lightningFeeSats = 3L) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(shown), released)
     }
 
     @Test

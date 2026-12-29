@@ -113,6 +113,7 @@ import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.canSwipeToPay
+import to.bitkit.viewmodels.swipeTerms
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -657,6 +658,7 @@ private fun ContentRunning(
                 enabled = !isPreparing && !isAwaitingSavingsSync && uiState.canSwipeToPay(),
                 loading = isPreparing || isLoading,
                 confirmed = !isPreparing && isLoading,
+                confirms = uiState.swipeTerms(),
                 progress = swipeProgress,
                 onConfirm = onSwipeToConfirm,
                 onRelease = onSwipeRelease,

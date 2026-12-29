@@ -1,8 +1,10 @@
 package to.bitkit.ui.components
 
 import androidx.compose.foundation.layout.width
-import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -16,6 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.ui.theme.AppThemeSurface
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
@@ -24,6 +27,11 @@ class SwipeToConfirmTest {
     val composeRule = createComposeRule()
 
     private val calls = mutableListOf<String>()
+    private val progress = mutableFloatStateOf(0f)
+    private var isEnabled by mutableStateOf(true)
+    private var isLoading by mutableStateOf(false)
+    private var isConfirmed by mutableStateOf(false)
+    private var confirms by mutableStateOf<Any?>(null)
 
     @Test
     fun `a released swipe is reported before its animation confirms it`() {
@@ -69,16 +77,11 @@ class SwipeToConfirmTest {
 
     @Test
     fun `a drag interrupted by a refresh starts over`() {
-        val isEnabled = mutableStateOf(true)
-        render(isAccepted = true, isEnabled = isEnabled)
-        composeRule.onNodeWithTag("GRAB").performTouchInput {
-            down(center)
-            repeat(10) { moveBy(Offset(x = 21.dp.toPx(), y = 0f)) }
-        }
+        render(isAccepted = true)
+        drag()
+        isEnabled = false
         composeRule.waitForIdle()
-        isEnabled.value = false
-        composeRule.waitForIdle()
-        isEnabled.value = true
+        isEnabled = true
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
 
@@ -92,6 +95,106 @@ class SwipeToConfirmTest {
         assertEquals(emptyList(), calls)
     }
 
+    @Test
+    fun `a button off for a moment leaves a swipe under way alone`() {
+        confirms = "10 to Ann"
+        render(isAccepted = true)
+        val switches = listOf<(Boolean) -> Unit>({ isEnabled = !it }, { isLoading = it })
+        for (switchOff in switches) {
+            calls.clear()
+            drag()
+            switchOff(true)
+            composeRule.waitForIdle()
+            switchOff(false)
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+            composeRule.waitForIdle()
+
+            assertEquals(listOf("release", "confirm"), calls)
+            // The screen it opened came back for another swipe
+            isConfirmed = true
+            composeRule.waitForIdle()
+            isConfirmed = false
+            composeRule.waitForIdle()
+        }
+    }
+
+    @Test
+    fun `a swipe that ends on another payment or a button that is off goes back`() {
+        render(isAccepted = true)
+        val changes = listOf({ confirms = "20 to Ann" }, { isEnabled = false }, { isLoading = true })
+        for (change in changes) {
+            confirms = "10 to Ann"
+            isEnabled = true
+            isLoading = false
+            composeRule.waitForIdle()
+            drag()
+            change()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+            composeRule.waitForIdle()
+
+            assertEquals(0f, progress.floatValue)
+        }
+        assertEquals(emptyList(), calls)
+    }
+
+    @Test
+    fun `a swipe goes back as the button goes off when nothing tells what it confirms`() {
+        render(isAccepted = true)
+        drag()
+
+        isLoading = true
+        composeRule.waitForIdle()
+        assertEquals(0f, progress.floatValue)
+
+        isLoading = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitForIdle()
+        assertEquals(emptyList(), calls)
+    }
+
+    @Test
+    fun `a swipe the system takes over goes back`() {
+        render(isAccepted = true)
+        drag()
+
+        composeRule.onNodeWithTag("GRAB").performTouchInput { cancel() }
+        composeRule.waitForIdle()
+
+        assertEquals(0f, progress.floatValue)
+        assertEquals(emptyList(), calls)
+    }
+
+    @Test
+    fun `a swipe under way as something else confirms is not released`() {
+        confirms = "10 to Ann"
+        render(isAccepted = true)
+        drag()
+
+        isConfirmed = true
+        composeRule.waitForIdle()
+        isConfirmed = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitForIdle()
+
+        assertEquals(emptyList(), calls)
+    }
+
+    /** Past the threshold, with the finger still down. */
+    private fun drag() {
+        composeRule.onNodeWithTag("GRAB").performTouchInput {
+            down(center)
+            repeat(10) { moveBy(Offset(x = 21.dp.toPx(), y = 0f)) }
+        }
+        composeRule.waitForIdle()
+        assertTrue(progress.floatValue > 0.8f)
+    }
+
     private fun swipe() {
         composeRule.onNodeWithTag("GRAB").performTouchInput {
             down(center)
@@ -101,7 +204,7 @@ class SwipeToConfirmTest {
         }
     }
 
-    private fun render(isAccepted: Boolean, isEnabled: State<Boolean> = mutableStateOf(true)) {
+    private fun render(isAccepted: Boolean) {
         composeRule.setContent {
             AppThemeSurface {
                 SwipeToConfirm(
@@ -111,7 +214,11 @@ class SwipeToConfirmTest {
                         calls += "release"
                         isAccepted
                     },
-                    enabled = isEnabled.value,
+                    enabled = isEnabled,
+                    loading = isLoading,
+                    confirmed = isConfirmed,
+                    confirms = confirms,
+                    progress = progress,
                 )
             }
         }

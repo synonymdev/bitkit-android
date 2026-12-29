@@ -6060,13 +6060,6 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun SendUiState.selectedFundingSource(): SendFundingSource = when {
-        paykitUsesUsdt -> SendFundingSource.Usdt
-        hardwareWalletId != null -> SendFundingSource.Hardware(hardwareWalletId)
-        payMethod == SendMethod.LIGHTNING -> SendFundingSource.Spending
-        else -> SendFundingSource.Savings
-    }
-
     private fun rejectExpiredInvoiceScan() {
         hideSheet()
         toast(
@@ -9443,6 +9436,28 @@ internal fun SendUiState.canSwipeToPay() = isAmountInputValid &&
     !isContactRouteLoading &&
     isHardwareReviewReady &&
     !(payMethod == SendMethod.ONCHAIN && onchainFeeUi.isLoading)
+
+/**
+ * What a swipe on Confirm approves: how much is paid, to whom and how. The fee of a Lightning payment is left out, as
+ * its estimate comes in while the review can be swiped already.
+ */
+internal fun SendUiState.swipeTerms(): List<Any?> = listOf(
+    amount,
+    contactPaymentId,
+    address,
+    decodedInvoice?.bolt11,
+    lnurl,
+    selectedFundingSource(),
+    spendingOnchain,
+    onchainFeeUi.sats.takeIf { payMethod == SendMethod.ONCHAIN },
+)
+
+private fun SendUiState.selectedFundingSource(): SendFundingSource = when {
+    paykitUsesUsdt -> SendFundingSource.Usdt
+    hardwareWalletId != null -> SendFundingSource.Hardware(hardwareWalletId)
+    payMethod == SendMethod.LIGHTNING -> SendFundingSource.Spending
+    else -> SendFundingSource.Savings
+}
 
 @Stable
 data class SendUiState(
