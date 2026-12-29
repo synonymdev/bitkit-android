@@ -16826,7 +16826,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(SendRoute.Amount, sheet.route)
         assertFalse(sut.sendUiState.value.isAmountInputValid)
         assertFalse(sut.isSendWaitingForNode.value)
-        assertTrue(sut.isRequestShortWithoutNode.value, "The amount would be covered")
+        assertTrue(sut.sendUiState.value.isRefusedWithoutNode, "The amount would be covered")
         verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
         verifyBlocking(paykitRequests, never()) { payReviewedRequest() }
     }
@@ -16854,7 +16854,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             openRequest(incomingRequest(), *destinations.toTypedArray())
 
             assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value, name).isPreparing, name)
-            assertFalse(sut.isRequestShortWithoutNode.value, name)
+            assertFalse(sut.sendUiState.value.isRefusedWithoutNode, name)
             verify(toastManager, never()).enqueue(any())
             sut.hideSheet()
             advanceUntilIdle()
@@ -16874,7 +16874,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
-        assertTrue(sut.isRequestShortWithoutNode.value)
+        assertTrue(sut.sendUiState.value.isRefusedWithoutNode)
         verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
     }
 
@@ -16883,6 +16883,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val lightning = lightningDestination("lnbcrt1unreadable")
         stubShortSpending(lightning.payload)
         var isReadable = false
+        val spark = MutableStateFlow(0)
+        whenever(lightningRepo.sparkAloneChanges).thenReturn(spark.map {})
         whenever(transferRepo.activeTransfers).thenReturn(
             flow {
                 if (!isReadable) error("locked")
@@ -16894,19 +16896,18 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(toastManager, never()).enqueue(any())
 
         isReadable = true
-        (lightningRepo.lightningState as MutableStateFlow).update { it.copy(hasChainSourceConnected = true) }
+        spark.value = 1
         advanceUntilIdle()
 
         assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
-        assertTrue(sut.isRequestShortWithoutNode.value)
+        assertTrue(sut.sendUiState.value.isRefusedWithoutNode)
     }
 
     @Test
-    fun `a request refused without the node doesn't wait for one that starts anew`() = test {
+    fun `a request refused without the node waits for none until it is opened again`() = test {
         val lightning = lightningDestination("lnbcrt1back")
         stubShortSpending(lightning.payload)
         openRequest(incomingRequest(), lightning)
-        assertTrue(sut.isRequestShortWithoutNode.value)
 
         // The app was away, and Spark hasn't synced yet.
         whenever(lightningRepo.isShortWithSparkAlone(any(), any())).thenReturn(false)
@@ -16914,14 +16915,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         for (state in listOf(NodeLifecycleState.Stopped, NodeLifecycleState.Starting)) {
             node.update { it.copy(nodeLifecycleState = state) }
             advanceUntilIdle()
-            assertTrue(sut.isRequestShortWithoutNode.value, "$state")
+            assertTrue(sut.sendUiState.value.isRefusedWithoutNode, "$state")
         }
-
         sut.hideSheet()
         advanceUntilIdle()
         openRequest(incomingRequest(), lightning)
         assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
-        assertFalse(sut.isRequestShortWithoutNode.value, "Another review waits as before")
+        assertFalse(sut.sendUiState.value.isRefusedWithoutNode)
+
+        // Spark received enough meanwhile.
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        isSparkAloneReady.value = true
+        advanceUntilIdle()
+
+        assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+        assertFalse(sut.sendUiState.value.isRefusedWithoutNode)
     }
 
     private fun activeTransfer() =

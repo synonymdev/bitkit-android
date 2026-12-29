@@ -83,7 +83,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -459,30 +458,6 @@ class AppViewModel @Inject constructor(
             Logger.warn("Failed to read the transfers under way", it, context = TAG)
             emit(null)
         }
-
-    /** Emits at first, and whenever what is known of a request without the node may have changed. */
-    private val withoutNodeChanges get() = merge(lightningRepo.sparkAloneChanges, knownTransfers)
-
-    /**
-     * Whether the request on review was refused, as Spending is surely too low for it without the node. It doesn't wait
-     * for the node then, also not when that starts anew.
-     */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val isRequestShortWithoutNode: StateFlow<Boolean> = _sendUiState
-        .map { state ->
-            state.paykitRoute?.takeIf {
-                state.isPaymentRequest && state.hardwareWalletId == null && !state.isAmountInputValid
-            }
-        }
-        .distinctUntilChanged()
-        .flatMapLatest { route ->
-            if (route == null) return@flatMapLatest flowOf(false)
-            withoutNodeChanges.map { isShortWithoutNode(route) }.transformWhile { isShort ->
-                emit(isShort)
-                !isShort
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /**
      * Whether nothing of the request under review waits for the node, as Spark alone pays it. It stays so once the node
@@ -3558,7 +3533,7 @@ class AppViewModel @Inject constructor(
         val paysAlone = coroutineScope {
             val waiting = async { wait() }
             val paying = launch {
-                withoutNodeChanges.first {
+                merge(lightningRepo.sparkAloneChanges, knownTransfers).first {
                     lightningRepo.canPayWithSparkAlone(sats, bolt11) || isShortWithoutNode(route)
                 }
             }
@@ -3584,9 +3559,12 @@ class AppViewModel @Inject constructor(
     private suspend fun isShortWithoutNode(route: PaykitRouteUi): Boolean {
         val sats = route.lightningSats ?: return false
         val bolt11 = route.invoice?.bolt11 ?: return false
-        if (route.onchainSats != null || route.usdtUnits != null && isUsdtEnabled.value) return false
+        if (!isPaidFromSpendingOnly(route)) return false
         return lightningRepo.isShortWithSparkAlone(sats, bolt11) && knownTransfers.first()?.isEmpty() == true
     }
+
+    private fun isPaidFromSpendingOnly(route: PaykitRouteUi): Boolean =
+        route.onchainSats == null && (route.usdtUnits == null || !isUsdtEnabled.value)
 
     private fun applyPaykitEndpoints(payment: ContactPaymentContext, route: PaykitRouteUi) {
         val address = payment.destinations.firstOrNull { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }?.payload
@@ -3690,6 +3668,7 @@ class AppViewModel @Inject constructor(
                 it.copy(
                     amount = requireNotNull(route.lightningSats),
                     isAmountInputValid = true,
+                    isRefusedWithoutNode = false,
                     decodedInvoice = route.invoice,
                     lnurl = route.lnurl,
                     // An earlier on-chain quote's fee would stay on Confirm until the invoice's estimate is in.
@@ -3717,11 +3696,13 @@ class AppViewModel @Inject constructor(
             return PaykitRouteOutcome.STALE
         }
         val fee = quote as? PaykitSpendingQuote.Fee
+        val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
         _sendUiState.update {
             it.copy(
                 isLoading = false,
                 amount = if (fee != null) requireNotNull(sats) else it.amount,
                 isAmountInputValid = fee != null,
+                isRefusedWithoutNode = payment.request != null && isPaidFromSpendingOnly(route) && !isNodeRunning,
                 decodedInvoice = if (fee != null) null else it.decodedInvoice,
                 lnurl = if (fee != null) null else it.lnurl,
                 lightningFeeSats = fee?.sats?.toLong(),
@@ -9503,6 +9484,8 @@ data class SendUiState(
     val isAddressInputValid: Boolean = false,
     val amount: ULong = 0u,
     val isAmountInputValid: Boolean = false,
+    /** Only Spending could pay the request, and it was refused before the node ran, so its review waits for none. */
+    val isRefusedWithoutNode: Boolean = false,
     val isMaxAmount: Boolean = false,
     /** The amount was picked with Available on a hardware wallet, so it follows that wallet's exact maximum. */
     val isHardwareMax: Boolean = false,

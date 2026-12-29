@@ -18,7 +18,7 @@
     <action>On the payee, send a request above the payer's spending balance with only Spending accepted (turn off tag "PaymentRequestAccept-savings" and, where it shows, tag "PaymentRequestAccept-usdt")</action>
     <action>On the payer, open that request with the node still down and verify the insufficient balance message (tag "PaykitRouteBalanceToast") shows within a few seconds, and that the amount (tag "SendAmountNumberPad") shows with no overlay about the Lightning node, then close it</action>
     <action>Restore the payer's Electrum server as the capability says, relaunch Bitkit and wait until the Lightning node runs</action>
-    <action>Verify the request shows as paid on both instances, and the payer's Activity lists one payment for it</action>
+    <action>Verify the first request, over 1 000, shows as paid on both instances and the payer's Activity lists one payment for it, while the request above the balance shows as unpaid on both and has no payment</action>
     <action>On the payee, send another request for 1000 sats; on the payer, pay it and verify the Bitcoin Sent screen (tag "SendSuccess") shows 1 000</action>
   </actions>
 </journey>
