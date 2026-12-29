@@ -12,6 +12,7 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -635,17 +636,27 @@ class WalletRepo @Inject constructor(
         }
     }
 
+    /**
+     * Call as money starts to move between Savings and Spark, and again once that call ended: the shown balance then
+     * waits for the node, as adding Spark's new balance to Savings from before would count that money twice or not at
+     * all.
+     */
+    suspend fun forgetSparkSplit() = withContext(NonCancellable) {
+        balanceMutex.withLock {
+            _balanceState.update { it.withoutSparkSplit() }
+            runSuspendCatching {
+                cacheStore.update { it.copy(balance = it.balance?.withoutSparkSplit()) }
+            }.onFailure { Logger.warn("Failed to save the balance without its Spark part", it, context = TAG) }
+        }
+    }
+
     private fun updateSparkBalance(balance: BalanceState): BalanceState? {
         val spark = sparkRepo.state.value
         if (!spark.isReady) return null
         val included = balance.sparkBalanceSats
         val pending = balance.sparkPendingDepositSats
         if (included == null || pending == null || spark.isExiting || sparkExitRepo.state.value.isExiting) {
-            return balance.copy(
-                maxSendLightningSats = spark.sendableSats,
-                sparkBalanceSats = null,
-                sparkPendingDepositSats = null,
-            )
+            return balance.withoutSparkSplit().copy(maxSendLightningSats = spark.sendableSats)
         }
         return balance.copy(
             totalLightningSats = (balance.totalLightningSats.safe() - included.safe()).safe() +
