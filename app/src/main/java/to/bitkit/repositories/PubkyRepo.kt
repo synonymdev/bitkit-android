@@ -2196,6 +2196,8 @@ class PubkyRepo @Inject constructor(
             requireNotNull(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)) {
                 "No session available"
             }
+            // Asked before anything goes: Ring's profile stays, so one that can't tell whose it is refuses.
+            val isRings = whileSignedIn(signIn) { readsRingAdoptedIdentity() }
             // Opening the wallet here can restore an enrollment the screen never saw.
             val hasWallet = whileSignedIn(signIn) {
                 // Known also while the wallet is closed, as while the user goes on with it here.
@@ -2218,7 +2220,7 @@ class PubkyRepo @Inject constructor(
             profileWriteMutex.withLock {
                 whileSignedIn(signIn) { moveProfileDeletionGeneration(signIn) }
                 try {
-                    if (!isRingAdoptedIdentity()) {
+                    if (!isRings) {
                         whileSignedIn(signIn) { deletePubkyAppProfile(signIn) }
                         // The profile is gone: no later failure, retry, nor a sign-out that keeps the user signed in,
                         // publishes its endpoints again. A deletion that outlived its sign-in leaves the next one be.
@@ -3675,14 +3677,17 @@ class PubkyRepo @Inject constructor(
     }
 
     /** Whether the saved pubky was adopted from Pubky Ring, so removing it from Bitkit only unlinks it. */
-    suspend fun isRingAdoptedIdentity(): Boolean = runSuspendCatching {
-        withContext(ioDispatcher) {
-            val adoptedPubky = adoptedRingPubky() ?: return@withContext false
-            // A restoration deferred or failed offline shows no key: the stored source then names the saved identity.
-            val publicKey = _publicKey.value ?: return@withContext hasSavedSession()
-            PubkyPublicKeyFormat.matches(adoptedPubky, publicKey)
-        }
-    }.getOrDefault(false)
+    suspend fun isRingAdoptedIdentity(): Boolean =
+        runSuspendCatching { readsRingAdoptedIdentity() }.getOrDefault(false)
+
+    // As [isRingAdoptedIdentity], but it fails where that can't be read.
+    private suspend fun readsRingAdoptedIdentity(): Boolean = withContext(ioDispatcher) {
+        val source = keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)
+        val adoptedPubky = SharedPubkyContract.ringPubky(source) ?: return@withContext false
+        // A restoration deferred or failed offline shows no key: the stored source then names the saved identity.
+        val publicKey = _publicKey.value ?: return@withContext hasSavedSession()
+        PubkyPublicKeyFormat.matches(adoptedPubky, publicKey)
+    }
 
     /**
      * The identity of the key Bitkit stores for the saved session, read without restoring the session.

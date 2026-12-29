@@ -1520,6 +1520,7 @@ class PaykitWalletRequestsTest {
 
     @Test
     fun `bringing a wallet up to date with a feed that never ends stops at the caller's limit`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
         val more = receiveReport(more = true)
         var reads = 0
         whenever(wallet.receive()).doSuspendableAnswer {
