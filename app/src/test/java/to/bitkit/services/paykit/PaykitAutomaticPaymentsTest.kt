@@ -3240,6 +3240,56 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a payment that wasn't made as the node stopped stays the allowance's, and is made once that runs`() = runTest {
+        startPaying()
+        val answers = listOf(heldByEarlier, refused(WalletException.NotSent(failure("method_not_submitted"))))
+        answers.forEachIndexed { index, answer ->
+            pay = {
+                payingWallet.nodeRuns = false
+                answer
+            }
+            val request = receive(index + 1)
+            sut.afterReceive()
+            assertPaidByAllowance(request)
+            sut.afterReceive()
+            assertEquals(1, paid.count { it.first == request }, "Nothing tells more before the node runs")
+
+            pay = { paidResult(it) }
+            payingWallet.nodeRuns = true
+            sut.afterReceive()
+
+            assertEquals(2, paid.count { it.first == request }, "$index")
+            assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+        }
+    }
+
+    @Test
+    fun `any other refusal is the user's also when the node stops with it`() = runTest {
+        startPaying()
+        val answers = listOf<(RequestId) -> PaymentResult>(
+            { refused(WalletException.RetryLater(failure("allowance_limit"))) },
+            { refused(WalletException.NotSent(failure("no_destination"))) },
+            ::failedResult,
+        )
+        answers.forEachIndexed { index, answer ->
+            payingWallet.nodeRuns = true
+            pay = {
+                payingWallet.nodeRuns = false
+                answer(it)
+            }
+            val request = receive(index + 1)
+            sut.afterReceive()
+
+            pay = { paidResult(it) }
+            payingWallet.nodeRuns = true
+            sut.afterReceive()
+
+            assertEquals(1, paid.count { it.first == request }, "$index")
+            assertFalse(shown(request).awaitsAutomaticPayment, "$index")
+        }
+    }
+
+    @Test
     fun `a payment held also with the node is the user's as ever`() = runTest {
         startPaying()
         payingWallet.nodeRuns = false

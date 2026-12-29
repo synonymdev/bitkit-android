@@ -830,9 +830,11 @@ class PaykitAutomaticPayments internal constructor(
         if (heldAfter[request.key]?.let { it >= endedReads.get() } == true) return false
         val result = payUnderFirst(request, sats, fitting)
         Logger.info("Decided '$result' for a request an allowance covers", context = TAG)
+        // Also when it stopped before the answer.
+        val wasNodeOff = !isNodeRunning || !lightning.isNodeRunning()
         when (result) {
-            PaykitAutomaticPayResult.HELD if !isNodeRunning -> awaitNode(request)
-            PaykitAutomaticPayResult.NOT_SUBMITTED if !isNodeRunning -> awaitNode(request)
+            PaykitAutomaticPayResult.HELD if wasNodeOff -> awaitNode(request)
+            PaykitAutomaticPayResult.NOT_SUBMITTED if wasNodeOff -> awaitNode(request)
             PaykitAutomaticPayResult.WAITING -> startWait(request)
             PaykitAutomaticPayResult.LIMIT_REACHED ->
                 if (isStillUnanswered(request, paying)) onLimitReached(request, sats, tried = fitting.ids)
