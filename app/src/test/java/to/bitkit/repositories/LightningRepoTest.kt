@@ -119,7 +119,6 @@ import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.of
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActiveOnchainAttemptBackup
-import to.bitkit.models.BalanceState
 import to.bitkit.models.CoinSelectionPreference
 import to.bitkit.models.ElectrumServer
 import to.bitkit.models.NodeLifecycleState
@@ -10639,9 +10638,7 @@ class LightningRepoTest : BaseUnitTest() {
             lightningRepo = sut,
             cacheStore = cacheStore,
             preActivityMetadataRepo = preActivityMetadataRepo,
-            deriveBalanceStateUseCase = mock {
-                onBlocking { invoke(anyOrNull()) } doReturn Result.success(BalanceState())
-            },
+            deriveBalanceStateUseCase = mock(),
             wipeWalletUseCase = mock(),
             privatePaykitAddressReservationRepo = reservations,
             transferRepo = mock(),

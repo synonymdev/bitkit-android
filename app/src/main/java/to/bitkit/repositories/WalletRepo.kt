@@ -172,7 +172,7 @@ class WalletRepo @Inject constructor(
                 .filter { it.event is Event.PaymentSuccessful }
                 .conflate()
                 // A child per read: one that a wallet change cancels leaves the collection running.
-                .collect { coroutineScope { launch { syncBalances(keepSavingsLimits = true) } } }
+                .collect { coroutineScope { launch { syncBalances(isAfterPayment = true) } } }
         }
         repoScope.launch {
             hwWalletRepo.wallets.collect { wallets ->
@@ -569,13 +569,16 @@ class WalletRepo @Inject constructor(
         }
     }
 
-    /** [keepSavingsLimits] is for after a channel payment, see [DeriveBalanceStateUseCase.invoke]. */
-    suspend fun syncBalances(keepSavingsLimits: Boolean = false) {
+    /**
+     * [isAfterPayment] keeps the shown savings limits, see [DeriveBalanceStateUseCase.invoke], and reads nothing
+     * before there is a live balance: the start reads it, and a full read here could hold up the payment's handling.
+     */
+    suspend fun syncBalances(isAfterPayment: Boolean = false) {
         vssClients.withWallet {
             balanceSyncMutex.withLock {
-                // Read under the lock, so a read that just ended isn't undone.
-                val shown = _balanceState.value.takeIf { keepSavingsLimits && hasLiveBalance }
-                val result = deriveBalanceStateUseCase(shown)
+                // Both under the lock: a payment during the first read is read after it, from what that read showed.
+                if (isAfterPayment && !hasLiveBalance) return@withLock
+                val result = deriveBalanceStateUseCase(_balanceState.value.takeIf { isAfterPayment })
                 val channels = lightningRepo.lightningState.value.channels
                 balanceMutex.withLock publish@{
                     val balance = result.getOrElse {
