@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -138,8 +139,11 @@ import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
 import to.bitkit.services.paykit.PaykitJsonFile
+import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitMethodJournal
+import to.bitkit.services.paykit.PaykitPaymentPlanStage
+import to.bitkit.services.paykit.PaykitRailNotSent
 import to.bitkit.services.paykit.PaykitSavingsRetry
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
@@ -3488,8 +3492,11 @@ class LightningRepoTest : BaseUnitTest() {
         AppCacheData(ldkSendHashesSeeded = true, ldkSendHashesCompleteAt = completeAt, knownChannelCount = 0)
 
     /** The app right after its launch: the node starts, and Spark is ready with 1,000 sats to send. */
-    private suspend fun launchWhileNodeStarts(cache: AppCacheData = knownNode): CacheStore {
-        val store = CacheStore(InMemoryDataStore(cache))
+    private suspend fun launchWhileNodeStarts(
+        cache: AppCacheData = knownNode,
+        data: DataStore<AppCacheData> = InMemoryDataStore(cache),
+    ): CacheStore {
+        val store = CacheStore(data)
         sut = repoWith(store)
         sut.setInitNodeLifecycleState()
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
@@ -3677,6 +3684,21 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a spark only send is refused once the node lists its invoice while spark prepares it`() = test {
+        holdNodeListing()
+        launchWhileNodeStarts()
+        var sends = 0
+        stubSparkSend(whilePreparing = { listNodeSend(PaymentStatus.PENDING) }, onSent = { sends++ })
+        var checks = 0
+
+        val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) { ++checks > 0 }
+
+        assertIs<PaymentPendingException>(payment.exceptionOrNull())
+        assertEquals(0 to 0, checks to sends)
+        assertFalse(sut.isSparkSend("bolt11"), "The node's send must stay the latest")
+    }
+
+    @Test
     fun `a spark only send is refused once the node lists its invoice while its caller is asked`() = test {
         holdNodeListing()
         launchWhileNodeStarts()
@@ -3690,7 +3712,7 @@ class LightningRepoTest : BaseUnitTest() {
         }
 
         assertIs<PaymentPendingException>(payment.exceptionOrNull())
-        assertEquals(0, sends)
+        assertEquals(1 to 0, checks to sends)
         assertFalse(sut.isSparkSend("bolt11"), "The node's send must stay the latest")
     }
 
@@ -3714,18 +3736,16 @@ class LightningRepoTest : BaseUnitTest() {
         val store = launchWhileNodeStarts()
         var sends = 0
         stubSparkSend { sends++ }
-        for (lostAtCheck in 1..2) {
-            var checks = 0
-            val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) {
-                if (++checks == lostAtCheck) store.update { it.copy(ldkSendHashesCompleteAt = null) }
-                true
-            }
 
-            assertIs<ServiceError.NodeNotStarted>(payment.exceptionOrNull(), "at check $lostAtCheck")
-            assertEquals(0, sends, "at check $lostAtCheck")
-            assertFalse(sut.isSparkSend("bolt11"), "at check $lostAtCheck")
-            store.update { it.copy(ldkSendHashesCompleteAt = completeAt) }
+        val refused = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) {
+            store.update { it.copy(ldkSendHashesCompleteAt = null) }
+            true
         }
+
+        assertIs<ServiceError.NodeNotStarted>(refused.exceptionOrNull())
+        assertEquals(0, sends)
+        assertFalse(sut.isSparkSend("bolt11"))
+        store.update { knownNode }
 
         val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) { true }
 
@@ -3734,15 +3754,36 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a spark only send isn't repeated once the node lists its invoice, and its first try stays spark's`() = test {
+    fun `a spark only send canceled while the node's sends are read again isn't sent`() = test {
         holdNodeListing()
-        launchWhileNodeStarts()
+        val stored = InMemoryDataStore(knownNode)
+        var onRead: () -> Unit = {}
+        launchWhileNodeStarts(
+            data = object : DataStore<AppCacheData> by stored {
+                override val data = stored.data.onStart { onRead() }
+            },
+        )
+        var isCanceled = false
+        var sends = 0
+        stubSparkSend(betweenChecks = { onRead = { isCanceled = true } }, onSent = { sends++ })
+
+        val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) { !isCanceled }
+
+        assertTrue(isCanceled, "The node's sends weren't read again")
+        assertTrue(payment.isFailure)
+        assertEquals(0, sends)
+    }
+
+    @Test
+    fun `a spark only send isn't repeated once the node's list is incomplete, and its first try stays open`() = test {
+        holdNodeListing()
+        val store = launchWhileNodeStarts()
         var isRepeated = false
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
             // Spark asks again before it repeats a try that may have gone out, and holds that one as pending.
             val authorize = it.getArgument<suspend () -> Boolean>(4)
             check(authorize() && authorize())
-            listNodeSend(PaymentStatus.PENDING)
+            store.update { data -> data.copy(ldkSendHashesCompleteAt = null) }
             isRepeated = authorize()
             Result.failure(PaymentPendingException("bolt11"))
         }
@@ -3750,9 +3791,53 @@ class LightningRepoTest : BaseUnitTest() {
         val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) { true }
 
         assertFalse(isRepeated)
-        assertIs<PaymentPendingException>(payment.exceptionOrNull())
+        assertIs<PaymentPendingException>(payment.exceptionOrNull(), "Spark's own answer must stay")
         assertTrue(sut.isSparkSend("bolt11"), "The first try may have gone out")
     }
+
+    @Test
+    fun `a paykit payment spark alone makes is told as not sent once the node may have paid its invoice`() = test {
+        holdNodeListing()
+        val store = launchWhileNodeStarts()
+        var learnt = knownNode
+        var sends = 0
+        stubSparkSend(betweenChecks = { store.update { learnt } }, onSent = { sends++ })
+        val rails = paykitRails()
+        val cases =
+            listOf(knownNode.copy(ldkSendHashes = listOf("bolt11")), knownNode.copy(ldkSendHashesCompleteAt = null))
+
+        for (case in cases) {
+            learnt = case
+            store.update { knownNode }
+            var claims = 0
+
+            val payment = runSuspendCatching {
+                rails.submit("bolt11", "bolt11", 1_000uL, "refused", sparkOnly = true) { claims++ }
+            }
+
+            assertIs<PaykitRailNotSent>(payment.exceptionOrNull(), "$case")
+            assertEquals(0 to 0, claims to sends, "$case")
+        }
+    }
+
+    private fun paykitRails() = PaykitLivePaymentRails(
+        lightningRepo = { sut },
+        lightningService = { lightningService },
+        sparkRepo = { sparkRepo },
+        walletRepo = { mock() },
+        coreService = { coreService },
+        swaps = { mock() },
+        trezorRepo = { mock() },
+        currencyRepo = { mock() },
+        chain = mock(),
+        settingsStore = settingsStore,
+        store = mock(),
+        stage = PaykitPaymentPlanStage(),
+        cacheStore = cacheStore,
+        activityRepo = { mock() },
+        preActivityMetadataRepo = { preActivityMetadataRepo },
+        bgDispatcher = testDispatcher,
+    )
 
     @Test
     fun `a spark only send of an invoice the node may have sent is refused at once`() = test {
