@@ -12,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import org.junit.Test
@@ -38,6 +39,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.doubtSinceLoss
+import to.bitkit.services.paykit.isReadingForList
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
 import to.bitkit.utils.AppError
@@ -111,6 +113,80 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         posted = setOf(2)
         sut.presentNext({ false }) { _, _ -> }
         verify(notifications, never()).removeSettled(setOf(2), incoming)
+    }
+
+    @Test
+    fun `nothing is looked for to open while the user waits for a payment by hand, and it opens after it`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
+        whenever(requests.recurringRequests()).thenReturn(emptyList())
+        val payment = CompletableDeferred<Unit>()
+        whenever(requests.awaitPaymentsByHand()).doSuspendableAnswer { payment.await() }
+        val shown = mutableListOf<String>()
+        val sut = presenter()
+
+        val looks = listOf(
+            launch { sut.presentNextAllowance({ true }) {} },
+            launch { sut.presentNextSubscription({ true }) {} },
+            launch { sut.presentNext({ true }) { request, _ -> shown += request.key } },
+        )
+        verify(allowances, never()).allowances()
+        verify(requests, never()).recurringRequests()
+        verify(requests, never()).incomingRequests()
+        // What the user opened meanwhile is still marked.
+        val marking = launch { sut.markShown(payable(seed = 2)) }
+        assertTrue(marking.isCompleted)
+
+        payment.complete(Unit)
+        looks.joinAll()
+        assertEquals(listOf(payable().key), shown)
+    }
+
+    @Test
+    fun `the changes during a look for the next request fold into one more look`() = test {
+        val news = MutableSharedFlow<Unit>()
+        whenever(requests.changes).thenReturn(news)
+        whenever(allowances.updates).thenReturn(MutableSharedFlow())
+        val look = CompletableDeferred<Unit>()
+        var looks = 0
+        val sut = presenter()
+        val following = launch {
+            sut.changes.collect {
+                looks++
+                look.await()
+            }
+        }
+
+        repeat(4) { news.emit(Unit) }
+        look.complete(Unit)
+
+        assertEquals(2, looks)
+        following.cancel()
+    }
+
+    @Test
+    fun `a look for the next request reads the lists only to show them, and nothing it starts counts as that`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        posted = setOf(1)
+        val forLists = mutableMapOf<String, Boolean>()
+        suspend fun <T> asked(name: String, answer: T): T = answer.also { forLists[name] = isReadingForList() }
+        whenever(requests.incomingRequests()).doSuspendableAnswer { asked("requests", listOf(payable())) }
+        whenever(requests.duePayments()).doSuspendableAnswer { asked("periods", emptyList()) }
+        whenever(requests.recurringRequests()).doSuspendableAnswer { asked("subscriptions", emptyList()) }
+        whenever(requests.listedKeys()).doSuspendableAnswer { asked("keys", emptySet()) }
+        whenever(requests.receivedRequests(any())).doSuspendableAnswer { asked("of deleted contacts", emptyList()) }
+        whenever(requests.destinations(any(), anyOrNull())).doSuspendableAnswer { asked("ways to pay", emptyList()) }
+        val shown = mutableListOf<String>()
+        val sut = presenter()
+
+        sut.presentNextSubscription({ true }) {}
+        sut.presentNext({ asked("opens", true) }) { request, _ -> shown += request.key }
+        sut.markRequestsShown(setOf(BOB))
+
+        assertEquals(listOf(payable().key), shown)
+        val decides = setOf("ways to pay", "opens", "of deleted contacts")
+        val shows = setOf("requests", "periods", "subscriptions", "keys")
+        assertEquals(shows.associateWith { true } + decides.associateWith { false }, forLists)
     }
 
     @Test

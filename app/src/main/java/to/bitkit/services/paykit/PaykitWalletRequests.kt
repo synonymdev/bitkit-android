@@ -540,18 +540,22 @@ class PaykitWalletRequests internal constructor(
     /** Emits when a request or a payment changed, so screens that show them reload. */
     val changes: SharedFlow<Unit> = _changes.asSharedFlow()
 
+    private val awaited = PaykitAwaitedPayments(scope)
+
     // Moves on with everything that can change what the wallet lists.
     private val news = AtomicLong()
     private val oneTimeRead =
-        PaykitSharedRead(scope, news::get, clock::nowMs) { it.requests().also { list -> noteListed(list.complete) } }
+        PaykitSharedRead(scope, news::get, clock::nowMs, awaited) {
+            it.requests().also { list -> noteListed(list.complete) }
+        }
     private val recurringRead =
-        PaykitSharedRead(scope, news::get, clock::nowMs) {
+        PaykitSharedRead(scope, news::get, clock::nowMs, awaited) {
             it.recurringRequests().also { list -> noteListed(list.complete) }
         }
-    private val paymentsRead = PaykitSharedRead(scope, news::get, clock::nowMs) { it.payments() }
-    private val blockedRead = PaykitSharedRead(scope, news::get, clock::nowMs) { blockedPeers(it) }
+    private val paymentsRead = PaykitSharedRead(scope, news::get, clock::nowMs, awaited) { it.payments() }
+    private val blockedRead = PaykitSharedRead(scope, news::get, clock::nowMs, awaited) { blockedPeers(it) }
     private val activityRead =
-        PaykitSharedRead(scope, news::get, clock::nowMs) {
+        PaykitSharedRead(scope, news::get, clock::nowMs, awaited) {
             it.payeeActivity().also { list -> noteListed(list.complete) }
         }
 
@@ -675,6 +679,9 @@ class PaykitWalletRequests internal constructor(
             synchronized(callsLock) { unansweredCalls-- }
         }
     }
+
+    /** Waits until no screen waits for a payment by hand, for what asks the wallet and can as well come after it. */
+    suspend fun awaitPaymentsByHand() = awaited.awaitNone()
 
     private fun requireProfileStays(onRefused: () -> Unit = {}) {
         if (!isDeletingProfile()) return
@@ -1631,7 +1638,7 @@ class PaykitWalletRequests internal constructor(
             }
         } finally {
             // A payment whose caller is gone still moves the subscription's reminders, and nobody waits for them.
-            scope.launch { rescheduleReminders() }
+            scope.launch { rescheduleReminders { readingForList { recurringRequests() } } }
         }
     }
 
@@ -1892,6 +1899,12 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
+    // Reads that only show a list wait until it answers, see [readingForList].
+    private suspend fun untilPaid(
+        screen: PaykitPaymentScreen,
+        pay: suspend (PaykitPaymentScreen) -> PaykitPayment,
+    ): PaykitPayment = awaited.during(screen::isShown) { answerOf(screen, pay) }
+
     /**
      * Has [pay] make a payment for [screen], and answers as soon as the payment method knows that it went through,
      * which it does long before Paykit while that waits for its server. Paykit's own answer is still handled as it
@@ -1899,7 +1912,7 @@ class PaykitWalletRequests internal constructor(
      * [stopDispatchWaits]: the seconds count anew once Paykit is told to pay, as what comes before that can take long.
      * [pay] fails while the profile is being deleted.
      */
-    private suspend fun untilPaid(
+    private suspend fun answerOf(
         screen: PaykitPaymentScreen,
         pay: suspend (PaykitPaymentScreen) -> PaykitPayment,
     ): PaykitPayment {
@@ -2454,8 +2467,10 @@ class PaykitWalletRequests internal constructor(
     }
 
     // A period paid or a subscription ended here moves its reminder now, not at the next `receive`.
-    private suspend fun rescheduleReminders() {
-        runSuspendCatching { scheduleReminders { recurringRequests() } }
+    private suspend fun rescheduleReminders(
+        read: suspend () -> List<PaykitIncomingRequest> = { recurringRequests() },
+    ) {
+        runSuspendCatching { scheduleReminders(read) }
             .onFailure { Logger.warn("Failed to reschedule subscription reminders", it, context = TAG) }
     }
 
@@ -3254,12 +3269,15 @@ class PaykitWalletRequests internal constructor(
             }
         }
 
-    /** Reads what the lists show since the last news, unless one of them did already. */
+    /**
+     * Reads what the lists show since the last news, unless one of them did already. While a screen waits for a payment
+     * by hand it reads nothing more, and doesn't wait either: the lists follow that payment by themselves.
+     */
     suspend fun readLists(wallet: NativeWallet) {
-        blockedRead.of(wallet)
-        paymentsRead.of(wallet)
-        oneTimeRead.of(wallet)
-        recurringRead.of(wallet)
+        blockedRead.prepare(wallet)
+        paymentsRead.prepare(wallet)
+        oneTimeRead.prepare(wallet)
+        recurringRead.prepare(wallet)
     }
 
     /**

@@ -37,6 +37,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.isListIncomplete
+import to.bitkit.services.paykit.readingForList
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendDescribed
@@ -119,8 +120,8 @@ class SubscriptionsViewModel @Inject constructor(
         val store = requests.storeVersion.value
         fun isCurrent() = current == generation.get() && store == requests.storeVersion.value
         return runSuspendCatching {
-            val recurring = requests.recurringForLists()
-            val subscriptions = subscriptionsOf(recurring, requests.sentForLists())
+            val (recurring, sent) = readingForList { requests.recurringForLists() to requests.sentForLists() }
+            val subscriptions = subscriptionsOf(recurring, sent)
             if (isCurrent()) {
                 listedStore = store
                 show(recurring.requests, subscriptions, hasLoaded = true)
@@ -142,8 +143,8 @@ class SubscriptionsViewModel @Inject constructor(
 
     // What the wallet has while it hasn't read all its records.
     private suspend fun showSoFar(store: Long, isCurrent: () -> Boolean) = runSuspendCatching {
-        val recurring = requests.recurringSoFar()
-        val subscriptions = subscriptionsOf(recurring, requests.sentForLists())
+        val (recurring, sent) = readingForList { requests.recurringSoFar() to requests.sentForLists() }
+        val subscriptions = subscriptionsOf(recurring, sent)
         if (isCurrent()) show(recurring.requests, subscriptions, hasLoaded = listedStore == store)
     }.onFailure { Logger.warn("Failed to load the subscriptions there are so far", it, context = TAG) }
 

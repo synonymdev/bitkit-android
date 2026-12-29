@@ -7914,6 +7914,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the reminders wait for a payment by hand as the lists do`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        val forList = mutableListOf<Boolean>()
+        whenever(requests.recurringRequests()).doSuspendableAnswer {
+            emptyList<PaykitIncomingRequest>().also { forList += isReadingForList() }
+        }
+        whenever(reminders.reschedule(any())).doSuspendableAnswer {
+            it.getArgument<suspend () -> List<PaykitIncomingRequest>>(0)()
+            Unit
+        }
+
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+
+        assertEquals(listOf(true), forList)
+    }
+
+    @Test
     fun `a sending pass lets the lists be read before it and after it, also when it fails`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()

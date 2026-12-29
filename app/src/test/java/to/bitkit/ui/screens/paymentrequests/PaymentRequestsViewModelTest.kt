@@ -55,6 +55,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.isReadingForList
 import to.bitkit.services.paykit.notListedError
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.services.paykit.stubSentForLists
@@ -147,6 +148,46 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(2, reads)
         assertEquals(listOf(SENT), sut.uiState.value.sent)
+    }
+
+    @Test
+    fun `while a payment by hand comes first a list shows what it had, or that it loads if it never had one`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        var payment = CompletableDeferred<Unit>()
+        var listed = OPEN
+        suspend fun awaitPayment() {
+            if (isReadingForList()) payment.await()
+        }
+        whenever(requests.incomingRequests()).doSuspendableAnswer {
+            awaitPayment()
+            listOf(listed)
+        }
+        whenever(requests.recurringRequests()).doSuspendableAnswer {
+            awaitPayment()
+            emptyList()
+        }
+        val sut = PaymentRequestsViewModel(context, requests, allowances, walletService, pubkyRepo, clock)
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoadingScreen)
+        payment.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(OPEN), sut.uiState.value.incoming)
+
+        payment = CompletableDeferred()
+        listed = PAID
+        val before = sut.uiState.value
+        repeat(3) {
+            changes.emit(Unit)
+            advanceUntilIdle()
+        }
+        assertEquals(before, sut.uiState.value)
+
+        payment.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(PAID), sut.uiState.value.incoming)
     }
 
     @Test
