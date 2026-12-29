@@ -2856,7 +2856,7 @@ class LightningRepo @Inject constructor(
     ): LightningState? = withTimeoutOrNull(CHANNELS_USABLE_TIMEOUT) {
         while (!_lightningState.value.shouldStopWaitingForUsableChannels()) {
             // Another look can find a usable one meanwhile, so this one doesn't sleep past that.
-            withTimeoutOrNull(pollDelay) { _lightningState.first { it.shouldStopWaitingForUsableChannels() } }
+            withTimeoutOrNull(pollDelay) { _lightningState.first { it.hasUsableChannels() } }
                 ?: refreshChannelsAndPeers()
         }
         _lightningState.value
