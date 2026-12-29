@@ -26,4 +26,20 @@ class PaykitDispatchWaitTest {
         assertEquals(6, asked)
         assertEquals(1, stops)
     }
+
+    @Test
+    fun `a screen left while the count asks whether something is paid stops nothing more`() = runTest {
+        var asked = 0
+        var stops = 0
+        stopDispatchWaits(
+            isShown = { asked < 6 },
+            isPaying = {
+                asked++
+                false
+            },
+        ) { stops++ }
+
+        assertEquals(6, asked)
+        assertEquals(1, stops)
+    }
 }

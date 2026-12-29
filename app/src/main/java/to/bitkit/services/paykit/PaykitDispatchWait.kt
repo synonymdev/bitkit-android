@@ -29,6 +29,7 @@ internal suspend fun stopDispatchWaits(
         waited = if (isPaying()) 0 else waited + 1
         // The wait can have ended while that was asked, and one more stop would end another call's.
         currentCoroutineContext().ensureActive()
+        if (!isShown()) return
         if (waited < PATIENCE_SECONDS) continue
         Logger.info("Stopping what waits for Dispatch after '$waited' seconds", context = TAG)
         runCatching(stop).onFailure {
