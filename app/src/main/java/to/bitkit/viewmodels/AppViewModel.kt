@@ -6589,7 +6589,11 @@ class AppViewModel @Inject constructor(
                     .takeIf { _sendUiState.value.hardwareWalletId != null }
                     ?: walletRepo.balanceState.value.maxSendOnchainSats
             }
-            SendMethod.LIGHTNING -> walletRepo.balanceState.value.maxSendLightningSats
+            SendMethod.LIGHTNING -> {
+                // Another payment, as one under an allowance, can have spent much of it since the review opened.
+                walletRepo.refreshMaxSendLightning()
+                walletRepo.balanceState.value.maxSendLightningSats
+            }
         }
         if (
             spentSats > BigDecimal.valueOf(balanceToCheck.toLong())

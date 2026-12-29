@@ -15,6 +15,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -2060,6 +2061,27 @@ class WalletRepoTest : BaseUnitTest() {
         sut.refreshMaxSendLightning()
 
         assertEquals(1_000u, sut.balanceState.value.maxSendLightningSats)
+    }
+
+    @Test
+    fun `funds that came to spark since the last run count for the spending limit before the node runs`() = test {
+        val sparkState = MutableStateFlow(SparkState())
+        sut = createSut(spark = sparkRepoWith(sparkState))
+        whenever(deriveBalanceStateUseCase.invoke())
+            .thenReturn(Result.success(BalanceState(maxSendLightningSats = 1_000u)))
+        sut.syncBalances()
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting)))
+        // The balances wait for the node.
+        whenever(deriveBalanceStateUseCase.invoke()).doSuspendableAnswer { awaitCancellation() }
+
+        sparkState.update { it.copy(balanceSats = 100_000uL) }
+        sut.refreshMaxSendLightning()
+        assertEquals(1_000uL, sut.balanceState.value.maxSendLightningSats, "Spark isn't ready")
+
+        sparkState.update { it.copy(isReady = true) }
+        sut.refreshMaxSendLightning()
+        assertEquals(SparkFees.sendableSats(100_000uL), sut.balanceState.value.maxSendLightningSats)
     }
 
     @Test

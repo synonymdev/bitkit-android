@@ -3818,6 +3818,10 @@ class PaykitWalletRequestsTest {
         val screen = object : PaykitPaymentScreen {
             override fun isShown() = true
 
+            override fun onTold() {
+                began += "told"
+            }
+
             override fun onBegan(attemptId: String) {
                 began += attemptId
             }
@@ -3836,8 +3840,8 @@ class PaykitWalletRequestsTest {
         sut.pay(RequestId(PAYER_BYTES, ByteArray(32) { 1 }), plan, reviewed) { true }
         stage.began("none")
 
-        assertEquals(listOf(listOf("attempt"), listOf("attempt")), beganWhilePaying)
-        assertEquals(listOf("attempt"), began)
+        assertEquals(List(2) { listOf("told", "attempt") }, beganWhilePaying)
+        assertEquals(listOf("told", "attempt"), began)
         assertEquals("attempt", sut.attempt("attempt")?.paymentHash)
         assertNull(sut.attempt("none"))
     }

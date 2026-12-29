@@ -195,7 +195,7 @@ class LightningRepo @Inject constructor(
     val lastKnownChannels = _lastKnownChannels.asStateFlow()
 
     /** How many channels the running node listed last, null until it did and after a wipe. */
-    private val listedChannelCount = MutableStateFlow<Int?>(null)
+    private val listedChannelCount = MutableStateFlow<ListedChannelCount?>(null)
 
     /** The cache as read last, null until the first read, for [canPayWithSparkAlone], which can't wait for one. */
     private val cached = MutableStateFlow<AppCacheData?>(null)
@@ -278,10 +278,13 @@ class LightningRepo @Inject constructor(
         scope.launch { cacheStore.data.collect { data -> cached.update { data } } }
     }
 
-    private suspend fun keepChannelCount(count: Int) {
-        runSuspendCatching { cacheStore.setKnownChannelCount(count) { listedChannelCount.value == count } }
-            .onFailure { Logger.warn("Failed to keep the number of channels '$count'", it, context = TAG) }
+    private suspend fun keepChannelCount(listed: ListedChannelCount) {
+        runSuspendCatching { cacheStore.setKnownChannelCount(listed.count) { listedChannelCount.value === listed } }
+            .onFailure { Logger.warn("Failed to keep the number of channels '${listed.count}'", it, context = TAG) }
     }
+
+    /** The number of channels in one listing. No two are equal, so a count that failed to be kept comes again. */
+    private class ListedChannelCount(val count: Int)
 
     private fun observeConnectivityForSyncRetry() {
         scope.launch {
@@ -2094,6 +2097,12 @@ class LightningRepo @Inject constructor(
             cached,
         ) { _, _, _ -> }
 
+    /** How much Spark alone can pay now, see [canPayWithSparkAlone]: 0 while it can't. */
+    val sparkAloneSats: Flow<ULong>
+        get() = sparkAloneChanges
+            .map { if (canPayWithSparkAlone(1uL)) sparkRepo.state.value.sendableSats else 0uL }
+            .distinctUntilChanged()
+
     private fun paymentHash(bolt11: String): String? =
         runCatching { Bolt11Invoice.fromStr(bolt11).paymentHash() }.getOrNull()
 
@@ -3902,7 +3911,7 @@ class LightningRepo @Inject constructor(
         listedChannelCount.update {
             val state = _lightningState.value
             // A later list publishes its own.
-            if (state.nodeLifecycleState.isRunning() && state.channels.size == count) count else it
+            if (state.nodeLifecycleState.isRunning() && state.channels.size == count) ListedChannelCount(count) else it
         }
     }
 

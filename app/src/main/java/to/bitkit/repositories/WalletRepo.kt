@@ -549,12 +549,21 @@ class WalletRepo @Inject constructor(
         result
     }
 
-    /** Re-derives the Spending limit from the published channels, without the balances call of [syncBalances]. */
+    /**
+     * Re-derives the Spending limit from the published channels and Spark, without the balances call of
+     * [syncBalances]. While the node isn't running only Spark tells what it is, once it is ready.
+     */
     fun refreshMaxSendLightning() {
         _balanceState.update {
             val state = lightningRepo.lightningState.value
-            if (!state.nodeLifecycleState.isRunning()) return@update it
-            val maxSendSats = maxOf(state.channels.totalNextOutboundHtlcLimitSats(), sparkRepo.state.value.sendableSats)
+            val spark = sparkRepo.state.value
+            val maxSendSats = when {
+                state.nodeLifecycleState.isRunning() ->
+                    maxOf(state.channels.totalNextOutboundHtlcLimitSats(), spark.sendableSats)
+
+                spark.isReady -> spark.sendableSats
+                else -> return@update it
+            }
             it.copy(maxSendLightningSats = maxSendSats)
         }
     }
