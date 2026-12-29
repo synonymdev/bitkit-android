@@ -4107,7 +4107,11 @@ class PaykitWalletRequestsTest {
         val told = mutableListOf<String>()
         val effects = recordingEffects(onPaidAutomatically = { attempt, _ -> told += attempt.attemptId }) { _, _ -> }
         var open: NativeWallet? = wallet
-        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), effects = effects, openWallet = { open })
+        val sut = createSut(
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            effects = effects,
+            openWallet = { open },
+        )
         whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
             sut.journal.begin(lightningAttempt().copy(allowance = "0303"))
             stage.began("attempt")
