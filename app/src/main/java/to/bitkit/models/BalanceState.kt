@@ -30,4 +30,6 @@ data class BalanceState(
     val totalHardwareSats get() = hardwareWallets.fold(0uL) { acc, wallet -> acc.safe() + wallet.sats.safe() }
 
     val totalWithHardwareSats get() = totalSats.safe() + totalHardwareSats.safe()
+
+    fun withoutSparkSplit() = copy(sparkBalanceSats = null, sparkPendingDepositSats = null)
 }
