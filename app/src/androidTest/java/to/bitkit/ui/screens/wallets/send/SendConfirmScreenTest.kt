@@ -88,7 +88,6 @@ class SendConfirmScreenTest {
                         uiState = SendUiState(
                             amount = 21_000u,
                             isPaymentRequest = true,
-                            isSubscriptionPayment = true,
                             isAmountInputValid = true,
                             payMethod = SendMethod.LIGHTNING,
                             contactPaymentId = request.key,

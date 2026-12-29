@@ -43,6 +43,7 @@ import to.bitkit.services.paykit.PaykitSubscriptionRole
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
+import to.bitkit.services.paykit.isReadingForList
 import to.bitkit.services.paykit.notListedError
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.services.paykit.stubRecurringForLists
@@ -154,6 +155,32 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
             state.subscriptions.map { it.role },
         )
         assertTrue(state.hasLoaded)
+    }
+
+    @Test
+    fun `while a payment by hand comes first the subscriptions stay as they were`() = test {
+        val payment = CompletableDeferred<Unit>()
+        var listed = listOf(running)
+        var isPaying = false
+        whenever(requests.recurringRequests()).doSuspendableAnswer {
+            if (isPaying && isReadingForList()) payment.await()
+            listed
+        }
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        val sut = createSut()
+        advanceUntilIdle()
+        val before = sut.uiState.value
+        assertEquals(1, before.subscriptions.size)
+
+        isPaying = true
+        listed = listOf(running, proposal)
+        requestChanges.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(before, sut.uiState.value)
+
+        payment.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(2, sut.uiState.value.subscriptions.size)
     }
 
     @Test
@@ -723,6 +750,23 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
 
         assertTrue(isCanceled)
         verify(requests, times(2)).recurringRequests()
+    }
+
+    @Test
+    fun `whether a cancel shows in the list is read at once, also while a payment by hand comes first`() = test {
+        stubLoaded()
+        val sut = createSut()
+        advanceUntilIdle()
+        whenever(requests.recurringRequests()).doSuspendableAnswer {
+            if (isReadingForList()) awaitCancellation()
+            emptyList()
+        }
+
+        val canceling = backgroundScope.launch { sut.cancel(sut.subscription(running.key)) }
+        advanceUntilIdle()
+
+        assertTrue(canceling.isCompleted)
+        assertEquals(listOf(sentSubscription.id), sut.uiState.value.subscriptions.map { it.id })
     }
 
     @Test

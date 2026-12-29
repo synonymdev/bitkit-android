@@ -9,9 +9,11 @@ import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import org.junit.Test
@@ -38,6 +40,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.doubtSinceLoss
+import to.bitkit.services.paykit.isReadingForList
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
 import to.bitkit.utils.AppError
@@ -111,6 +114,81 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         posted = setOf(2)
         sut.presentNext({ false }) { _, _ -> }
         verify(notifications, never()).removeSettled(setOf(2), incoming)
+    }
+
+    @Test
+    fun `nothing is looked for to open while the user waits for a payment by hand, and it opens after it`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
+        whenever(requests.recurringRequests()).thenReturn(emptyList())
+        val payment = CompletableDeferred<Unit>()
+        whenever(requests.awaitPaymentsByHand()).doSuspendableAnswer { payment.await() }
+        val shown = mutableListOf<String>()
+        val sut = presenter()
+
+        val looks = listOf(
+            launch { sut.presentNextAllowance({ true }) {} },
+            launch { sut.presentNextSubscription({ true }) {} },
+            launch { sut.presentNext({ true }) { request, _ -> shown += request.key } },
+        )
+        verify(allowances, never()).allowances()
+        verify(requests, never()).recurringRequests()
+        verify(requests, never()).incomingRequests()
+        // What the user opened meanwhile is still marked.
+        val marking = launch { sut.markShown(payable(seed = 2)) }
+        assertTrue(marking.isCompleted)
+
+        payment.complete(Unit)
+        looks.joinAll()
+        assertEquals(listOf(payable().key), shown)
+    }
+
+    @Test
+    fun `the changes during a look for the next request fold into one more look`() = test {
+        val news = MutableSharedFlow<Unit>()
+        whenever(requests.changes).thenReturn(news)
+        whenever(allowances.updates).thenReturn(MutableSharedFlow())
+        val look = CompletableDeferred<Unit>()
+        var looks = 0
+        val sut = presenter()
+        val following = launch {
+            sut.changes.collect {
+                looks++
+                look.await()
+            }
+        }
+
+        repeat(4) { news.emit(Unit) }
+        look.complete(Unit)
+
+        assertEquals(2, looks)
+        following.cancel()
+    }
+
+    @Test
+    fun `a look for the next request that began waits for no payment by hand, so a wipe doesn't either`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        posted = setOf(1)
+        // As a read for a list does once the user pays by hand.
+        suspend fun <T> asked(answer: T): T = answer.also { if (isReadingForList()) awaitCancellation() }
+        whenever(requests.incomingRequests()).doSuspendableAnswer { asked(listOf(payable())) }
+        whenever(requests.duePayments()).doSuspendableAnswer { asked(emptyList()) }
+        whenever(requests.recurringRequests()).doSuspendableAnswer { asked(emptyList()) }
+        whenever(requests.listedKeys()).doSuspendableAnswer { asked(emptySet()) }
+        whenever(requests.destinations(any(), anyOrNull())).doSuspendableAnswer { asked(emptyList()) }
+        val shown = mutableListOf<String>()
+        val sut = presenter()
+
+        for (look in listOf<suspend () -> Unit>(
+            { sut.presentNextSubscription({ true }) {} },
+            { sut.presentNext({ true }) { request, _ -> shown += request.key } },
+        )) {
+            val looking = launch { look() }
+            val wipe = launch { sut.resetForWipe() }
+            assertTrue(looking.isCompleted)
+            assertTrue(wipe.isCompleted)
+        }
+        assertEquals(listOf(payable().key), shown)
     }
 
     @Test

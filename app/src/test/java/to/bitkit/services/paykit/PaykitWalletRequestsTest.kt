@@ -4884,6 +4884,28 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, listed.paidWith)
     }
 
+    @Test
+    fun `only what shows how a request was paid reads the payments`() = runTest {
+        val id = RequestId(PAYER_BYTES, ByteArray(32) { 1 })
+        val payment = mock<PaymentEntry> {
+            on { attemptId } doReturn "attempt"
+            on { payee } doReturn id.payee
+            on { requestHash } doReturn id.requestHash
+            on { endpoint } doReturn PaykitBitcoin.LIGHTNING_BOLT11
+            on { paidByMethod } doReturn true
+        }
+        val requests = requestList(request(1, OneTimeRequestStatus.PAID))
+        whenever(wallet.requests()).thenReturn(requests)
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+
+        val decidedBy = sut.receivedRequests() + sut.requestsOf(PAYER)
+
+        assertEquals(List(2) { PaykitIncomingRequest.Status.PAID }, decidedBy.map { it.status })
+        verify(wallet, never()).payments()
+        val shown = sut.incomingRequests() + sut.receivedSoFar()
+        assertEquals(List(2) { PaykitMethodAttempt.Rail.LIGHTNING }, shown.map { it.paidWith })
+    }
+
     private fun onchainAttempt(attemptId: String, viaSpending: Boolean) = PaykitMethodAttempt(
         attemptId = attemptId,
         endpoint = PaykitBitcoin.onchainIdentifiers().first(),
@@ -6170,6 +6192,165 @@ class PaykitWalletRequestsTest {
         sut.expireReads()
         sut.receivedRequests()
         verify(wallet, times(6)).requests()
+    }
+
+    /** What the lists read of the wallet, in order. */
+    private suspend fun listReads(): MutableList<String> {
+        val reads = mutableListOf<String>()
+        whenever(wallet.requests()).doSuspendableAnswer { requestList().also { reads += "requests" } }
+        whenever(wallet.payments()).doSuspendableAnswer { emptyList<PaymentEntry>().also { reads += "payments" } }
+        whenever(wallet.recurringRequests()).doSuspendableAnswer {
+            recurringRequestList().also { reads += "recurringRequests" }
+        }
+        return reads
+    }
+
+    /** Has the lists read again after news, as each screen that shows them does. */
+    private fun TestScope.showNews(sut: PaykitWalletRequests): List<Deferred<Any>> {
+        sut.notifyChanged()
+        val reads = listOf<suspend () -> Any>(sut::incomingRequests, sut::recurringForLists)
+        return reads.map { read -> async { readingForList { read() } } }.also { runCurrent() }
+    }
+
+    @Test
+    fun `no list is read while a payment by hand waits for its answer, and each once after it`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val reads = listReads()
+        val report = receiveReport()
+        // News comes before Paykit is told to pay, and after.
+        whenever(wallet.receive()).doSuspendableAnswer { report.also { delay(2.seconds) } }
+        val answer = CompletableDeferred<Unit>()
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            answer.await()
+            paid
+        }
+        val payment = async { sut.pay(RequestId(PAYER_BYTES, HASH), byHand) }
+        runCurrent()
+
+        val screens = List(3) {
+            advanceTimeBy(1.seconds)
+            showNews(sut)
+        }.flatten()
+        sut.readLists(wallet)
+        verify(wallet).payRequest(any(), any())
+        assertEquals(emptyList(), reads)
+        assertTrue(screens.all { it.isActive })
+
+        answer.complete(Unit)
+        payment.await()
+        reads.clear()
+        screens.awaitAll()
+        assertEquals(listOf("payments", "recurringRequests", "requests"), reads.sorted())
+    }
+
+    @Test
+    fun `a list being read as the user pays by hand is read to its end, and the next one only after the answer`() =
+        runTest {
+            val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+            val reads = listReads()
+            val payments = CompletableDeferred<List<PaymentEntry>>()
+            whenever(wallet.payments()).doSuspendableAnswer {
+                reads += "payments"
+                payments.await()
+            }
+            reads.clear()
+            val answer = CompletableDeferred<Unit>()
+            whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+                answer.await()
+                paid
+            }
+            val screen = async { readingForList { sut.incomingRequests() } }
+            val feed = launch { sut.readLists(wallet) }
+            runCurrent()
+            val payment = async { sut.pay(RequestId(PAYER_BYTES, HASH), byHand) }
+            runCurrent()
+
+            payments.complete(emptyList())
+            runCurrent()
+            assertTrue(feed.isCompleted, "The feed goes on")
+            assertTrue(screen.isActive)
+            assertEquals(listOf("payments"), reads)
+
+            answer.complete(Unit)
+            payment.await()
+            screen.await()
+            assertTrue("requests" in reads)
+        }
+
+    @Test
+    fun `the lists are read within a second once nobody waits for a payment any more`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val reads = listReads()
+        val answers = Channel<Unit>(Channel.UNLIMITED)
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+            answers.receive()
+            paid
+        }
+        var isShown = true
+        val left = async { sut.pay(RequestId(PAYER_BYTES, HASH), byHand, reviewed) { isShown } }
+        runCurrent()
+        val screens = showNews(sut)
+
+        isShown = false
+        advanceTimeBy(1.seconds)
+        runCurrent()
+        assertTrue(screens.all { it.isCompleted })
+        assertTrue(left.isActive)
+
+        // The next payment counts by itself, also once the one that went on alone has its answer.
+        val next = async { sut.pay(RequestId(PAYER_BYTES, ByteArray(32) { 9 }), byHand) }
+        runCurrent()
+        answers.send(Unit)
+        left.await()
+        reads.clear()
+        val later = showNews(sut)
+        assertEquals(emptyList(), reads)
+
+        answers.send(Unit)
+        next.await()
+        later.awaitAll()
+    }
+
+    @Test
+    fun `however a payment by hand ends, the lists are read after it and wait for the next one`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val reads = listReads()
+        var pay: suspend () -> PaymentResult = { paid }
+        whenever(wallet.payRequest(any(), any())).doSuspendableAnswer { pay() }
+        val ends = mapOf<String, Pair<PaykitPaymentPlan, suspend () -> PaymentResult>>(
+            "answered" to (byHand to { paid }),
+            "threw" to (byHand to { throw WalletException.Closed() }),
+            "threw before Paykit was told to pay" to (byHand.copy(sendMax = true) to { error("Paid") }),
+            "was given up" to (byHand to { awaitCancellation() }),
+        )
+        for ((name, end) in ends) {
+            val (plan, answer) = end
+            pay = answer
+            val payment = async { runCatching { sut.pay(RequestId(PAYER_BYTES, HASH), plan) } }
+            runCurrent()
+            assertEquals(name == "was given up", payment.isActive, name)
+            payment.cancelAndJoin()
+            reads.clear()
+            val screens = showNews(sut)
+            assertTrue(screens.all { it.isCompleted }, name)
+            assertTrue(reads.isNotEmpty(), name)
+
+            val nextAnswer = CompletableDeferred<Unit>()
+            pay = {
+                nextAnswer.await()
+                paid
+            }
+            val next = launch { sut.pay(RequestId(PAYER_BYTES, ByteArray(32) { 9 }), byHand) }
+            runCurrent()
+            reads.clear()
+            val waiting = showNews(sut)
+            assertEquals(emptyList(), reads, name)
+            next.cancelAndJoin()
+            waiting.awaitAll()
+            // It goes on alone, and the one after it waits for its answer.
+            nextAnswer.complete(Unit)
+            runCurrent()
+        }
     }
 
     @Test

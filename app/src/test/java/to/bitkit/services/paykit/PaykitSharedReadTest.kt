@@ -12,16 +12,25 @@ import org.junit.Test
 import org.mockito.kotlin.mock
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitSharedReadTest : BaseUnitTest() {
+    private val awaited = PaykitAwaitedPayments(CoroutineScope(testDispatcher + SupervisorJob()))
+
+    private fun <T> read(
+        news: () -> Long = { 0L },
+        nowMs: () -> Long = { 0L },
+        read: suspend (NativeWallet) -> T,
+    ) = PaykitSharedRead(CoroutineScope(testDispatcher + SupervisorJob()), news, nowMs, awaited, read)
+
     @Test
     fun `who gives up while waiting for another read starts none of its own`() = test {
         var news = 0L
         var reads = 0
         val answer = CompletableDeferred<Unit>()
         val wallet = mock<NativeWallet>()
-        val sut = PaykitSharedRead(CoroutineScope(testDispatcher + SupervisorJob()), { news }, { 0L }) {
+        val sut = read({ news }, { 0L }) {
             val read = ++reads
             answer.await()
             read
@@ -45,7 +54,7 @@ class PaykitSharedReadTest : BaseUnitTest() {
         var nowMs = 2L
         var reads = 0
         val wallet = mock<NativeWallet>()
-        val sut = PaykitSharedRead(CoroutineScope(testDispatcher + SupervisorJob()), { 0L }, { nowMs }) { ++reads }
+        val sut = read(nowMs = { nowMs }) { ++reads }
         repeat(2) { assertEquals(1, sut.of(wallet)) }
 
         nowMs = 1L
@@ -60,7 +69,7 @@ class PaykitSharedReadTest : BaseUnitTest() {
         var nowMs = 5L
         var reads = 0
         val wallet = mock<NativeWallet>()
-        val sut = PaykitSharedRead(CoroutineScope(testDispatcher + SupervisorJob()), { 0L }, { nowMs }) {
+        val sut = read(nowMs = { nowMs }) {
             nowMs = 1L
             ++reads
         }
@@ -70,5 +79,34 @@ class PaykitSharedReadTest : BaseUnitTest() {
         }
         val since = sut.timed(wallet, sinceMs = 1L)
         assertEquals(2 to 1L, since.value to since.atMs)
+    }
+
+    @Test
+    fun `who decides by a list gets it at once while a payment by hand has it wait for a screen`() = test {
+        var news = 0L
+        val marks = mutableListOf<Boolean>()
+        val wallet = mock<NativeWallet>()
+        val sut = read({ news }) {
+            marks += isReadingForList()
+            marks.size
+        }
+        val answer = CompletableDeferred<Unit>()
+        val payment = launch { awaited.during(isShown = { true }) { answer.await() } }
+        runCurrent()
+        val screen = async { readingForList { sut.of(wallet) } }
+        runCurrent()
+
+        assertEquals(1, sut.of(wallet))
+        assertTrue(screen.isActive)
+        assertEquals(1, readingForList { sut.of(wallet) }, "What was read since the last news needs no other read")
+        news++
+        val later = async { readingForList { sut.of(wallet) } }
+        runCurrent()
+        assertTrue(later.isActive)
+
+        answer.complete(Unit)
+        payment.join()
+        assertEquals(listOf(2, 2), listOf(screen.await(), later.await()))
+        assertEquals(listOf(false, false), marks, "The others who get this read asked for more than a list")
     }
 }

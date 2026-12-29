@@ -197,7 +197,10 @@ class PaykitDuePeriodTest : BaseUnitTest() {
     }
 
     private suspend fun readOnce(service: PaykitWalletService) =
-        service.readFeedOnce(wallet, PaykitSendPasses()) { service.followRead(wallet, it) }
+        service.readFeedOnce(wallet, PaykitSendPasses()) {
+            service.followRead(wallet, it)
+            service.scheduleReminders(it)
+        }
 
     private suspend fun stubWallet() {
         whenever(wallet.receive()).thenReturn(report)

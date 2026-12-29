@@ -37,6 +37,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.isListIncomplete
+import to.bitkit.services.paykit.readingForList
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendDescribed
@@ -113,14 +114,17 @@ class SubscriptionsViewModel @Inject constructor(
         _uiState.update { it.copy(subscriptions = subscriptions.toImmutableList(), hasLoaded = hasLoaded) }
     }
 
-    /** Reads the subscriptions, which show unless a newer read began. Null when they couldn't be read. */
-    private suspend fun load(): List<PaykitSubscription>? {
+    /**
+     * Reads the subscriptions, which show unless a newer read began. Null when they couldn't be read. [decides] when
+     * more than what shows goes by them: then it waits for no payment, see [readingForList].
+     */
+    private suspend fun load(decides: Boolean = false): List<PaykitSubscription>? {
         val current = generation.incrementAndGet()
         val store = requests.storeVersion.value
         fun isCurrent() = current == generation.get() && store == requests.storeVersion.value
         return runSuspendCatching {
-            val recurring = requests.recurringForLists()
-            val subscriptions = subscriptionsOf(recurring, requests.sentForLists())
+            val (recurring, sent) = reading(decides) { requests.recurringForLists() to requests.sentForLists() }
+            val subscriptions = subscriptionsOf(recurring, sent)
             if (isCurrent()) {
                 listedStore = store
                 show(recurring.requests, subscriptions, hasLoaded = true)
@@ -136,16 +140,19 @@ class SubscriptionsViewModel @Inject constructor(
             // A failed read says nothing of what there is, unless none works later either.
             if (PaykitWalletService.isLasting(it)) listedStore = store
             _uiState.update { state -> state.copy(hasLoaded = listedStore == store) }
-            if (it.isListIncomplete()) showSoFar(store, ::isCurrent)
+            if (it.isListIncomplete()) showSoFar(store, decides, ::isCurrent)
         }.getOrNull()
     }
 
     // What the wallet has while it hasn't read all its records.
-    private suspend fun showSoFar(store: Long, isCurrent: () -> Boolean) = runSuspendCatching {
-        val recurring = requests.recurringSoFar()
-        val subscriptions = subscriptionsOf(recurring, requests.sentForLists())
+    private suspend fun showSoFar(store: Long, decides: Boolean, isCurrent: () -> Boolean) = runSuspendCatching {
+        val (recurring, sent) = reading(decides) { requests.recurringSoFar() to requests.sentForLists() }
+        val subscriptions = subscriptionsOf(recurring, sent)
         if (isCurrent()) show(recurring.requests, subscriptions, hasLoaded = listedStore == store)
     }.onFailure { Logger.warn("Failed to load the subscriptions there are so far", it, context = TAG) }
+
+    private suspend fun <T> reading(decides: Boolean, read: suspend () -> T): T =
+        if (decides) read() else readingForList(read)
 
     private fun clear(hasLoaded: Boolean) {
         received = emptyMap()
@@ -219,7 +226,7 @@ class SubscriptionsViewModel @Inject constructor(
     }.await()
 
     private suspend fun isChanged(before: PaykitSubscription): Boolean {
-        val subscriptions = load() ?: return false
+        val subscriptions = load(decides = true) ?: return false
         return subscriptions.firstOrNull { it.id == before.id }?.state != before.state
     }
 }

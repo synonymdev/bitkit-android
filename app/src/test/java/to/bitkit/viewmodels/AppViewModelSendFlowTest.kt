@@ -16461,6 +16461,34 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `only the review of a subscription's payment is one of a subscription`() = test {
+        val bolt11 = "lnbcrt1reviewtitle"
+        val destination = lightningDestination(bolt11)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        sut.setIsAuthenticated(true)
+
+        sut.openPaymentRequest(firstPeriod(), persistentListOf(), listOf(destination))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isSubscriptionPayment)
+        assertFalse(sut.sendUiState.value.isInitialSubscriptionPayment)
+        sut.hideSheet()
+        advanceUntilIdle()
+
+        openRequest(incomingRequest(), destination)
+        assertTrue(sut.sendUiState.value.isPaymentRequest)
+        assertFalse(sut.sendUiState.value.isSubscriptionPayment)
+        sut.hideSheet()
+        advanceUntilIdle()
+
+        openContact(private = { listOf(destination) })
+        assertEquals(testPublicKey, sut.sendUiState.value.contactPaymentId)
+        assertFalse(sut.sendUiState.value.isPaymentRequest)
+        assertFalse(sut.sendUiState.value.isSubscriptionPayment)
+    }
+
+    @Test
     fun `the first payment opens in place of the sheet that accepted its subscription`() = test {
         val request = incomingRequest()
         stubDestinations { refuse("waiting_for_list") }
