@@ -16835,7 +16835,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a request waits for the node while something could still pay it`() = test {
         val lightning = lightningDestination("lnbcrt1maybe")
         usdtState.value = UsdtWalletState(balance = 0uL)
-        val cases = mapOf<String, suspend () -> List<PaykitDestination>>(
+        val cases = mapOf<String, () -> List<PaykitDestination>>(
             "Spending isn't known to be short" to {
                 whenever(lightningRepo.isShortWithSparkAlone(any(), any())).thenReturn(false)
                 listOf(lightning)
@@ -16847,8 +16847,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             "it takes an address" to { listOf(lightning, onchainDestination(2_000u)) },
             "it takes USDT" to { listOf(lightning, usdtDestination(2_000_000u)) },
         )
+        stubShortSpending(lightning.payload)
         for ((name, change) in cases) {
-            stubShortSpending(lightning.payload)
+            whenever(lightningRepo.isShortWithSparkAlone(any(), any())).thenReturn(true)
+            whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
             val destinations = change()
 
             openRequest(incomingRequest(), *destinations.toTypedArray())
@@ -16884,7 +16886,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubShortSpending(lightning.payload)
         var isReadable = false
         val spark = MutableStateFlow(0)
-        whenever(lightningRepo.sparkAloneChanges).thenReturn(spark.map {})
+        doReturn(spark.map {}).whenever(lightningRepo).sparkAloneChanges
         whenever(transferRepo.activeTransfers).thenReturn(
             flow {
                 if (!isReadable) error("locked")
