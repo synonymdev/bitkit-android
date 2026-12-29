@@ -119,6 +119,9 @@ class PaykitAutomaticPaymentsTest {
         private const val ALLOWANCE = "0303"
         private const val PER_PAYMENT = 5_000uL
         private const val MINUTE = 60_000L
+
+        /** The calls of the wallet that wait for a payment under an Allowance. */
+        private val REST = setOf("recurringRequests", "payments", "resumePayments")
     }
 
     @get:Rule
@@ -3450,22 +3453,53 @@ class PaykitAutomaticPaymentsTest {
             requests.readLists(nativeWallet)
             sut.onReceived(isAtEnd = true, mayStart = true)
         }
-        val waiting = listOf(
-            launchNow { readingForList { requests.recurringForLists() } },
-            launchNow { readingForList { requests.incomingRequests() } },
-            launchNow {
-                requests.awaitAutomaticPayment()
-                nativeWallet.resumePayments()
-            },
-        )
+        val waiting = askForTheRest()
         assertEquals(emptyList(), calls)
         turn.unlock()
         waiting.joinAll()
 
-        assertEquals(listOf(request), paid.map { it.first })
-        val rest = listOf("recurringRequests", "payments", "resumePayments")
-        assertEquals("payUnderAllowance", calls.first { it in rest || it == "payUnderAllowance" })
-        assertEquals(rest.toSet(), rest.intersect(calls.toSet()))
+        assertPaidBeforeTheRest(request, calls)
+    }
+
+    @Test
+    fun `a request in an early part of the feed is paid before what waits, once its last part is read`() = runTest {
+        val calls = queueCalls(Mutex())
+        launchNow { sut.follow() }
+        startPaying()
+        requests.readLists(nativeWallet)
+        nowMs += MINUTE
+        calls.clear()
+        val request = receive(1, isTold = false)
+
+        sut.onArrived(report(message(), more = true))
+        val waiting = askForTheRest()
+        repeat(2) { sut.onArrived(report(more = true)) }
+        arrive(report())
+        assertEquals(emptySet(), REST.intersect(calls.toSet()))
+        sut.onReceived(isAtEnd = true, mayStart = true)
+        waiting.joinAll()
+
+        assertPaidBeforeTheRest(request, calls)
+    }
+
+    @Test
+    fun `a pass between two parts of the feed that can't pay yet leaves the rest waiting for the next one`() = runTest {
+        startPaying()
+        val request = receive(1)
+        sut.onArrived(report(message(), more = true))
+        pay = { refused(WalletException.RetryLater(failure("read_again"))) }
+        sut.pay()
+        assertFalse(requests.isAutomaticPaymentFirst)
+
+        arrive(report())
+        assertTrue(requests.isAutomaticPaymentFirst)
+        pay = { paidResult(it) }
+        sut.onReceived(isAtEnd = true, mayStart = true)
+        sut.pay()
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+
+        arrive(report())
+        assertFalse(requests.isAutomaticPaymentFirst, "That feed is over")
     }
 
     @Test
@@ -5881,9 +5915,24 @@ class PaykitAutomaticPaymentsTest {
         ),
     )
 
-    /** A read of the feed that got to its end and brought a message of the payee, up to where the lists are read. */
-    private suspend fun arrive() {
-        val report = report(message())
+    /** Asks for the [REST] of what the wallet does, which goes after a payment under an Allowance. */
+    private fun TestScope.askForTheRest() = listOf(
+        launchNow { readingForList { requests.recurringForLists() } },
+        launchNow { readingForList { requests.incomingRequests() } },
+        launchNow {
+            requests.awaitAutomaticPayment()
+            nativeWallet.resumePayments()
+        },
+    )
+
+    private fun assertPaidBeforeTheRest(request: String, calls: List<String>) {
+        assertEquals(listOf(request), paid.map { it.first })
+        assertEquals("payUnderAllowance", calls.first { it in REST || it == "payUnderAllowance" })
+        assertEquals(REST, REST.intersect(calls.toSet()))
+    }
+
+    /** The end of the feed, by default with a message of the payee, up to where the lists are read. */
+    private suspend fun arrive(report: WalletReceiveReport = report(message())) {
         sut.onRead()
         sut.onArrived(report)
         requests.showRead(nativeWallet, hasEvents = true)

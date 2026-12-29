@@ -880,13 +880,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         feedTest {
             val service = createSut(StandardTestDispatcher(testScheduler))
             val wallet = mock<NativeWallet>()
-            val report = report(events = listOf(mock()))
-            stubReads(wallet, ArrayDeque(listOf(report)))
+            val part = report(more = true, events = listOf(newsEvent()))
+            val report = report()
+            stubReads(wallet, ArrayDeque(listOf(part, report)))
             whenever(requests.hasReadLists).thenReturn(true)
             service.runIfCurrent(wallet, isCurrent = true)
             runCurrent()
 
             inOrder(automaticPayments, requests) {
+                verify(automaticPayments).onArrived(part)
+                verify(requests).onRead(wallet, part)
                 verify(automaticPayments).onArrived(report)
                 verify(requests).onRead(wallet, report)
                 verifyBlocking(requests) { showRead(wallet, hasEvents = true) }

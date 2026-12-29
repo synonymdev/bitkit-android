@@ -297,6 +297,10 @@ class PaykitAutomaticPayments internal constructor(
     // there. Only used under [reviewMutex].
     private var unstarted = emptySet<String>()
 
+    // Whether an earlier part of the feed now read brought a message of a contact whose Allowance pays.
+    @Volatile
+    private var hasArrived = false
+
     // The new Allowances [startNew] read the feed for in vain. They wait for the feed's next read that brings all, as
     // another one of their own would only find the same.
     @Volatile
@@ -416,12 +420,16 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * What a read of the feed brought, before anything follows it. If it is of a contact whose Allowance pays, as read
-     * last, the rest waits for the payment that can come of it. This asks the wallet for nothing.
+     * last, the rest waits for the payment that can come of it, up to the feed's end if there is more to read. This
+     * asks the wallet for nothing.
      */
     fun onArrived(report: WalletReceiveReport) {
         val senders = report.senders()
-        val isExpected = allowances.entries.value.orEmpty().any { it.mayPay && it.counterparty in senders }
+        val hasNew = allowances.entries.value.orEmpty().any { it.mayPay && it.counterparty in senders }
+        // A pass that ran since an earlier part may have had to leave what that brought.
+        val isExpected = hasNew || hasArrived
         if (isExpected) requests().expectAutomaticPayment()
+        hasArrived = isExpected && report.more && !report.stopped
     }
 
     /**
