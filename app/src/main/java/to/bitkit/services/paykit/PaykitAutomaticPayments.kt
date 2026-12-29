@@ -145,21 +145,33 @@ class PaykitAutomaticPayments internal constructor(
         fun canSend(sats: ULong): Boolean
     }
 
-    private class LightningPayingWallet(private val lightningRepo: Lazy<LightningRepo>) : PayingWallet {
+    internal class LightningPayingWallet(private val lightningRepo: Lazy<LightningRepo>) : PayingWallet {
+        // The node and Spark are looked at together, so that a node that starts to run and Spark, which can pay beside
+        // it then, start one pass. Each state of the node counts, also one that the next has replaced already.
         override val becameReady: Flow<Unit> = flow {
+            val repo = lightningRepo.get()
             emitAll(
-                merge(
-                    lightningRepo.get().lightningState.map { it.nodeLifecycleState.isRunning() to canNodePay(it) }
-                        .distinctUntilChanged()
-                        .filter { (isRunning) -> isRunning }
-                        .map { },
-                    // Only more than before, as a payment leaves less and mustn't start the next pass.
-                    lightningRepo.get().sparkAloneSats
-                        .runningFold(0uL to 0uL) { (_, before), now -> before to now }
-                        .filter { (before, now) -> now > before }
-                        .map { },
-                ),
+                merge(repo.lightningState, repo.sparkAloneChanges.map { null })
+                    .runningFold(Funds() to Funds()) { (_, before), node ->
+                        before to Funds(
+                            isNodeRunning = node?.nodeLifecycleState?.isRunning() ?: before.isNodeRunning,
+                            usableChannels = node?.channels?.count { it.isUsable } ?: before.usableChannels,
+                            sparkSats = repo.sparkPayableSats(),
+                        )
+                    }
+                    .filter { (before, now) -> now.isNews(before) }
+                    .map { },
             )
+        }
+
+        private data class Funds(
+            val isNodeRunning: Boolean = false,
+            val usableChannels: Int = 0,
+            val sparkSats: ULong = 0uL,
+        ) {
+            // Only more than before: a payment leaves Spark less, and mustn't start the next pass.
+            fun isNews(before: Funds): Boolean = sparkSats > before.sparkSats ||
+                isNodeRunning && (!before.isNodeRunning || usableChannels > before.usableChannels)
         }
 
         // Spark pays whenever the node can't, so it needs no usable channel. Before the node runs the payment method

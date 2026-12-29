@@ -102,7 +102,6 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
-import to.bitkit.data.MAX_SPARK_SEND_HASHES
 import to.bitkit.data.ProfileRemovalPending
 import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
@@ -3432,13 +3431,13 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `what spark alone can pay follows its funds until the node runs`() = test {
+    fun `what spark can pay follows its funds, alone and once the node runs`() = test {
         launchWhileNodeStarts()
         val spark = MutableStateFlow(SparkState())
         whenever(sparkRepo.state).thenReturn(spark)
         whenever(sparkRepo.canSend(1uL)).thenAnswer { spark.value.canSend(1uL) }
         val sats = mutableListOf<ULong>()
-        val watching = launch { sut.sparkAloneSats.toList(sats) }
+        val watching = launch { sut.sparkAloneChanges.map { sut.sparkPayableSats() }.toList(sats) }
         runCurrent()
 
         for (balance in listOf(1_000uL, 5_000uL, 0uL, 2_000uL)) {
@@ -3446,11 +3445,28 @@ class LightningRepoTest : BaseUnitTest() {
             runCurrent()
         }
         startNodeForTesting()
+        spark.value = SparkState(isReady = true, balanceSats = 5_000uL)
+        runCurrent()
+        spark.value = SparkState(isReady = false, balanceSats = 5_000uL)
         runCurrent()
         watching.cancel()
 
-        assertEquals(listOf(0uL, 997uL, 4_987uL, 0uL, 1_995uL, 0uL), sats)
+        assertEquals(listOf(0uL, 997uL, 4_987uL, 0uL, 1_995uL, 4_987uL, 0uL), sats.withoutRepeats())
     }
+
+    @Test
+    fun `spark can pay nothing before the node runs while a channel is known`() = test {
+        launchWhileNodeStarts(knownNode.copy(knownChannelCount = 1))
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true, balanceSats = 1_000uL)))
+        whenever(sparkRepo.canSend(1uL)).thenReturn(true)
+        assertEquals(0uL, sut.sparkPayableSats())
+
+        startNodeForTesting()
+
+        assertEquals(997uL, sut.sparkPayableSats())
+    }
+
+    private fun List<ULong>.withoutRepeats() = filterIndexed { i, sats -> i == 0 || this[i - 1] != sats }
 
     @Test
     fun `a node that can't list its channels leaves their number as it was known`() = test {
@@ -3517,10 +3533,14 @@ class LightningRepoTest : BaseUnitTest() {
         startNodeForTesting()
     }
 
-    /** Has Spark ask twice before it pays, as it does: when it prepared the payment, and right before it sends. */
+    /**
+     * Has Spark ask twice before it pays, as it does: when it prepared the payment, and right before it sends. With
+     * [beforeRetry] that send fails for its leaves, so Spark asks once more before it tries again.
+     */
     private suspend fun stubSparkSend(
         whilePreparing: suspend () -> Unit = {},
         betweenChecks: suspend () -> Unit = {},
+        beforeRetry: (suspend () -> Unit)? = null,
         onSent: () -> Unit = {},
     ) {
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
@@ -3530,6 +3550,10 @@ class LightningRepoTest : BaseUnitTest() {
                 check(authorize())
                 betweenChecks()
                 check(authorize())
+                beforeRetry?.let {
+                    it()
+                    check(authorize())
+                }
             }.map {
                 onSent()
                 "hash"
@@ -3570,7 +3594,7 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Test
     fun `spark alone pays after an update once the node listed all its sends, but none of those`() = test {
-        for (count in listOf(2, MAX_SPARK_SEND_HASHES + 1)) {
+        for (count in listOf(2, 200)) {
             // An older version kept that the node listed its sends, not whether it dropped some of them since.
             val older = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true, knownChannelCount = 0)))
             sut = repoWith(older)
@@ -3578,7 +3602,7 @@ class LightningRepoTest : BaseUnitTest() {
             whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
             assertFalse(sut.canPayWithSparkAlone(1_000uL, "another"), "$count sends, not listed since")
 
-            // None of the invoices tells when it expires, so only so many of them are kept.
+            // None of the invoices tells when it expires, so all of them are kept.
             val sends = List(count) { nodeSend("paid$it", PaymentStatus.SUCCEEDED) }
             whenever(lightningService.listPayments()).thenReturn(sends)
             startNodeForTesting()
@@ -3586,7 +3610,7 @@ class LightningRepoTest : BaseUnitTest() {
             sut.setInitNodeLifecycleState()
 
             assertFalse(sut.canPayWithSparkAlone(1_000uL, "paid0"), "the node paid it, of $count")
-            assertEquals(count <= MAX_SPARK_SEND_HASHES, sut.canPayWithSparkAlone(1_000uL, "another"), "$count sends")
+            assertTrue(sut.canPayWithSparkAlone(1_000uL, "another"), "$count sends")
         }
     }
 
@@ -3728,6 +3752,37 @@ class LightningRepoTest : BaseUnitTest() {
         assertIs<PaymentPendingException>(payment.exceptionOrNull())
         assertEquals(0, sends)
         assertFalse(sut.isSparkSend("bolt11"), "The node's send must stay the latest")
+    }
+
+    @Test
+    fun `an ordinary spark send isn't sent, or tried again, once the node listed one of its invoice`() = test {
+        for (listedBefore in listOf(null, "send", "retry")) {
+            val store = CacheStore(InMemoryDataStore(knownNode))
+            sut = repoWith(store)
+            startNodeForTesting()
+            whenever(lightningService.listPayments()).thenReturn(emptyList())
+            whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+            var tries = 0
+            var sends = 0
+            stubSparkSend(
+                betweenChecks = { if (listedBefore == "send") store.addLdkSendHash("bolt11") },
+                beforeRetry = {
+                    tries++
+                    if (listedBefore == "retry") store.addLdkSendHash("bolt11")
+                },
+                onSent = { sends++ },
+            )
+
+            val payment = sut.payInvoice("bolt11", 1_000uL)
+
+            assertEquals(if (listedBefore == "send") 0 else 1, tries, "Listed before the $listedBefore")
+            assertEquals(if (listedBefore == null) 1 else 0, sends, "Listed before the $listedBefore")
+            if (listedBefore == null) {
+                payment.getOrThrow()
+            } else {
+                assertIs<PaymentPendingException>(payment.exceptionOrNull())
+            }
+        }
     }
 
     @Test
