@@ -455,8 +455,11 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     private suspend fun canPayNow(): Boolean = withContext(ioDispatcher) {
-        runSuspendCatching { coveredBy(payingAllowances()).any { it.sats?.let(::canPay) == true } }.getOrDefault(false)
+        runSuspendCatching { hasPayable(payingAllowances()) }.getOrDefault(false)
     }
+
+    private suspend fun hasPayable(paying: List<PaykitAllowance>): Boolean =
+        coveredBy(paying).any { it.sats?.let(::canPay) == true }
 
     /**
      * After each `receive`, which first settled what a restore left open: [follow] pays. Which Allowances pay is noted
@@ -510,6 +513,8 @@ class PaykitAutomaticPayments internal constructor(
         val paying = startNew(wallet)
         if (paying.isEmpty()) return
         requests().awaitPaymentsByHand()
+        // Only now, as the lists and what opens by itself would wait for each pass that has nothing to pay as well.
+        if (!requests().isAutomaticPaymentFirst && hasPayable(paying)) requests().expectPaymentInPass()
         if (isReconciled(wallet)) payCovered(endEarlier(wallet, paying))
     }
 

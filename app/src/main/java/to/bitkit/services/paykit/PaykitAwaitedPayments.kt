@@ -105,9 +105,12 @@ internal class PaykitAwaitedPayments(private val scope: CoroutineScope) {
         expected.getAndSet(null)?.cancel()
     }
 
-    /** Runs a [pass] of the automatic payments. The rest waits for it until it ended, or [endAutomatic]. */
+    /**
+     * Runs a [pass] of the automatic payments. The rest waits for it until it ended, or [endAutomatic]: from the start
+     * if a payment was expected, or else from [expectInPass] on, as most passes find nothing to pay.
+     */
     suspend fun duringPass(pass: suspend () -> Unit) {
-        val time = expected.get() ?: automaticFirst().apply { start() }
+        val time = expected.get() ?: automaticFirst()
         // In this order, so that nothing comes between. What arrives from now on is the next pass's.
         passing.set(time)
         expected.compareAndSet(time, null)
@@ -116,6 +119,11 @@ internal class PaykitAwaitedPayments(private val scope: CoroutineScope) {
         } finally {
             time.cancel()
         }
+    }
+
+    /** The pass that runs found something to pay. This does nothing once the rest waited for it. */
+    fun expectInPass() {
+        passing.get()?.start()
     }
 
     /** The rest waits for no payment under an Allowance any more. */

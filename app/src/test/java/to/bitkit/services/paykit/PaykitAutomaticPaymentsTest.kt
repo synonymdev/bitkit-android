@@ -3634,6 +3634,62 @@ class PaykitAutomaticPaymentsTest {
         }
 
     @Test
+    fun `the rest doesn't wait for a pass while it finds nothing to pay`() = runTest {
+        startPaying()
+        val reasons = mapOf<String, () -> Unit>(
+            "a request above the limit" to { receive(1, sats = PER_PAYMENT + 1uL) },
+            "a request the node can't pay yet" to {
+                receive(2)
+                payingWallet.isReady = false
+            },
+            "nothing asked for" to { received.clear() },
+        )
+        for ((reason, happens) in reasons) {
+            happens()
+            arrive()
+            sut.onReceived(isAtEnd = true, mayStart = true)
+            assertFalse(requests.isAutomaticPaymentFirst, reason)
+            val review = CompletableDeferred<Unit>()
+            whenever(nativeWallet.keptPeer(PAYEE_BYTES)).doSuspendableAnswer {
+                review.await()
+                keptPeer
+            }
+
+            val pass = startPass()
+            assertTrue(pass.isActive, reason)
+            assertFalse(requests.isAutomaticPaymentFirst, reason)
+            review.complete(Unit)
+            pass.join()
+            assertFalse(requests.isAutomaticPaymentFirst, reason)
+        }
+        assertEquals(emptyList(), paid)
+    }
+
+    @Test
+    fun `the rest waits again for no pass that the user's own payment went before`() = runTest {
+        startPaying()
+        receive(1)
+        val waits = mutableListOf<Boolean>()
+        pay = {
+            waits += requests.isAutomaticPaymentFirst
+            paidResult(it)
+        }
+        val review = CompletableDeferred<Unit>()
+        whenever(nativeWallet.keptPeer(PAYEE_BYTES)).doSuspendableAnswer {
+            review.await()
+            keptPeer
+        }
+
+        val pass = startPass()
+        requests.endAutomaticPayment()
+        review.complete(Unit)
+        pass.join()
+
+        assertEquals(1, paid.size)
+        assertEquals(listOf(false), waits)
+    }
+
+    @Test
     fun `nothing waits for a payment under an allowance any more once its wallet closes`() = runTest {
         startPaying()
         val following = launchNow { sut.follow() }

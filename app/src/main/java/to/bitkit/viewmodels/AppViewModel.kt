@@ -275,6 +275,7 @@ import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.pushNotification
+import to.bitkit.ui.screens.paymentrequests.PaykitNextToOpen
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
 import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
@@ -2943,21 +2944,24 @@ class AppViewModel @Inject constructor(
     private suspend fun presentNextPaymentRequest() {
         if (!arePaykitPaymentsOn()) return
         if (!walletRepo.walletExists()) return
-        val isAllowanceShown = settingsStore.areAllowancesEnabled.first() &&
-            paymentRequestPresenter.presentNextAllowance(canPresent = ::canPresentPaymentRequest) {
-                showSheet(Sheet.Allowance(AllowanceRoute.Review(it.id)))
-            }
-        if (isAllowanceShown) return
-        val isSubscriptionShown = paymentRequestPresenter.presentNextSubscription(
+        paymentRequestPresenter.presentNext(
+            withAllowances = settingsStore.areAllowancesEnabled.first(),
             canPresent = ::canPresentPaymentRequest,
         ) {
-            showSheet(Sheet.Subscription(SubscriptionRoute.Review(it.id)))
-        }
-        if (isSubscriptionShown) return
-        paymentRequestPresenter.presentNext(canPresent = ::canPresentPaymentRequest) { request, destinations ->
-            // Without its ways it is the one of a reminder the user tapped. That waited for a deletion too, but it is
-            // presented only once, so nothing would bring it back from here.
-            openPaymentRequest(request, persistentListOf(), destinations, opensByItself = destinations != null)
+            when (it) {
+                is PaykitNextToOpen.Allowance -> showSheet(Sheet.Allowance(AllowanceRoute.Review(it.allowance.id)))
+                is PaykitNextToOpen.Subscription ->
+                    showSheet(Sheet.Subscription(SubscriptionRoute.Review(it.subscription.id)))
+
+                // Without its ways it is the one of a reminder the user tapped. That waited for a deletion too, but it
+                // is presented only once, so nothing would bring it back from here.
+                is PaykitNextToOpen.Request -> openPaymentRequest(
+                    request = it.request,
+                    tags = persistentListOf(),
+                    known = it.destinations,
+                    opensByItself = it.destinations != null,
+                )
+            }
         }
     }
 

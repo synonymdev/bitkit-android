@@ -407,8 +407,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { changes } doReturn requestChanges
         on { payableCount } doReturn MutableStateFlow(0)
         on { expired } doReturn expiredRequests
-        onBlocking { presentNextAllowance(any(), any()) } doReturn false
-        onBlocking { presentNextSubscription(any(), any()) } doReturn false
     }
     private val paykitWalletService = mock<PaykitWalletService>()
     private var readClock: () -> Instant = Clock.System::now

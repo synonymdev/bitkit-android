@@ -737,6 +737,9 @@ class PaykitWalletRequests internal constructor(
     /** Runs a [pass] of the automatic payments, see [PaykitAwaitedPayments.duringPass]. */
     suspend fun duringAutomaticPass(pass: suspend () -> Unit) = awaited.duringPass(pass)
 
+    /** The pass found something an Allowance can pay now, see [PaykitAwaitedPayments.expectInPass]. */
+    fun expectPaymentInPass() = awaited.expectInPass()
+
     /**
      * Has the lists wait, see [readingForList], for a request or Billing Period just opened to pay, while the app is
      * [onScreen] and until [screen] no longer [isShown] it.
@@ -1186,8 +1189,7 @@ class PaykitWalletRequests internal constructor(
     }
 
     /** The payment due for each unpaid period of the subscriptions the user pays, oldest first. */
-    suspend fun duePayments(): List<PaykitIncomingRequest> =
-        recurringRequests().filter { it.isSubscribed }.flatMap { it.duePayments() }.sortedBy { it.period?.startsAt }
+    suspend fun duePayments(): List<PaykitIncomingRequest> = recurringRequests().allDuePayments()
 
     /**
      * The other side of each subscription still running, whichever side pays it. Only one the Subscriptions screen
@@ -4343,6 +4345,10 @@ private object WithoutPaidWith : CoroutineContext.Element, CoroutineContext.Key<
 suspend fun <T> withoutPaidWith(read: suspend () -> T): T = withContext(WithoutPaidWith) { read() }
 
 internal suspend fun isWithoutPaidWith(): Boolean = currentCoroutineContext()[WithoutPaidWith] != null
+
+/** What the subscriptions among these recurring requests have due, the oldest first. */
+fun List<PaykitIncomingRequest>.allDuePayments(): List<PaykitIncomingRequest> =
+    filter { it.isSubscribed }.flatMap { it.duePayments() }.sortedBy { it.period?.startsAt }
 
 /** [request] as it is now, without the way it was paid, null when the wallet lists it no more. */
 suspend fun PaykitWalletRequests.current(request: PaykitIncomingRequest): PaykitIncomingRequest? = withoutPaidWith {
