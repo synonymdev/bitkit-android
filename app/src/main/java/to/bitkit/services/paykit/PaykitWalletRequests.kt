@@ -1781,7 +1781,7 @@ class PaykitWalletRequests internal constructor(
                 }
                 // The end of a read that came between may start no pass by itself, also when it is over by now. A
                 // check that only took too long starts none, as the next one can take as long.
-                if (isPutOffByRead) putOffForReads()
+                if (isPutOffByRead || reads.value.underWay > 0) putOffForReads()
                 PaykitAutomaticPayResult.WAITING
             } finally {
                 release(key)

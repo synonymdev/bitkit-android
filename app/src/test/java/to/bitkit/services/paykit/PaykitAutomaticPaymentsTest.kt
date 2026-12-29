@@ -3866,16 +3866,17 @@ class PaykitAutomaticPaymentsTest {
     }
 
     /** The feed is read, start to end, whenever a payment of [request] asks the wallet, until that is put off. */
-    private suspend fun TestScope.readWithinChecks(request: String) {
+    private suspend fun TestScope.readWithinChecks(request: () -> String?) {
         requestsDispatcher = UnconfinedTestDispatcher(testScheduler)
         ioDispatcher = requestsDispatcher
         var isReading = false
+        fun Set<String>.hasIt() = request()?.let { it in this } == true
         val tries = launchNow {
-            requests.paying.first { request in it }
-            requests.paying.first { request !in it }
+            requests.paying.first { it.hasIt() }
+            requests.paying.first { !it.hasIt() }
         }
         whenever(nativeWallet.keptPeer(PAYEE_BYTES)).doSuspendableAnswer {
-            if (tries.isActive && request in requests.paying.value && !isReading) {
+            if (tries.isActive && requests.paying.value.hasIt() && !isReading) {
                 isReading = true
                 requests.receive(nativeWallet)
                 isReading = false
@@ -3962,12 +3963,14 @@ class PaykitAutomaticPaymentsTest {
 
     @Test
     fun `a request whose checks all had a read within them is taken up again at once`() = runTest {
-        val request = receive(1)
-        val other = receive(2)
-        readWithinChecks(request)
+        var request: String? = null
+        readWithinChecks { request }
         startPaying()
         val following = launchNow { sut.follow() }
+        advanceTimeBy(1.seconds)
 
+        request = receive(1)
+        val other = receive(2)
         sut.onReceived(isAtEnd = true, mayStart = true)
         advanceTimeBy(1.seconds)
         runCurrent()
