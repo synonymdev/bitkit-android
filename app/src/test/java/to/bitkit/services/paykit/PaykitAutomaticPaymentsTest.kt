@@ -29,6 +29,7 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -41,7 +42,9 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -62,7 +65,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import org.mockito.Mockito.mockingDetails
+import org.lightningdevkit.ldknode.ChannelDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.atLeastOnce
@@ -3275,7 +3278,7 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `what waits for more from spark is paid as it comes while the node runs, by one pass for each`() = runTest {
+    fun `what waits for more from spark is paid once as it comes while the node runs`() = runTest {
         val contactLists = mock<PaykitContactLists> { onBlocking { contacts(any()) } doReturn listOf(PAYEE) }
         whenever(nativeWallet.identity()).thenReturn(ByteArray(32) { 3 })
         val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
@@ -3289,25 +3292,65 @@ class PaykitAutomaticPaymentsTest {
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
         val request = receive(1)
         sut.afterReceive()
-        suspend fun looksDuring(change: suspend () -> Unit): Int {
-            clearInvocations(allowances)
-            change()
-            return mockingDetails(allowances).invocations.count { it.method.name.startsWith("current") }
-        }
-        val onePass = looksDuring { sut.pay() }
-
-        val runs = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
-        assertEquals(onePass, looksDuring { node.value = runs }, "Spark can pay as the node runs, but too little")
-        assertEquals(onePass, looksDuring { spark.value = 20uL }, "More, but too little")
-        assertEquals(0, looksDuring { spark.value = 5uL }, "Less starts nothing")
+        node.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        spark.value = 20uL
         assertEquals(emptyList(), paid)
         assertAwaited(request)
 
         spark.value = 5_000uL
+        assertEquals(listOf(request), paid.map { it.first })
 
+        spark.value = 6_000uL
         assertEquals(listOf(request), paid.map { it.first })
-        assertEquals(onePass, looksDuring { spark.value = 6_000uL })
-        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
+    fun `a node that starts and each growth of what spark can pay start one pass each`() = runTest {
+        val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
+        val spark = MutableStateFlow(10uL)
+        val passes = countPasses(lightning(node, spark, paysAlone = false))
+        assertEquals(0, passes.value)
+
+        // Spark can pay from then on too.
+        node.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        assertEquals(1, passes.value)
+        spark.value = 20uL
+        assertEquals(2, passes.value)
+        spark.value = 5uL
+        assertEquals(2, passes.value, "Less starts nothing")
+        spark.value = 6uL
+        assertEquals(3, passes.value)
+    }
+
+    @Test
+    fun `a node whose channel gets usable starts a pass, also when an earlier state is still looked at`() = runTest {
+        val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
+        val isLookedAt = MutableStateFlow(false)
+        val passes = countPasses(lightning(node, spark = MutableStateFlow(0uL))) { isLookedAt.first { it } }
+        val runs = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        node.value = runs
+        assertEquals(1, passes.value)
+
+        for (isUsable in listOf(false, true)) {
+            val channel = mock<ChannelDetails> { on { this.isUsable } doReturn isUsable }
+            node.value = runs.copy(channels = persistentListOf(channel))
+        }
+        isLookedAt.value = true
+
+        assertEquals(3, passes.value)
+    }
+
+    /** Counts the passes that what [lightning] can pay starts, each taken [onPass]. */
+    private fun TestScope.countPasses(lightning: LightningRepo, onPass: suspend () -> Unit = {}): StateFlow<Int> {
+        val passes = MutableStateFlow(0)
+        val wallet = PaykitAutomaticPayments.LightningPayingWallet(Lazy { lightning })
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            wallet.becameReady.collect {
+                passes.value++
+                onPass()
+            }
+        }
+        return passes
     }
 
     @Test
@@ -5891,6 +5934,27 @@ class PaykitAutomaticPaymentsTest {
     )
 
     /** As the app makes it. */
+    /** A Lightning wallet whose [spark] pays beside the node, and with [paysAlone] before it runs. */
+    private fun lightning(
+        node: StateFlow<LightningState>,
+        spark: StateFlow<ULong>,
+        paysAlone: Boolean = true,
+        covers: (ULong) -> Boolean = { true },
+    ): LightningRepo {
+        fun isNodeRunning() = node.value.nodeLifecycleState.isRunning()
+        return mock {
+            on { lightningState } doReturn node
+            on { canSend(any()) } doAnswer { covers(it.getArgument<Long>(0).toULong()) }
+            on { sparkAloneChanges } doReturn merge(node.map {}, spark.map {})
+            // As a Long, which an unsigned number is to the mock.
+            on { sparkPayableSats() }
+                .thenAnswer { (if (paysAlone || isNodeRunning()) spark.value else 0uL).toLong() }
+            on { canPayWithSparkAlone(any(), anyOrNull()) } doAnswer {
+                paysAlone && !isNodeRunning() && spark.value >= it.getArgument<Long>(0).toULong()
+            }
+        }
+    }
+
     private fun createInjected(
         contactLists: PaykitContactLists = mock(),
         leftRecords: PaykitLeftRecords = mock(),
@@ -5901,16 +5965,7 @@ class PaykitAutomaticPaymentsTest {
         covers: (ULong) -> Boolean = { true },
         stored: () -> PubkyStoreData = { PubkyStoreData() },
     ): PaykitAutomaticPayments {
-        fun isNodeRunning() = node.value.nodeLifecycleState.isRunning()
-        val lightning = mock<LightningRepo> {
-            on { lightningState } doReturn node
-            on { canSend(any()) } doAnswer { covers(it.getArgument<Long>(0).toULong()) }
-            on { sparkAloneChanges } doReturn merge(node.map {}, spark.map {})
-            on { sparkPayableSats() } doAnswer { if (paysAlone || isNodeRunning()) spark.value else 0uL }
-            on { canPayWithSparkAlone(any(), anyOrNull()) } doAnswer {
-                paysAlone && !isNodeRunning() && spark.value >= it.getArgument<Long>(0).toULong()
-            }
-        }
+        val lightning = lightning(node, spark, paysAlone, covers)
         return PaykitAutomaticPayments(
             walletService = Lazy {
                 mock {

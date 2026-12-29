@@ -145,24 +145,23 @@ class PaykitAutomaticPayments internal constructor(
         fun canSend(sats: ULong): Boolean
     }
 
-    private class LightningPayingWallet(private val lightningRepo: Lazy<LightningRepo>) : PayingWallet {
+    internal class LightningPayingWallet(private val lightningRepo: Lazy<LightningRepo>) : PayingWallet {
         // The node and Spark are looked at together, so that a node that starts to run and Spark, which can pay beside
-        // it then, start one pass.
+        // it then, start one pass. Each state of the node counts, also one that the next has replaced already.
         override val becameReady: Flow<Unit> = flow {
             val repo = lightningRepo.get()
             emitAll(
-                merge(repo.lightningState.map { }, repo.sparkAloneChanges)
-                    .map { funds(repo) }
-                    .distinctUntilChanged()
-                    .runningFold(Funds() to Funds()) { (_, before), now -> before to now }
+                merge(repo.lightningState, repo.sparkAloneChanges.map { null })
+                    .runningFold(Funds() to Funds()) { (_, before), node ->
+                        before to Funds(
+                            isNodeRunning = node?.nodeLifecycleState?.isRunning() ?: before.isNodeRunning,
+                            canNodePay = node?.let(::canNodePay) ?: before.canNodePay,
+                            sparkSats = repo.sparkPayableSats(),
+                        )
+                    }
                     .filter { (before, now) -> now.isNews(before) }
                     .map { },
             )
-        }
-
-        private fun funds(repo: LightningRepo): Funds {
-            val state = repo.lightningState.value
-            return Funds(state.nodeLifecycleState.isRunning(), canNodePay(state), repo.sparkPayableSats())
         }
 
         private data class Funds(
