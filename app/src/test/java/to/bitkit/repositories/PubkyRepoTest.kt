@@ -8817,6 +8817,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.prepareImport().isSuccess)
 
         assertEquals("Me", sut.pendingImportProfile.value?.name)
+        runCurrent()
         assertEquals(listOf("Alice"), sut.pendingImportContacts.value.map { it.name })
     }
 
