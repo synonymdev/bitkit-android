@@ -893,7 +893,14 @@ class PaykitContactLists internal constructor(
         return true
     }
 
-    private fun forget(contact: String) = change { it.copy(lists = it.lists - contact) }
+    // They can still hold the one before it, which the next one replaces, or a withdrawal once they are no contact.
+    private fun forget(contact: String) = change {
+        val mayHoldOne = it.lists[contact]?.run { isSent || isGiven } == true
+        it.copy(
+            lists = it.lists - contact,
+            withdrawing = if (mayHoldOne) it.withdrawing + contact else it.withdrawing,
+        )
+    }
 
     private fun peer(contact: String): ByteArray = checkNotNull(PubkyPublicKeyFormat.toBytes(contact))
 

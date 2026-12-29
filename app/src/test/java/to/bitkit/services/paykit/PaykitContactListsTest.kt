@@ -1488,6 +1488,24 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a contact removed in another app keeps no list from before one paykit refused`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        assertEquals(1, seen().size)
+        waiting[ALICE] = ListWaitReason.USED
+        refusals += "endpoint_reused"
+        read()
+        assertEquals(0, refusals.size)
+        assertFalse("withdraw" in steps, "Still a contact")
+
+        peers.clear()
+        now += 15.minutes
+        read()
+
+        assertEquals(1, steps.count { it == "withdraw" })
+    }
+
+    @Test
     fun `a contact removed in another app keeps no list from before a save that failed`() = test {
         canReceive = false
         val wallet = wallet()
