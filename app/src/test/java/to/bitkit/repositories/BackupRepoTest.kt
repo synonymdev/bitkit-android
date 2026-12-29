@@ -4660,12 +4660,37 @@ class BackupRepoTest : BaseUnitTest() {
         repeat(2) { assertTrue(repo.triggerBackup(BackupCategory.METADATA).isFailure) }
         verify(vssBackupClient, never()).putObject(eq(BackupCategory.METADATA.name), any())
 
-        stubActivityBackupReads()
+        whenever(activityRepo.getBackupSnapshot())
+            .thenReturn(Result.success(activitySnapshot().copy(activities = listOf(Activity.Lightning(row)))))
         repeat(2) { assertTrue(repo.triggerBackup(BackupCategory.METADATA).isSuccess) }
         inOrder(vssBackupClient) {
             verify(vssBackupClient).putObject(eq(BackupCategory.ACTIVITY.name), any())
             verify(vssBackupClient, times(2)).putObject(eq(BackupCategory.METADATA.name), any())
         }
+        val uploaded = argumentCaptor<ByteArray>()
+        verify(vssBackupClient, times(1)).putObject(eq(BackupCategory.ACTIVITY.name), uploaded.capture())
+        val payload = json.decodeFromString<ActivityBackupV1>(uploaded.firstValue.decodeToString())
+        assertEquals(listOf<Activity>(Activity.Lightning(paid.copy(contact = "contact"))), payload.activities)
+    }
+
+    @Test
+    fun `a contact dropped during the first metadata backup is in the next one`() = test {
+        stubMetadataBackupReads()
+        val cache = cacheStoreHolding(null)
+        whenever(activityRepo.getBackupSnapshot()).doSuspendableAnswer {
+            // Set and dropped after the first metadata backup read the kept contacts.
+            cache.addPaykitPaymentContact("hash", "contact")
+            cache.removePaykitPaymentContacts(setOf("hash"))
+            Result.success(activitySnapshot())
+        }
+        val repo = createSut(backupCache = cache)
+
+        repeat(2) { assertTrue(repo.triggerBackup(BackupCategory.METADATA).isSuccess) }
+
+        val uploaded = argumentCaptor<ByteArray>()
+        verify(vssBackupClient, times(2)).putObject(eq(BackupCategory.METADATA.name), uploaded.capture())
+        val payload = json.decodeFromString<MetadataBackupV1>(uploaded.secondValue.decodeToString())
+        assertEquals(mapOf("hash" to "contact"), payload.cache.paykitPaymentContacts)
     }
 
     @Test
@@ -4686,7 +4711,7 @@ class BackupRepoTest : BaseUnitTest() {
         )
     }
 
-    private fun cacheStoreHolding(held: Set<String>): CacheStore {
+    private fun cacheStoreHolding(held: Set<String>?): CacheStore {
         val status = BackupCategory.METADATA to BackupItemStatus(heldRowIds = held)
         return CacheStore(InMemoryDataStore(AppCacheData(backupStatuses = mapOf(status))))
     }

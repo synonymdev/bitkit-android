@@ -5,6 +5,7 @@ import breez_sdk_spark.Bolt11Invoice
 import breez_sdk_spark.Bolt11InvoiceDetails
 import breez_sdk_spark.Bolt11RouteHint
 import breez_sdk_spark.Bolt11RouteHintHop
+import breez_sdk_spark.BreezSdk
 import breez_sdk_spark.ChainApiType
 import breez_sdk_spark.Config
 import breez_sdk_spark.LeafOptimizationConfig
@@ -112,6 +113,18 @@ class SparkServiceTest {
         release.complete(Unit)
         assertIs<SparkError.WipeInProgress>(connecting.await().exceptionOrNull())
         assertTrue(running.isCompleted)
+    }
+
+    @Test
+    fun `what runs while spark is disconnected doesn't run once it is connected`() = runTest {
+        val sut = SparkService(mock(), ProfileRemovalStore.inMemoryForTesting())
+        SparkService::class.java.getDeclaredField("sdk").apply { isAccessible = true }.set(sut, mock<BreezSdk>())
+        assertTrue(sut.isConnected)
+        var hasRun = false
+
+        sut.runWhileDisconnected { hasRun = true }
+
+        assertFalse(hasRun)
     }
 
     @Test

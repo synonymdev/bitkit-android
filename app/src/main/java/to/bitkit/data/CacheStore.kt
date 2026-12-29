@@ -241,17 +241,17 @@ class CacheStore internal constructor(
 
     /**
      * Drops the contacts kept for [paymentIds], as [AppCacheData.paykitPaymentContacts] has them. The next metadata
-     * backup, the first without them, then backs up the activities before, see [BackupItemStatus.heldRowIds].
+     * backup, the first without them, then backs up the activities before, see [BackupItemStatus.heldRowIds]. While
+     * those are unknown, as before the first metadata backup, the contacts stay.
      */
     suspend fun removePaykitPaymentContacts(paymentIds: Set<String>) {
-        val dropped = paymentIds.contactRowIds()
         store.updateData {
+            val metadata = it.backupStatuses[BackupCategory.METADATA]
+            val held = metadata?.heldRowIds ?: return@updateData it
+            val updated = metadata.copy(heldRowIds = held + paymentIds.contactRowIds())
             it.copy(
                 paykitPaymentContacts = it.paykitPaymentContacts - paymentIds,
-                backupStatuses = it.backupStatuses.mapValues { (category, status) ->
-                    if (category != BackupCategory.METADATA) return@mapValues status
-                    status.copy(heldRowIds = status.heldRowIds?.plus(dropped))
-                },
+                backupStatuses = it.backupStatuses + (BackupCategory.METADATA to updated),
             )
         }
     }
