@@ -4307,7 +4307,7 @@ class PaykitWalletService @Inject constructor(
     }
 
     // By the requests as they are once [read] was followed, which waits for none of this.
-    private suspend fun scheduleReminders(read: FeedRead) {
+    internal suspend fun scheduleReminders(read: FeedRead) {
         followedRead.first { it >= read.number }
         reminders.get().reschedule { readingForList { requests.get().recurringRequests() } }
     }
