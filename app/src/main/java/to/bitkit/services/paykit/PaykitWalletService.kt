@@ -177,6 +177,9 @@ class PaykitWalletService @Inject constructor(
         private val LISTS_FIRST = 2.seconds
         private val FIRST_READ_PAUSE = 1.seconds
 
+        /** How long the parts of a feed may go on before the screens hear of what they brought so far. */
+        private val PARTS_UNSHOWN = 3.seconds
+
         /** How often what was delivered is looked up while there is more to send. */
         private val SENT_PAUSE = 1.seconds
 
@@ -3511,6 +3514,7 @@ class PaykitWalletService @Inject constructor(
         allowances.get().refresh()
         allowances.get().refreshLedgerAlarm(wallet)
         val passes = PaykitSendPasses().also { sendPasses = it }
+        val parts = FeedParts(timeSource)
         val reads = MutableStateFlow<FeedRead?>(null)
         val wholeReads = MutableStateFlow(0L)
         val beside = launch {
@@ -3570,7 +3574,7 @@ class PaykitWalletService @Inject constructor(
             }
             // An offer made without the node lacks what only the node knows, and the next read can be a while off.
             launch {
-                nodeReceives().filter { reads.value?.isRead == true }.collect {
+                nodeReceives().filter { parts.isHandedOver(reads.value) }.collect {
                     besideFeed(wallet, "publish endpoints for the node") { publicEndpoints.get().syncIfOwed(wallet) }
                 }
             }
@@ -3585,7 +3589,7 @@ class PaykitWalletService @Inject constructor(
         val signIn = launch { noteUnreachedSession() }
         isFeedRead.update { true }
         try {
-            readFeed(wallet, passes) {
+            readFeed(wallet, passes, parts) {
                 handedRead = it.number
                 // Before what follows the read, which else takes it for the next one.
                 it.wholeRead?.let { number -> wholeReads.value = number }
@@ -3902,6 +3906,7 @@ class PaykitWalletService @Inject constructor(
     private suspend fun readFeed(
         wallet: NativeWallet,
         passes: PaykitSendPasses,
+        parts: FeedParts,
         wasRead: suspend (FeedRead) -> Unit,
     ) {
         while (currentCoroutineContext().isActive) {
@@ -3909,7 +3914,7 @@ class PaykitWalletService @Inject constructor(
             awaitMayRead()
             feedReads.tryReceive()
             isReading = true
-            runSuspendCatching { readFeedOnce(wallet, passes, wasRead) }
+            runSuspendCatching { readFeedOnce(wallet, passes, parts, wasRead) }
                 .onSuccess { shouldWait -> if (shouldWait) awaitRetry() }
                 .onFailure {
                     // The last pass may have failed too.
@@ -3920,7 +3925,22 @@ class PaykitWalletService @Inject constructor(
                     if (isPaused(it)) onPaused(wallet)
                     if (isRemoved(it) && endRemoved(wallet)) return
                     noteUnreachedRead(it)
-                    endRead()
+                    val last = parts.last
+                    // A wallet that stands still has its lists read again, and the other phone follows the parts.
+                    if (last != null && !isPaused.value) {
+                        // One of them can have brought the key that a payment record waited for.
+                        val isCurrent = accountLoss.version == last.lossVersion && !isRemoved(it)
+                        val isClosed = runSuspendCatching {
+                            if (isCurrent) finishReconciliation(wallet, last.generation)
+                        }.isFailure
+                        if (isClosed) return
+                        requests.get().showRead(wallet, hasEvents = parts.show())
+                        passes.ask()
+                        wasRead(last)
+                        parts.end()
+                    } else {
+                        endRead()
+                    }
                     awaitRetry()
                 }
         }
@@ -4105,9 +4125,9 @@ class PaykitWalletService @Inject constructor(
     /**
      * After a restore Paykit refuses every payment until this answers that it is done, which can take several reads.
      * Where nothing was restored it is done at once. An account that started again needs it anew, at its new
-     * [generation]. Paykit is asked after every read, also once it was done: a payment record whose key comes later is
-     * reconciled only then. An answer without anything in it changes nothing any more. Null while the account is lost,
-     * and when it failed.
+     * [generation]. Paykit is asked each time the feed was read, also once it was done: a payment record whose key
+     * comes later is reconciled only then. An answer without anything in it changes nothing any more. Null while the
+     * account is lost, and when it failed.
      */
     private suspend fun finishReconciliation(wallet: NativeWallet, generation: ULong): ReconciliationFinish? {
         if (accountLoss.state.value != State.None) return null
@@ -4168,6 +4188,8 @@ class PaykitWalletService @Inject constructor(
     /** A read of the feed, for what follows it. [number] counts the reads in the order they began. */
     internal class FeedRead(
         val number: Long,
+        /** The number of the first part of the feed that this read ended, its own where the feed came in one. */
+        val firstPart: Long,
         val end: PaykitFeedReadEnd,
         /** After an enrollment the records are listed over several reads. */
         val isListed: Boolean,
@@ -4182,15 +4204,60 @@ class PaykitWalletService @Inject constructor(
         val generation: ULong,
         /** The contacts noted as gone as it began, see [PaykitWalletAllowances.onReading]. */
         val gone: PaykitGoneContacts,
+        /** The version of the account's loss as it began, see [PaykitAccountLoss.version]. */
+        val lossVersion: Int,
     )
 
     /**
+     * The parts of the feed read since it was last shown and followed: the read that ends them, or fails, does that for
+     * all of them.
+     */
+    internal class FeedParts(private val timeSource: TimeSource) {
+        private var firstPart: Long? = null
+        private var hasEvents = false
+        private var unshownSince: TimeMark? = null
+
+        /** Null while no part waits to be shown and followed. */
+        @Volatile
+        var last: FeedRead? = null
+            private set
+
+        /** Whether [read] is the last one of its feed, and no part of a later one was read since. */
+        fun isHandedOver(read: FeedRead?): Boolean = read?.isRead == true && read.number > (last?.number ?: 0)
+
+        fun firstPartOr(number: Long): Long = firstPart ?: number
+
+        fun add(part: FeedRead, bringsEvents: Boolean) {
+            firstPart = part.firstPart
+            hasEvents = hasEvents || bringsEvents
+            unshownSince = unshownSince ?: timeSource.markNow()
+            last = part
+        }
+
+        fun isUnshownForLong(): Boolean = (unshownSince?.elapsedNow() ?: Duration.ZERO) >= PARTS_UNSHOWN
+
+        /** The screens hear of the parts now. Returns whether one brought events since they last did. */
+        fun show(): Boolean {
+            unshownSince = null
+            return hasEvents.also { hasEvents = false }
+        }
+
+        /** The read that ended the parts was handed over, so the next one begins anew. */
+        fun end() {
+            firstPart = null
+            last = null
+        }
+    }
+
+    /**
      * Reads the feed and shows what that brought, then waits for more. What can wait for the network goes by [wasRead].
-     * True when the next read has to wait.
+     * A read that left more to read at once is one of the [parts], and what they brought is shown and followed once the
+     * last one is there. True when the next read has to wait.
      */
     internal suspend fun readFeedOnce(
         wallet: NativeWallet,
         passes: PaykitSendPasses,
+        parts: FeedParts = FeedParts(timeSource),
         wasRead: suspend (FeedRead) -> Unit,
     ): Boolean {
         val number = readsBegun.incrementAndGet()
@@ -4225,33 +4292,53 @@ class PaykitWalletService @Inject constructor(
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
         // Payments can't resume before the records are listed.
         val isListed = report.recordsUnlisted == null
+        // Read whole since the open: the requests it brought can now be presented. A read with more to come, stopped at
+        // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
+        // reached yet.
+        val isAtEnd = isListed && !report.more && !report.stopped
+        val isRead = isListed && (report.stopped || !report.more)
+        val read = FeedRead(
+            number = number,
+            firstPart = parts.firstPartOr(number),
+            end = end,
+            isListed = isListed,
+            isRead = isRead,
+            isAtEnd = isAtEnd,
+            hasAllOwn = hasAllOwn,
+            wholeRead = wholeRead,
+            generation = report.generation,
+            gone = gone,
+            lossVersion = lossVersion,
+        )
+        // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
+        if (report.more && !report.stopped) {
+            // Not left for the last part, as the payment could go out before that.
+            requests.get().stopEndedPayments(wallet)
+            parts.add(read, bringsEvents = report.events.isNotEmpty())
+            if (parts.isUnshownForLong()) requests.get().showRead(wallet, hasEvents = parts.show())
+            return false
+        }
         val wasReconciled = isReconciled(wallet)
         // A read that began before the account started again accounts for nothing after it. The next one does.
         val isCurrent = accountLoss.version == lossVersion
         val reconciliation = if (isCurrent) finishReconciliation(wallet, report.generation) else null
         // What it reconciled can leave messages to send, also when it isn't done or failed.
         val mayHaveSettled = !wasReconciled || isCurrent && reconciliation?.hadNothing != true
-        // Read whole since the open: the requests it brought can now be presented. A read with more to come, stopped at
-        // an event or with records still unlisted lists only part of them, which would trim the shown ones it hasn't
-        // reached yet.
-        val isAtEnd = isListed && !report.more && !report.stopped
-        requests.get().showRead(wallet, hasEvents = report.events.isNotEmpty())
+        val hasEvents = parts.show() || report.events.isNotEmpty()
+        requests.get().showRead(wallet, hasEvents)
         if (isAtEnd) {
             requests.get().onSynced()
             contactLists.get().afterReceive()
         }
         // The screens ask for what this brought right now, and the next read would take the wallet before them.
-        if (report.events.isNotEmpty()) withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) }
-        val isRead = isListed && (report.stopped || !report.more)
-        val read = FeedRead(number, end, isListed, isRead, isAtEnd, hasAllOwn, wholeRead, report.generation, gone)
+        if (hasEvents) withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) }
         wasRead(read)
+        parts.end()
         passes.onRead(report, mayHaveSettled)
-        // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
         if (report.stopped) {
             Logger.warn("Stopped Paykit feed at an event it needs handled", context = TAG)
             return true
         }
-        if (report.more) return false
         if (!isListed) {
             delay(listingPauses.next())
             return false
@@ -4297,7 +4384,7 @@ class PaykitWalletService @Inject constructor(
         // Paykit pays nothing before its records are listed, as after an enrollment.
         if (!read.isListed) return
         // Another read can have begun since this one, before an Allowance seen now was there.
-        val hasBegunSince = read.number > allowancesSeenAt
+        val hasBegunSince = read.firstPart > allowancesSeenAt
         val mayStart = read.end == PaykitFeedReadEnd.COMPLETE && hasBegunSince
         automaticPayments.get().onReceived(read.isAtEnd, mayStart)
         allowancesSeenAt = readsBegun.get()

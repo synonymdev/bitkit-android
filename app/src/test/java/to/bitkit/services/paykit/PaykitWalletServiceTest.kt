@@ -8496,6 +8496,384 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(publicEndpoints) { syncIfOwed(wallet) }
     }
 
+    @Test
+    fun `a feed that comes in parts is shown and followed once, after the last of them`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val parts = listOf(report(more = true, events = listOf(newsEvent())), report(more = true), report())
+        stubSlowReads(wallet, 1.seconds, parts)
+
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        clearInvocations(requests)
+        advanceTimeBy(2_500.milliseconds)
+        verifyBlocking(wallet, times(3)) { receive() }
+        verifyBlocking(requests, never()) { readLists(any()) }
+        verifyBlocking(wallet, never()) { flush() }
+        advanceTimeBy(1.seconds)
+
+        verify(requests, times(3)).onRead(eq(wallet), any())
+        verifyBlocking(storeBackups, times(3)) { onRead(eq(wallet), any()) }
+        verifyBlocking(wallet, times(3)) { unacknowledgedEvents() }
+        verifyBlocking(wallet, times(1)) { finishReconciliation() }
+        verifyBlocking(requests, times(1)) { showRead(eq(wallet), any()) }
+        inOrder(requests, automaticPayments) {
+            verify(requests, times(3)).onRead(eq(wallet), any())
+            // One of the earlier parts brought the news.
+            verifyBlocking(requests) { showRead(wallet, hasEvents = true) }
+            verify(requests).onSynced()
+            verifyBlocking(requests) { afterReceive(wallet) }
+            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = true) }
+        }
+        verifyBlocking(requests, times(1)) { afterReceive(wallet) }
+        verifyBlocking(automaticPayments, times(1)) { onReceived(any(), any()) }
+        verifyBlocking(wallet, times(1)) { notices() }
+        verifyBlocking(wallet, atLeastOnce()) { flush() }
+    }
+
+    @Test
+    fun `each part of a feed stops the payment whose request it ended`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubSlowReads(wallet, 1.seconds, listOf(report(more = true), report(more = true), report()))
+
+        service.runIfCurrent(wallet, isCurrent = true)
+        for (count in 1..2) {
+            advanceTimeBy(1.seconds)
+            runCurrent()
+            verifyBlocking(requests, times(count)) { stopEndedPayments(wallet) }
+        }
+        verifyBlocking(requests, never()) { showRead(any(), any()) }
+    }
+
+    @Test
+    fun `the screens hear in between of a feed that goes on for long, and it waits for none of their reads`() =
+        feedTest {
+            val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+            val wallet = mock<NativeWallet>()
+            val parts = List(6) { report(more = true, events = if (it == 1) listOf(newsEvent()) else emptyList()) }
+            stubSlowReads(wallet, 2.seconds, parts + report())
+            service.runIfCurrent(wallet, isCurrent = true)
+            runCurrent()
+            whenever(requests.readLists(wallet)).doSuspendableAnswer { awaitCancellation() }
+
+            // The first part came after 2 seconds, and the third is the first one that is 3 seconds later.
+            advanceTimeBy(5.seconds)
+            verifyBlocking(requests, never()) { showRead(any(), any()) }
+            advanceTimeBy(8.seconds)
+
+            inOrder(requests) {
+                verifyBlocking(requests) { showRead(wallet, hasEvents = true) }
+                verifyBlocking(requests) { showRead(wallet, hasEvents = false) }
+            }
+            verifyBlocking(wallet, times(7)) { receive() }
+            verifyBlocking(requests, never()) { afterReceive(wallet) }
+            verify(requests, never()).onSynced()
+
+            advanceTimeBy(3.seconds)
+            verifyBlocking(requests, times(1)) { afterReceive(wallet) }
+            verify(requests).onSynced()
+        }
+
+    @Test
+    fun `what the parts of a feed brought is shown and followed when the next one fails`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        whenever(requests.onRead(any(), any())).thenAnswer { PaykitFeedReadEnd.of(it.getArgument(1)) }
+        val reads = ArrayDeque<() -> WalletReceiveReport>(
+            listOf(
+                { report(more = true, events = listOf(newsEvent())) },
+                { throw WalletException.RetryLater(failure("transport")) },
+                { report() },
+            ),
+        )
+        stubReads(wallet) {
+            delay(1.seconds)
+            reads.removeFirstOrNull()?.invoke() ?: awaitCancellation()
+        }
+        service.runIfCurrent(wallet, isCurrent = true)
+
+        advanceTimeBy(1_500.milliseconds)
+        verify(requests).onRead(eq(wallet), any())
+        verifyBlocking(wallet, never()) { finishReconciliation() }
+        verifyBlocking(requests, never()) { showRead(any(), any()) }
+        verifyBlocking(requests, never()) { afterReceive(any()) }
+
+        advanceTimeBy(8.seconds)
+        inOrder(wallet, requests) {
+            verifyBlocking(wallet) { finishReconciliation() }
+            verifyBlocking(requests) { showRead(wallet, hasEvents = true) }
+            verifyBlocking(requests) { afterReceive(wallet) }
+        }
+        verifyBlocking(wallet, times(1)) { finishReconciliation() }
+        verifyBlocking(requests, times(1)) { showRead(any(), any()) }
+        verifyBlocking(requests, times(1)) { afterReceive(any()) }
+        verifyBlocking(automaticPayments) { onReceived(isAtEnd = false, mayStart = false) }
+        verifyBlocking(wallet) { flush() }
+        verify(requests, never()).onSynced()
+
+        advanceTimeBy(30.seconds)
+        verifyBlocking(wallet, times(2)) { finishReconciliation() }
+        verifyBlocking(requests, times(1)) { showRead(wallet, hasEvents = false) }
+        verifyBlocking(requests, times(2)) { afterReceive(wallet) }
+        verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = true) }
+    }
+
+    @Test
+    fun `the parts before a failed one aren't reconciled for a lost account or a removed app`() = feedTest {
+        val offline = WalletException.RetryLater(failure("transport"))
+        val failures = listOf<Pair<String, suspend (NativeWallet) -> Nothing>>(
+            "started again" to {
+                accountLoss.reset()
+                throw offline
+            },
+            "removed" to { throw removal() },
+            "lost" to {
+                whenever(it.accountLoss()).thenReturn(ACCOUNT_LOSS)
+                throw offline
+            },
+        )
+        for ((name, fail) in failures) {
+            clearInvocations(requests)
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            var reads = 0
+            stubReads(wallet) { if (++reads == 1) report(more = true) else fail(wallet) }
+            service.runIfCurrent(wallet, isCurrent = true)
+
+            advanceTimeBy(10.seconds)
+
+            assertEquals(2, reads, name)
+            verifyBlocking(wallet, never()) { finishReconciliation() }
+            verifyBlocking(requests, times(1)) { showRead(wallet, hasEvents = false) }
+            verifyBlocking(requests, times(1)) { afterReceive(wallet) }
+            service.shutdown()
+        }
+    }
+
+    @Test
+    fun `a wallet found closed as the parts before a failed one are reconciled ends the feed`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        var reads = 0
+        stubReads(wallet) {
+            if (++reads == 1) report(more = true) else throw WalletException.RetryLater(failure("transport"))
+        }
+        whenever(wallet.finishReconciliation()).thenAnswer { throw WalletException.Closed() }
+        service.runIfCurrent(wallet, isCurrent = true)
+
+        advanceTimeBy(2.minutes)
+
+        assertEquals(2, reads)
+        verifyBlocking(wallet, times(1)) { finishReconciliation() }
+        verifyBlocking(requests, never()) { showRead(any(), any()) }
+        verifyBlocking(requests, never()) { afterReceive(any()) }
+    }
+
+    @Test
+    fun `the parts of a feed are followed once also when the last one fails after the screens were told`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        whenever(requests.onRead(any(), any())).thenAnswer { PaykitFeedReadEnd.of(it.getArgument(1)) }
+        stubReads(wallet, ArrayDeque(listOf(report(more = true, events = listOf(newsEvent())), report(), report())))
+        var failures = 1
+        whenever(contactLists.afterReceive()).thenAnswer { if (failures-- > 0) error("full") }
+        service.runIfCurrent(wallet, isCurrent = true)
+
+        advanceTimeBy(10.seconds)
+        verifyBlocking(requests, times(1)) { showRead(wallet, hasEvents = true) }
+        verifyBlocking(requests, times(1)) { afterReceive(wallet) }
+        verifyBlocking(automaticPayments, times(1)) { onReceived(any(), any()) }
+        verifyBlocking(automaticPayments) { onReceived(isAtEnd = false, mayStart = false) }
+
+        advanceTimeBy(30.seconds)
+        verifyBlocking(requests, times(1)) { showRead(wallet, hasEvents = true) }
+        verifyBlocking(requests, times(2)) { afterReceive(wallet) }
+        verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = true) }
+    }
+
+    @Test
+    fun `a wallet closed between the parts of a feed follows none, and the next one starts anew`() = feedTest {
+        val ends = listOf<suspend (PaykitWalletService) -> Unit>({ it.shutdown() }, { it.signOut() }, { it.wipe() })
+        for (end in ends) {
+            clearInvocations(requests, automaticPayments)
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet, ArrayDeque(listOf(report(more = true, events = listOf(newsEvent())))))
+            service.runIfCurrent(wallet, isCurrent = true)
+            runCurrent()
+
+            end(service)
+            verifyBlocking(requests, never()) { showRead(any(), any()) }
+            verifyBlocking(requests, never()) { afterReceive(any()) }
+
+            val next = mock<NativeWallet>()
+            stubReads(next, ArrayDeque(listOf(report())))
+            service.runIfCurrent(next, isCurrent = true)
+            runCurrent()
+            verifyBlocking(requests) { showRead(next, hasEvents = false) }
+            verifyBlocking(automaticPayments, times(1)) { onReceived(isAtEnd = true, mayStart = true) }
+            service.shutdown()
+        }
+    }
+
+    @Test
+    fun `a pause between the parts of a feed has the lists read again and follows nothing`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val event = WalletEvent(byteArrayOf(1), emptyList(), takenOver())
+        val reads = ArrayDeque<suspend () -> WalletReceiveReport>(
+            listOf(
+                { report(more = true, events = listOf(newsEvent())) },
+                {
+                    whenever(wallet.paused()).thenReturn(WalletPause(1uL, 2uL))
+                    clearInvocations(requests)
+                    report(events = listOf(event))
+                },
+            ),
+        )
+        stubReads(wallet) { reads.removeFirstOrNull()?.invoke() ?: awaitCancellation() }
+        service.runIfCurrent(wallet, isCurrent = true)
+
+        advanceTimeBy(1.minutes)
+
+        assertTrue(service.isPaused.value)
+        verifyBlocking(wallet, times(2)) { receive() }
+        verify(requests, atLeastOnce()).notifyChanged()
+        verifyBlocking(requests, never()) { afterReceive(any()) }
+        verifyBlocking(wallet, never()) { flush() }
+        verifyBlocking(wallet, never()) { finishReconciliation() }
+    }
+
+    @Test
+    fun `an account lost between the parts of a feed reconciles nothing, and what they brought is shown`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val parts = listOf(report(more = true, events = listOf(newsEvent())), report(stopped = true))
+        stubReads(wallet, ArrayDeque(parts))
+        whenever(wallet.accountLoss()).thenReturn(ACCOUNT_LOSS)
+        whenever(requests.onRead(any(), any())).thenAnswer { PaykitFeedReadEnd.of(it.getArgument(1)) }
+        service.runIfCurrent(wallet, isCurrent = true)
+
+        advanceTimeBy(10.seconds)
+
+        verifyBlocking(requests, times(1)) { showRead(wallet, hasEvents = true) }
+        verifyBlocking(requests, times(1)) { afterReceive(wallet) }
+        verifyBlocking(automaticPayments) { onReceived(isAtEnd = false, mayStart = false) }
+        verifyBlocking(wallet, never()) { finishReconciliation() }
+        assertFalse(service.isReconciled(wallet))
+    }
+
+    @Test
+    fun `an account that started again counts as not reconciled from the first part of a feed that says so`() =
+        feedTest {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+            stubReads(wallet) { reports.receive() }
+            service.runIfCurrent(wallet, isCurrent = true)
+            reports.send(report())
+            runCurrent()
+            assertTrue(service.isReconciled(wallet))
+
+            reports.send(report(generation = 2uL, more = true))
+            runCurrent()
+            assertFalse(service.isReconciled(wallet))
+            reports.send(report(generation = 2uL))
+            runCurrent()
+
+            assertTrue(service.isReconciled(wallet))
+            verifyBlocking(wallet, times(2)) { finishReconciliation() }
+        }
+
+    @Test
+    fun `an allowance looked at between the parts of a feed starts only after the next one`() = test {
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report(), report(more = true), report(), report())))
+        val parts = PaykitWalletService.FeedParts(testScheduler.timeSource)
+        val reads = mutableListOf<PaykitWalletService.FeedRead>()
+        suspend fun read() = sut.readFeedOnce(wallet, PaykitSendPasses(), parts) { reads += it }
+        repeat(2) { read() }
+
+        sut.followRead(wallet, reads.removeFirst())
+        repeat(2) {
+            read()
+            sut.followRead(wallet, reads.removeFirst())
+        }
+
+        inOrder(automaticPayments) {
+            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = true) }
+            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = false) }
+            verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = true) }
+        }
+    }
+
+    @Test
+    fun `a node that starts between the parts of a feed leaves the public endpoints to the last one`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        val wallet = mock<NativeWallet>()
+        val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+        stubReads(wallet) { reports.receive() }
+        service.runIfCurrent(wallet, isCurrent = true)
+        reports.send(report())
+        reports.send(report(more = true))
+        runCurrent()
+        verifyBlocking(publicEndpoints, times(1)) { syncIfOwed(wallet) }
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        runCurrent()
+        verifyBlocking(publicEndpoints, times(1)) { syncIfOwed(wallet) }
+
+        reports.send(report())
+        runCurrent()
+        verifyBlocking(publicEndpoints, times(2)) { syncIfOwed(wallet) }
+    }
+
+    @Test
+    fun `a node that starts while the last part of a feed is shown leaves the public endpoints to that part`() =
+        feedTest {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+            val wallet = mock<NativeWallet>()
+            val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+            stubReads(wallet) { reports.receive() }
+            service.runIfCurrent(wallet, isCurrent = true)
+            reports.send(report())
+            reports.send(report(more = true))
+            runCurrent()
+            val shown = CompletableDeferred<Unit>()
+            whenever(requests.showRead(any(), any())).doSuspendableAnswer { shown.await() }
+            reports.send(report())
+            runCurrent()
+            verifyBlocking(requests, times(2)) { showRead(any(), any()) }
+
+            nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+            runCurrent()
+            verifyBlocking(publicEndpoints, times(1)) { syncIfOwed(wallet) }
+
+            shown.complete(Unit)
+            runCurrent()
+            verifyBlocking(publicEndpoints, times(2)) { syncIfOwed(wallet) }
+
+            nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+            runCurrent()
+            nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+            runCurrent()
+            verifyBlocking(publicEndpoints, times(3)) { syncIfOwed(wallet) }
+        }
+
+    private fun newsEvent() = WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Other)
+
+    /** The feed gives one of [reports] each time after [pause], then waits. */
+    private suspend fun stubSlowReads(wallet: NativeWallet, pause: Duration, reports: List<WalletReceiveReport>) {
+        val left = ArrayDeque(reports)
+        stubReads(wallet) {
+            delay(pause)
+            left.removeFirstOrNull() ?: awaitCancellation()
+        }
+    }
+
     private suspend fun readWallet(hasMore: List<Boolean> = listOf(false)): NativeWallet {
         val wallet = mock<NativeWallet>()
         val reports = hasMore.map { isMore ->
@@ -8579,10 +8957,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val wallet = mock<NativeWallet>()
         val event = mock<WalletEvent> { on { data } doReturn mock<WalletEventData.Inbox>() }
         val reports = listOf(emptyList(), listOf(event)).map { events ->
-            mock<WalletReceiveReport> {
-                on { this.events } doReturn events
-                on { more } doReturn true
-            }
+            mock<WalletReceiveReport> { on { this.events } doReturn events }
         }
         whenever(wallet.receive()).thenReturn(reports[0], reports[1])
         whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
@@ -9739,7 +10114,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         verifyBlocking(wallet) { reconcile() }
         verifyBlocking(wallet, times(5)) { receive() }
-        verifyBlocking(requests, times(4)) { afterReceive(wallet) }
+        // The part with more to come is followed with the next read.
+        verifyBlocking(requests, times(3)) { afterReceive(wallet) }
         verify(storeBackups, never()).onChanged()
 
         answer.complete(WalletReconciliation(outcomes, doubtful = emptyList(), payerSkipped = false))
@@ -12844,7 +13220,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `the allowances hear whether a read brought all there is`() = test {
         val wallet = mock<NativeWallet>()
-        stubReads(wallet, ArrayDeque(listOf(report(more = true), report(stopped = true), report())))
+        val unlisted = report(recordsUnlisted = "retry")
+        stubReads(wallet, ArrayDeque(listOf(unlisted, report(stopped = true), report())))
         whenever(wallet.finishReconciliation()).thenReturn(ReconciliationFinish.Later)
 
         repeat(3) { readOnce(wallet) }

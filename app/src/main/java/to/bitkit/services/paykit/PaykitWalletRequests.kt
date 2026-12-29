@@ -3237,8 +3237,11 @@ class PaykitWalletRequests internal constructor(
         if (hasIncomplete.getAndSet(false) || hasNews) notifyChanged()
     }
 
+    /**
+     * Stops each payment still being prepared whose request a `receive` ended. Without such a payment it reads nothing.
+     */
     // Each by itself, so a list that can't be read leaves the others checked.
-    private suspend fun stopEndedPayments(wallet: NativeWallet) =
+    suspend fun stopEndedPayments(wallet: NativeWallet) =
         listOf(::closeEndedRequests, ::closeEndedPeriods, ::closeBlockedRequests).forEach { close ->
             runSuspendCatching { close(wallet) }.onFailure {
                 val reason = PaykitWalletService.describe(it)
