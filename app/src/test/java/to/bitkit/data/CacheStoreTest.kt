@@ -305,21 +305,52 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a pending node send behind the cap of paid ones stays kept`() = test {
-        val paid = settledHashes()
-        sut.seedLdkSendHashes(listOf("pending") + paid) { true }
+    fun `sends whose invoice's expiry isn't known stay kept, however many they are`() = test {
+        val sends = manySends()
+        val paid = sends.drop(sends.size / 2).toSet()
+        sends.forEach {
+            sut.addLdkSendHash(it)
+            sut.addSparkSendHash(it)
+        }
 
-        sut.trimLdkSendHashes(
-            paid = paid.toSet(),
-            failed = emptySet(),
-            listed = paid.toSet() + "pending",
-            live = setOf("pending"),
+        // A listing shows the later half as paid, and the rest not at all.
+        sut.trimLdkSendHashes(paid = paid, failed = emptySet(), listed = paid, live = emptySet())
+        sut.trimSparkSendHashes(paid = paid, failed = emptySet(), listed = paid, live = emptySet())
+
+        assertEquals(sends, sut.data.first().ldkSendHashes)
+        assertEquals(sends, sut.data.first().sparkSendHashes)
+    }
+
+    @Test
+    fun `of two invoices with one payment hash the later expiry counts`() = test {
+        val store = expiringStore()
+        for (expiresAt in listOf(NOW - 1, NOW + 1, NOW - 1)) {
+            store.addLdkSendHash("kept", expiresAt)
+            store.addSparkSendHash("kept", expiresAt)
+        }
+        store.addLdkSendHash("listed", expiresAt = NOW - 1)
+
+        store.trimListed(mapOf("kept" to NOW - 1, "listed" to NOW + 1))
+        store.trimSparkSendHashes(paid = setOf("kept"), failed = emptySet(), listed = setOf("kept"), live = emptySet())
+
+        val data = store.data.first()
+        assertEquals(mapOf("kept" to NOW + 1, "listed" to NOW + 1), data.ldkSendExpiries)
+        assertEquals(setOf("kept", "listed"), data.ldkSendHashes.toSet())
+        assertEquals(listOf("kept"), data.sparkSendHashes)
+    }
+
+    @Test
+    fun `of two invoices with one payment hash the later expiry counts after a restore too`() = test {
+        val restored = AppCacheData(
+            sparkHistoryUnseededSince = NOW,
+            sparkSendHashes = listOf("kept", "listed"),
+            sparkSendExpiries = mapOf("kept" to NOW + 1, "listed" to NOW - 1),
         )
+        val store = expiringStore(restored)
 
-        val kept = sut.data.first().ldkSendHashes
-        assertTrue("pending" in kept)
-        assertEquals(MAX_SPARK_SEND_HASHES, kept.size)
-        assertFalse(paid.first() in kept, "The oldest paid send was kept over the cap")
+        store.seedSparkSendHashes(listOf("kept", "listed"), mapOf("kept" to NOW - 1, "listed" to NOW + 1)) { true }
+
+        assertEquals(mapOf("kept" to NOW + 1, "listed" to NOW + 1), store.data.first().sparkSendExpiries)
     }
 
     @Test
@@ -334,33 +365,7 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a node send still pending behind the cap of later sends stays kept`() = test {
-        sut.addLdkSendHash("pending")
-        settledHashes().forEach { sut.addLdkSendHash(it) }
-
-        assertTrue("pending" in sut.data.first().ldkSendHashes)
-    }
-
-    @Test
-    fun `a spark send still pending behind the cap of later sends stays kept`() = test {
-        sut.addSparkSendHash("pending")
-        val paid = settledHashes()
-        paid.forEach { sut.addSparkSendHash(it) }
-
-        sut.trimSparkSendHashes(
-            paid = paid.toSet(),
-            failed = emptySet(),
-            listed = paid.toSet() + "pending",
-            live = setOf("pending"),
-        )
-
-        val kept = sut.data.first().sparkSendHashes
-        assertTrue("pending" in kept)
-        assertEquals(MAX_SPARK_SEND_HASHES, kept.size)
-    }
-
-    @Test
-    fun `node sends listed failed only are dropped under the cap too, a pending one stays`() = test {
+    fun `node sends listed failed only are dropped, a pending one stays`() = test {
         sut.addLdkSendHash("pending")
         sut.addLdkSendHash("failed")
 
@@ -375,7 +380,7 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a paid spark send whose invoice expired is dropped under the cap, an unexpired one stays`() = test {
+    fun `a paid spark send whose invoice expired is dropped, an unexpired one stays`() = test {
         val store = expiringStore()
         store.addSparkSendHash("expired", expiresAt = NOW)
         store.addSparkSendHash("unexpired", expiresAt = NOW + 1)
@@ -390,10 +395,10 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a paid node send whose invoice is unexpired stays past the cap of newer paid ones`() = test {
+    fun `a paid node send whose invoice is unexpired stays as newer paid ones are dropped`() = test {
         val store = expiringStore()
         store.addLdkSendHash("unexpired", expiresAt = NOW + 3_600)
-        val paid = settledHashes()
+        val paid = manySends()
         paid.forEach { store.addLdkSendHash(it, expiresAt = NOW - 1) }
 
         val listed = paid.toSet() + "unexpired"
@@ -405,17 +410,17 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a paid spark send whose invoice expired is trimmed past the cap with its expiry`() = test {
+    fun `a paid spark send whose invoice expired is dropped with its expiry, among many that aren't`() = test {
         val store = expiringStore()
         store.addSparkSendHash("expired", expiresAt = NOW - 1)
-        val paid = settledHashes()
+        val paid = manySends()
         paid.forEach { store.addSparkSendHash(it, expiresAt = NOW + 3_600) }
 
         val listed = paid.toSet() + "expired"
         store.trimSparkSendHashes(paid = listed, failed = emptySet(), listed = listed, live = emptySet())
 
         val data = store.data.first()
-        assertFalse("expired" in data.sparkSendHashes, "The expired paid send stayed past the cap")
+        assertFalse("expired" in data.sparkSendHashes, "The expired paid send stayed")
         assertFalse("expired" in data.sparkSendExpiries)
     }
 
@@ -446,32 +451,18 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `sends no listing shows with no known expiry are dropped oldest first past the cap`() = test {
-        val unlisted = (0..MAX_SPARK_SEND_HASHES).map { "unlisted$it" }
-        unlisted.forEach { sut.addLdkSendHash(it) }
-
-        sut.trimLdkSendHashes(paid = emptySet(), failed = emptySet(), listed = emptySet(), live = emptySet())
-
-        assertEquals(unlisted.drop(1), sut.data.first().ldkSendHashes)
-    }
-
-    @Test
     fun `a node's sends are complete once a listing keeps them all, however many`() = test {
         val store = expiringStore()
-        val sends = (0..MAX_SPARK_SEND_HASHES).map { "paid$it" }
+        val sends = manySends()
 
         store.trimListed(sends.associateWith { null })
-        assertEquals(sends.drop(1), store.data.first().ldkSendHashes)
-        assertNull(store.data.first().ldkSendHashesCompleteAt, "The cap dropped the oldest one")
-
-        store.trimListed(sends.associateWith { NOW + 3_600 })
         assertEquals(sends, store.data.first().ldkSendHashes)
         assertEquals(NOW, store.data.first().ldkSendHashesCompleteAt)
     }
 
     @Test
     fun `a listing keeps again what an older install dropped, with the expiry its invoice has`() = test {
-        val kept = settledHashes()
+        val kept = manySends()
         val store = expiringStore(AppCacheData(ldkSendHashesSeeded = true, ldkSendHashes = kept))
         val expiries = kept.associateWith { NOW - 1 }
 
@@ -484,7 +475,7 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a node's sends stay complete until the cap drops one`() = test {
+    fun `a node's sends stay complete as settled ones are dropped and many more are paid`() = test {
         val store = expiringStore()
         store.trimListed(mapOf("unknown" to null, "failed" to null))
         store.addLdkSendHash("expired", expiresAt = NOW)
@@ -498,12 +489,12 @@ class CacheStoreTest : BaseUnitTest() {
         assertEquals(listOf("unknown"), store.data.first().ldkSendHashes)
         assertEquals(NOW, store.data.first().ldkSendHashesCompleteAt)
 
-        val paid = settledHashes()
+        val paid = manySends()
         paid.forEach { store.addLdkSendHash(it) }
         val listed = paid.toSet() + "unknown"
         store.trimLdkSendHashes(paid = listed, failed = emptySet(), listed = listed, live = emptySet())
-        assertEquals(paid, store.data.first().ldkSendHashes)
-        assertNull(store.data.first().ldkSendHashesCompleteAt)
+        assertEquals(listOf("unknown") + paid, store.data.first().ldkSendHashes)
+        assertEquals(NOW, store.data.first().ldkSendHashesCompleteAt)
     }
 
     @Test
@@ -583,7 +574,7 @@ class CacheStoreTest : BaseUnitTest() {
         },
     )
 
-    private fun settledHashes() = (1..MAX_SPARK_SEND_HASHES).map { "paid$it" }
+    private fun manySends() = List(200) { "paid$it" }
 
     private companion object {
         const val NOW = 1_800_000_000L

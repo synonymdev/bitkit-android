@@ -33,14 +33,6 @@ import javax.inject.Singleton
 import kotlin.time.Clock
 
 /**
- * A listing drops a rail's send hashes it shows failed only, or paid once the invoice has expired, so the other rail
- * cannot pay it again, and ones it doesn't show once the invoice expired [UNLISTED_SEND_SETTLE_SECS] ago. Paid or
- * unlisted sends with no known expiry (kept before expiries were, or whose invoice can't be parsed) are dropped oldest
- * first only past this many hashes. A send that may be pending always stays.
- */
-internal const val MAX_SPARK_SEND_HASHES = 100
-
-/**
  * How many unexpired invoices of the wallet's own are remembered; the ones that expire last are kept. Far above what
  * a day of receive, contact and transfer invoices makes, as a dropped one could be paid by its own wallet.
  */
@@ -395,7 +387,11 @@ class CacheStore internal constructor(
     }
 
     private fun Map<String, Long>.with(hash: String, expiresAt: Long?) =
-        if (expiresAt == null) this else this + (hash to expiresAt)
+        if (expiresAt == null) this else withLater(mapOf(hash to expiresAt))
+
+    /** With the [others], of two expiries the later, as invoices can share a payment hash. */
+    private fun Map<String, Long>.withLater(others: Map<String, Long>) =
+        this + others.mapValues { (hash, expiresAt) -> maxOf(expiresAt, this[hash] ?: expiresAt) }
 
     /**
      * Keeps [paymentHashes], the node's pending and paid sends, once, ahead of the hashes kept since. Keeps nothing
@@ -415,8 +411,8 @@ class CacheStore internal constructor(
 
     /**
      * After a restore, keeps [paymentHashes], Spark's pending and paid sends from its synced list, once, with their
-     * invoices' [expiries] in epoch seconds where known, so a still-valid one stays held and outlasts the cap. Keeps
-     * nothing unless [isWalletCurrent], so the list of a wiped wallet never ends the next one's wait for its own.
+     * invoices' [expiries] in epoch seconds where known, so each is held until its invoice expired. Keeps nothing
+     * unless [isWalletCurrent], so the list of a wiped wallet never ends the next one's wait for its own.
      */
     suspend fun seedSparkSendHashes(
         paymentHashes: List<String>,
@@ -427,11 +423,9 @@ class CacheStore internal constructor(
         store.updateData { data ->
             if (data.sparkHistoryUnseededSince == null || !isWalletCurrent()) return@updateData data
             val seeded = paymentHashes.map { it.lowercase() }.distinct() - data.sparkSendHashes.toSet()
-            // A kept hash without an expiry gets its invoice's, so the cap can't drop it while valid; a set one stays.
-            val listedExpiries = expiries.mapKeys { it.key.lowercase() }
             data.copy(
                 sparkSendHashes = seeded + data.sparkSendHashes,
-                sparkSendExpiries = listedExpiries + data.sparkSendExpiries,
+                sparkSendExpiries = data.sparkSendExpiries.withLater(expiries.mapKeys { it.key.lowercase() }),
                 sparkHistoryUnseededSince = null,
             )
         }
@@ -457,14 +451,13 @@ class CacheStore internal constructor(
     }
 
     /**
-     * Drops the node's sends a listing showed as [failed] only, or as [paid] with an expired invoice, ones it didn't
-     * show ([listed] is every hash it shows) whose invoice expired past [UNLISTED_SEND_SETTLE_SECS], and past the cap
-     * the oldest paid or unlisted ones with no known expiry. A send that may be pending ([live], or [isLive] inside
-     * the write, as for one recorded since the listing) always stays. Writes nothing unless [isWalletCurrent], as
-     * [seedLdkSendHashes] does.
+     * Drops the node's sends a listing showed as [failed] only, or as [paid] with an expired invoice, and ones it
+     * didn't show ([listed] is every hash it shows) whose invoice expired past [UNLISTED_SEND_SETTLE_SECS]. One whose
+     * invoice's expiry isn't known stays, as does one that may be pending ([live], or [isLive] inside the write, as
+     * for one recorded since the listing). Writes nothing unless [isWalletCurrent], as [seedLdkSendHashes] does.
      *
      * The listing's [sends] that aren't kept are kept first, in the same write. The kept ones are complete as of then,
-     * [AppCacheData.ldkSendHashesCompleteAt], unless the cap drops one, or [sends] aren't whole and one was lost since.
+     * [AppCacheData.ldkSendHashesCompleteAt], unless [sends] aren't whole and they weren't complete before.
      */
     suspend fun trimLdkSendHashes(
         paid: Set<String>,
@@ -479,15 +472,15 @@ class CacheStore internal constructor(
             if (!isWalletCurrent()) return@updateData data
             val shown = sends?.expiries.orEmpty().mapKeys { (hash, _) -> hash.lowercase() }
             val hashes = (shown.keys - data.ldkSendHashes.toSet()) + data.ldkSendHashes
-            val expiries = shown.mapNotNull { (hash, at) -> at?.let { hash to it } }.toMap() + data.ldkSendExpiries
+            val listedExpiries = shown.mapNotNull { (hash, at) -> at?.let { hash to it } }.toMap()
             val listing = SendListing(paid, failed, listed, live + hashes.filter(isLive))
-            val kept = withoutSettled(hashes.toList(), expiries, listing)
+            val (kept, expiries) =
+                withoutSettled(hashes.toList(), data.ldkSendExpiries.withLater(listedExpiries), listing)
             val completeAt = data.ldkSendHashesCompleteAt
             data.copy(
-                ldkSendHashes = kept.hashes,
-                ldkSendExpiries = kept.expiries,
+                ldkSendHashes = kept,
+                ldkSendExpiries = expiries,
                 ldkSendHashesCompleteAt = when {
-                    kept.isCut -> null
                     sends == null -> completeAt
                     else -> sends.listedAt.takeIf { sends.isWhole || completeAt != null }
                 },
@@ -498,8 +491,9 @@ class CacheStore internal constructor(
     /** Drops Spark's sends as [trimLdkSendHashes] drops the node's. */
     suspend fun trimSparkSendHashes(paid: Set<String>, failed: Set<String>, listed: Set<String>, live: Set<String>) {
         store.updateData {
-            val kept = withoutSettled(it.sparkSendHashes, it.sparkSendExpiries, SendListing(paid, failed, listed, live))
-            it.copy(sparkSendHashes = kept.hashes, sparkSendExpiries = kept.expiries)
+            val (hashes, expiries) =
+                withoutSettled(it.sparkSendHashes, it.sparkSendExpiries, SendListing(paid, failed, listed, live))
+            it.copy(sparkSendHashes = hashes, sparkSendExpiries = expiries)
         }
     }
 
@@ -512,14 +506,11 @@ class CacheStore internal constructor(
         private fun Set<String>.lowercased() = mapTo(mutableSetOf()) { it.lowercase() }
     }
 
-    /** The sends a trim keeps, and whether it dropped any for the cap alone. */
-    private class KeptSends(val hashes: List<String>, val expiries: Map<String, Long>, val isCut: Boolean)
-
     private fun withoutSettled(
         hashes: List<String>,
         expiries: Map<String, Long>,
         listing: SendListing,
-    ): KeptSends {
+    ): Pair<List<String>, Map<String, Long>> {
         val now = clock.now().epochSeconds
 
         // Compared against now minus the window, as an invoice that never expires is kept at Long.MAX_VALUE.
@@ -529,12 +520,9 @@ class CacheStore internal constructor(
                 hash in listing.paid && isExpired(hash) ||
                 hash !in listing.listed && isExpired(hash, UNLISTED_SEND_SETTLE_SECS)
             )
-        fun isAged(hash: String) =
-            hash !in listing.live && hash !in expiries && (hash in listing.paid || hash !in listing.listed)
-        val unsettled = hashes.filterNot(::isSettled)
-        var excess = unsettled.size - MAX_SPARK_SEND_HASHES
-        val kept = unsettled.filterNot { hash -> (excess > 0 && isAged(hash)).also { if (it) excess-- } }
-        return KeptSends(kept, expiries.filterKeys { it in kept }, isCut = kept.size < unsettled.size)
+        val kept = hashes.filterNot(::isSettled)
+        val keptSet = kept.toSet()
+        return kept to expiries.filterKeys { it in keptSet }
     }
 
     /**
@@ -693,8 +681,8 @@ data class AppCacheData(
     /**
      * When the last listing began, in epoch seconds, that left [ldkSendHashes] with every send the node shows as
      * pending or paid whose invoice can still be paid. Null while one can be missing: on an install that kept them
-     * before this was known, once the cap dropped one, after a wipe and after a restore. Written only when known, as
-     * the backup, which leaves it out, never held it.
+     * before this was known, after a wipe and after a restore. Written only when known, as the backup, which leaves
+     * it out, never held it.
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val ldkSendHashesCompleteAt: Long? = null,

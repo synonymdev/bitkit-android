@@ -2800,7 +2800,7 @@ class SparkRepo @Inject constructor(
         val sends = payments
             .filter { it.status != PaymentStatus.FAILED && it.sendHash() != null }
             .sortedBy { it.timestamp }
-        // A seeded send keeps its invoice's expiry, so Spark holds it while valid and the cap never drops it early.
+        // A seeded send keeps its invoice's expiry, so it is held until then.
         val expiries = sends.mapNotNull { send ->
             val invoice = (send.details as PaymentDetails.Lightning).invoice
             val expiresAt = runSuspendCatching { sparkService.invoiceExpiresAt(invoice) }.getOrNull()

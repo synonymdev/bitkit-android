@@ -102,7 +102,6 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
-import to.bitkit.data.MAX_SPARK_SEND_HASHES
 import to.bitkit.data.ProfileRemovalPending
 import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
@@ -3570,7 +3569,7 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Test
     fun `spark alone pays after an update once the node listed all its sends, but none of those`() = test {
-        for (count in listOf(2, MAX_SPARK_SEND_HASHES + 1)) {
+        for (count in listOf(2, 200)) {
             // An older version kept that the node listed its sends, not whether it dropped some of them since.
             val older = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true, knownChannelCount = 0)))
             sut = repoWith(older)
@@ -3578,7 +3577,7 @@ class LightningRepoTest : BaseUnitTest() {
             whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
             assertFalse(sut.canPayWithSparkAlone(1_000uL, "another"), "$count sends, not listed since")
 
-            // None of the invoices tells when it expires, so only so many of them are kept.
+            // None of the invoices tells when it expires, so all of them are kept.
             val sends = List(count) { nodeSend("paid$it", PaymentStatus.SUCCEEDED) }
             whenever(lightningService.listPayments()).thenReturn(sends)
             startNodeForTesting()
@@ -3586,7 +3585,7 @@ class LightningRepoTest : BaseUnitTest() {
             sut.setInitNodeLifecycleState()
 
             assertFalse(sut.canPayWithSparkAlone(1_000uL, "paid0"), "the node paid it, of $count")
-            assertEquals(count <= MAX_SPARK_SEND_HASHES, sut.canPayWithSparkAlone(1_000uL, "another"), "$count sends")
+            assertTrue(sut.canPayWithSparkAlone(1_000uL, "another"), "$count sends")
         }
     }
 
