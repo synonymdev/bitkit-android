@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -3373,6 +3374,82 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.channels).thenReturn(emptyList())
         sut.syncState()
         assertEquals(0, store.data.first().knownChannelCount)
+    }
+
+    @Test
+    fun `a number of channels that couldn't be kept is kept with a later listing`() = test {
+        val data = InMemoryDataStore(AppCacheData(knownChannelCount = 0))
+        var isFull = true
+        val store = CacheStore(
+            object : DataStore<AppCacheData> by data {
+                override suspend fun updateData(transform: suspend (AppCacheData) -> AppCacheData) =
+                    data.updateData { before ->
+                        transform(before).also {
+                            if (isFull && it.knownChannelCount != before.knownChannelCount) throw IOException("full")
+                        }
+                    }
+            },
+        )
+        sut = repoWith(store)
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails()))
+        startNodeForTesting()
+        assertEquals(0, store.data.first().knownChannelCount)
+
+        isFull = false
+        sut.syncState()
+
+        assertEquals(1, store.data.first().knownChannelCount)
+    }
+
+    @Test
+    fun `a number of channels listed again while it fails to be kept is kept then`() = test {
+        val data = InMemoryDataStore(AppCacheData(knownChannelCount = 0))
+        val failure = CompletableDeferred<Unit>()
+        var fails = true
+        val store = CacheStore(
+            object : DataStore<AppCacheData> by data {
+                override suspend fun updateData(transform: suspend (AppCacheData) -> AppCacheData): AppCacheData {
+                    val before = data.data.first()
+                    if (fails && transform(before).knownChannelCount != before.knownChannelCount) {
+                        fails = false
+                        failure.await()
+                        throw IOException("full")
+                    }
+                    return data.updateData(transform)
+                }
+            },
+        )
+        sut = repoWith(store)
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails()))
+        startNodeForTesting()
+        sut.syncState()
+        assertEquals(0, store.data.first().knownChannelCount)
+
+        failure.complete(Unit)
+        runCurrent()
+
+        assertEquals(1, store.data.first().knownChannelCount)
+    }
+
+    @Test
+    fun `what spark alone can pay follows its funds until the node runs`() = test {
+        launchWhileNodeStarts()
+        val spark = MutableStateFlow(SparkState())
+        whenever(sparkRepo.state).thenReturn(spark)
+        whenever(sparkRepo.canSend(1uL)).thenAnswer { spark.value.canSend(1uL) }
+        val sats = mutableListOf<ULong>()
+        val watching = launch { sut.sparkAloneSats.toList(sats) }
+        runCurrent()
+
+        for (balance in listOf(1_000uL, 5_000uL, 0uL, 2_000uL)) {
+            spark.value = SparkState(isReady = true, balanceSats = balance)
+            runCurrent()
+        }
+        startNodeForTesting()
+        runCurrent()
+        watching.cancel()
+
+        assertEquals(listOf(0uL, 997uL, 4_987uL, 0uL, 1_995uL, 0uL), sats)
     }
 
     @Test

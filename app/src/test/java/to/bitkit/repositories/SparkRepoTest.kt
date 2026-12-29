@@ -3783,6 +3783,44 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paykit send reported while spark records it gets its contact, unless that was removed`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 1)))
+        // Paykit reports the payment once Spark has read what it writes the row from.
+        whenever { activityRepo.upsertActivity(any()) }.thenAnswer {
+            cacheData.update { it.copy(paykitPaymentContacts = mapOf("hash" to "pubky-contact")) }
+            Result.success(Unit)
+        }
+        val detached = setOf(scopedActivityId(WalletScope.default, "hash"))
+        for ((removed, links) in listOf(emptySet<String>() to 1, detached to 0)) {
+            clearInvocations(activityRepo)
+            cacheData.value = AppCacheData(detachedActivityContacts = removed)
+
+            createSut().start(0).getOrThrow()
+
+            val activity = argumentCaptor<Activity>()
+            verify(activityRepo).upsertActivity(activity.capture())
+            assertNull((activity.firstValue as Activity.Lightning).v1.contact)
+            verify(activityRepo, times(links)).setContactIfNone("pubky-contact", "hash")
+        }
+    }
+
+    @Test
+    fun `a paykit withdrawal reported while spark records it gets its contact`() = test {
+        whenever { sparkService.listPayments() }.thenReturn(listOf(contactWithdrawal()))
+        cacheData.value =
+            AppCacheData(pendingSparkWithdrawal = PendingSparkWithdrawal("bcrt1qcontact", 20_000uL, null))
+        whenever { activityRepo.upsertActivity(any()) }.thenAnswer {
+            cacheData.update { it.copy(paykitPaymentContacts = mapOf("withdrawal" to "pubky-contact")) }
+            Result.success(Unit)
+        }
+
+        journaledSpark()
+
+        verify(activityRepo).setContactIfNone("pubky-contact", "withdrawal")
+    }
+
+    @Test
     fun `a paykit send keeps the contact the user set, or none once detached`() = test {
         cacheData.value = AppCacheData(paykitPaymentContacts = mapOf("hash" to "pubky-contact"))
         val stored = storedSend(PaymentState.SUCCEEDED).copy(contact = "other-contact")

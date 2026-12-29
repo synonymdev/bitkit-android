@@ -28,7 +28,9 @@ import to.bitkit.ext.create
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ActivityServiceLightningMessageTest : BaseUnitTest() {
     companion object {
@@ -148,6 +150,17 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
         sut().syncLdkNodePaymentsToActivities({ listOf(payment().copy(status = PaymentStatus.PENDING)) })
 
         assertEquals(PaymentState.SUCCEEDED, (row as Activity.Lightning).v1.status)
+    }
+
+    @Test
+    fun `a contact goes onto the row as it is by then, and only where it has none`() = coreTest {
+        val paid = sent(status = PaymentState.SUCCEEDED, message = COMMENT, fee = 1uL, preimage = "pre")
+        row = Activity.Lightning(paid)
+
+        assertTrue(sut().setStoredContactIfNone(HASH, paid.walletId, "payee"))
+        assertFalse(sut().setStoredContactIfNone(HASH, paid.walletId, "other"))
+
+        assertEquals(paid.copy(contact = "payee"), (row as Activity.Lightning).v1)
     }
 
     private fun coreTest(block: suspend () -> Unit) = test {

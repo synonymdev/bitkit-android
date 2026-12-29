@@ -3109,6 +3109,7 @@ class SparkRepo @Inject constructor(
         }
         unsavedPayments.remove(payment.id)
         markUnsavedOwnFailure(payment.id, isUnsaved = false)
+        if (activity.contact == null) linkContactKeptSince(payment, id)
         if (payment.paymentType == SparkPaymentType.SEND && payment.fees.toLong() == 0L) {
             sendsRecordedWithoutFee.add(payment.id)
         } else {
@@ -3176,6 +3177,7 @@ class SparkRepo @Inject constructor(
             return false
         }
         unsavedPayments.remove(payment.id)
+        if (activity.contact == null) linkContactKeptSince(payment, txid)
         // A pending withdrawal can still fail, so only a completed or failed one closes its journal.
         if (journal != null && settlesJournal && payment.status != PaymentStatus.PENDING) {
             // The tags picked on Confirm travel with the journal, so a recovered withdrawal keeps them too.
@@ -3193,6 +3195,16 @@ class SparkRepo @Inject constructor(
             }
         }
         return true
+    }
+
+    /**
+     * Links the send just saved as [activityId] without a contact to the one it paid, if Paykit reported that only
+     * while the activity was written from an earlier read.
+     */
+    private suspend fun linkContactKeptSince(payment: Payment, activityId: String) {
+        if (payment.paymentType != SparkPaymentType.SEND) return
+        val contact = paykitContact(payment, activityId) ?: return
+        activityRepo.get().setContactIfNone(contact, activityId)
     }
 
     private suspend fun paykitContact(payment: Payment, paymentHash: String): String? {
