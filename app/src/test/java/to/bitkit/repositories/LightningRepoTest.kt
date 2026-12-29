@@ -3304,6 +3304,31 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a number of channels that couldn't be kept is kept with a later listing`() = test {
+        val data = InMemoryDataStore(AppCacheData(knownChannelCount = 0))
+        var isFull = true
+        val store = CacheStore(
+            object : DataStore<AppCacheData> by data {
+                override suspend fun updateData(transform: suspend (AppCacheData) -> AppCacheData) =
+                    data.updateData { before ->
+                        transform(before).also {
+                            if (isFull && it.knownChannelCount != before.knownChannelCount) throw IOException("full")
+                        }
+                    }
+            },
+        )
+        sut = repoWith(store)
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails()))
+        startNodeForTesting()
+        assertEquals(0, store.data.first().knownChannelCount)
+
+        isFull = false
+        sut.syncState()
+
+        assertEquals(1, store.data.first().knownChannelCount)
+    }
+
+    @Test
     fun `a node that can't list its channels leaves their number as it was known`() = test {
         for (known in listOf(null, 2)) {
             val store = CacheStore(InMemoryDataStore(AppCacheData(knownChannelCount = known)))

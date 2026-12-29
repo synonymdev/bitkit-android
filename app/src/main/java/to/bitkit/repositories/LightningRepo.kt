@@ -279,7 +279,11 @@ class LightningRepo @Inject constructor(
 
     private suspend fun keepChannelCount(count: Int) {
         runSuspendCatching { cacheStore.setKnownChannelCount(count) { listedChannelCount.value == count } }
-            .onFailure { Logger.warn("Failed to keep the number of channels '$count'", it, context = TAG) }
+            .onFailure {
+                Logger.warn("Failed to keep the number of channels '$count'", it, context = TAG)
+                // The next listing brings it again, also when it is the same.
+                listedChannelCount.compareAndSet(count, null)
+            }
     }
 
     private fun observeConnectivityForSyncRetry() {
