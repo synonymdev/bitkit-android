@@ -2123,6 +2123,28 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a list being made as a deletion of all contacts begins is taken back and never sent`() = test {
+        val wallet = wallet()
+        val answer = CompletableDeferred<Unit>()
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
+            answer.await()
+            Result.success("invoice")
+        }
+        open(wallet = wallet)
+        // Another app of the identity removed Alice, so the deletion knows of nobody.
+        peers.clear()
+
+        val deletion = launch { sut.whileDeletingAll { sut.takeAllBack(wallet, emptyList()) { it() } } }
+        runCurrent()
+        answer.complete(Unit)
+        deletion.join()
+        runCurrent()
+
+        assertEquals(1, steps.count { it == "withdraw" })
+        assertEquals(emptyList(), seen())
+    }
+
+    @Test
     fun `a deletion that can't take every list back for now ends there, and the contacts get lists again`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
         val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
