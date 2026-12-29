@@ -8649,7 +8649,7 @@ class PubkyRepoTest : BaseUnitTest() {
         }
         whenever { paykitWalletService.keepContacts(any(), any()) }.doSuspendableAnswer {
             found.getValue(VALID_CONTACT_KEY_A).complete(Unit)
-            Unit
+            assertTrue(sut.pendingImportContacts.value.any { it.name == "Alice" })
         }
         assertTrue(sut.prepareImport().isSuccess)
 
@@ -8659,6 +8659,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val bob = PubkyProfile.placeholder(VALID_CONTACT_KEY_B)
         assertEquals(setOf("Alice", bob.name), sut.contacts.value.map { it.name }.toSet())
         found.getValue(VALID_CONTACT_KEY_B).complete(Unit)
+        advanceUntilIdle()
         assertEquals(listOf("Alice", "Bob"), sut.contacts.value.map { it.name })
     }
 

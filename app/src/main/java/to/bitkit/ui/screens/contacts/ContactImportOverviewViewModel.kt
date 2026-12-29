@@ -47,8 +47,9 @@ class ContactImportOverviewViewModel @Inject constructor(
                     contacts = contacts.toImmutableList(),
                 )
             }
-            // The profiles come in as they are found. None is left once the import is over.
-            pubkyRepo.pendingImportContacts.filter { it.isNotEmpty() }.collect { found ->
+            // The profiles come in as they are found. Other follows are those of another import.
+            val keys = contacts.keys()
+            pubkyRepo.pendingImportContacts.filter { it.keys() == keys }.collect { found ->
                 _uiState.update { it.copy(contacts = found.toImmutableList()) }
             }
         }
@@ -61,6 +62,8 @@ class ContactImportOverviewViewModel @Inject constructor(
             pubkyRepo.contactImportVersion.drop(1).collect { completeImport() }
         }
     }
+
+    private fun List<PubkyProfile>.keys(): Set<String> = map { it.publicKey }.toSet()
 
     fun importAll() {
         if (_uiState.value.isImporting) return

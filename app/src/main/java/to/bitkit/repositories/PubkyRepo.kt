@@ -475,7 +475,7 @@ class PubkyRepo @Inject constructor(
     private val _pendingImportContacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
     val pendingImportContacts: StateFlow<List<PubkyProfile>> = _pendingImportContacts.asStateFlow()
 
-    // The look-ups of the follows [prepareImport] found. They go on after an import, for those not yet found.
+    // The look-ups of the follows [prepareImport] found, for as long as these are pending. Used under [contactsLock].
     private var followLookups: Job? = null
 
     private val activeContactImports = MutableStateFlow(0)
@@ -3559,6 +3559,9 @@ class PubkyRepo @Inject constructor(
                 }
                 imported
             }
+            // Those not found yet are looked up as any contact is.
+            val unresolved = _contacts.value.filter { it == PubkyProfile.placeholder(it.publicKey) }
+            refreshContactProfiles(signIn, unresolved.map { SavedContact(it, label = null, needsRefresh = true) })
             markContactsLoaded(signIn)
             Logger.info("Imported '${imported.size}' contacts", context = TAG)
         }
@@ -3599,20 +3602,15 @@ class PubkyRepo @Inject constructor(
                 _pendingImportProfile.update { ownProfile }
                 _pendingImportContacts.update { contactKeys.sorted().map(PubkyProfile::placeholder) }
                 scope.launch(start = CoroutineStart.LAZY) { resolveFollows(contactKeys, signIn) }
-                    .also(::replaceFollowLookups)
+                    .also { followLookups = it }
             }
             lookups.start()
         }
     }
 
-    private fun replaceFollowLookups(lookups: Job?) = synchronized(contactsLock) {
-        followLookups?.cancel()
-        followLookups = lookups
-    }
-
     /**
-     * Looks up the profile of each of [keys] once and shows it where the follow still shows as a placeholder: in the
-     * pending import, and in the contacts once imported. Ends with [signIn].
+     * Looks up the profile of each of [keys] once and shows it in the pending import. Ends with that import and with
+     * [signIn].
      */
     private suspend fun resolveFollows(keys: List<String>, signIn: PubkySignIn) {
         runSuspendCatching {
@@ -3624,18 +3622,13 @@ class PubkyRepo @Inject constructor(
         val lookup = currentCoroutineContext().job
         synchronized(contactsLock) {
             if (!isCurrent(signIn) || !lookup.isActive) return
-            val placeholder = PubkyProfile.placeholder(profile.publicKey)
-            // One removed since keeps nothing of this, so it is looked up anew once it is added again.
-            if (placeholder !in _pendingImportContacts.value && placeholder !in _contacts.value) return
             cacheSessionContactProfiles(signIn, listOf(profile))
-            val shown = profile.withNameFallback()
-            _pendingImportContacts.update { it.replacing(placeholder, shown) }
-            _contacts.update { it.replacing(placeholder, shown) }
+            _pendingImportContacts.update { pending ->
+                pending.map { if (it.publicKey == profile.publicKey) profile.withNameFallback() else it }
+                    .sortedBy { it.name.lowercase() }
+            }
         }
     }
-
-    private fun List<PubkyProfile>.replacing(old: PubkyProfile, new: PubkyProfile): List<PubkyProfile> =
-        if (old in this) map { if (it == old) new else it }.sortedBy { it.name.lowercase() } else this
 
     /**
      * Runs [lookUp] for each of [keys], a few at once. One that waits for its turn has not started yet, so a time limit
@@ -3671,10 +3664,7 @@ class PubkyRepo @Inject constructor(
         }
     }.getOrNull()
 
-    suspend fun clearPendingImport() = withContext(ioDispatcher) {
-        replaceFollowLookups(null)
-        clearPendingImportState()
-    }
+    suspend fun clearPendingImport() = withContext(ioDispatcher) { clearPendingImportState() }
 
     /**
      * Drops the pending import when the user leaves the import screens, unless an import is running: that import
@@ -3682,8 +3672,6 @@ class PubkyRepo @Inject constructor(
      */
     suspend fun discardPendingImport() = withContext(ioDispatcher) {
         if (activeContactImports.value > 0) return@withContext
-        // Already empty after an import, whose look-ups go on.
-        if (_pendingImportContacts.value.isNotEmpty()) replaceFollowLookups(null)
         clearPendingImportState()
     }
 
@@ -3691,7 +3679,9 @@ class PubkyRepo @Inject constructor(
         _contactImportFailure.update { null }
     }
 
-    private fun clearPendingImportState() {
+    private fun clearPendingImportState() = synchronized(contactsLock) {
+        followLookups?.cancel()
+        followLookups = null
         _pendingImportProfile.update { null }
         _pendingImportContacts.update { emptyList() }
     }
@@ -4504,7 +4494,6 @@ class PubkyRepo @Inject constructor(
             if (!keepsLastSeen) _lastSeenContacts.update { emptyList() }
             clearSessionContactProfiles()
             _contactsLoadVersion.update { 0L }
-            replaceFollowLookups(null)
             clearPendingImportState()
         }
         _contactsLoadCompletionVersion.update { 0L }

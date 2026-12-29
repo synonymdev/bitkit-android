@@ -214,6 +214,11 @@ class ContactImportOverviewViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         assertEquals(found, sut.uiState.value.contacts)
 
+        // Those of another import, as after another sign-in.
+        pendingImportContacts.value = listOf(createProfile(publicKey = "pubkybob"))
+        advanceUntilIdle()
+        assertEquals(found, sut.uiState.value.contacts)
+
         whenever(pubkyRepo.importContacts(found)).thenReturn(Result.success(Unit))
         sut.importAll()
         advanceUntilIdle()
