@@ -504,6 +504,9 @@ class PaykitLivePaymentRails @Inject constructor(
                 // That took a moment, so it is asked again.
                 refusal = ask()
             }
+            // A try the node is about to send doesn't keep the reason the one before ended with.
+            val isSubmitting = checks >= LAST_CHECK && refusal == null && rail == LightningRail.Ldk
+            if (isSubmitting) nodeFailures.remove(paymentHash.lowercase())
             refusal == null
         }
         // Spark asks again before it repeats a try, whose end only the rails can tell then.

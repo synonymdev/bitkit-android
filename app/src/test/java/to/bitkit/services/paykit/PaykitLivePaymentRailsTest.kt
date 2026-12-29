@@ -988,6 +988,10 @@ class PaykitLivePaymentRailsTest {
         events.emit(Event.PaymentFailed(HASH, HASH, PaymentFailureReason.RETRIES_EXHAUSTED))
 
         assertEquals(PaykitPaymentFailure.RETRIES_EXHAUSTED, sut.lightningPayment(HASH, LightningRail.Ldk)?.failure)
+
+        // The next try doesn't show the reason the one before ended with.
+        sut.submit(HASH, "bolt11", sats = null, reason = "refused")
+        assertNull(sut.lightningPayment(HASH, LightningRail.Ldk)?.failure)
     }
 
     @Test
