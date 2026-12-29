@@ -12105,10 +12105,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(unanswered, assertFails { sut.deleteAllContacts { begun += it } })
         fails = false
         val failures = listOf(unanswered, WalletException.RuntimeUnavailable())
-        val left = ArrayDeque(failures)
-        whenever(wallet.flush()).thenAnswer { throw left.removeFirst() }
+        // The same for each send: the service makes others beside the one the deletion waits for.
+        var answer: WalletException = unanswered
+        whenever(wallet.flush()).thenAnswer { throw answer }
         // By its kind, as an error without a message is copied on its way up.
         for (failure in failures) {
+            answer = failure
             assertEquals(failure::class, assertFails { sut.deleteAllContacts { begun += it } }::class)
         }
 
