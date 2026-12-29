@@ -1101,10 +1101,8 @@ class WalletRepoTest : BaseUnitTest() {
             on { isUsable } doReturn true
             on { nextOutboundHtlcLimitMsat } doReturn 2_000_000uL
         }
-        whenever(deriveBalanceStateUseCase.invoke()).doSuspendableAnswer {
-            node.update { it.copy(channels = listOf(published).toImmutableList()) }
-            Result.success(fresh)
-        }
+        node.update { it.copy(channels = listOf(published).toImmutableList()) }
+        whenever(deriveBalanceStateUseCase.invoke()).thenReturn(Result.success(fresh))
         sut.syncBalances()
         assertEquals(5_000uL, sut.balanceState.value.maxSendLightningSats)
         sut.loadFromCache()
@@ -2375,6 +2373,8 @@ class WalletRepoTest : BaseUnitTest() {
     @Test
     fun `the spending limit follows the published channels, also when the balances were read before them`() = test {
         fun channelWith(sats: ULong) = mock<ChannelDetails> {
+            on { isChannelReady } doReturn true
+            on { isUsable } doReturn true
             on { nextOutboundHtlcLimitMsat } doReturn sats * 1_000uL
         }
         val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
