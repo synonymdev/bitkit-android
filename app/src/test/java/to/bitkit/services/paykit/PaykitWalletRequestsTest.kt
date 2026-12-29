@@ -803,7 +803,8 @@ class PaykitWalletRequestsTest {
             delay(20.seconds)
             paid
         }
-        sut.payUnderAllowance(id, "0303", 5uL) { true }
+        // Another request, as an Allowance pays none that was answered by hand.
+        sut.payUnderAllowance(RequestId(PAYER_BYTES, OTHER_HASH), "0303", 5uL) { true }
         verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
         assertEquals(emptyList(), stops, "automatic")
     }
