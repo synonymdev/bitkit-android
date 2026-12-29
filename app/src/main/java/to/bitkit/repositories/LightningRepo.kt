@@ -2580,8 +2580,8 @@ class LightningRepo @Inject constructor(
                 if (!wasRecorded && recordedAtBefore == null) {
                     // The refusal reaches the caller even when this write fails: a hash left behind only holds a
                     // Spark retry until the node's payments show no send.
-                    val wereComplete = cacheBefore.ldkSendHashesCompleteAt != null
-                    runSuspendCatching { cacheStore.removeLdkSendHash(key, wereComplete, isKept = isHeldElsewhere) }
+                    val isStillComplete = { completeAt: Long -> completeAt == cacheBefore.ldkSendHashesCompleteAt }
+                    runSuspendCatching { cacheStore.removeLdkSendHash(key, isStillComplete, isHeldElsewhere) }
                         .onFailure { Logger.warn("Failed to drop refused node send '$key'", it, context = TAG) }
                 }
                 return@executeWhenNodeRunning Result.failure(ServiceError.PaymentStoppedAtSubmission())
