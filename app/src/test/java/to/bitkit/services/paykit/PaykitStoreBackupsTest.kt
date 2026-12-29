@@ -8,6 +8,8 @@ import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletHeldMessages
+import com.synonym.paykit.WalletNotice
+import com.synonym.paykit.WalletNoticeKind
 import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -189,6 +191,26 @@ class PaykitStoreBackupsTest : BaseUnitTest() {
     @Test
     fun `an own change asks for a backup`() = test {
         assertEquals(true, isAsked { sut.onChanged() })
+    }
+
+    @Test
+    fun `a new notice of a payment Paykit credits nothing for asks for a backup once`() = test {
+        fun notice(id: String, kind: WalletNoticeKind) = mock<WalletNotice> {
+            on { this.id } doReturn id
+            on { this.kind } doReturn kind
+        }
+        val other = notice("other", WalletNoticeKind.POSSIBLY_DELIVERED)
+        val elsewhere = notice("elsewhere", WalletNoticeKind.SETTLEMENT_CREDITED_ELSEWHERE)
+        val duplicate = notice("duplicate", WalletNoticeKind.DUPLICATE_PAYMENT_PROOF)
+
+        assertEquals(false, isAsked { sut.onNotices(emptyList()) })
+        assertEquals(false, isAsked { sut.onNotices(listOf(other)) }, "No news of a credit")
+        assertEquals(true, isAsked { sut.onNotices(listOf(other, elsewhere)) })
+        assertEquals(false, isAsked { sut.onNotices(listOf(other, elsewhere)) }, "It still stands")
+        assertEquals(true, isAsked { sut.onNotices(listOf(elsewhere, duplicate)) })
+
+        sut.forgetReads()
+        assertEquals(true, isAsked { sut.onNotices(listOf(elsewhere)) }, "Of another store")
     }
 
     @Test

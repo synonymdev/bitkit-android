@@ -2422,6 +2422,92 @@ class PaykitWalletRequestsTest {
         assertEquals(4, asked)
     }
 
+    /** What this wallet sold, a subscription or a one-time request, whose payment waits until it is [isCredited]. */
+    private fun paidRecord(isSubscription: Boolean, isChanged: Boolean = false, isCredited: Boolean = false) = when {
+        !isSubscription -> payee(if (isCredited) PayeeStatus.RECEIPTED else PayeeStatus.PROOF_RECEIVED)
+            .copy(divergent = isChanged)
+
+        else -> payee(PayeeStatus.ACCEPTED).copy(
+            record = OTHER_HASH,
+            recurring = true,
+            periods = listOf(
+                PeriodView(
+                    record = RECORD,
+                    billingPeriod = BillingPeriod(0uL, 10uL),
+                    details = if (isChanged) listOf(mock()) else emptyList(),
+                    paid = true,
+                    recordUnread = false,
+                    mayBePaid = false,
+                    beingPaidHere = false,
+                    credited = isCredited,
+                    receipt = null,
+                    allowance = null,
+                    proofJson = null,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `a payment that still confirms is asked for by each read and backed up once, and again once it is credited`() =
+        runTest {
+            val news = changesSeen()
+            for (isSubscription in listOf(false, true)) {
+                val name = "subscription: $isSubscription"
+                orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+                var receipt: String? = null
+                var isCredited = false
+                whenever(wallet.payeeActivity())
+                    .thenAnswer { activityList(paidRecord(isSubscription, isCredited = isCredited)) }
+                whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+                    isCredited = receipt != null
+                    receipt
+                }
+                storeChanges = 0
+                sut.followOrders(wallet)
+                assertEquals(1, storeChanges, name)
+
+                val told = news.size
+                clearInvocations(wallet)
+                repeat(2) { sut.followOrders(wallet) }
+                assertEquals(1, storeChanges, name)
+                verify(wallet, times(2)).confirmPayment(RECORD, null)
+                verify(wallet, times(2)).payeeActivity()
+                assertEquals(told, news.size, name)
+
+                receipt = "receipt"
+                sut.followOrders(wallet)
+                assertEquals(2, storeChanges, name)
+                verify(wallet, times(4)).payeeActivity()
+                assertEquals(told + 1, news.size, name)
+            }
+        }
+
+    @Test
+    fun `a payment that still confirms is backed up again once its record changed or the wallet opened anew`() =
+        runTest {
+            for (isSubscription in listOf(false, true)) {
+                val name = "subscription: $isSubscription"
+                var isChanged = false
+                val opened = mock<NativeWallet>()
+                for (open in listOf(wallet, opened)) {
+                    whenever(open.payeeActivity())
+                        .thenAnswer { activityList(paidRecord(isSubscription, isChanged = isChanged)) }
+                    whenever(open.confirmPayment(any(), anyOrNull())).thenReturn(null)
+                }
+                storeChanges = 0
+                repeat(2) { sut.followOrders(wallet) }
+                assertEquals(1, storeChanges, name)
+
+                isChanged = true
+                repeat(2) { sut.followOrders(wallet) }
+                assertEquals(2, storeChanges, "$name, once the record changed")
+
+                repeat(2) { sut.followOrders(opened) }
+                assertEquals(3, storeChanges, "$name, by the wallet opened anew")
+            }
+        }
+
     @Test
     fun `a receipt that failed is sent on after the next read, which doesn't come sooner for it`() = runTest {
         orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
