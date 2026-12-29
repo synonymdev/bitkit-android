@@ -426,6 +426,27 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `who manages the pubky stays shown when it can't be loaded again, until bitkit took it over`() = test {
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.NotSigner()))
+        whenever { paykitAppsRepo.isManagedByRing() }.thenReturn(true)
+        whenever { paykitAppsRepo.canManageHere() }.thenReturn(true)
+        val sut = createSut()
+        val shown = sut.uiState.value
+        assertEquals(AuthorizedAppsLoadState.OTHER_SIGNER, shown.loadState)
+
+        whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.RuntimeUnavailable()))
+        listChanges.emit(Unit)
+        advanceUntilIdle()
+        assertEquals(shown, sut.uiState.value)
+
+        whenever { paykitAppsRepo.manageHere() }.thenReturn(Result.success(Unit))
+        sut.onClickManageHere()
+        sut.onAuthSuccess()
+        advanceUntilIdle()
+        assertEquals(AuthorizedAppsLoadState.FAILED, sut.uiState.value.loadState)
+    }
+
+    @Test
     fun `an app that leaves the list closes its details and asks nothing about the next one`() = test {
         val sut = createSut(listOf(OWN, SHOP))
         sut.showDetails(SHOP)
