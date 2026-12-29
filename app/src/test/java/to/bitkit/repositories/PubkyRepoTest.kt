@@ -8664,6 +8664,28 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an import leaves the profile refresh of the other contacts under way`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        whenever(pubkyStore.data)
+            .thenReturn(flowOf(PubkyStoreData(contactNames = mapOf(VALID_CONTACT_KEY_A to "Ali"))))
+        val lookup = CompletableDeferred<Unit>()
+        stubProfileReads(VALID_CONTACT_KEY_A, {
+            lookup.await()
+            createPubkyProfile(name = "Alice")
+        })
+        stubProfileReads(VALID_CONTACT_KEY_B, { createPubkyProfile(name = "Bob") })
+        sut.loadContacts()
+        assertEquals(listOf("Ali"), sut.contacts.value.map { it.name })
+
+        assertTrue(sut.importContacts(listOf(PubkyProfile.placeholder(VALID_CONTACT_KEY_B))).isSuccess)
+        lookup.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf("Alice", "Bob"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
     fun `leaving the import ends the look-ups of its follows`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))

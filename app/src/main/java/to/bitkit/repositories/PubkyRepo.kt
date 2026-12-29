@@ -565,7 +565,7 @@ class PubkyRepo @Inject constructor(
 
     private class ContactProfileRefresh(
         val owner: PubkySignIn,
-        contacts: List<SavedContact>,
+        private val contacts: List<SavedContact>,
         scope: CoroutineScope,
         lookUp: suspend (ContactProfileRefresh, SavedContact) -> Unit,
         onFinished: (ContactProfileRefresh) -> Unit,
@@ -600,6 +600,12 @@ class PubkyRepo @Inject constructor(
 
         fun covers(other: ContactProfileRefresh): Boolean =
             job.isActive && owner == other.owner && keys.containsAll(other.keys)
+
+        /** The contacts whose result doesn't show yet. */
+        fun left(): List<SavedContact> = contacts.filter {
+            val key = it.profile.publicKey
+            key in keys && (key in pendingResults || bulkLookups[key]?.isCompleted == false)
+        }
 
         /** Stops the lookup of a removed contact and drops its result. */
         fun drop(publicKey: String) {
@@ -3560,11 +3566,18 @@ class PubkyRepo @Inject constructor(
                 imported
             }
             // Those not found yet are looked up as any contact is.
-            val unresolved = _contacts.value.filter { it == PubkyProfile.placeholder(it.publicKey) }
-            refreshContactProfiles(signIn, unresolved.map { SavedContact(it, label = null, needsRefresh = true) })
+            refreshContactProfiles(signIn, synchronized(contactsLock) { contactsToLookUp(signIn) })
             markContactsLoaded(signIn)
             Logger.info("Imported '${imported.size}' contacts", context = TAG)
         }
+    }
+
+    // Those shown without a profile, with those a refresh under way has left, as the next one ends it.
+    private fun contactsToLookUp(signIn: PubkySignIn): List<SavedContact> {
+        val left = contactProfileRefresh?.takeIf { it.owner == signIn }?.left().orEmpty()
+        val unresolved = _contacts.value.filter { it == PubkyProfile.placeholder(it.publicKey) }
+            .map { SavedContact(it, label = null, needsRefresh = true) }
+        return (left + unresolved).distinctBy { it.profile.publicKey }
     }
 
     /**
