@@ -4071,6 +4071,8 @@ class PaykitAutomaticPaymentsTest {
         for (isDecidedThen in listOf(true, false)) {
             running = Running()
             startPaying()
+            // The read that started the Allowance is too old to pay by.
+            nowMs += MINUTE
             lookUps = 0
             paid.clear()
             received.clear()
@@ -4113,6 +4115,7 @@ class PaykitAutomaticPaymentsTest {
     @Test
     fun `a payment by hand goes before the second look at an earlier payment`() = runTest {
         startPaying()
+        nowMs += MINUTE
         entries.value = unfinished(700uL)
         uncertain = setOf("earlier")
         val answer = CompletableDeferred<Unit>()
