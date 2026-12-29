@@ -783,6 +783,40 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `a payment is checked with the current send limit`() = runTest {
+        // Spark's part alone, as shown before the node ran.
+        val wallet = walletShowing(sats = 1_000uL, current = 50_000uL)
+        val stage = PaykitPaymentPlanStage()
+        val sut = rails(runningNode(), sparkWithoutBalance(), wallet = wallet, stage = stage)
+
+        val plan = PaykitPaymentPlan(rail = PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 20_000uL)
+        assertEquals(50_000uL, stage.plans.during(plan) { sut.spendableSats().lightning })
+    }
+
+    @Test
+    fun `without a payment the shown send limit is read and stays`() = runTest {
+        val wallet = walletShowing(sats = 50_000uL, current = 0uL)
+        val stage = PaykitPaymentPlanStage()
+        val sut = rails(runningNode(), sparkWithoutBalance(), wallet = wallet, stage = stage)
+
+        assertEquals(50_000uL, stage.plans.previewing(PaykitPreview()) { sut.spendableSats().lightning })
+        assertEquals(50_000uL, sut.lightningSpendableSats())
+        verify(wallet, never()).refreshMaxSendLightning()
+    }
+
+    private fun sparkWithoutBalance() = mock<SparkRepo> { on { state } doReturn MutableStateFlow(SparkState()) }
+
+    private fun walletShowing(sats: ULong, current: ULong): WalletRepo {
+        val balances = MutableStateFlow(BalanceState(maxSendLightningSats = sats))
+        return mock {
+            on { balanceState } doReturn balances
+            on { refreshMaxSendLightning() } doAnswer {
+                balances.value = BalanceState(maxSendLightningSats = current)
+            }
+        }
+    }
+
+    @Test
     fun `a payment for spark alone is sent with that limit`() = runTest {
         val repo = mock<LightningRepo>()
         stubPayInvoice(repo)

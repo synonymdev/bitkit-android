@@ -277,12 +277,16 @@ class PaykitLivePaymentRails @Inject constructor(
             return merge(starts, changes)
         }
 
-    override fun spendableSats(): PaykitSpendable = walletRepo.get().balanceState.value.let {
+    override fun spendableSats(): PaykitSpendable {
+        // Only while a payment is made: right after the node's start, a look ahead would lower the shown limit before
+        // the channels are published.
+        if (stagedPlan() != null) walletRepo.get().refreshMaxSendLightning()
+        val balances = walletRepo.get().balanceState.value
         val withdrawable = sparkRepo.get().state.value.run { if (isUsable) balanceSats else 0uL }
-        PaykitSpendable(
-            lightning = it.maxSendLightningSats,
-            onchain = it.maxSendOnchainSats,
-            spendingOnchain = maxOf(it.maxSendLightningSats, withdrawable),
+        return PaykitSpendable(
+            lightning = balances.maxSendLightningSats,
+            onchain = balances.maxSendOnchainSats,
+            spendingOnchain = maxOf(balances.maxSendLightningSats, withdrawable),
         )
     }
 
