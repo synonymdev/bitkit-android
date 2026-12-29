@@ -50,6 +50,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -689,10 +690,11 @@ class PaykitWalletRequests internal constructor(
     suspend fun awaitNothingToPay() = awaited.awaitMayReadLists()
 
     /**
-     * Has the lists wait, see [readingForList], for a request or Billing Period just opened to pay, for as long as
-     * [screen] [isShown] it.
+     * Has the lists wait, see [readingForList], for a request or Billing Period just opened to pay, while the app is
+     * [onScreen] and until [screen] no longer [isShown] it.
      */
-    suspend fun whileOpen(screen: StateFlow<*>, isShown: () -> Boolean) = awaited.whileOpen(screen, isShown)
+    suspend fun whileOpen(screen: StateFlow<*>, onScreen: Flow<Boolean>, isShown: () -> Boolean) =
+        awaited.whileOpen(screen, onScreen, isShown)
 
     private fun requireProfileStays(onRefused: () -> Unit = {}) {
         if (!isDeletingProfile()) return

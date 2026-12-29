@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -37,15 +38,26 @@ internal class PaykitAwaitedPayments(private val scope: CoroutineScope) {
     }
 
     /**
-     * Counts a request just opened to pay, for as long as [screen] [isShown] it. That is looked at as the screen
-     * changes, and each second for what changes without it, as the app left.
+     * Follows a request just opened to pay until [screen] no longer [isShown] it, and counts it while the app is
+     * [onScreen]. Both are looked at as either changes, and each second for what changes without them.
      */
-    suspend fun whileOpen(screen: StateFlow<*>, isShown: () -> Boolean) {
-        openCount.update { it + 1 }
+    suspend fun whileOpen(screen: StateFlow<*>, onScreen: Flow<Boolean>, isShown: () -> Boolean) {
+        var isCounted = false
+        fun count(isNow: Boolean) {
+            if (isNow == isCounted) return
+            isCounted = isNow
+            openCount.update { if (isNow) it + 1 else it - 1 }
+        }
         try {
-            while (isShown()) withTimeoutOrNull(1.seconds) { screen.first { !isShown() } }
+            while (isShown()) {
+                val isOnScreen = onScreen.first()
+                count(isOnScreen)
+                withTimeoutOrNull(1.seconds) {
+                    combine(screen, onScreen) { _, now -> now != isOnScreen || !isShown() }.first { it }
+                }
+            }
         } finally {
-            openCount.update { it - 1 }
+            count(false)
         }
     }
 

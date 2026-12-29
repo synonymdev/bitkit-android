@@ -76,6 +76,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -2983,7 +2984,10 @@ class AppViewModel @Inject constructor(
                 isWalletReadyForSend(walletGeneration) && !(opensByItself && isProfileDeletionOpen)
             }
             // From now on no read that only fills a list stands in front of this payment.
-            viewModelScope.launch { paykitRequests.whileOpen(currentSheet) { isOpenToPay(request.key) } }
+            viewModelScope.launch {
+                val onScreen = App.currentActivity?.isOnScreen ?: flowOf(false)
+                paykitRequests.whileOpen(currentSheet, onScreen) { isSendShowing(request.key) }
+            }
             sheetTransitionJob?.join()
             if (currentSheet.value !== sheet) return@launch
             val destinations = known ?: awaitDestinations(sheet, request) ?: return@launch
@@ -3001,11 +3005,11 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    // Send shows the request [key] names, or is about to, and the app is on screen.
-    private fun isOpenToPay(key: String): Boolean {
+    // Send shows the request [key] names, or is about to.
+    private fun isSendShowing(key: String): Boolean {
         // The one about to show first: it is gone only once the current one says it.
         val pending = transitionSheet.takeIf { sheetTransitionJob?.isActive == true }
-        return isAppOnScreen() && listOf(pending, currentSheet.value).any { (it as? Sheet.Send)?.request?.key == key }
+        return listOf(pending, currentSheet.value).any { (it as? Sheet.Send)?.request?.key == key }
     }
 
     /** Opens Send to pay [publicKey] an amount the user enters, or says why the contact can't be paid now. */

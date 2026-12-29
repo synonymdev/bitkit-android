@@ -62,6 +62,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -6355,10 +6356,13 @@ class PaykitWalletRequestsTest {
         }
     }
 
-    /** Has a request open to pay for as long as the returned screen says so. */
-    private fun TestScope.openToPay(sut: PaykitWalletRequests): MutableStateFlow<Boolean> {
+    /** Has a request open to pay for as long as the returned screen says so, with the app on screen as [onScreen]. */
+    private fun TestScope.openToPay(
+        sut: PaykitWalletRequests,
+        onScreen: Flow<Boolean> = flowOf(true),
+    ): MutableStateFlow<Boolean> {
         val isShown = MutableStateFlow(true)
-        backgroundScope.launch { sut.whileOpen(isShown) { isShown.value } }
+        backgroundScope.launch { sut.whileOpen(isShown, onScreen) { isShown.value } }
         runCurrent()
         return isShown
     }
@@ -6384,7 +6388,9 @@ class PaykitWalletRequestsTest {
     @Test
     fun `a review open during news reads no payments`() = runTest {
         val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
-        whenever(wallet.requests()).thenReturn(requestList(request(1, OneTimeRequestStatus.OPEN)))
+        // Built first, as it stubs mocks of its own.
+        val listed = requestList(request(1, OneTimeRequestStatus.OPEN))
+        whenever(wallet.requests()).thenReturn(listed)
         val arrived = withoutPaidWith { sut.incomingRequests() }.single()
         openToPay(sut)
 
@@ -6444,8 +6450,8 @@ class PaykitWalletRequestsTest {
     fun `the lists wait until no request is open any more, which is also looked at each second`() = runTest {
         val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
         val reads = listReads()
-        var isAppOnScreen = true
-        val left = backgroundScope.launch { sut.whileOpen(MutableStateFlow(Unit)) { isAppOnScreen } }
+        var isToCome = true
+        val first = backgroundScope.launch { sut.whileOpen(MutableStateFlow(Unit), flowOf(true)) { isToCome } }
         val second = openToPay(sut)
         val screens = showNews(sut)
 
@@ -6453,12 +6459,36 @@ class PaykitWalletRequestsTest {
         runCurrent()
         assertEquals(emptyList(), reads)
 
-        // Leaving the app changes nothing that Send shows.
-        isAppOnScreen = false
+        // A sheet that didn't come up after all changes nothing that Send shows.
+        isToCome = false
         advanceTimeBy(1.seconds)
         runCurrent()
-        assertTrue(left.isCompleted)
+        assertTrue(first.isCompleted)
         assertTrue(screens.all { it.isCompleted })
+    }
+
+    @Test
+    fun `the lists are read while the app is left, and wait again once it returns to the open request`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val reads = listReads()
+        val isOnScreen = MutableStateFlow(true)
+        val isShown = openToPay(sut, isOnScreen)
+
+        isOnScreen.value = false
+        val left = showNews(sut)
+        assertTrue(left.all { it.isCompleted })
+
+        isOnScreen.value = true
+        runCurrent()
+        reads.clear()
+        val back = showNews(sut)
+        sut.readLists(wallet)
+        assertEquals(emptyList(), reads)
+
+        isShown.value = false
+        runCurrent()
+        assertTrue(back.all { it.isCompleted })
+        assertTrue("requests" in reads)
     }
 
     @Test

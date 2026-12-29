@@ -65,6 +65,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -17270,16 +17271,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1opentopay"
         stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
-        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        val activity = mock<Activity>()
+        val app = CurrentActivity().also { it.onActivityStarted(activity) }
+        App.currentActivity = app
         openRequest(incomingRequest(), lightningDestination(bolt11))
+        val onScreen = argumentCaptor<Flow<Boolean>>()
         val isShown = argumentCaptor<() -> Boolean>()
-        verifyBlocking(paykitRequests) { whileOpen(eq(sut.currentSheet), isShown.capture()) }
+        verifyBlocking(paykitRequests) { whileOpen(eq(sut.currentSheet), onScreen.capture(), isShown.capture()) }
         assertTrue(isShown.firstValue())
+        assertTrue(onScreen.firstValue.first())
 
-        App.currentActivity = CurrentActivity()
-        assertFalse(isShown.firstValue(), "The app left the screen")
+        app.onActivityStopped(activity)
+        assertFalse(onScreen.firstValue.first(), "The app left the screen")
+        assertTrue(isShown.firstValue(), "Send still shows the request")
 
-        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
         sut.hideSheet()
         advanceUntilIdle()
         assertFalse(isShown.firstValue(), "Closed")
