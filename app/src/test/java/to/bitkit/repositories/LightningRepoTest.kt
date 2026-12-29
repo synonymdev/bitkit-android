@@ -2533,8 +2533,7 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `a node send stopped at submission keeps an earlier send of the invoice`() = test {
         // An earlier node send of this invoice is pending or paid, so its hash is kept.
-        val cache = AppCacheData(ldkSendHashesSeeded = true, ldkSendHashes = listOf("bolt11"))
-        val store = CacheStore(InMemoryDataStore(cache))
+        val store = CacheStore(InMemoryDataStore(knownNode.copy(ldkSendHashes = listOf("bolt11"))))
         sut = repoWith(store)
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
@@ -2616,7 +2615,7 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an earlier send listed while a node send of its invoice is stopped is kept by the next listing`() = test {
+    fun `an earlier send listed while a node send of its invoice is stopped still holds spark`() = test {
         // The node hasn't listed its sends yet, or did before another phone paid the invoice.
         for (known in listOf(AppCacheData(), knownNode)) {
             val store = CacheStore(InMemoryDataStore(known))
@@ -2648,17 +2647,40 @@ class LightningRepoTest : BaseUnitTest() {
 
             assertIs<ServiceError.PaymentStoppedAtSubmission>(refused.await().exceptionOrNull())
             val left = store.data.first()
-            assertNull(left.ldkSendHashesCompleteAt, "The earlier send's hash went with the stopped one's")
-            sut.payInvoice("other", 1_000uL)
-            assertEquals(listOf("bolt11"), store.data.first().ldkSendHashes)
-            assertNotNull(store.data.first().ldkSendHashesCompleteAt)
+            assertEquals(listOf("bolt11"), left.ldkSendHashes, "The earlier send's hash went with the stopped one's")
+            assertEquals(listedAt, left.ldkSendHashesCompleteAt)
+            whenever(lightningService.listPayments()).thenReturn(null)
+            assertIs<ServiceError.NodeNotStarted>(sut.payInvoice("bolt11", 1_000uL).exceptionOrNull())
         }
     }
 
     @Test
+    fun `a node send stopped before the node listed its sends holds spark until a listing shows none`() = test {
+        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
+        sut = repoWith(store)
+        whenever(lightningService.listPayments()).thenReturn(null)
+        startNodeForTesting()
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        stubQueuedNodeSend()
+        var isAllowed = true
+
+        sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null) { isAllowed.also { isAllowed = false } }
+
+        assertEquals(listOf("bolt11"), store.data.first().ldkSendHashes, "An earlier send of it can be missing")
+        assertNull(store.data.first().ldkSendHashesCompleteAt)
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        stubSparkSend()
+        assertIs<ServiceError.NodeNotStarted>(sut.payInvoice("bolt11", 1_000uL).exceptionOrNull())
+
+        whenever(lightningService.listPayments()).thenReturn(emptyList())
+        assertEquals("hash", sut.payInvoice("bolt11", 1_000uL).getOrThrow())
+        assertEquals(emptyList(), store.data.first().ldkSendHashes)
+    }
+
+    @Test
     fun `a payment request's node send stopped at submission stays refused when dropping its record fails`() = test {
-        val store = spy(CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true))))
-        doSuspendableAnswer { throw IOException("disk full") }.whenever(store).removeLdkSendHash(any(), any(), any())
+        val store = spy(CacheStore(InMemoryDataStore(knownNode)))
+        doSuspendableAnswer { throw IOException("disk full") }.whenever(store).removeLdkSendHash(any(), any())
         sut = repoWith(store)
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
@@ -2673,8 +2695,7 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Test
     fun `a payment request's node send stopped at submission keeps an earlier send's record`() = test {
-        val store =
-            CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true, ldkSendHashes = listOf("bolt11"))))
+        val store = CacheStore(InMemoryDataStore(knownNode.copy(ldkSendHashes = listOf("bolt11"))))
         sut = repoWith(store)
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
@@ -2688,7 +2709,7 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Test
     fun `a payment request's node send stopped at submission keeps the record of a send in flight`() = test {
-        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
+        val store = CacheStore(InMemoryDataStore(knownNode))
         sut = repoWith(store)
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))

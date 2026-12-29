@@ -507,24 +507,15 @@ class CacheStore internal constructor(
     }
 
     /**
-     * Drops the node's send of [paymentHash] unless [isKept] holds inside the write, as for a send recorded since.
-     * The others stay complete only if [isStillComplete] holds for [AppCacheData.ldkSendHashesCompleteAt]: a listing
-     * since it was recorded may have shown an earlier send of the same invoice, which only a whole one keeps again.
+     * Drops the node's send of [paymentHash] unless [isKept] holds for the cache inside the write, as for a send
+     * recorded since.
      */
-    suspend fun removeLdkSendHash(
-        paymentHash: String,
-        isStillComplete: (completeAt: Long) -> Boolean = { true },
-        isKept: () -> Boolean = { false },
-    ) {
+    suspend fun removeLdkSendHash(paymentHash: String, isKept: (AppCacheData) -> Boolean = { false }) {
         val hash = paymentHash.lowercase()
         if (hash !in store.data.first().ldkSendHashes) return
         store.updateData {
-            if (isKept()) return@updateData it
-            it.copy(
-                ldkSendHashes = it.ldkSendHashes - hash,
-                ldkSendExpiries = it.ldkSendExpiries - hash,
-                ldkSendHashesCompleteAt = it.ldkSendHashesCompleteAt?.takeIf(isStillComplete),
-            )
+            if (isKept(it)) return@updateData it
+            it.copy(ldkSendHashes = it.ldkSendHashes - hash, ldkSendExpiries = it.ldkSendExpiries - hash)
         }
     }
 
