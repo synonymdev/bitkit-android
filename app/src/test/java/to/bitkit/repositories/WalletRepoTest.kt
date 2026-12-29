@@ -739,14 +739,14 @@ class WalletRepoTest : BaseUnitTest() {
         startWithBalancesWaitingForNode(exitingState, balanceWithSpark)
         exitingState.update { it.copy(isReady = true, isExiting = true, balanceSats = 90_000uL) }
         testScheduler.runCurrent()
-        assertEquals(balanceWithSpark, sut.balanceState.value)
+        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
 
         val exitRecordState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
         startWithBalancesWaitingForNode(exitRecordState, balanceWithSpark)
         sparkExitState.value = SparkExitState(record = SparkExitFixtures.record())
         exitRecordState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
         testScheduler.runCurrent()
-        assertEquals(balanceWithSpark, sut.balanceState.value)
+        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
         verify(cacheStore, never()).cacheBalance(any())
     }
 
@@ -823,15 +823,33 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         whenever(deriveBalanceStateUseCase.invoke())
             .thenReturn(Result.failure(NodeNotRunningError("getBalancesAsync", NodeLifecycleState.Stopped)))
-        for ((sparkSats, pendingSats) in listOf(0uL to 0uL, 100_000uL to 40_000uL)) {
+        val transfer: suspend (MutableStateFlow<SparkState>) -> Unit = { sut.forgetSparkSplit() }
+        // It can end before the app opens again.
+        val exit: suspend (MutableStateFlow<SparkState>) -> Unit = { spark ->
+            spark.update { it.copy(isReady = true, isExiting = true) }
+        }
+        val moves = listOf(
+            Triple(0uL, 0uL, transfer),
+            Triple(100_000uL, 40_000uL, transfer),
+            Triple(0uL, 0uL, exit),
+        )
+        for ((sparkSats, pendingSats, begin) in moves) {
             val store = CacheStore(InMemoryDataStore(AppCacheData(balance = balanceWithSpark)))
             val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
             sut = createSut(spark = sparkRepoWith(sparkState), cache = store)
             sut.loadFromCache()
             testScheduler.runCurrent()
 
-            sut.forgetSparkSplit()
-            sparkState.update { it.copy(isReady = true, balanceSats = sparkSats, pendingDepositSats = pendingSats) }
+            begin(sparkState)
+            testScheduler.runCurrent()
+            sparkState.update {
+                it.copy(
+                    isReady = true,
+                    isExiting = false,
+                    balanceSats = sparkSats,
+                    pendingDepositSats = pendingSats,
+                )
+            }
             testScheduler.runCurrent()
             assertEquals(balanceWithSpark.totalSats, sut.balanceState.value.totalSats)
 

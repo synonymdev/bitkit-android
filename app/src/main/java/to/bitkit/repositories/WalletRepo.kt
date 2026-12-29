@@ -634,6 +634,8 @@ class WalletRepo @Inject constructor(
     private suspend fun showSparkBalanceBeforeNode() = vssClients.withWallet {
         balanceMutex.withLock {
             if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return@withLock
+            // Its money is on its way to savings, also when it ends before the app opens again.
+            if (isSparkExiting()) return@withLock dropSparkSplit()
             if (!sparkRepo.state.value.hasReadSinceSync) return@withLock
             val shown = _balanceState.value
             val updated = updateSparkBalance(shown)?.takeIf { it.sparkBalanceSats != null } ?: return@withLock
@@ -651,19 +653,26 @@ class WalletRepo @Inject constructor(
     suspend fun forgetSparkSplit() = withContext(NonCancellable) {
         balanceMutex.withLock {
             sparkSplitForgets++
-            _balanceState.update { it.withoutSparkSplit() }
-            runSuspendCatching {
-                cacheStore.update { it.copy(balance = it.balance?.withoutSparkSplit()) }
-            }.onFailure { Logger.warn("Failed to save the balance without its Spark part", it, context = TAG) }
+            dropSparkSplit()
         }
     }
+
+    /** The caller holds [balanceMutex]. */
+    private suspend fun dropSparkSplit() {
+        _balanceState.update { it.withoutSparkSplit() }
+        runSuspendCatching {
+            cacheStore.update { it.copy(balance = it.balance?.withoutSparkSplit()) }
+        }.onFailure { Logger.warn("Failed to save the balance without its Spark part", it, context = TAG) }
+    }
+
+    private fun isSparkExiting() = sparkRepo.state.value.isExiting || sparkExitRepo.state.value.isExiting
 
     private fun updateSparkBalance(balance: BalanceState): BalanceState? {
         val spark = sparkRepo.state.value
         if (!spark.isReady) return null
         val included = balance.sparkBalanceSats
         val pending = balance.sparkPendingDepositSats
-        if (included == null || pending == null || spark.isExiting || sparkExitRepo.state.value.isExiting) {
+        if (included == null || pending == null || isSparkExiting()) {
             return balance.withoutSparkSplit().copy(maxSendLightningSats = spark.sendableSats)
         }
         return balance.copy(
