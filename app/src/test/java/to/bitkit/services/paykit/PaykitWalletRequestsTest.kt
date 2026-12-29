@@ -1725,7 +1725,7 @@ class PaykitWalletRequestsTest {
         whenever(rails.stagedPlan()).thenAnswer { stage.current }
         whenever(rails.began(any(), any())).thenAnswer { stage.began(it.getArgument(0), it.getArgument<String>(1)) }
         whenever(rails.paymentHash(any())).thenAnswer { it.getArgument<String>(0) }
-        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any()))
+        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any(), any()))
             .thenAnswer { paid += it.getArgument<String>(0) }
         val scope = appScope(Dispatchers.Unconfined, "PaykitWalletRequestsTest")
         return PaykitWalletPaymentMethod(rails, usdt = null, sut.journal, scope, lightningWait = Duration.ZERO)

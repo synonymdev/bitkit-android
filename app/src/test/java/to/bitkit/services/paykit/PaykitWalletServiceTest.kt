@@ -208,7 +208,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
 
         /** The position of `beforeSubmit` among `PaykitPaymentRails.payLightning`'s arguments. */
-        private const val BEFORE_SUBMIT = 4
+        private const val BEFORE_SUBMIT = 5
 
         /** The same among `PaykitPaymentRails.sendOnchain`'s. */
         private const val BEFORE_ONCHAIN_SUBMIT = 12
@@ -1217,7 +1217,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val journal = stubInvoice()
         var prepare: suspend () -> Unit = {}
         var sends = 0
-        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any())).doSuspendableAnswer {
+        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any(), any())).doSuspendableAnswer {
             prepare()
             it.getArgument<(PaykitLightningSubmission) -> Unit>(BEFORE_SUBMIT)(
                 PaykitLightningSubmission(LightningRail.Ldk),
@@ -1251,7 +1251,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             sends++
             throw PaykitRailNotSent("refused")
         }
-        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any())).doSuspendableAnswer {
+        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any(), any())).doSuspendableAnswer {
             val beforeSubmit = it.getArgument<(PaykitLightningSubmission) -> Unit>(BEFORE_SUBMIT)
             send { beforeSubmit(PaykitLightningSubmission(LightningRail.Ldk)) }
         }
@@ -5725,7 +5725,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `the end of an app refuses no payment of the wallet that opened for the next one`() = feedTest {
         stubRingIdentity()
         stubInvoice()
-        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any()))
+        whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any(), any()))
             .doSuspendableAnswer { throw PaykitRailNotSent("no route") }
         whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
         keepEnrollment(ringEnrollment())
@@ -13474,7 +13474,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             whenever(rails.stagedPlan()).thenReturn(spendingPlan())
             whenever(rails.paymentHash("bolt11")).thenReturn("aa".repeat(32))
             var sends = 0
-            whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any())).doSuspendableAnswer {
+            whenever(rails.payLightning(any(), any(), anyOrNull(), any(), any(), any())).doSuspendableAnswer {
                 it.getArgument<(PaykitLightningSubmission) -> Unit>(BEFORE_SUBMIT)(
                     PaykitLightningSubmission(LightningRail.Ldk),
                 )

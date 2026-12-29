@@ -848,9 +848,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         whenever(usdtRepo.state).thenReturn(usdtState)
         whenever { usdtRepo.refresh(any(), any()) }.thenReturn(Result.success(Unit))
-        whenever { lightningRepo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()) }
+        whenever {
+            lightningRepo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), any())
+        }
             .doSuspendableAnswer {
-                val check = it.getArgument<suspend (LightningRail) -> Boolean>(4)
+                val check = it.getArgument<suspend (LightningRail) -> Boolean>(5)
                 when {
                     !check(LightningRail.Ldk) -> Result.failure(PaymentAbortedBeforeSend())
                     !check(LightningRail.Ldk) -> Result.failure(ServiceError.PaymentStoppedAtSubmission())

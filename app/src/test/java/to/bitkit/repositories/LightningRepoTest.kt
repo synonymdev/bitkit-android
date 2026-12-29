@@ -3336,6 +3336,156 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(0, store.data.first().knownChannelCount)
     }
 
+    /** The app right after its launch: the node starts, and Spark is ready with 1,000 sats to send. */
+    private suspend fun launchWhileNodeStarts(
+        cache: AppCacheData = AppCacheData(ldkSendHashesSeeded = true, knownChannelCount = 0),
+    ) {
+        sut = repoWith(CacheStore(InMemoryDataStore(cache)))
+        sut.setInitNodeLifecycleState()
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        stubSparkSend()
+    }
+
+    /** The node's list, which a starting node gives only once it runs. */
+    private val nodeListing = CompletableDeferred<List<PaymentDetails>>()
+
+    private suspend fun holdNodeListing() {
+        whenever(lightningService.listPayments()).doSuspendableAnswer { nodeListing.await() }
+    }
+
+    /** Has Spark ask twice before it pays, as it does: when it prepared the payment, and right before it sends. */
+    private suspend fun stubSparkSend(whilePreparing: suspend () -> Unit = {}, onSent: () -> Unit = {}) {
+        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+            whilePreparing()
+            val authorize = it.getArgument<suspend () -> Boolean>(4)
+            runSuspendCatching { check(authorize() && authorize()) }.map {
+                onSent()
+                "hash"
+            }
+        }
+    }
+
+    @Test
+    fun `spark alone pays while the starting node is known to have no channel`() = test {
+        launchWhileNodeStarts()
+
+        assertTrue(sut.canPayWithSparkAlone(1_000uL))
+        assertTrue(sut.canPayWithSparkAlone(1_000uL, "bolt11"))
+        assertFalse(sut.canPayWithSparkAlone(1_001uL, "bolt11"), "Spark doesn't cover it")
+    }
+
+    @Test
+    fun `spark alone pays nothing while the wallet has a channel or their number isn't known`() = test {
+        for (count in listOf(null, 1, 2)) {
+            launchWhileNodeStarts(AppCacheData(ldkSendHashesSeeded = true, knownChannelCount = count))
+
+            assertFalse(sut.canPayWithSparkAlone(1_000uL, "bolt11"), "with $count channels")
+        }
+    }
+
+    @Test
+    fun `spark alone pays nothing the node may have sent before`() = test {
+        val known = AppCacheData(ldkSendHashesSeeded = true, knownChannelCount = 0)
+
+        launchWhileNodeStarts(known.copy(ldkSendHashes = listOf("bolt11")))
+        assertFalse(sut.canPayWithSparkAlone(1_000uL, "BOLT11"), "the node sent it")
+        assertTrue(sut.canPayWithSparkAlone(1_000uL, "another"))
+
+        launchWhileNodeStarts(known.copy(ldkSendHashesSeeded = false))
+        assertFalse(sut.canPayWithSparkAlone(1_000uL, "bolt11"), "the node never listed its sends")
+
+        launchWhileNodeStarts(known.copy(ldkHistoryUnseededSince = restoredAt))
+        assertFalse(sut.canPayWithSparkAlone(1_000uL, "bolt11"), "not listed since the restore")
+    }
+
+    @Test
+    fun `spark alone pays nothing during a wipe or once the node runs`() = test {
+        launchWhileNodeStarts()
+        sut.setWiping(true)
+        assertFalse(sut.canPayWithSparkAlone(1_000uL, "bolt11"))
+        sut.setWiping(false)
+
+        startNodeForTesting()
+
+        assertFalse(sut.canPayWithSparkAlone(1_000uL, "bolt11"))
+    }
+
+    @Test
+    fun `a spark only send goes out while the node starts, without its list`() = test {
+        holdNodeListing()
+        launchWhileNodeStarts()
+        var sends = 0
+        stubSparkSend { sends++ }
+
+        val payment = async { sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) { true } }
+        runCurrent()
+        val hasEnded = payment.isCompleted
+        payment.cancel()
+
+        assertTrue(hasEnded, "The send waited for the node")
+        assertEquals("hash", payment.await().getOrThrow())
+        assertEquals(1, sends)
+    }
+
+    @Test
+    fun `a spark only send of an invoice the node may have sent is refused at once`() = test {
+        val known = AppCacheData(ldkSendHashesSeeded = true, knownChannelCount = 0)
+        holdNodeListing()
+        val unclear = listOf(known.copy(ldkSendHashes = listOf("bolt11")), known.copy(ldkSendHashesSeeded = false))
+        for (cache in unclear) {
+            launchWhileNodeStarts(cache)
+
+            val payment = async {
+                sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) { true }
+            }
+            runCurrent()
+            val hasEnded = payment.isCompleted
+            payment.cancel()
+
+            assertTrue(hasEnded, "The send waited for the node")
+            assertIs<ServiceError.NodeNotStarted>(payment.await().exceptionOrNull())
+        }
+        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a spark only send never goes to the node`() = test {
+        startNodeForTesting()
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        stubQueuedNodeSend()
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(false)
+
+        val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) { true }
+
+        assertTrue(payment.isFailure)
+        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a spark only send is refused at submission once the node that came up took the invoice`() = test {
+        holdNodeListing()
+        launchWhileNodeStarts()
+        var sparkSends = 0
+        stubSparkSend(
+            whilePreparing = {
+                whenever(sparkRepo.canSend(1_000uL)).thenReturn(false)
+                nodeListing.complete(emptyList())
+                whenever(lightningService.channels)
+                    .thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+                whenever(lightningService.send("bolt11", 1_000uL)).thenReturn("hash")
+                startNodeForTesting()
+                assertEquals("hash", sut.payInvoice("bolt11", 1_000uL).getOrThrow())
+            },
+            onSent = { sparkSends++ },
+        )
+
+        val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) { true }
+
+        assertIs<PaymentPendingException>(payment.exceptionOrNull())
+        assertEquals(0, sparkSends)
+    }
+
     /** Holds the node's stop until [block] releases it or ends, as a stop left held would hang a failed test. */
     private suspend fun withHeldStop(block: suspend (CompletableDeferred<Unit>) -> Unit) {
         val stopped = CompletableDeferred<Unit>()

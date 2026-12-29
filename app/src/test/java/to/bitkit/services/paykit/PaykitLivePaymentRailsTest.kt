@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
@@ -143,7 +144,7 @@ class PaykitLivePaymentRailsTest {
         private const val ON_PREPARED = 20
 
         /** The position of `onBeforeSend` among `LightningRepo.payInvoiceRecheckedAtSubmission`'s arguments. */
-        private const val ON_BEFORE_SEND = 4
+        private const val ON_BEFORE_SEND = 5
 
         /** The position of `recheckBeforeSend` among `SparkRepo.withdraw`'s arguments. */
         private const val RECHECK_BEFORE_SEND = 6
@@ -692,7 +693,7 @@ class PaykitLivePaymentRailsTest {
         rails(repo).submit(HASH, "bolt11", sats = null, reason = "refused", maxRoutingFeeMsat = 10_000uL)
 
         verifyBlocking(repo) {
-            payInvoiceRecheckedAtSubmission(eq("bolt11"), anyOrNull(), anyOrNull(), eq(10_000uL), any())
+            payInvoiceRecheckedAtSubmission(eq("bolt11"), anyOrNull(), anyOrNull(), eq(10_000uL), eq(false), any())
         }
     }
 
@@ -776,9 +777,66 @@ class PaykitLivePaymentRailsTest {
             sut.payLightning("bolt11", msats, null, emptyList()) {}
 
             verifyBlocking(repo) {
-                payInvoiceRecheckedAtSubmission(eq("bolt11"), eq(sats), anyOrNull(), anyOrNull(), any())
+                payInvoiceRecheckedAtSubmission(eq("bolt11"), eq(sats), anyOrNull(), anyOrNull(), any(), any())
             }
         }
+    }
+
+    @Test
+    fun `a payment for spark alone is sent with that limit`() = runTest {
+        val repo = mock<LightningRepo>()
+        stubPayInvoice(repo)
+        val sut = spy(rails(repo))
+        doReturn(HASH).whenever(sut).paymentHash("bolt11")
+        doReturn(1_000uL).whenever(sut).invoiceMsats("bolt11")
+
+        sut.payLightning("bolt11", 1_000uL, null, emptyList(), sparkOnly = true) {}
+
+        verifyBlocking(repo) {
+            payInvoiceRecheckedAtSubmission(eq("bolt11"), anyOrNull(), anyOrNull(), anyOrNull(), eq(true), any())
+        }
+    }
+
+    /** A node that starts, whose list comes only once it runs. */
+    private suspend fun startingNode() = mock<LightningRepo> {
+        on { lightningState } doReturn
+            MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
+    }.also { whenever(it.listPaymentsOrNull()).doSuspendableAnswer { awaitCancellation() } }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a payment that left on spark is looked up while the node starts, without its list`() = runTest {
+        val repo = startingNode()
+        val shown = mapOf(
+            SparkLightningSend.Found(SparkPaymentStatus.COMPLETED, "preimage") to PaykitRailPayment.Status.SUCCEEDED,
+            SparkLightningSend.Found(SparkPaymentStatus.FAILED, null) to PaykitRailPayment.Status.PENDING,
+            SparkLightningSend.NotFound to PaykitRailPayment.Status.PENDING,
+            SparkLightningSend.Unavailable to PaykitRailPayment.Status.PENDING,
+        )
+        for ((send, status) in shown) {
+            whenever(repo.sparkLightningSend(HASH)).thenReturn(send)
+
+            val lookup = backgroundScope.async { rails(repo).lightningPayment(HASH, LightningRail.Spark) }
+            runCurrent()
+
+            assertTrue(lookup.isCompleted, "The look-up waited for the node")
+            assertEquals(status, lookup.await()?.status, "$send")
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a spark send unanswered while the node starts stays open`() = runTest {
+        val repo = startingNode()
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.NotFound)
+        whenever(repo.canListSparkPayments()).thenReturn(true)
+        stubPayInvoice(repo, Result.failure(SparkError.SendRefused("no answer")), rail = LightningRail.Spark)
+
+        val send = backgroundScope.async { runCatching { rails(repo).submit(HASH, "bolt11", null, "refused") } }
+        runCurrent()
+
+        assertTrue(send.isCompleted, "The send waited for the node")
+        assertIs<SparkError.SendRefused>(send.await().exceptionOrNull())
     }
 
     @Test
@@ -796,7 +854,7 @@ class PaykitLivePaymentRailsTest {
         for (send in sends) {
             var isEnded = false
             var answers = emptyList<Boolean>()
-            whenever(repo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            whenever(repo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), any()))
                 .doSuspendableAnswer {
                     val mayLeave = it.getArgument<suspend (LightningRail) -> Boolean>(ON_BEFORE_SEND)
                     answers = listOf(mayLeave(LightningRail.Spark), mayLeave(LightningRail.Spark))
@@ -881,7 +939,7 @@ class PaykitLivePaymentRailsTest {
 
     @Test
     fun `a send spark refuses sent nothing, also when the node failed the invoice before`() = runTest {
-        val repo = mock<LightningRepo>()
+        val repo = runningNode()
         whenever(repo.listPaymentsOrNull()).thenReturn(listOf(bolt11Payment(PaymentStatus.FAILED)))
         whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.NotFound)
         whenever(repo.canListSparkPayments()).thenReturn(true)
@@ -963,7 +1021,7 @@ class PaykitLivePaymentRailsTest {
 
     @Test
     fun `a spark failure is not final while the node can't list its payments`() = runTest {
-        val repo = mock<LightningRepo>()
+        val repo = runningNode()
         whenever(repo.listPaymentsOrNull()).thenReturn(null)
         whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.Found(SparkPaymentStatus.FAILED, null))
         val sut = rails(repo)
@@ -2240,7 +2298,7 @@ class PaykitLivePaymentRailsTest {
         rail: LightningRail = LightningRail.Ldk,
     ): List<Boolean> {
         val answers = mutableListOf<Boolean>()
-        whenever(repo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+        whenever(repo.payInvoiceRecheckedAtSubmission(any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), any()))
             .doSuspendableAnswer {
                 repeat(checks) { _ ->
                     answers += it.getArgument<suspend (LightningRail) -> Boolean>(ON_BEFORE_SEND)(rail)
