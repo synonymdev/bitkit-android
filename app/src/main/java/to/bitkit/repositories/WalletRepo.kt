@@ -618,7 +618,7 @@ class WalletRepo @Inject constructor(
     /**
      * Shows Spark's balance at once while the node isn't running, which [syncBalances] can wait for. Only where the
      * shown balance is known to include Spark's part and no exit moves that to savings, and once Spark synced, as it
-     * can read 0 before.
+     * can read 0 before. The hardware balances stay as shown, as they can be unread this early.
      */
     private suspend fun showSparkBalanceBeforeNode() = vssClients.withWallet {
         balanceMutex.withLock {
@@ -628,7 +628,7 @@ class WalletRepo @Inject constructor(
             val updated = updateSparkBalance(shown)?.takeIf { it.sparkBalanceSats != null } ?: return@withLock
             if (updated == shown) return@withLock
             cacheBalance(updated)
-            publishBalance(updated, previousChannels = null)
+            publishBalance(updated, previousChannels = null, keepsShownHardware = true)
         }
     }
 
@@ -684,9 +684,10 @@ class WalletRepo @Inject constructor(
         balance: BalanceState,
         previousChannels: List<ChannelDetails>?,
         refreshHardware: Boolean = true,
+        keepsShownHardware: Boolean = false,
     ) {
         currentCoroutineContext().ensureActive()
-        _balanceState.update {
+        _balanceState.update { shown ->
             val node = lightningRepo.lightningState.value
             val spark = sparkRepo.state.value
             val maxSend = when {
@@ -697,10 +698,10 @@ class WalletRepo @Inject constructor(
             }
             balance.copy(
                 maxSendLightningSats = maxSend,
-                hardwareWallets = if (refreshHardware) {
-                    hwWalletRepo.wallets.value.map { it.toBalance() }
-                } else {
-                    balance.hardwareWallets
+                hardwareWallets = when {
+                    keepsShownHardware -> shown.hardwareWallets
+                    refreshHardware -> hwWalletRepo.wallets.value.map { it.toBalance() }
+                    else -> balance.hardwareWallets
                 },
             )
         }
