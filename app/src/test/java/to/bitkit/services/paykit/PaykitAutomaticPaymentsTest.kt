@@ -40,6 +40,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,6 +58,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
@@ -3732,6 +3734,107 @@ class PaykitAutomaticPaymentsTest {
 
         assertEquals(listOf(covered), paid.map { it.first })
     }
+
+    /**
+     * The feed is read, for four seconds, as each of the next [checks] right before a payment asks the wallet, and
+     * [ends] as each of these reads does.
+     */
+    private suspend fun TestScope.readAtChecks(checks: Int, ends: () -> Unit = {}) {
+        requestsDispatcher = UnconfinedTestDispatcher(testScheduler)
+        ioDispatcher = requestsDispatcher
+        var left = checks
+        var isReading = false
+        whenever(nativeWallet.keptPeer(PAYEE_BYTES)).doSuspendableAnswer {
+            if (requests.paying.value.isNotEmpty() && left > 0 && !isReading) {
+                left--
+                isReading = true
+                onReceive = {
+                    onReceive = { report() }
+                    delay(4.seconds)
+                    ends()
+                    isReading = false
+                    report()
+                }
+                launchNow { requests.receive(nativeWallet) }
+            }
+            keptPeer
+        }
+    }
+
+    @Test
+    fun `a request whose last check meets a read of the feed is paid right after that, before the next one`() =
+        runTest {
+            readAtChecks(1)
+            startPaying()
+            val covered = listOf(receive(1), receive(2))
+
+            sut.pay()
+
+            assertEquals(covered, paid.map { it.first })
+            assertEquals(4.seconds.inWholeMilliseconds, currentTime)
+        }
+
+    @Test
+    fun `a request canceled by the read its payment waits for is never paid`() = runTest {
+        readAtChecks(1) { received[0] = received[0].copy(status = OneTimeRequestStatus.CANCELLED) }
+        startPaying()
+        val canceled = receive(1)
+        val other = receive(2)
+
+        sut.pay()
+
+        assertEquals(listOf(other), paid.map { it.first })
+        assertEquals(PaykitIncomingRequest.Status.CANCELLED, status(canceled))
+    }
+
+    @Test
+    fun `a request whose checks all meet a read waits for the next pass, and the others go on`() = runTest {
+        readAtChecks(3)
+        startPaying()
+        val request = receive(1)
+        val other = receive(2)
+
+        sut.pay()
+        assertEquals(listOf(other), paid.map { it.first })
+        assertPaidByAllowance(request)
+
+        sut.pay()
+        assertEquals(listOf(other, request), paid.map { it.first })
+    }
+
+    @Test
+    fun `a payment stops waiting for a read once the app leaves, the wallet closes or the user pays by hand`() =
+        runTest {
+            var following: Job? = null
+            val reasons = mapOf<String, TestScope.() -> Unit>(
+                "app left" to { isAppOnScreen.value = false },
+                "closed" to { following?.cancel() },
+                "by hand" to { payByHand() },
+            )
+            whenever(nativeWallet.payRequest(any(), any())).doSuspendableAnswer {
+                refused(WalletException.NotSent(failure("no_destination")))
+            }
+            reasons.entries.forEachIndexed { index, (reason, happens) ->
+                readAtChecks(1)
+                startPaying()
+                following = launchNow { sut.follow() }
+                val request = receive(index + 1)
+                sut.onReceived(isAtEnd = true, mayStart = true)
+                advanceTimeBy(1.seconds)
+                assertTrue(requests.isPayingAutomatically(request), reason)
+
+                happens()
+                runCurrent()
+
+                assertFalse(requests.isPayingAutomatically(request), reason)
+                verify(nativeWallet, times(if (reason == "by hand") 1 else 0)).payRequest(any(), any())
+                assertEquals(emptyList(), paid, reason)
+                following.cancel()
+                isAppOnScreen.value = true
+                advanceTimeBy(4.seconds)
+                received.clear()
+            }
+        }
 
     /** As Paykit answers while it can't tell how an earlier payment under the Allowance ended. */
     private val heldByEarlier get() = refused(WalletException.NeedsUser(failure("allowance_execution_held")))

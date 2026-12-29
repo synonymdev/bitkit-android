@@ -1043,7 +1043,7 @@ class PaykitAutomaticPayments internal constructor(
         }
         val (ready, notReady) = fitting.partition { it.isReadyToPay }
         for (allowance in ready) {
-            val result = requests().payUnderAllowance(request, allowance.id, sats) {
+            val result = requests().payUnderAllowance(request, allowance.id, sats, isAppOnScreen) {
                 stillPays(allowance, request, it)
             }
             if (result != PaykitAutomaticPayResult.LIMIT_REACHED) return result

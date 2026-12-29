@@ -1984,25 +1984,43 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `nothing is paid under an allowance while the feed is still being read`() = runTest {
-        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
-            .thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
-        val id = RequestId(PAYER_BYTES, HASH)
-        val report = CompletableDeferred<WalletReceiveReport>()
-        sut.readFeedAs(receiveReport())
-        whenever(wallet.receive()).doSuspendableAnswer { report.await() }
+    fun `nothing is paid under an allowance while the feed is still being read, which it waits for only so long`() =
+        runTest {
+            val sut = createSut(ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+            whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
+                .thenAnswer { throw WalletException.NotSent(failure("cancelled")) }
+            val id = RequestId(PAYER_BYTES, HASH)
+            val report = CompletableDeferred<WalletReceiveReport>()
+            sut.readFeedAs(receiveReport())
+            whenever(wallet.receive()).doSuspendableAnswer { report.await() }
 
-        val result = sut.payUnderAllowance(id, "0303", 5uL) {
-            backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { sut.readFeed(wallet) }
-            true
+            val result = sut.payUnderAllowance(id, "0303", 5uL) {
+                backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { sut.readFeed(wallet) }
+                true
+            }
+            assertEquals(PaykitAutomaticPayResult.WAITING, result)
+            assertEquals(10.seconds.inWholeMilliseconds, currentTime)
+            verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+
+            report.complete(receiveReport())
+            runCurrent()
+            assertEquals(PaykitAutomaticPayResult.REFUSED, sut.payUnderAllowance(id, "0303", 5uL) { true })
+            verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
         }
-        assertEquals(PaykitAutomaticPayResult.WAITING, result)
-        verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
 
-        report.complete(receiveReport())
-        runCurrent()
-        assertEquals(PaykitAutomaticPayResult.REFUSED, sut.payUnderAllowance(id, "0303", 5uL) { true })
-        verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
+    @Test
+    fun `a payment under an allowance reads on by itself when a read left more of the feed`() = runTest {
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).thenReturn(pending("automatic"))
+        val (more, end) = receiveReport(more = true) to receiveReport()
+        whenever(wallet.receive()).thenReturn(more, end)
+
+        val result = sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true }
+
+        assertEquals(PaykitAutomaticPayResult.STARTED, result)
+        inOrder(wallet) {
+            verify(wallet, times(2)).receive()
+            verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
+        }
     }
 
     @Test

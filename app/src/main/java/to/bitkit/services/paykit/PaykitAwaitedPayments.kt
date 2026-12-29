@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -55,6 +56,9 @@ internal class PaykitAwaitedPayments(private val scope: CoroutineScope) {
         return count.value == 0 && (read.isForReminders || openCount.value == 0) &&
             !(waitsForAutomatic && isAutomaticFirst)
     }
+
+    /** Whether a screen waits for a payment by hand. */
+    val hasByHand: Flow<Boolean> = count.map { it > 0 }
 
     suspend fun awaitNoneByHand() {
         count.first { it == 0 }
