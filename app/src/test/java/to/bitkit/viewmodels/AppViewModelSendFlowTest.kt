@@ -16749,6 +16749,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the swipe of a request spark alone pays goes by the funds spark has now`() = test {
+        val questions = listOf(2_100uL to SanityWarning.OVER_HALF_BALANCE, 100_000uL to null)
+        questions.forEachIndexed { index, (sendableNow, question) ->
+            val bolt11 = "lnbcrt1sparkalonefunds$index"
+            stubStartingNode(bolt11)
+            whenever(lightningRepo.canSend(any())).thenReturn(true)
+            whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+            isSparkAloneReady.value = true
+            // As the last run left it.
+            balanceState.update { it.copy(maxSendLightningSats = 2_100u) }
+            whenever(walletRepo.refreshMaxSendLightning()).thenAnswer {
+                balanceState.update { it.copy(maxSendLightningSats = sendableNow) }
+            }
+            openRequest(incomingRequest(id = (index + 1).toByte()), lightningDestination(bolt11))
+
+            swipeToPay()
+            advanceUntilIdle()
+
+            assertEquals(question, sut.sendUiState.value.showSanityWarningDialog, "$sendableNow")
+            assertEquals(question == null, sut.sendUiState.value.shouldConfirmPay, "$sendableNow")
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
     fun `the review of a request spark alone can pay never waits, also as the node comes up`() = test {
         val bolt11 = "lnbcrt1sparkalonereview"
         stubStartingNode(bolt11)
