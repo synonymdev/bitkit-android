@@ -3807,7 +3807,8 @@ class SparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `kept paykit contacts are only dropped before spark connects, when it records nothing`() = test {
-        whenever(sparkService.isConnected).thenReturn(false)
+        whenever { sparkService.runWhileDisconnected(any()) }
+            .doSuspendableAnswer { it.getArgument<suspend () -> Unit>(0)() }
         val sut = createSut()
 
         sut.start(0).getOrThrow()
@@ -3817,7 +3818,7 @@ class SparkRepoTest : BaseUnitTest() {
         }
 
         clearInvocations(activityRepo)
-        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.runWhileDisconnected(any()) }.thenReturn(Unit)
         sut.start(0).getOrThrow()
         verify(activityRepo, never()).dropSettledPaymentContacts()
     }

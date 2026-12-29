@@ -328,7 +328,7 @@ class SparkRepo @Inject constructor(
 
     suspend fun start(walletIndex: Int): Result<Unit> = withContext(bgDispatcher) {
         // Until it connects, Spark records no payment.
-        if (!sparkService.isConnected) activityRepo.get().dropSettledPaymentContacts()
+        sparkService.runWhileDisconnected { activityRepo.get().dropSettledPaymentContacts() }
         if (!sparkService.isSupported) return@withContext Result.success(Unit)
         this@SparkRepo.walletIndex = walletIndex
         // A retry reads as connecting until it fails again.
