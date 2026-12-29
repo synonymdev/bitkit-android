@@ -10639,7 +10639,9 @@ class LightningRepoTest : BaseUnitTest() {
             lightningRepo = sut,
             cacheStore = cacheStore,
             preActivityMetadataRepo = preActivityMetadataRepo,
-            deriveBalanceStateUseCase = mock { onBlocking { invoke() } doReturn Result.success(BalanceState()) },
+            deriveBalanceStateUseCase = mock {
+                onBlocking { invoke(anyOrNull()) } doReturn Result.success(BalanceState())
+            },
             wipeWalletUseCase = mock(),
             privatePaykitAddressReservationRepo = reservations,
             transferRepo = mock(),
