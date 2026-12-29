@@ -3472,7 +3472,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.listPayments()).thenReturn(
             listOf(
                 nodeSend("later", PaymentStatus.SUCCEEDED, updatedAt = completeAt + 1),
-                nodeSend("dayBefore", PaymentStatus.PENDING, updatedAt = completeAt - oneDay),
+                nodeSend("earlier", PaymentStatus.PENDING, updatedAt = completeAt - oneDay),
                 nodeSend("older", PaymentStatus.SUCCEEDED, updatedAt = completeAt - oneDay - 1),
             )
         )
@@ -3481,7 +3481,7 @@ class LightningRepoTest : BaseUnitTest() {
         startNodeForTesting()
 
         // A listing keeps every send whose invoice it reads, so the older one's wasn't.
-        assertEquals(listOf("dayBefore", "later"), store.data.first().ldkSendHashes)
+        assertEquals(listOf("earlier", "later"), store.data.first().ldkSendHashes)
         val listedAt = assertNotNull(store.data.first().ldkSendHashesCompleteAt)
         assertTrue(listedAt >= startedAt, "The next listing would start from $listedAt")
         sut = repoWith(store)
