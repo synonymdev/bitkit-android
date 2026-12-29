@@ -3751,6 +3751,7 @@ class PaykitAutomaticPaymentsTest {
                 onReceive = {
                     onReceive = { report() }
                     delay(4.seconds)
+                    nowMs += 4.seconds.inWholeMilliseconds
                     ends()
                     isReading = false
                     report()
@@ -3785,6 +3786,32 @@ class PaykitAutomaticPaymentsTest {
 
         assertEquals(listOf(other), paid.map { it.first })
         assertEquals(PaykitIncomingRequest.Status.CANCELLED, status(canceled))
+    }
+
+    @Test
+    fun `a request whose payment waits for a read goes by what a payment by hand meanwhile left`() = runTest {
+        val changes = listOf<Pair<() -> Unit, () -> Unit>>(
+            { payingWallet.funds = 10uL } to { payingWallet.funds = 1_000_000uL },
+            { isReconciled = false } to { isReconciled = true },
+        )
+        changes.forEachIndexed { index, (change, undo) ->
+            readAtChecks(1)
+            startPaying()
+            val request = receive(index + 1)
+            val pass = startPass()
+            advanceTimeBy(1.seconds)
+            payOtherByHand { change() }.join()
+            assertTrue(pass.isActive, "$index")
+            pass.join()
+            assertEquals(emptyList(), paid, "$index")
+
+            undo()
+            sut.pay()
+
+            assertEquals(listOf(request), paid.map { it.first }, "$index")
+            paid.clear()
+            received.clear()
+        }
     }
 
     @Test

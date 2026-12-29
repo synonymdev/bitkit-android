@@ -889,7 +889,7 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     // The user can have begun to pay by hand during the checks. That goes first, and what it left is looked at anew.
-    // The rest is asked again right before a payment goes out, see [stillPays].
+    // All of that is asked again right before a payment goes out, see [stillPays].
     private suspend fun canPayNext(sats: ULong): Boolean {
         requests().awaitPaymentsByHand()
         return canPay(sats) && wallet()?.let(isReconciled) == true
@@ -1044,7 +1044,7 @@ class PaykitAutomaticPayments internal constructor(
         val (ready, notReady) = fitting.partition { it.isReadyToPay }
         for (allowance in ready) {
             val result = requests().payUnderAllowance(request, allowance.id, sats, isAppOnScreen) {
-                stillPays(allowance, request, it)
+                stillPays(allowance, request, sats, it)
             }
             if (result != PaykitAutomaticPayResult.LIMIT_REACHED) return result
         }
@@ -1054,16 +1054,19 @@ class PaykitAutomaticPayments internal constructor(
     // Asked right before a payment goes out, which can be long after it was decided. The contact is asked for once the
     // rest has waited for the wallet, as a read can bring its removal meanwhile, and then the sign-in and the screen,
     // as Pubky Ring can end the one, and the user leave the other, while that takes. What doesn't wait comes last:
-    // whether they were removed, or the user began to delete them or signed out, by the time of the answers.
+    // whether they were removed, or the user began to delete them or signed out, by the time of the answers, and what
+    // a payment by hand left, as one can have ended since.
     private suspend fun stillPays(
         allowance: PaykitAllowance,
         request: PaykitIncomingRequest,
+        sats: ULong,
         wallet: NativeWallet,
     ): Boolean {
         val paying = payingAllowances()
         return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
             wallet.isContactNow(allowance.counterparty) == true && !isSessionRefused() && isAppOnScreen.first() &&
-            journal.read().covers(allowance, request) && !isLeaving(allowance.counterparty) && wallet === wallet()
+            journal.read().covers(allowance, request) && !isLeaving(allowance.counterparty) && wallet === wallet() &&
+            canPay(sats) && isReconciled(wallet)
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.
