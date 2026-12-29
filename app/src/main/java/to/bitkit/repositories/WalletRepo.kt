@@ -195,10 +195,12 @@ class WalletRepo @Inject constructor(
         }
         repoScope.launch {
             // The read balance too, as sends use it: it can come back to the shown one while that stays the same. An
-            // exit's start or end changes what Spending counts with no balance change.
+            // exit's start or end changes what Spending counts with no balance change. A first sync that ends only when
+            // Spark is ready can confirm the balance it read before, which isn't shown until then.
             val spark = sparkRepo.state
                 .map {
-                    (it.isReady to it.isExiting) to listOf(it.balanceSats, it.shownBalanceSats, it.pendingDepositSats)
+                    Triple(it.isReady, it.isReady && it.hasSynced, it.isExiting) to
+                        listOf(it.balanceSats, it.shownBalanceSats, it.pendingDepositSats)
                 }
                 .distinctUntilChanged()
             // Funding reaching the exit changes what it brings to savings with no Spark balance change.

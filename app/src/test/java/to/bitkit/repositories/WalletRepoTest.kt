@@ -749,6 +749,20 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `Spark's part shows before the node runs once Spark synced, also with the balance it read before`() = test {
+        val sparkState = MutableStateFlow(SparkState())
+        startWithBalancesWaitingForNode(sparkState, balanceWithSpark)
+        sparkState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
+        testScheduler.runCurrent()
+        assertEquals(balanceWithSpark, sut.balanceState.value)
+
+        sparkState.update { it.copy(hasSynced = true) }
+        testScheduler.runCurrent()
+
+        assertEquals(90_000uL, sut.balanceState.value.sparkBalanceSats)
+    }
+
+    @Test
     fun `Spark's part waits for the balances while the node is running`() = test {
         whenever(lightningRepo.lightningState)
             .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
