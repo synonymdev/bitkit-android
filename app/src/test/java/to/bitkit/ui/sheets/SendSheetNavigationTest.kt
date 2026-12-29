@@ -73,6 +73,7 @@ class SendSheetNavigationTest {
             on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
             on { sendUiState } doReturn MutableStateFlow(SendUiState())
             on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isPaidBySparkAlone } doReturn MutableStateFlow(false)
             on { isSendSwipeRunning } doReturn MutableStateFlow(false)
             on { sendEffect } doReturn effects
             on { quickPayData } doReturn MutableStateFlow(null)
@@ -105,6 +106,7 @@ class SendSheetNavigationTest {
             on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
             on { sendUiState } doReturn MutableStateFlow(SendUiState())
             on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isPaidBySparkAlone } doReturn MutableStateFlow(false)
             on { isSendSwipeRunning } doReturn MutableStateFlow(false)
             on { sendEffect } doReturn MutableSharedFlow()
             on { quickPayData } doReturn request
@@ -172,6 +174,7 @@ class SendSheetNavigationTest {
             on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
             on { sendUiState } doReturn MutableStateFlow(SendUiState())
             on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isPaidBySparkAlone } doReturn MutableStateFlow(false)
             on { isSendSwipeRunning } doReturn MutableStateFlow(false)
             on { sendEffect } doReturn MutableSharedFlow()
         }
@@ -201,6 +204,7 @@ class SendSheetNavigationTest {
             on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED)
             on { sendUiState } doReturn send
             on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isPaidBySparkAlone } doReturn MutableStateFlow(false)
             on { isSendSwipeRunning } doReturn MutableStateFlow(true)
             on { sendEffect } doReturn effects
         }
@@ -262,6 +266,7 @@ class SendSheetNavigationTest {
             on { sendUiState } doReturn MutableStateFlow(SendUiState(session = 2L))
             on { successSendUiState } doReturn MutableStateFlow(NewTransactionSheetDetails.EMPTY)
             on { isSendWaitingForNode } doReturn MutableStateFlow(false)
+            on { isPaidBySparkAlone } doReturn MutableStateFlow(false)
             on { isSendSwipeRunning } doReturn MutableStateFlow(false)
             on { sendEffect } doReturn MutableSharedFlow()
             on { tellReplacedHardwareSend(any()) } doReturn true
