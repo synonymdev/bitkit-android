@@ -3366,6 +3366,36 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a number of channels listed again while it fails to be kept is kept then`() = test {
+        val data = InMemoryDataStore(AppCacheData(knownChannelCount = 0))
+        val failure = CompletableDeferred<Unit>()
+        var fails = true
+        val store = CacheStore(
+            object : DataStore<AppCacheData> by data {
+                override suspend fun updateData(transform: suspend (AppCacheData) -> AppCacheData): AppCacheData {
+                    val before = data.data.first()
+                    if (fails && transform(before).knownChannelCount != before.knownChannelCount) {
+                        fails = false
+                        failure.await()
+                        throw IOException("full")
+                    }
+                    return data.updateData(transform)
+                }
+            },
+        )
+        sut = repoWith(store)
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails()))
+        startNodeForTesting()
+        sut.syncState()
+        assertEquals(0, store.data.first().knownChannelCount)
+
+        failure.complete(Unit)
+        runCurrent()
+
+        assertEquals(1, store.data.first().knownChannelCount)
+    }
+
+    @Test
     fun `what spark alone can pay follows its funds until the node runs`() = test {
         launchWhileNodeStarts()
         val spark = MutableStateFlow(SparkState())

@@ -409,6 +409,7 @@ class CacheStore internal constructor(
 
     /** Keeps how many channels the node listed, unless [isCurrent] says no, as after its wallet was wiped. */
     suspend fun setKnownChannelCount(count: Int, isCurrent: () -> Boolean) {
+        if (store.data.first().knownChannelCount == count) return
         store.updateData { if (isCurrent()) it.copy(knownChannelCount = count) else it }
     }
 

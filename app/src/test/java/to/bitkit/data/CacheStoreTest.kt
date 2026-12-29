@@ -501,6 +501,23 @@ class CacheStoreTest : BaseUnitTest() {
         assertNull(sut.data.first().ldkSendHashesCompleteAt)
     }
 
+    @Test
+    fun `a number of channels already kept isn't written again`() = test {
+        val data = InMemoryDataStore(AppCacheData())
+        var writes = 0
+        val store = CacheStore(
+            object : DataStore<AppCacheData> by data {
+                override suspend fun updateData(transform: suspend (AppCacheData) -> AppCacheData) =
+                    data.updateData(transform).also { writes++ }
+            },
+        )
+
+        for (count in listOf(1, 1, 0, 0)) store.setKnownChannelCount(count) { true }
+
+        assertEquals(0, store.data.first().knownChannelCount)
+        assertEquals(2, writes)
+    }
+
     /** A listing that shows [sends] as paid, with their invoices' expiries. */
     private suspend fun CacheStore.trimListed(
         sends: Map<String, Long?>,
