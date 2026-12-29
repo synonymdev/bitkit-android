@@ -168,6 +168,9 @@ class PaykitAutomaticPaymentsTest {
     private var leaving: String? = null
     private var checks: () -> List<PaykitPaymentCheck> = { emptyList() }
     private var pay: suspend (RequestId) -> PaymentResult = { paidResult(it) }
+
+    /** The attempt that [paidResult] and [failedResult] tell of. */
+    private var attemptId = "attempt"
     private var onReceive: suspend () -> WalletReceiveReport = { report() }
     private var onEnd: suspend () -> String = { "message" }
     private var onRequests: () -> Unit = {}
@@ -3309,6 +3312,7 @@ class PaykitAutomaticPaymentsTest {
         startPaying()
         val answers = listOf(heldByEarlier, refused(WalletException.NotSent(failure("method_not_submitted"))))
         answers.forEachIndexed { index, answer ->
+            attemptId = "attempt$index"
             pay = {
                 payingWallet.nodeRuns = false
                 answer
@@ -5672,12 +5676,12 @@ class PaykitAutomaticPaymentsTest {
         attempt(id, PaykitMethodAttempt.State.PAID)
         val index = received.indexOfFirst { it.id == id }
         received[index] = received[index].copy(status = OneTimeRequestStatus.PAID, allowance = ALLOWANCE.fromHex())
-        return PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message")), emptyList())
+        return PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid(attemptId, "message")), emptyList())
     }
 
     private fun failedResult(id: RequestId): PaymentResult {
         attempt(id, PaykitMethodAttempt.State.FAILED)
-        return PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Failed("attempt", "no route")), emptyList())
+        return PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Failed(attemptId, "no route")), emptyList())
     }
 
     /** As by another app of the identity, which starts no review here. Open requests read as blocked meanwhile. */
@@ -5690,7 +5694,7 @@ class PaykitAutomaticPaymentsTest {
     }
 
     private fun attempt(id: RequestId, state: PaykitMethodAttempt.State, allowance: String? = ALLOWANCE) {
-        val attemptId = "attempt"
+        val attemptId = this.attemptId
         requests.journal.begin(
             PaykitMethodAttempt(
                 attemptId = attemptId,
