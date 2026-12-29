@@ -16,6 +16,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceTimeBy
@@ -28,6 +29,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -995,6 +997,54 @@ class ActivityRepoTest : BaseUnitTest() {
         sut.setPaymentContact("contact", "hash").getOrThrow()
 
         verify(cacheStore).addPaykitPaymentContact("hash", "contact")
+    }
+
+    @Test
+    fun `the contact of a paykit payment made before the node runs is set or kept without waiting for that`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting)))
+        whenever(lightningRepo.getPayments()).doSuspendableAnswer { awaitCancellation() }
+        val sparkRow = LightningActivity.create(
+            id = "recorded",
+            txType = PaymentType.SENT,
+            status = PaymentState.SUCCEEDED,
+            value = 1_000uL,
+            invoice = "invoice",
+            timestamp = 1uL,
+        )
+        whenever(coreService.activity.getActivity(any(), any())).thenReturn(null)
+        whenever(coreService.activity.getActivity("recorded", WalletScope.default))
+            .thenReturn(Activity.Lightning(sparkRow))
+
+        for (paymentHash in listOf("recorded", "unrecorded")) {
+            val recording = async { sut.setPaymentContact(PAYEE, paymentHash) }
+            runCurrent()
+            val hasEnded = recording.isCompleted
+            recording.cancel()
+
+            assertTrue(hasEnded, "It waited for the node, '$paymentHash'")
+            assertTrue(recording.await().isSuccess)
+        }
+
+        val updated = argumentCaptor<Activity>()
+        verify(coreService.activity).update(eq("recorded"), updated.capture())
+        assertEquals(PAYEE, (updated.firstValue as Activity.Lightning).v1.contact)
+        verify(cacheStore).addPaykitPaymentContact("unrecorded", PAYEE)
+        verify(cacheStore, never()).addPaykitPaymentContact(eq("recorded"), any())
+    }
+
+    @Test
+    fun `a paykit payment is linked by the node's payments while that runs`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        whenever(coreService.activity.getActivity("hash", WalletScope.default)).thenReturn(null)
+
+        sut.setPaymentContact(PAYEE, "hash").getOrThrow()
+
+        verify(lightningRepo, atLeastOnce()).getPayments()
+        verify(cacheStore).addPaykitPaymentContact("hash", PAYEE)
     }
 
     @Test

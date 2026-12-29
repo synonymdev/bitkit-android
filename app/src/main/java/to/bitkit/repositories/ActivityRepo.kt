@@ -738,7 +738,8 @@ class ActivityRepo @Inject constructor(
     /**
      * Shows [publicKey] on the activity of [paymentId], a payment made through Paykit. Spark can record its row only
      * after Paykit reports the payment, so the contact of a payment without a row yet is kept for it. A contact the
-     * user set or removed stays as it is.
+     * user set or removed stays as it is. A node that isn't running is never waited for, as what Paykit tells next
+     * waits for this: its payments take the kept contact once it runs.
      */
     suspend fun setPaymentContact(publicKey: String, paymentId: String): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
@@ -749,10 +750,11 @@ class ActivityRepo @Inject constructor(
                 else -> if (activity.contact() != null || isContactDetached(activity)) return@runSuspendCatching
             }
             val walletId = activity?.walletId() ?: WalletScope.default
+            val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
             setContact(
                 publicKey,
                 forPaymentId = paymentId,
-                syncLdkPayments = walletId == WalletScope.default,
+                syncLdkPayments = walletId == WalletScope.default && isNodeRunning,
                 walletId = walletId,
             ).getOrThrow()
         }
