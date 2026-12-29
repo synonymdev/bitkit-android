@@ -161,7 +161,8 @@ class PaykitAppOutcomeEffects internal constructor(
                 addNote(payment, attempt)
                 when {
                     attempt?.allowance != null ->
-                        payment?.payee?.let(PubkyPublicKeyFormat::fromBytes)?.let { notifyPaidAutomatically(attempt, it) }
+                        payment?.payee?.let(PubkyPublicKeyFormat::fromBytes)
+                            ?.let { notifyPaidAutomatically(attempt, it) }
 
                     !isToldByApp(attemptId, true, isShown) ->
                         notify(Notice.PAID, Ended(attemptId, earlierPayment = earlierPayment(payment)))

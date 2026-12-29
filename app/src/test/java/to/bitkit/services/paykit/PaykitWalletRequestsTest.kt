@@ -4074,7 +4074,7 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `an automatic payment is told as soon as the method paid it, and not while that is pending or failed`() = runTest {
+    fun `an automatic payment is told once the method paid it, and not while it is pending or failed`() = runTest {
         val told = mutableListOf<Pair<String, String>>()
         val effects = recordingEffects(
             onPaidAutomatically = { attempt, publicKey -> told += attempt.attemptId to publicKey },
