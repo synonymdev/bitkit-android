@@ -185,7 +185,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.isSynced).thenReturn(true)
         val proposal = payable(seed = 2).copy(recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L))
         whenever(allowances.allowances()).thenReturn(listOf(allowance("4")))
-        whenever(requests.recurringRequests()).thenReturn(listOf(proposal, subscribed(due(1uL))))
+        whenever(requests.recurringRequests()).thenAnswer { listOf(proposal, subscribed(due(1uL))) }
         whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
         val opened = mutableListOf<PaykitNextToOpen>()
         val sut = presenter()
@@ -491,7 +491,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         // Paykit tells no unpaid periods of a blocked payee.
         whenever(requests.listedKeys()).thenReturn(setOf(PaykitIncomingRequest.key(periods.first().id)))
         check()
-        whenever(requests.recurringRequests()).thenReturn(listOf(subscribed(*periods.toTypedArray())))
+        whenever(requests.recurringRequests()).thenAnswer { listOf(subscribed(*periods.toTypedArray())) }
         whenever(requests.listedKeys()).thenReturn(periods.map { it.key }.toSet())
         check()
         assertEquals(emptyList(), shown)
@@ -510,7 +510,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         sut.markShown(due(1uL))
         sut.markShown(due(2uL))
 
-        whenever(requests.recurringRequests()).thenReturn(listOf(subscribed(due(2uL))))
+        whenever(requests.recurringRequests()).thenAnswer { listOf(subscribed(due(2uL))) }
         whenever(requests.listedKeys()).thenReturn(setOf(due(2uL).key))
         sut.presentNext({ true }) { _, _ -> }
 
@@ -539,7 +539,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     fun `a payment that needs a warning waits in the list, and opens only from its reminder`() = test {
         whenever(requests.isSynced).thenReturn(true)
         whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
-        whenever(requests.recurringRequests()).thenReturn(listOf(subscribed(due(1uL))))
+        whenever(requests.recurringRequests()).thenAnswer { listOf(subscribed(due(1uL))) }
         val sinceLoss = mock<PaymentRefusal> { on { kind() } doReturn RefusalKind.MayBePaid(doubtSinceLoss) }
         val inDoubt = listOf(destination().copy(confirmations = listOf(sinceLoss)))
         whenever(requests.periodDestinations(any())).thenReturn(inDoubt)
@@ -697,7 +697,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.isSynced).thenReturn(true)
         whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
         val pending = due(3uL, PaykitIncomingRequest.Status.BEING_PAID)
-        whenever(requests.recurringRequests()).thenReturn(listOf(subscribed(due(1uL), due(2uL), pending)))
+        whenever(requests.recurringRequests()).thenAnswer { listOf(subscribed(due(1uL), due(2uL), pending)) }
         val sut = presenter()
         val shown = mutableListOf<PaykitIncomingRequest>()
 
@@ -745,7 +745,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
         val beingPaid = due(1uL, PaykitIncomingRequest.Status.BEING_PAID)
-        whenever(requests.recurringRequests()).thenReturn(listOf(subscribed(beingPaid)))
+        whenever(requests.recurringRequests()).thenAnswer { listOf(subscribed(beingPaid)) }
         val sut = presenter()
         val shown = mutableListOf<PaykitIncomingRequest>()
         sut.open(due(1uL).key)
@@ -762,7 +762,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     fun `a sign-out forgets a tapped reminder`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(requests.incomingRequests()).thenReturn(emptyList())
-        whenever(requests.recurringRequests()).thenReturn(listOf(subscribed(due(1uL))))
+        whenever(requests.recurringRequests()).thenAnswer { listOf(subscribed(due(1uL))) }
         val sut = presenter()
         val shown = mutableListOf<PaykitIncomingRequest>()
         sut.open(due(1uL).key)
@@ -940,7 +940,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(requests.isSynced).thenReturn(true)
         whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
-        whenever(requests.recurringRequests()).thenReturn(listOf(subscribed(due(1uL), due(2uL))))
+        whenever(requests.recurringRequests()).thenAnswer { listOf(subscribed(due(1uL), due(2uL))) }
         checks = listOf(check(payable()), check(due(1uL)))
         val sut = presenter()
         val shown = mutableListOf<PaykitIncomingRequest>()

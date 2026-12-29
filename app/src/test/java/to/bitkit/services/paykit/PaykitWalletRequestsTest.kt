@@ -160,6 +160,7 @@ import kotlin.test.fail
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -2107,6 +2108,8 @@ class PaykitWalletRequestsTest {
         val answer = CompletableDeferred<WalletReceiveReport>()
         whenever(wallet.receive()).doSuspendableAnswer { answer.await() }
         val reading = launch(start = CoroutineStart.UNDISPATCHED) { sut.receive(wallet) }
+        var ends = 0
+        val following = launch(start = CoroutineStart.UNDISPATCHED) { sut.putOffEnds.collect { ends++ } }
 
         val paying = async(start = CoroutineStart.UNDISPATCHED) {
             sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true }
@@ -2119,8 +2122,16 @@ class PaykitWalletRequestsTest {
         assertEquals(emptySet(), sut.paying.value)
         verify(wallet, times(1)).receive()
         verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
+        assertEquals(0, ends)
         answer.complete(receiveReport())
         reading.join()
+        runCurrent()
+        assertEquals(1, ends, "It is looked at again")
+
+        sut.receive(wallet)
+        runCurrent()
+        assertEquals(1, ends, "Nothing was put off for this read")
+        following.cancel()
     }
 
     @Test

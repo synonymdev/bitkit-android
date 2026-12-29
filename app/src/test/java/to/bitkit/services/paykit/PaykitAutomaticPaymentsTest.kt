@@ -3642,6 +3642,10 @@ class PaykitAutomaticPaymentsTest {
                 receive(2)
                 payingWallet.isReady = false
             },
+            "an allowance that can't pay yet" to {
+                payingWallet.isReady = true
+                entries.value = listOf(allowance().copy(isReadyToPay = false))
+            },
             "nothing asked for" to { received.clear() },
         )
         for ((reason, happens) in reasons) {
@@ -3681,6 +3685,7 @@ class PaykitAutomaticPaymentsTest {
         }
 
         val pass = startPass()
+        assertFalse(requests.isAutomaticPaymentFirst)
         requests.endAutomaticPayment()
         review.complete(Unit)
         pass.join()

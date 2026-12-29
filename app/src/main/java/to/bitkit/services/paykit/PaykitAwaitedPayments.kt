@@ -126,9 +126,14 @@ internal class PaykitAwaitedPayments(private val scope: CoroutineScope) {
         passing.get()?.start()
     }
 
+    /** The rest waits for no payment of the pass that runs any more, but for one that arrived since. */
+    fun endPassing() {
+        passing.get()?.cancel()
+    }
+
     /** The rest waits for no payment under an Allowance any more. */
     fun endAutomatic() {
-        passing.get()?.cancel()
+        endPassing()
         endExpected()
     }
 

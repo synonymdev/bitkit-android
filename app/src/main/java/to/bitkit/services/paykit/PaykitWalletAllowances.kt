@@ -807,6 +807,7 @@ class PaykitWalletAllowances internal constructor(
             // Paykit doesn't end this one.
             resume?.isHeldByAllowance(paused.view) == true -> {
                 sending { wallet.confirmAllowanceExecutor(paused.view.hold, true) }
+                onChangedByUser()
                 true
             }
 

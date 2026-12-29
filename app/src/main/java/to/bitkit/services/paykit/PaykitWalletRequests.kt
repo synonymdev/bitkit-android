@@ -526,6 +526,24 @@ class PaykitWalletRequests internal constructor(
 
     private val reads = MutableStateFlow(FeedReads())
 
+    // Whether a payment under an Allowance was put off for the reads under way.
+    private val isPutOff = AtomicBoolean()
+
+    private val _putOffEnds = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /**
+     * Emits once the reads of the feed ended that a payment under an Allowance waited no longer for. Not each of them
+     * tells the automatic payments of its end by itself.
+     */
+    val putOffEnds: SharedFlow<Unit> = _putOffEnds.asSharedFlow()
+
+    private fun endPutOff() {
+        if (reads.value.underWay == 0 && isPutOff.getAndSet(false)) _putOffEnds.tryEmit(Unit)
+    }
+
     @Volatile
     private var blockedAtRead: BlockList? = null
 
@@ -572,7 +590,7 @@ class PaykitWalletRequests internal constructor(
     // Nobody waits for a payment under an Allowance. Once it began, what else asks the wallet doesn't delay it.
     private val automaticScreen = object : PaykitPaymentScreen {
         override fun isShown() = false
-        override fun onBegan(attemptId: String) = awaited.endAutomatic()
+        override fun onBegan(attemptId: String) = awaited.endPassing()
     }
 
     // Moves on with everything that can change what the wallet lists.
@@ -1773,6 +1791,11 @@ class PaykitWalletRequests internal constructor(
             // One by hand can also have begun since.
             isTimeUp || awaited.hasByHand.first() -> {
                 if (reads.value.underWay > 0) logWait("read-under-way")
+                if (isTimeUp) {
+                    isPutOff.set(true)
+                    // They can have ended just now.
+                    endPutOff()
+                }
                 PaykitAutomaticPayResult.WAITING
             }
 
@@ -3505,6 +3528,7 @@ class PaykitWalletRequests internal constructor(
             read(begun)
         } finally {
             reads.updateAndGet { it.copy(underWay = it.underWay - 1) }
+            endPutOff()
         }
     }
 

@@ -2669,14 +2669,16 @@ class PaykitWalletAllowancesTest {
     fun `each change of an allowance is backed up, and only the user's own waits for no payment`() = runTest {
         val asked = allowance(AllowanceStatus.PROPOSED)
         val accepted = allowance(AllowanceStatus.ACCEPTED)
-        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
-            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
+        val paused = allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true).copy(hold = mock())
+        val sent = SentAllowance(RECORD, "id", "message", mock())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenReturn(sent)
         val changes = mapOf<String, Pair<AllowanceView, suspend () -> Unit>>(
             "an allowance proposed" to
                 (accepted to { sut.propose(CONTACT, TERMS, LIMITS, listOf(RECORD.toHex())).getOrThrow() }),
             "an allowance accepted" to (asked to { sut.accept(RECORD.toHex()).getOrThrow() }),
             "an allowance rejected" to (asked to { sut.reject(RECORD.toHex()).getOrThrow() }),
             "an allowance ended" to (accepted to { sut.end(RECORD.toHex()).getOrThrow() }),
+            "an allowance resumed" to (paused to { sut.resumeAutomaticPayments(shownPause()).getOrThrow() }),
             "an offer accepted" to (offer() to { sut.afterReceive(wallet) }),
             "an executor resumed" to (accepted to { sut.afterReceive(wallet) }),
         )

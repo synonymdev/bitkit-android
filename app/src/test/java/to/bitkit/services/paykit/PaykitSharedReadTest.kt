@@ -13,6 +13,7 @@ import org.junit.Test
 import org.mockito.kotlin.mock
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -111,6 +112,25 @@ class PaykitSharedReadTest : BaseUnitTest() {
 
         assertTrue(awaited.isAutomaticFirst && waiting.all { it.isCompleted })
         awaited.endAutomatic()
+    }
+
+    @Test
+    fun `a payment that began leaves the rest waiting for what arrived since`() = test {
+        val first = CompletableDeferred<Unit>()
+        awaited.expectAutomatic()
+        val pass = launch { awaited.duringPass { first.await() } }
+        runCurrent()
+        awaited.endPassing()
+        assertFalse(awaited.isAutomaticFirst)
+
+        awaited.expectAutomatic()
+        awaited.endPassing()
+        assertTrue(awaited.isAutomaticFirst)
+
+        awaited.endAutomatic()
+        assertFalse(awaited.isAutomaticFirst)
+        first.complete(Unit)
+        pass.join()
     }
 
     @Test

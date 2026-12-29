@@ -258,12 +258,13 @@ class PaykitAutomaticPayments internal constructor(
     private val reads = Channel<Unit>(Channel.CONFLATED)
 
     /**
-     * Pays whenever the feed was read to its end, an Allowance changed, the node can pay, Allowances were turned on or
-     * off, a payment sheet closed, or the app is back on screen. It runs beside the feed for as long as the wallet is
-     * open, also when one of those can't be read for a while.
+     * Pays whenever the feed was read to its end, a read ended that put a payment off, an Allowance changed, the node
+     * can pay, Allowances were turned on or off, a payment sheet closed, or the app is back on screen. It runs beside
+     * the feed for as long as the wallet is open, also when one of those can't be read for a while.
      */
     suspend fun follow() = merge(
         reads.receiveAsFlow(),
+        requests().putOffEnds,
         allowances.changes,
         lightning.becameReady,
         isEnabled.distinctUntilChanged(),
@@ -463,8 +464,11 @@ class PaykitAutomaticPayments internal constructor(
         runSuspendCatching { hasPayable(payingAllowances()) }.getOrDefault(false)
     }
 
-    private suspend fun hasPayable(paying: List<PaykitAllowance>): Boolean =
-        coveredBy(paying).any { it.sats?.let(::canPay) == true }
+    private suspend fun hasPayable(paying: List<PaykitAllowance>): Boolean {
+        val ready = paying.filter { it.isReadyToPay }
+        val kept = journal.read()
+        return coveredBy(paying).any { it.sats?.let(::canPay) == true && ready.anyCovers(it, kept) }
+    }
 
     /**
      * After each `receive`, which first settled what a restore left open: [follow] pays. Which Allowances pay is noted

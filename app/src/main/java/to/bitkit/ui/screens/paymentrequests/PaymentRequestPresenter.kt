@@ -239,12 +239,17 @@ class PaymentRequestPresenter internal constructor(
         unpaid: List<PaykitIncomingRequest>,
         notified: Set<Int>,
     ) {
-        if (notified.isNotEmpty() && runSuspendCatching { requests.listedKeys() }.getOrNull() != null) {
-            notifications.removeSettled(notified, unpaid)
-        }
-        val shownBefore = loadShown(identity, started) ?: return
         val listed = incoming.mapTo(mutableSetOf()) { it.key }
-        forgetGone(identity, started, shownBefore.filterNot { it in listed })
+        val unlisted = loadShown(identity, started).orEmpty().filterNot { it in listed }
+        if (notified.isEmpty() && unlisted.isEmpty()) return
+        val kept = runSuspendCatching { requests.listedKeys() }.getOrElse {
+            Logger.warn("Failed to read which shown payment requests are left", it, context = TAG)
+            return
+        } ?: return
+        if (notified.isNotEmpty()) notifications.removeSettled(notified, unpaid)
+        // One of a blocked payee is off the list only until the user unblocks them, so it stays shown.
+        val gone = unlisted.filterNot { key -> kept.any { PaykitIncomingRequest.isOf(key, it) } }
+        if (gone.isNotEmpty()) updateShown(identity, started) { it - gone.toSet() }
     }
 
     // Nothing opens over a request open to pay or a payment by hand the user waits for, whose review and answer would
@@ -277,17 +282,6 @@ class PaymentRequestPresenter internal constructor(
         val incoming = recurring.allDuePayments() + withoutPaidWith { requests.incomingRequests() }
         val open = checks()
         return incoming to incoming.filterNot { request -> open.any { it.isFor(request) } }
-    }
-
-    // One of a blocked payee is off the list only until the user unblocks them, so it stays shown.
-    private suspend fun forgetGone(identity: String, started: Int, unlisted: List<String>) {
-        if (unlisted.isEmpty()) return
-        val kept = runSuspendCatching { requests.listedKeys() }.getOrElse {
-            Logger.warn("Failed to read which shown payment requests are left", it, context = TAG)
-            return
-        } ?: return
-        val gone = unlisted.filterNot { key -> kept.any { PaykitIncomingRequest.isOf(key, it) } }
-        if (gone.isNotEmpty()) updateShown(identity, started) { it - gone.toSet() }
     }
 
     /** What contacts proposed, of one check: each opens once, and none while a reminder the user tapped does. */
