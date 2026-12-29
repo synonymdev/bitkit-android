@@ -11550,6 +11550,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a Spark funding tried again makes the balance forget Spark's part before and after`() = test {
+        val funding = OnchainSendAttempt(
+            walletId = WalletScope.default, attemptId = "spark-funding", requestId = null, orderId = null,
+            address = "bcrt1qspark", amountSats = 50_000uL, isMaxAmount = false,
+            feeRateSatsPerVByte = 1uL, isTransfer = true, channelId = null, tags = emptyList(),
+            evidence = OnchainSendEvidence.Unknown,
+        )
+        whenever(lightningRepo.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any()))
+            .doSuspendableAnswer { throw CancellationException("The screen closed") }
+
+        assertFailsWith<CancellationException> { sut.retryOriginalOnchainSend(funding, 2uL) }
+
+        inOrder(walletRepo, lightningRepo) {
+            verify(walletRepo).forgetSparkSplit()
+            verify(lightningRepo).retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any())
+            verify(walletRepo).forgetSparkSplit()
+        }
+    }
+
+    @Test
     fun `send pending pays a Spark exit's funding again only while the exit asks for it`() = test {
         val original = OnchainSendAttempt(
             walletId = WalletScope.default, attemptId = "exit-funding", requestId = null, orderId = null,
@@ -11573,6 +11593,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(sparkExitRepo.authorizePayAgain(any())).thenThrow(IllegalStateException("funded"))
         assertTrue(sut.retryOriginalOnchainSend(original, 2uL).isFailure)
         assertEquals(1, dispatched, "Paid again once the exit no longer asked")
+        verify(walletRepo, never()).forgetSparkSplit()
     }
 
     @Test
