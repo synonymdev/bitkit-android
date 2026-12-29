@@ -2316,8 +2316,8 @@ class PaykitWalletService @Inject constructor(
     suspend fun deleteAllContacts(onRemoving: suspend (String) -> Unit) = withContext(ioDispatcher) {
         whileOpen {
             val wallet = openWallet()
-            val peers = deleting { allowList(wallet) }.peers.filter { it.kept }.map { it.pubky }
             contactLists.get().whileDeletingAll {
+                val peers = deleting { allowList(wallet) }.peers.filter { it.kept }.map { it.pubky }
                 takeListsBack(wallet, peers)
                 withTimeoutOrNull(MARKING_LIMIT) { markRequestsShown(peers) }
                     ?: Logger.warn("Gave up marking the requests of deleted contacts as shown", context = TAG)

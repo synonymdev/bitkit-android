@@ -12085,10 +12085,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(contactLists.takeAllBack(any(), any(), any())).thenAnswer { if (fails) throw unanswered }
         assertEquals(unanswered, assertFails { sut.deleteAllContacts { begun += it } })
         fails = false
-        for (failure in listOf(unanswered, WalletException.RuntimeUnavailable())) {
-            whenever(wallet.flush()).thenAnswer { throw failure }
-            assertEquals(failure, assertFails { sut.deleteAllContacts { begun += it } })
-        }
+        val failures = listOf(unanswered, WalletException.RuntimeUnavailable())
+        val left = ArrayDeque(failures)
+        whenever(wallet.flush()).thenAnswer { throw left.removeFirst() }
+        for (failure in failures) assertEquals(failure, assertFails { sut.deleteAllContacts { begun += it } })
 
         assertEquals(emptySet(), begun)
         verify(wallet, never()).removeKeptPeer(any())
@@ -12102,7 +12102,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         sut.deleteAllContacts()
 
-        verify(wallet).removeKeptPeer(ALICE_BYTES)
+        inOrder(wallet) {
+            verify(wallet).flush()
+            verify(wallet).removeKeptPeer(ALICE_BYTES)
+        }
     }
 
     @Test

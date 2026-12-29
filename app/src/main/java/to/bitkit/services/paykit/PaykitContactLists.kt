@@ -349,14 +349,20 @@ class PaykitContactLists internal constructor(
      * holds up nothing.
      */
     suspend fun takeAllBack(wallet: NativeWallet, contacts: List<String>, step: suspend (suspend () -> Unit) -> Unit) {
+        val appId = wallet.appId().toHex()
+        change { it.of(appId) }
         val holders = contacts + record().run { lists.keys + withdrawing }
         holders.distinct().forEach { contact ->
             step {
-                val failure = mutex.withLock {
+                mutex.withLock {
                     if (!isOpen(wallet)) throw PaykitWalletClosedError()
-                    tryWithdraw(wallet, contact)
+                    // A pass can have taken the last ones back meanwhile.
+                    if (contact !in contacts && record().run { contact !in lists && contact !in withdrawing }) return@step
+                    val failure = tryWithdraw(wallet, contact) ?: return@step
+                    if (PaykitWalletService.canPass(failure)) throw failure
+                    // Trying again changes nothing, and it would come after all was sent.
+                    change { it.copy(withdrawing = it.withdrawing - contact) }
                 }
-                if (failure != null && PaykitWalletService.canPass(failure)) throw failure
             }
         }
     }

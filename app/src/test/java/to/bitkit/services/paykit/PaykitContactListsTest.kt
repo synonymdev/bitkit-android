@@ -1273,7 +1273,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         steps.clear()
 
         appId = byteArrayOf(2)
-        createSut().withdrawAll(wallet())
+        val next = wallet()
+        openWallet = next
+        val restarted = createSut()
+        restarted.whileDeletingAll { restarted.takeAllBack(next, emptyList()) { it() } }
+        restarted.withdrawAll(next)
 
         assertEquals(emptyList(), steps)
     }
@@ -2103,9 +2107,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         sut.whileDeletingAll {
             sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() }
-            // Nor is it tried again at the removal, after all was sent.
+            // Nor is it tried again at the removal or later, after all was sent.
             sut.removing(wallet, ALICE) { peers.removeAt(0) }
         }
+        now += 1.hours
+        read()
 
         verify(wallet).withdrawListFrom(ALICE_BYTES)
         verify(wallet).withdrawListFrom(BOB_BYTES)
