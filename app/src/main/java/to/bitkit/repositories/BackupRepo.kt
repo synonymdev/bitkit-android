@@ -1102,6 +1102,8 @@ class BackupRepo @Inject constructor(
             BackupCategory.USDT_RECOVERY -> uploadUsdtRecoveryBackup(usdtSnapshot).map { true }
             BackupCategory.SPARK_EXIT -> uploadSparkExitBackup().map { true }
             BackupCategory.PAYKIT_STORE -> runSuspendCatching {
+                // It reads the whole store from the wallet, which can as well come after the payment.
+                if (!explicitAttempt) paykitWalletService.get().awaitAutomaticPayment()
                 paykitStoreBackups.upload()
                 true
             }

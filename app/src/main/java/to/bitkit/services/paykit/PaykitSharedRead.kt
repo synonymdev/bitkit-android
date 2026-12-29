@@ -28,7 +28,17 @@ internal class PaykitSharedRead<T>(
     private class Result<T>(val wallet: NativeWallet, val news: Long, val read: Timed<T>)
 
     private val mutex = Mutex()
+
+    @Volatile
     private var last: Result<T>? = null
+
+    /** Whether it was read since the app started, or since [forget]. */
+    val wasRead: Boolean get() = last != null
+
+    /** What was read is another store's. */
+    fun forget() {
+        last = null
+    }
 
     /**
      * What [wallet] lists since the last news. Who asks during a read waits for it, and reads anew if it fails. It goes
@@ -41,23 +51,22 @@ internal class PaykitSharedRead<T>(
         val isForList = isReadingForList()
         val isForReminders = isReadingForReminders()
         fun mayAsk() = when {
-            isForList -> awaited.mayReadLists
-            isForReminders -> awaited.isEmpty
+            isForList -> awaited.mayReadLists(isFirst = !wasRead)
+            isForReminders -> awaited.mayReadReminders
             else -> true
         }
         while (true) {
             readInTurn(wallet, sinceMs, ::mayAsk)?.let { return it }
             // Without a turn of its own, so whoever decides something by the same list gets it meanwhile.
-            if (isForReminders) awaited.awaitNone() else awaited.awaitMayReadLists()
+            if (isForReminders) awaited.awaitMayReadReminders() else awaited.awaitMayReadLists(isFirst = !wasRead)
         }
     }
 
     /**
-     * Has what [of] gives ready for the lists, unless a request is open to pay or a screen waits for a payment by hand
-     * as its turn comes.
+     * Has what [of] gives ready for the lists, unless they wait for a payment as its turn comes, see [readingForList].
      */
     suspend fun prepare(wallet: NativeWallet) {
-        readInTurn(wallet, sinceMs = 0, mayAsk = { awaited.mayReadLists })
+        readInTurn(wallet, sinceMs = 0, mayAsk = { awaited.mayReadLists(isFirst = !wasRead) })
     }
 
     // Null when it would have to ask the wallet as its turn comes, and [mayAsk] says no.

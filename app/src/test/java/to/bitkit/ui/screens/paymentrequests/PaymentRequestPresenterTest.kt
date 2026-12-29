@@ -24,6 +24,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.backup.PaykitWalletBackupStore
@@ -142,6 +143,26 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         payment.complete(Unit)
         looks.joinAll()
         assertEquals(listOf(payable().key), shown)
+    }
+
+    @Test
+    fun `what is looked for to open comes after an allowance's payment, but not what the user tapped`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
+        val payment = CompletableDeferred<Unit>()
+        whenever(requests.awaitAutomaticPayment()).doSuspendableAnswer { payment.await() }
+        val shown = mutableListOf<String>()
+        val sut = presenter()
+
+        val look = launch { sut.presentNext({ true }) { request, _ -> shown += request.key } }
+        verify(requests, never()).incomingRequests()
+        sut.open(payable().key)
+        sut.presentNext({ true }) { request, _ -> shown += "tapped ${request.key}" }
+        assertEquals(listOf("tapped ${payable().key}"), shown)
+
+        payment.complete(Unit)
+        look.join()
+        verify(requests, times(2)).incomingRequests()
     }
 
     @Test

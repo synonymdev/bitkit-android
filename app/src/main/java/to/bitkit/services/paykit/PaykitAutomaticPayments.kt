@@ -4,6 +4,7 @@ import androidx.annotation.VisibleForTesting
 import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.KeptPeer
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.channels.BufferOverflow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.retry
 import kotlinx.coroutines.flow.runningFold
@@ -267,7 +269,7 @@ class PaykitAutomaticPayments internal constructor(
         Logger.warn("Failed to follow what starts automatic payments", it, context = TAG)
         delay(RETRY_DELAY)
         true
-    }.conflate().collect { pay() }
+    }.conflate().onCompletion { requests().endAutomaticPayment() }.collect { pay() }
 
     // The requests never tried again, by key: that holds until the app restarts also when it can't be written down.
     private val settled = ConcurrentHashMap.newKeySet<String>()
@@ -413,6 +415,27 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     /**
+     * What a read of the feed brought, before anything follows it. If it is of a contact whose Allowance pays, as read
+     * last, the rest waits for the payment that can come of it. This asks the wallet for nothing.
+     */
+    fun onArrived(report: WalletReceiveReport) {
+        val senders = report.senders()
+        val isExpected = allowances.entries.value.orEmpty().any { it.mayPay && it.counterparty in senders }
+        if (isExpected) requests().expectAutomaticPayment()
+    }
+
+    /**
+     * Before the lists show what a read brought. They go on waiting for the payment of [onArrived] only if a pass
+     * follows the read, see [onReceived], and an Allowance can pay something now. This asks the wallet for what the
+     * pass asks for too.
+     */
+    suspend fun onListed(isAtEnd: Boolean) = requests().checkExpectedPayment { isAtEnd && canPayNow() }
+
+    private suspend fun canPayNow(): Boolean = withContext(ioDispatcher) {
+        runSuspendCatching { coveredBy(payingAllowances()).any { it.sats?.let(::canPay) == true } }.getOrDefault(false)
+    }
+
+    /**
      * After each `receive`, which first settled what a restore left open: [follow] pays. Which Allowances pay is noted
      * here, so a request that comes while an earlier payment runs is covered as well: one that is new, or goes on after
      * a pause, starts once a read that began after that got to the end of the feed. Nothing is paid before the feed was
@@ -440,10 +463,12 @@ class PaykitAutomaticPayments internal constructor(
         if (isAtEnd) reads.trySend(Unit)
     }
 
-    private suspend fun awaitEnd(paying: List<PaykitAllowance>) {
-        if (paying.isEmpty()) return
+    private suspend fun awaitEnd(paying: List<PaykitAllowance>) = coveredBy(paying).forEach(::startWait)
+
+    private suspend fun coveredBy(paying: List<PaykitAllowance>): List<PaykitIncomingRequest> {
+        if (paying.isEmpty()) return emptyList()
         val kept = journal.read()
-        unanswered(requests().receivedRequests(), paying).filter { paying.anyCovers(it, kept) }.forEach(::startWait)
+        return unanswered(requests().receivedRequests(), paying).filter { paying.anyCovers(it, kept) }
     }
 
     @VisibleForTesting
@@ -452,13 +477,17 @@ class PaykitAutomaticPayments internal constructor(
             logged {
                 // A payment the user waits for goes first, and what is asked here is asked after it.
                 requests().awaitPaymentsByHand()
-                val wallet = wallet() ?: return@logged
-                val paying = startNew(wallet)
-                if (paying.isEmpty()) return@logged
-                requests().awaitPaymentsByHand()
-                if (isReconciled(wallet)) payCovered(paying)
+                requests().duringAutomaticPass { payOpen() }
             }
         }
+    }
+
+    private suspend fun payOpen() {
+        val wallet = wallet() ?: return
+        val paying = startNew(wallet)
+        if (paying.isEmpty()) return
+        requests().awaitPaymentsByHand()
+        if (isReconciled(wallet)) payCovered(paying)
     }
 
     // One that became active between two reads needs a read of its own to start, or its first request would come with

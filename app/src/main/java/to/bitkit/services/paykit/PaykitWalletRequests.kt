@@ -5,7 +5,6 @@ import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ConversionRate
-import com.synonym.paykit.InboxEvent
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
@@ -557,6 +556,12 @@ class PaykitWalletRequests internal constructor(
 
     private val awaited = PaykitAwaitedPayments(scope)
 
+    // Nobody waits for a payment under an Allowance. Once it began, what else asks the wallet doesn't delay it.
+    private val automaticScreen = object : PaykitPaymentScreen {
+        override fun isShown() = false
+        override fun onBegan(attemptId: String) = awaited.endAutomatic()
+    }
+
     // Moves on with everything that can change what the wallet lists.
     private val news = AtomicLong()
     private val oneTimeRead =
@@ -696,10 +701,28 @@ class PaykitWalletRequests internal constructor(
     }
 
     /** Waits until no screen waits for a payment by hand, for what asks the wallet and can as well come after it. */
-    suspend fun awaitPaymentsByHand() = awaited.awaitNone()
+    suspend fun awaitPaymentsByHand() = awaited.awaitNoneByHand()
 
     /** Returns once no request is open to pay and nobody waits for a payment by hand. */
-    suspend fun awaitNothingToPay() = awaited.awaitMayReadLists()
+    suspend fun awaitNothingToPay() = awaited.awaitNoneByHandOrOpen()
+
+    /** Whether an Allowance is about to pay, so that what asks the wallet and can as well come after it waits. */
+    val isAutomaticPaymentFirst: Boolean get() = awaited.isAutomaticFirst
+
+    /** Waits until no Allowance is about to pay, but not for long, for what nobody asked for just now. */
+    suspend fun awaitAutomaticPayment() = awaited.awaitNoAutomatic()
+
+    /** A request may just have arrived that an Allowance pays, see [PaykitAwaitedPayments.expectAutomatic]. */
+    fun expectAutomaticPayment() = awaited.expectAutomatic()
+
+    /** Goes on expecting it only if an Allowance [canPay] something now. */
+    suspend fun checkExpectedPayment(canPay: suspend () -> Boolean) = awaited.checkExpected(canPay)
+
+    /** Has nothing wait for a payment under an Allowance any more. */
+    fun endAutomaticPayment() = awaited.endAutomatic()
+
+    /** Runs a [pass] of the automatic payments, see [PaykitAwaitedPayments.duringPass]. */
+    suspend fun duringAutomaticPass(pass: suspend () -> Unit) = awaited.duringPass(pass)
 
     /**
      * Has the lists wait, see [readingForList], for a request or Billing Period just opened to pay, while the app is
@@ -1726,7 +1749,7 @@ class PaykitWalletRequests internal constructor(
             payee = PubkyPublicKeyFormat.fromBytes(id.payee),
         )
         return try {
-            val payment = payReviewed(plan, PaidObligation(id.requestHash), wallet, screen = { false }) {
+            val payment = payReviewed(plan, PaidObligation(id.requestHash), wallet, automaticScreen) {
                 val readsBefore = reads.get().begun
                 // Another payment to the payee can have taken long.
                 if (!isNew(readAtMs) || !isReadSinceReturn()) throw NotBegun(null)
@@ -3310,17 +3333,15 @@ class PaykitWalletRequests internal constructor(
             }
         }
 
+    private val listReads get() = listOf(blockedRead, oneTimeRead, recurringRead, paymentsRead)
+
     /**
-     * Reads what the lists show since the last news, unless one of them did already. While a request is open to pay or
-     * a screen waits for a payment by hand it reads nothing more, and doesn't wait either: the lists follow by
-     * themselves.
+     * Reads what the lists show since the last news, unless one of them did already. While they wait for a payment it
+     * reads nothing more, and doesn't wait either: the lists follow by themselves.
      */
     suspend fun readLists(wallet: NativeWallet) {
-        blockedRead.prepare(wallet)
-        oneTimeRead.prepare(wallet)
-        recurringRead.prepare(wallet)
-        // Last, as a request that arrived can open meanwhile, and only the rows need the payments.
-        paymentsRead.prepare(wallet)
+        // The payments last, as a request that arrived can open meanwhile, and only the rows need them.
+        listReads.forEach { it.prepare(wallet) }
     }
 
     /**
@@ -3473,10 +3494,7 @@ class PaykitWalletRequests internal constructor(
         }
 
     private fun noteReceivedLists(wallet: NativeWallet, report: WalletReceiveReport) {
-        val senders = report.events.mapNotNull { event ->
-            val message = (event.data as? WalletEventData.Inbox)?.event as? InboxEvent.MessageReceived
-            message?.takeIf { it.kind == PRIVATE_LIST_KIND }?.let { PubkyPublicKeyFormat.fromBytes(it.sender) }
-        }.toSet()
+        val senders = report.senders { it.kind == PRIVATE_LIST_KIND }
         if (senders.isEmpty()) return
         // Before whoever waits for a list hears of it.
         runCatching { onListsReceived(wallet, senders) }.onFailure {
@@ -4110,7 +4128,10 @@ class PaykitWalletRequests internal constructor(
     }
 
     /** The closed wallet's store goes or is replaced. Called before [onReset], which has the lists read again. */
-    fun onStoreReplaced() = _storeVersion.update { it + 1 }
+    fun onStoreReplaced() {
+        (listReads + activityRead).forEach { it.forget() }
+        _storeVersion.update { it + 1 }
+    }
 
     /** The identity signed out: what it had under way is nothing to the next one. */
     fun forgetActions() {

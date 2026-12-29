@@ -647,6 +647,13 @@ internal fun WalletReceiveReport.hasRefusedKept(): Boolean =
 internal fun WalletReceiveReport.hasDeferred(): Boolean =
     events.any { (it.data as? WalletEventData.Inbox)?.event is InboxEvent.ProtocolDeferred }
 
+/** The contacts whose messages it brought, only those [that] says yes to. */
+internal fun WalletReceiveReport.senders(that: (InboxEvent.MessageReceived) -> Boolean = { true }): Set<String> =
+    events.mapNotNull { (it.data as? WalletEventData.Inbox)?.event as? InboxEvent.MessageReceived }
+        .filter(that)
+        .mapNotNull { PubkyPublicKeyFormat.fromBytes(it.sender) }
+        .toSet()
+
 /** Whether it got to the end of the feed, with the records listed and no message left waiting. */
 internal fun WalletReceiveReport.isWhole(): Boolean = recordsUnlisted == null && !more && !stopped && !hasDeferred()
 

@@ -6254,6 +6254,41 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `no list is read while an allowance is about to pay, except one never read, and each once after it`() =
+        runTest {
+            val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+            val reads = listReads()
+            val lists = listOf("requests", "recurringRequests", "payments")
+            sut.expectAutomaticPayment()
+            sut.readLists(wallet)
+            assertEquals(lists, reads)
+
+            reads.clear()
+            val screens = showNews(sut)
+            sut.readLists(wallet)
+            val reminders = async { readingForReminders { sut.recurringRequests() } }
+            runCurrent()
+            assertEquals(emptyList(), reads)
+            assertTrue(screens.all { it.isActive } && reminders.isActive)
+            // What decides something waits for nothing.
+            sut.receivedRequests()
+            assertEquals(listOf("requests"), reads)
+
+            sut.endAutomaticPayment()
+            screens.awaitAll()
+            reminders.await()
+            assertEquals(lists.toSet(), reads.toSet())
+
+            // Another store's lists were never read either.
+            sut.onStoreReplaced()
+            sut.notifyChanged()
+            reads.clear()
+            sut.expectAutomaticPayment()
+            sut.readLists(wallet)
+            assertEquals(lists, reads)
+        }
+
+    @Test
     fun `a list being read as the user pays by hand is read to its end, and the next one only after the answer`() =
         runTest {
             val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
