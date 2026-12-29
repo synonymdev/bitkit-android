@@ -12114,7 +12114,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = runningWallet(service) { whenever(it.allowList()).thenReturn(list) }
         whenever(contactLists.takeAllBack(any(), any(), any())).doSuspendableAnswer {
-            it.getArgument<suspend (suspend () -> Unit) -> Unit>(2) { awaitCancellation() }
+            val ask = it.getArgument<suspend (suspend () -> Unit) -> Unit>(2)
+            ask { awaitCancellation() }
         }
 
         val deletion = async { runCatching { service.deleteAllContacts() } }
