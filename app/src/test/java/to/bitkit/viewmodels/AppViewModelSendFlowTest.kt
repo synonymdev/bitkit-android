@@ -10145,13 +10145,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a notice of an automatic payment that still waits to be shown goes with its identity`() = test {
+    fun `notices of automatic payments that still wait to be shown go with their identity`() = test {
         turnNotificationsOff()
         whenever(context.getString(R.string.subscriptions__allowance_executed_title)).thenReturn("Payment Sent")
         whenever(context.getString(R.string.subscriptions__allowance_executed_description))
             .thenReturn("{amount} to {name}")
+        whenever(context.getString(R.string.subscriptions__allowance_limit_title)).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__allowance_limit_description)).thenReturn("")
         whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
             .thenReturn(Result.failure(IllegalStateException("No rate")))
+        sut.setIsAuthenticated(false)
         val toasts = ToastQueueManager(backgroundScope)
         whenever(toastManager.enqueue(any())).thenAnswer { toasts.enqueue(it.getArgument(0)) }
         whenever(toastManager.dismissTagged(any())).thenAnswer { toasts.dismissTagged(it.getArgument(0)) }
@@ -10159,8 +10162,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         toasts.enqueue(shown)
         runCurrent()
         allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
+        allowanceEvents.emit(PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL))
         runCurrent()
         verify(toastManager).enqueue(argThat { testTag == "AllowancePaidToast" })
+        verify(toastManager).enqueue(argThat { testTag == "AllowanceLimitToast" })
 
         signInEnds.emit(Unit)
         runCurrent()

@@ -885,6 +885,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.endLists()
 
         assertFalse(isFirst.value)
+        assertTrue(service.hasSignedOut)
     }
 
     @Test

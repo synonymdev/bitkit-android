@@ -175,6 +175,8 @@ class PaykitAutomaticPaymentsTest {
 
     /** The wallet is open without paying by itself, as for a push message alone. */
     private var isOpenAside = false
+
+    private var hasSignedOut = false
     private var keptPeer = KeptPeer.KEPT
 
     /** The contacts of whom a message waits to be judged. */
@@ -1872,6 +1874,18 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(emptyList(), heard)
         // The same identity signs in again, and Paykit's outcome comes only now.
         sut.onPaid("a1", PAYEE, 1_000uL)
+        assertEquals(1, heard.size)
+    }
+
+    @Test
+    fun `what comes once the sign-in ended is told to nobody, though the wallet is still open`() = runTest {
+        val heard = events()
+        sut.onPaid("a1", PAYEE, 1_000uL)
+        assertEquals(1, heard.size)
+
+        hasSignedOut = true
+        sut.onPaid("a2", PAYEE, 2_000uL)
+
         assertEquals(1, heard.size)
     }
 
@@ -6930,6 +6944,7 @@ class PaykitAutomaticPaymentsTest {
         isBeingDeleted = { it == leaving },
         checks = { checks() },
         isOpenHere = { isOpenAside || it === openWallet() },
+        hasSignedOut = { hasSignedOut },
         clock = clock,
     )
 
