@@ -62,6 +62,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -149,6 +150,7 @@ import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -6232,14 +6234,17 @@ class PaykitWalletRequestsTest {
             showNews(sut)
         }.flatten()
         sut.readLists(wallet)
+        val reminders = async { readingForReminders { sut.recurringRequests() } }
+        runCurrent()
         verify(wallet).payRequest(any(), any())
         assertEquals(emptyList(), reads)
-        assertTrue(screens.all { it.isActive })
+        assertTrue(screens.all { it.isActive } && reminders.isActive)
 
         answer.complete(Unit)
         payment.await()
         reads.clear()
         screens.awaitAll()
+        reminders.await()
         assertEquals(listOf("payments", "recurringRequests", "requests"), reads.sorted())
     }
 
@@ -6248,10 +6253,10 @@ class PaykitWalletRequestsTest {
         runTest {
             val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
             val reads = listReads()
-            val payments = CompletableDeferred<List<PaymentEntry>>()
-            whenever(wallet.payments()).doSuspendableAnswer {
-                reads += "payments"
-                payments.await()
+            val requests = CompletableDeferred<OneTimeRequestList>()
+            whenever(wallet.requests()).doSuspendableAnswer {
+                reads += "requests"
+                requests.await()
             }
             reads.clear()
             val answer = CompletableDeferred<Unit>()
@@ -6259,22 +6264,24 @@ class PaykitWalletRequestsTest {
                 answer.await()
                 paid
             }
-            val screen = async { readingForList { sut.incomingRequests() } }
             val feed = launch { sut.readLists(wallet) }
             runCurrent()
             val payment = async { sut.pay(RequestId(PAYER_BYTES, HASH), byHand) }
             runCurrent()
 
-            payments.complete(emptyList())
+            requests.complete(requestList())
             runCurrent()
             assertTrue(feed.isCompleted, "The feed goes on")
+            assertEquals(listOf("requests"), reads)
+            val screen = async { readingForList { sut.incomingRequests() } }
+            runCurrent()
             assertTrue(screen.isActive)
-            assertEquals(listOf("payments"), reads)
+            assertEquals(listOf("requests"), reads)
 
             answer.complete(Unit)
             payment.await()
             screen.await()
-            assertTrue("requests" in reads)
+            assertTrue("payments" in reads)
         }
 
     @Test
@@ -6351,6 +6358,139 @@ class PaykitWalletRequestsTest {
             nextAnswer.complete(Unit)
             runCurrent()
         }
+    }
+
+    /** Has a request open to pay for as long as the returned screen says so, with the app on screen as [onScreen]. */
+    private fun TestScope.openToPay(
+        sut: PaykitWalletRequests,
+        onScreen: Flow<Boolean> = flowOf(true),
+    ): MutableStateFlow<Boolean> {
+        val isShown = MutableStateFlow(true)
+        backgroundScope.launch { sut.whileOpen(isShown, onScreen) { isShown.value } }
+        runCurrent()
+        return isShown
+    }
+
+    @Test
+    fun `while a request is open to pay no list is read, and each once after it is closed`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val reads = listReads()
+        val isShown = openToPay(sut)
+
+        val screens = showNews(sut)
+        sut.readLists(wallet)
+        assertEquals(emptyList(), reads)
+        assertTrue(screens.all { it.isActive })
+
+        isShown.value = false
+        runCurrent()
+        screens.awaitAll()
+        sut.readLists(wallet)
+        assertEquals(listOf("payments", "recurringRequests", "requests"), reads.sorted())
+    }
+
+    @Test
+    fun `a review open during news reads no payments`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        // Built first, as it stubs mocks of its own.
+        val listed = requestList(request(1, OneTimeRequestStatus.OPEN))
+        whenever(wallet.requests()).thenReturn(listed)
+        val arrived = withoutPaidWith { sut.incomingRequests() }.single()
+        openToPay(sut)
+
+        sut.notifyChanged()
+        sut.readLists(wallet)
+        assertEquals(arrived.key, sut.current(arrived)?.key)
+        assertNotNull(sut.listedKeys())
+        assertEquals(1, withoutPaidWith { sut.duePayments() + sut.incomingRequests() }.size)
+
+        verify(wallet, never()).payments()
+    }
+
+    @Test
+    fun `the lists are read with the payments last, so one that opens meanwhile comes before them`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val reads = listReads()
+        sut.readLists(wallet)
+        assertEquals(listOf("requests", "recurringRequests", "payments"), reads)
+
+        val recurring = CompletableDeferred<Unit>()
+        whenever(wallet.recurringRequests()).doSuspendableAnswer {
+            reads += "recurringRequests"
+            recurring.await()
+            recurringRequestList()
+        }
+        reads.clear()
+        sut.notifyChanged()
+        val feed = launch { sut.readLists(wallet) }
+        runCurrent()
+        openToPay(sut)
+        recurring.complete(Unit)
+        runCurrent()
+
+        assertTrue(feed.isCompleted, "The feed goes on")
+        assertEquals(listOf("requests", "recurringRequests"), reads)
+    }
+
+    @Test
+    fun `a request open to pay keeps the next one from opening, not a decision`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        openToPay(sut)
+
+        val nextToOpen = async { sut.awaitNothingToPay() }
+        val screen = async { readingForList { sut.receivedRequests() } }
+        runCurrent()
+
+        assertTrue(nextToOpen.isActive)
+        assertTrue(screen.isActive)
+        assertEquals(0, sut.receivedRequests().size)
+        nextToOpen.cancel()
+        screen.cancel()
+    }
+
+    @Test
+    fun `the lists wait until no request is open any more, which is also looked at each second`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val reads = listReads()
+        var isToCome = true
+        val first = backgroundScope.launch { sut.whileOpen(MutableStateFlow(Unit), flowOf(true)) { isToCome } }
+        val second = openToPay(sut)
+        val screens = showNews(sut)
+
+        second.value = false
+        runCurrent()
+        assertEquals(emptyList(), reads)
+
+        // A sheet that didn't come up after all changes nothing that Send shows.
+        isToCome = false
+        advanceTimeBy(1.seconds)
+        runCurrent()
+        assertTrue(first.isCompleted)
+        assertTrue(screens.all { it.isCompleted })
+    }
+
+    @Test
+    fun `the lists are read while the app is left, and wait again once it returns to the open request`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val reads = listReads()
+        val isOnScreen = MutableStateFlow(true)
+        val isShown = openToPay(sut, isOnScreen)
+
+        isOnScreen.value = false
+        val left = showNews(sut)
+        assertTrue(left.all { it.isCompleted })
+
+        isOnScreen.value = true
+        runCurrent()
+        reads.clear()
+        val back = showNews(sut)
+        sut.readLists(wallet)
+        assertEquals(emptyList(), reads)
+
+        isShown.value = false
+        runCurrent()
+        assertTrue(back.all { it.isCompleted })
+        assertTrue("requests" in reads)
     }
 
     @Test

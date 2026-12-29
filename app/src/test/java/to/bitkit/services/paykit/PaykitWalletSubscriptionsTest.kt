@@ -50,7 +50,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -71,6 +73,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -885,6 +888,27 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a period paid while a request is still open to pay moves the reminders`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
+        withDays {
+            nowMs = DAY + 1
+            val paid = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message")), emptyList())
+            whenever(wallet.payPeriod(any(), any(), any())).thenReturn(paid)
+            val scheduled = mutableListOf<List<PaykitIncomingRequest>>()
+            val sut = createSut(scheduleReminders = { scheduled.add(it()) })
+            val open = launch(Dispatchers.Unconfined) {
+                sut.whileOpen(MutableStateFlow(Unit), flowOf(true)) { true }
+            }
+
+            sut.payPeriod(duePeriod(day(1)), plan, reviewed) { true }
+
+            assertEquals(1, scheduled.size)
+            open.cancel()
+        }
+    }
+
+    @Test
     fun `a payment of a running subscription may have gone out until its period is shown as paid`() = runTest {
         whenever(wallet.payeeActivity()).thenReturn(activityList())
         suspend fun mayBePaid(vararg periods: PeriodView): Boolean {
@@ -1190,6 +1214,19 @@ class PaykitWalletSubscriptionsTest {
             assertEquals(1, scheduled.size)
             assertTrue(storeChanges > 0, "The subscription asks for a backup of the store")
             verify(wallet, never()).payPeriod(any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `subscribing reads no payments, as neither its reminders nor its first payment show one`() = runTest {
+        withDays {
+            val sut = createSut(scheduleReminders = { it() })
+            nowMs = 2 * DAY + 1
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
+
+            assertEquals(day(2), sut.subscribed(proposal(day(2)))?.request?.period)
+
+            verify(wallet, never()).payments()
         }
     }
 
@@ -3118,6 +3155,39 @@ class PaykitWalletSubscriptionsTest {
             assertEquals(day(0), paid.period)
             assertEquals(PaykitIncomingRequest.Status.PAID, paid.status)
             assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, paid.paidWith)
+        }
+    }
+
+    @Test
+    fun `what only decides on a period reads no payments, and the lists keep the ways last known`() = runTest {
+        withDays {
+            nowMs = DAY + 1
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
+            val payment = paymentEntry(day(0), PaymentStage.FINISHED, isPaid = true)
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+            val shown = sut.recurringRequests()
+            sut.sentRequests()
+            assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, shown.single().paidPayments().single().paidWith)
+            clearInvocations(wallet)
+            val renamed = subscription(paid = listOf(day(0))).copy(paymentReference = "Pool")
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(renamed))
+            sut.notifyChanged()
+
+            val due = withoutPaidWith { sut.duePayments() }.single()
+            assertEquals(PaykitIncomingRequest.Status.PAYABLE, sut.current(due)?.status)
+            assertNotNull(sut.listedKeys())
+
+            verify(wallet, never()).payments()
+            // A screen shows it at once as read since, with the ways last known.
+            val last = assertNotNull(sut.lastSubscriptions()).first.requests.single()
+            assertEquals("Pool", last.paymentReference)
+            assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, last.paidPayments().single().paidWith)
+
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(renamed, complete = false))
+            sut.notifyChanged()
+            val soFar = withoutPaidWith { sut.recurringSoFar() }.requests.single()
+            assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, soFar.paidPayments().single().paidWith)
+            verify(wallet, never()).payments()
         }
     }
 

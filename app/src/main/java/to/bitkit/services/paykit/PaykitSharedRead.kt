@@ -18,7 +18,7 @@ internal class PaykitSharedRead<T>(
     /** Counts the news: what was read before the last one may be out of date. */
     private val news: () -> Long,
     private val nowMs: () -> Long,
-    /** What a read for a list waits for, see [readingForList]. */
+    /** What a read for a list or the reminders waits for, see [readingForList] and [readingForReminders]. */
     private val awaited: PaykitAwaitedPayments,
     private val read: suspend (NativeWallet) -> T,
 ) {
@@ -39,16 +39,25 @@ internal class PaykitSharedRead<T>(
     /** What [of] gives, with when it was read, which isn't before [sinceMs]. */
     suspend fun timed(wallet: NativeWallet, sinceMs: Long = 0): Timed<T> {
         val isForList = isReadingForList()
+        val isForReminders = isReadingForReminders()
+        fun mayAsk() = when {
+            isForList -> awaited.mayReadLists
+            isForReminders -> awaited.isEmpty
+            else -> true
+        }
         while (true) {
-            readInTurn(wallet, sinceMs, mayAsk = { !isForList || awaited.isEmpty })?.let { return it }
+            readInTurn(wallet, sinceMs, ::mayAsk)?.let { return it }
             // Without a turn of its own, so whoever decides something by the same list gets it meanwhile.
-            awaited.awaitNone()
+            if (isForReminders) awaited.awaitNone() else awaited.awaitMayReadLists()
         }
     }
 
-    /** Has what [of] gives ready for the lists, unless a screen waits for a payment by hand as its turn comes. */
+    /**
+     * Has what [of] gives ready for the lists, unless a request is open to pay or a screen waits for a payment by hand
+     * as its turn comes.
+     */
     suspend fun prepare(wallet: NativeWallet) {
-        readInTurn(wallet, sinceMs = 0, mayAsk = { awaited.isEmpty })
+        readInTurn(wallet, sinceMs = 0, mayAsk = { awaited.mayReadLists })
     }
 
     // Null when it would have to ask the wallet as its turn comes, and [mayAsk] says no.

@@ -41,6 +41,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.doubtSinceLoss
 import to.bitkit.services.paykit.isReadingForList
+import to.bitkit.services.paykit.isWithoutPaidWith
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
 import to.bitkit.utils.AppError
@@ -117,12 +118,12 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
-    fun `nothing is looked for to open while the user waits for a payment by hand, and it opens after it`() = test {
+    fun `nothing is looked for to open while a request is open to pay or waited for, and it opens after`() = test {
         whenever(requests.isSynced).thenReturn(true)
         whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
         whenever(requests.recurringRequests()).thenReturn(emptyList())
         val payment = CompletableDeferred<Unit>()
-        whenever(requests.awaitPaymentsByHand()).doSuspendableAnswer { payment.await() }
+        whenever(requests.awaitNothingToPay()).doSuspendableAnswer { payment.await() }
         val shown = mutableListOf<String>()
         val sut = presenter()
 
@@ -141,6 +142,22 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         payment.complete(Unit)
         looks.joinAll()
         assertEquals(listOf(payable().key), shown)
+    }
+
+    @Test
+    fun `a look for the next one reads no way any was paid, as it shows none`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        val asked = mutableListOf<Boolean>()
+        suspend fun <T> answered(answer: T): T = answer.also { asked += isWithoutPaidWith() }
+        whenever(requests.incomingRequests()).doSuspendableAnswer { answered(listOf(payable())) }
+        whenever(requests.duePayments()).doSuspendableAnswer { answered(emptyList()) }
+        whenever(requests.recurringRequests()).doSuspendableAnswer { answered(emptyList()) }
+        val sut = presenter()
+
+        sut.presentNextSubscription({ true }) {}
+        sut.presentNext({ true }) { _, _ -> }
+
+        assertEquals(List(3) { true }, asked)
     }
 
     @Test

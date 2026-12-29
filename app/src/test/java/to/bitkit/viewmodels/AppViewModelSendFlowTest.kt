@@ -65,6 +65,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -17404,6 +17405,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertNull(sut.currentSheet.value, "$status")
             verify(toastManager).enqueue(check { assertEquals(testTag, it.testTag) })
         }
+    }
+
+    @Test
+    fun `a request counts as open to pay for as long as Send shows it on screen`() = test {
+        val bolt11 = "lnbcrt1opentopay"
+        stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        val activity = mock<Activity>()
+        val app = CurrentActivity().also { it.onActivityStarted(activity) }
+        App.currentActivity = app
+        var isShownAtStart: Boolean? = null
+        whenever { paykitRequests.whileOpen(any(), any(), any()) }.doSuspendableAnswer {
+            // What follows the request asks this first, and ends at once when Send doesn't show it yet.
+            isShownAtStart = it.getArgument<() -> Boolean>(2)()
+        }
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        assertEquals(true, isShownAtStart)
+        val onScreen = argumentCaptor<Flow<Boolean>>()
+        val isShown = argumentCaptor<() -> Boolean>()
+        verifyBlocking(paykitRequests) { whileOpen(eq(sut.currentSheet), onScreen.capture(), isShown.capture()) }
+        assertTrue(isShown.firstValue())
+        assertTrue(onScreen.firstValue.first())
+
+        app.onActivityStopped(activity)
+        assertFalse(onScreen.firstValue.first(), "The app left the screen")
+        assertTrue(isShown.firstValue(), "Send still shows the request")
+
+        sut.hideSheet()
+        advanceUntilIdle()
+        assertFalse(isShown.firstValue(), "Closed")
     }
 
     @Test

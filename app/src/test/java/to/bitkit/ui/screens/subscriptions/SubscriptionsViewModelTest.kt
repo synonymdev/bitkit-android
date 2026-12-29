@@ -44,6 +44,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.isReadingForList
+import to.bitkit.services.paykit.isWithoutPaidWith
 import to.bitkit.services.paykit.notListedError
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.services.paykit.stubRecurringForLists
@@ -469,6 +470,26 @@ class SubscriptionsViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(accepted, sut.subscribe(sut.subscription(proposal.key))?.getOrThrow())
+    }
+
+    @Test
+    fun `the read that tells whether subscribing changed anything asks for no payments`() = test {
+        stubLoaded()
+        val reads = mutableListOf<Pair<Boolean, Boolean>>()
+        doSuspendableAnswer {
+            reads += isReadingForList() to isWithoutPaidWith()
+            PaykitRecurringRead(listOf(running, proposal), atMs = 0L)
+        }.whenever(requests).recurringForLists()
+        val accepted = PaykitSubscriptionAcceptance.Sent(PaykitFirstPayment(running))
+        whenever(requests.subscribe(proposal)).thenReturn(accepted)
+        val sut = createSut()
+        advanceUntilIdle()
+        reads.clear()
+
+        // The screen opens the first payment once this returns.
+        assertEquals(accepted, sut.subscribe(sut.subscription(proposal.key))?.getOrThrow())
+
+        assertEquals(listOf(false to true), reads)
     }
 
     @Test

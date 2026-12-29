@@ -3004,6 +3004,11 @@ class AppViewModel @Inject constructor(
                 // The deletion last, as the user can tap Delete while the wallet is asked.
                 isWalletReadyForSend(walletGeneration) && !(opensByItself && isProfileDeletionOpen)
             }
+            // From now on no read that only fills a list stands in front of this payment.
+            viewModelScope.launch {
+                val onScreen = App.currentActivity?.isOnScreen ?: flowOf(false)
+                paykitRequests.whileOpen(currentSheet, onScreen) { isSendShowing(request.key) }
+            }
             sheetTransitionJob?.join()
             if (currentSheet.value !== sheet) return@launch
             val destinations = known ?: awaitDestinations(sheet, request) ?: return@launch
@@ -3019,6 +3024,13 @@ class AppViewModel @Inject constructor(
             activeContactPayment = payment
             reviewPaymentRequest(sheet, walletGeneration)
         }
+    }
+
+    // Send shows the request [key] names, or is about to.
+    private fun isSendShowing(key: String): Boolean {
+        // The one about to show first: it is gone only once the current one says it.
+        val pending = transitionSheet.takeIf { sheetTransitionJob?.isActive == true }
+        return listOf(pending, currentSheet.value).any { (it as? Sheet.Send)?.request?.key == key }
     }
 
     /** Opens Send to pay [publicKey] an amount the user enters, or says why the contact can't be paid now. */

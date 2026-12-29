@@ -39,6 +39,7 @@ import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.isListIncomplete
 import to.bitkit.services.paykit.readingForList
 import to.bitkit.services.paykit.toSubscription
+import to.bitkit.services.paykit.withoutPaidWith
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendDescribed
 import to.bitkit.ui.utils.sendUnconfirmed
@@ -151,8 +152,9 @@ class SubscriptionsViewModel @Inject constructor(
         if (isCurrent()) show(recurring.requests, subscriptions, hasLoaded = listedStore == store)
     }.onFailure { Logger.warn("Failed to load the subscriptions there are so far", it, context = TAG) }
 
+    // What only decides shows no payment that wasn't listed before, so it asks for no payments.
     private suspend fun <T> reading(decides: Boolean, read: suspend () -> T): T =
-        if (decides) read() else readingForList(read)
+        if (decides) withoutPaidWith(read) else readingForList(read)
 
     private fun clear(hasLoaded: Boolean) {
         received = emptyMap()
