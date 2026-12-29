@@ -43,6 +43,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -191,8 +193,10 @@ class PaykitAutomaticPaymentsTest {
 
     private class FakePayingWallet : PaykitAutomaticPayments.PayingWallet {
         var isReady = true
+        var nodeRuns = true
         var funds = 1_000_000uL
         override val becameReady = MutableSharedFlow<Unit>()
+        override fun isNodeRunning() = nodeRuns
         override fun isReady(sats: ULong) = isReady
         override fun canSend(sats: ULong) = sats <= funds
     }
@@ -2998,6 +3002,140 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a covered request is paid once spark alone can, and not again as the node runs`() = runTest {
+        val contactLists = mock<PaykitContactLists> { onBlocking { contacts(any()) } doReturn listOf(PAYEE) }
+        whenever(nativeWallet.identity()).thenReturn(ByteArray(32) { 3 })
+        val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
+        val sparkAlone = MutableStateFlow(false)
+        running = Running { createInjected(contactLists, node = node, sparkAlone = sparkAlone) }
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock()) }
+        startPaying()
+        nowMs += MINUTE
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
+        val request = receive(1)
+        sut.afterReceive()
+        assertEquals(emptyList(), paid)
+        assertAwaited(request)
+
+        sparkAlone.value = true
+        assertEquals(listOf(request), paid.map { it.first })
+
+        node.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        sut.afterReceive()
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    /** As Paykit answers while it can't tell how an earlier payment under the Allowance ended. */
+    private val heldByEarlier get() = refused(WalletException.NeedsUser(failure("allowance_execution_held")))
+
+    @Test
+    fun `a payment held only because the node is off stays the allowance's, and is made once that runs`() = runTest {
+        val events = events()
+        startPaying()
+        payingWallet.nodeRuns = false
+        pay = { heldByEarlier }
+        val request = receive(1)
+        repeat(3) { sut.afterReceive() }
+        assertPaidByAllowance(request)
+        assertEquals(1, paid.size, "Nothing tells more before the node runs")
+        nowMs += MINUTE
+        assertAwaited(request)
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.follow() }
+        pay = { paidResult(it) }
+        payingWallet.nodeRuns = true
+        payingWallet.becameReady.emit(Unit)
+        repeat(2) { sut.afterReceive() }
+
+        assertEquals(listOf(request, request), paid.map { it.first })
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+        assertEquals(emptyList(), events)
+        assertEquals(emptySet(), journal.load().manualRequests)
+    }
+
+    @Test
+    fun `an invoice spark alone can't pay stays the allowance's until the node runs`() = runTest {
+        startPaying()
+        payingWallet.nodeRuns = false
+        pay = { refused(WalletException.NotSent(failure("method_not_submitted"))) }
+        val request = receive(1)
+        repeat(2) { sut.afterReceive() }
+        assertPaidByAllowance(request)
+        assertEquals(1, paid.size)
+
+        payingWallet.nodeRuns = true
+        sut.afterReceive()
+
+        assertEquals(2, paid.size)
+        assertLeftToUser(request)
+    }
+
+    @Test
+    fun `a payment held also with the node is the user's as ever`() = runTest {
+        startPaying()
+        payingWallet.nodeRuns = false
+        pay = { heldByEarlier }
+        val request = receive(1)
+        repeat(2) { sut.afterReceive() }
+        payingWallet.nodeRuns = true
+        sut.afterReceive()
+        assertPaidByAllowance(request)
+
+        sut.afterReceive()
+
+        assertEquals(3, paid.size)
+        assertLeftToUser(request)
+    }
+
+    @Test
+    fun `another allowance pays while one is held because the node is off`() = runTest {
+        startPaying()
+        entries.value = entries.value.orEmpty() + allowance().copy(id = "0404", counterparty = OTHER_PAYEE)
+        sut.afterReceive()
+        payingWallet.nodeRuns = false
+        pay = { if (it.payee.contentEquals(PAYEE_BYTES)) heldByEarlier else paidResult(it) }
+        val held = receive(1)
+        val other = receive(2, payee = OTHER_PAYEE_BYTES)
+
+        repeat(2) { sut.afterReceive() }
+
+        assertEquals(listOf(held, other), paid.map { it.first })
+        assertPaidByAllowance(held)
+        assertEquals(PaykitIncomingRequest.Status.PAID, status(other))
+    }
+
+    @Test
+    fun `a pause, a closed wallet and a cancelled pass go their own way also while the node is off`() = runTest {
+        startPaying()
+        var received = 0
+        for (code in listOf("paused", "closed", "cancelled")) {
+            val ways = listOf(true, false).map { nodeRuns ->
+                payingWallet.nodeRuns = nodeRuns
+                val answers = CompletableDeferred<Unit>()
+                pay = {
+                    answers.await()
+                    when (code) {
+                        "paused" -> refused(WalletException.Recovery(failure(code)))
+                        "closed" -> refused(WalletException.Closed())
+                        else -> heldByEarlier
+                    }
+                }
+                val request = receive(++received)
+                val pass = launch(UnconfinedTestDispatcher(testScheduler)) { runCatching { sut.afterReceive() } }
+                if (code == "cancelled") pass.cancel()
+                answers.complete(Unit)
+                pass.join()
+                val after = status(request)
+                pay = { paidResult(it) }
+                sut.afterReceive()
+                Triple(after, paid.count { it.first == request }, status(request))
+            }
+
+            assertEquals(ways.first(), ways.last(), code)
+        }
+    }
+
+    @Test
     fun `a payment Paykit holds back is made again after the next read, before its request is the user's`() = runTest {
         startPaying()
         // Paykit answers the same where it couldn't read a record and where it no longer pays under the allowance.
@@ -5334,12 +5472,18 @@ class PaykitAutomaticPaymentsTest {
     private fun createInjected(
         contactLists: PaykitContactLists = mock(),
         leftRecords: PaykitLeftRecords = mock(),
+        node: MutableStateFlow<LightningState> =
+            MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)),
+        sparkAlone: MutableStateFlow<Boolean> = MutableStateFlow(false),
         stored: () -> PubkyStoreData = { PubkyStoreData() },
     ): PaykitAutomaticPayments {
         val lightning = mock<LightningRepo> {
-            on { lightningState } doReturn
-                MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+            on { lightningState } doReturn node
             on { canSend(any()) } doReturn true
+            on { sparkAloneChanges } doReturn merge(node.map {}, sparkAlone.map {})
+            on { canPayWithSparkAlone(any(), anyOrNull()) } doAnswer {
+                sparkAlone.value && !node.value.nodeLifecycleState.isRunning()
+            }
         }
         return PaykitAutomaticPayments(
             walletService = Lazy {

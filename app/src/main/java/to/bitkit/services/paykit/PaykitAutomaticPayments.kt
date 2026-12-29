@@ -68,10 +68,11 @@ data class PaykitCoveredRequests(
 /**
  * Pays the one-time requests an Allowance covers without asking, over Lightning only, and says which ones it does.
  * A subscription's periods are always paid by hand. A payment starts only while the app is on screen. A request also
- * waits for the payee's payment details, the node, the balance and an Allowance that Paykit doesn't pay under yet. One
- * that was refused, or held back again after another read, is the user's until the app restarts or the Allowances
- * change; one that failed, is above the limits or whose payee's details changed is the user's for good, and one that
- * may have gone out is never tried again. Paykit checks the limits and that nothing is paid twice.
+ * waits for the payee's payment details, the balance, an Allowance that Paykit doesn't pay under yet, and the node
+ * unless Spark alone can pay. One that was refused, or held back again after another read, is the user's until the app
+ * restarts or the Allowances change; one that failed, is above the limits or whose payee's details changed is the
+ * user's for good, and one that may have gone out is never tried again. Paykit checks the limits and that nothing is
+ * paid twice.
  */
 @Singleton
 class PaykitAutomaticPayments internal constructor(
@@ -135,6 +136,9 @@ class PaykitAutomaticPayments internal constructor(
         /** Emits when a payment that had to wait can go out. */
         val becameReady: Flow<Unit>
 
+        /** Whether the node runs. Before that only what Spark alone can pay goes out. */
+        fun isNodeRunning(): Boolean
+
         /** Whether a payment sent now can go out: a node that just started reconnects its channels first. */
         fun isReady(sats: ULong): Boolean
         fun canSend(sats: ULong): Boolean
@@ -143,20 +147,31 @@ class PaykitAutomaticPayments internal constructor(
     private class LightningPayingWallet(private val lightningRepo: Lazy<LightningRepo>) : PayingWallet {
         override val becameReady: Flow<Unit> = flow {
             emitAll(
-                lightningRepo.get().lightningState.map { it.nodeLifecycleState.isRunning() to canNodePay(it) }
-                    .distinctUntilChanged()
-                    .filter { (isRunning) -> isRunning }
-                    .map { },
+                merge(
+                    lightningRepo.get().lightningState.map { it.nodeLifecycleState.isRunning() to canNodePay(it) }
+                        .distinctUntilChanged()
+                        .filter { (isRunning) -> isRunning }
+                        .map { },
+                    // Asked for the least, as each payment is weighed by its own amount.
+                    lightningRepo.get().sparkAloneChanges.map { lightningRepo.get().canPayWithSparkAlone(1uL) }
+                        .distinctUntilChanged()
+                        .filter { it }
+                        .map { },
+                ),
             )
         }
 
-        // Spark pays whenever the node can't, so it needs no usable channel. The payment method pays nothing before the
-        // node runs, also from Spark, and a payment it refuses then would be the user's.
+        // Spark pays whenever the node can't, so it needs no usable channel. Before the node runs the payment method
+        // pays only what Spark alone can, and a payment it refuses then would be the user's.
         override fun isReady(sats: ULong): Boolean {
             val state = lightningRepo.get().lightningState.value
             return canNodePay(state) ||
-                state.nodeLifecycleState.isRunning() && lightningRepo.get().canSendWithSpark(sats)
+                state.nodeLifecycleState.isRunning() && lightningRepo.get().canSendWithSpark(sats) ||
+                lightningRepo.get().canPayWithSparkAlone(sats)
         }
+
+        override fun isNodeRunning(): Boolean =
+            lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()
 
         override fun canSend(sats: ULong): Boolean = lightningRepo.get().canSend(sats)
 
@@ -253,6 +268,10 @@ class PaykitAutomaticPayments internal constructor(
 
     // How many [endedReads] there were once Paykit first held back the payment of each request, by key.
     private val heldAfter = ConcurrentHashMap<String, Long>()
+
+    // The requests nothing was paid for while the node was off, by key, as only that can tell how an earlier payment
+    // ended or pay their invoice. That says nothing of the Allowance, so they are tried again once it runs.
+    private val awaitingNode = ConcurrentHashMap.newKeySet<String>()
 
     // Counts the reads of the feed, also those that left something to read, see [onRead].
     private val endedReads = AtomicLong()
@@ -798,17 +817,21 @@ class PaykitAutomaticPayments internal constructor(
         fitting: List<PaykitAllowance>,
         paying: List<PaykitAllowance>,
     ): Boolean {
+        val isNodeRunning = lightning.isNodeRunning()
+        if (isNodeRunning) awaitingNode -= request.key else if (request.key in awaitingNode) return false
         // Paykit holds it back until another read brings what it lacks, so no try before that tells more.
         if (heldAfter[request.key]?.let { it >= endedReads.get() } == true) return false
         val result = payUnderFirst(request, sats, fitting)
         Logger.info("Decided '$result' for a request an allowance covers", context = TAG)
         when (result) {
+            PaykitAutomaticPayResult.HELD if !isNodeRunning -> awaitNode(request)
+            PaykitAutomaticPayResult.NOT_SUBMITTED if !isNodeRunning -> awaitNode(request)
             PaykitAutomaticPayResult.WAITING -> startWait(request)
             PaykitAutomaticPayResult.LIMIT_REACHED ->
                 if (isStillUnanswered(request, paying)) onLimitReached(request, sats, tried = fitting.ids)
 
             PaykitAutomaticPayResult.STARTED, PaykitAutomaticPayResult.LEFT_TO_USER -> settle(request)
-            PaykitAutomaticPayResult.REFUSED -> refuse(request, paying)
+            PaykitAutomaticPayResult.NOT_SUBMITTED, PaykitAutomaticPayResult.REFUSED -> refuse(request, paying)
             PaykitAutomaticPayResult.HELD -> {
                 val isFirst = heldAfter.putIfAbsent(request.key, endedReads.get()) == null
                 if (isFirst) startWait(request) else refuse(request, paying)
@@ -818,6 +841,11 @@ class PaykitAutomaticPayments internal constructor(
             PaykitAutomaticPayResult.STOPPED -> Unit
         }
         return result == PaykitAutomaticPayResult.STARTED || result == PaykitAutomaticPayResult.LEFT_TO_USER
+    }
+
+    private fun awaitNode(request: PaykitIncomingRequest) {
+        awaitingNode += request.key
+        startWait(request)
     }
 
     // The user's until the Allowances change from the [paying] ones.

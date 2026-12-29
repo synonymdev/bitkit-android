@@ -219,6 +219,9 @@ class PaykitWalletRequests internal constructor(
 
         private const val EXECUTION_HELD = "allowance_execution_held"
 
+        /** The payment method paid nothing, or can pay none of the payee's endpoints now. */
+        private const val NOT_SUBMITTED = "method_not_submitted"
+
         /**
          * Refusals that say nothing of the request. A later read can lift most: the payee's payment details, or a
          * record, haven't arrived yet, or a server wasn't reached or gave no answer. A payment that may have gone out
@@ -1732,6 +1735,7 @@ class PaykitWalletRequests internal constructor(
         is PaykitPayResult.Refused -> when {
             result.code == LIMIT_REACHED -> PaykitAutomaticPayResult.LIMIT_REACHED
             result.code == EXECUTION_HELD -> PaykitAutomaticPayResult.HELD
+            result.code == NOT_SUBMITTED -> PaykitAutomaticPayResult.NOT_SUBMITTED
             result.isPassing || result.code in WAITING -> PaykitAutomaticPayResult.WAITING
             result.code in CHANGED_DETAILS -> PaykitAutomaticPayResult.LEFT_TO_USER
             else -> PaykitAutomaticPayResult.REFUSED
