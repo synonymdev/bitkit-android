@@ -5802,6 +5802,25 @@ class SparkRepoTest : BaseUnitTest() {
         assertEquals(pending, sut.lightningSend("hash", checksActivity = true))
     }
 
+    @Test
+    fun `a send spark answered as paid never reads as failed while only an earlier try is listed`() = test {
+        val pending = SparkLightningSend.Found(PaymentStatus.PENDING, null)
+        val earlier = sentPayment(fees = 0).copy(id = "earlier", status = PaymentStatus.FAILED)
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = unexpiredPrepared()
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 0))
+        whenever { sparkService.listPayments() }.thenReturn(listOf(earlier))
+        val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+        sut.start(0).getOrThrow()
+        stubSyncedAt(now + 1.seconds)
+
+        sut.payInvoice("lnbc1", 100uL).getOrThrow()
+
+        // No event of it was told yet.
+        assertEquals(pending, sut.lightningSend("hash", checksActivity = true))
+    }
+
     /** Sends an invoice that expires in an hour, of which Spark never tells the outcome, though it synced since. */
     private suspend fun TestScope.startUncertainSend(): Pair<SparkRepo, List<Event>> {
         whenever(sparkService.isSupported).thenReturn(true)

@@ -858,6 +858,8 @@ class SparkRepo @Inject constructor(
      * transfer it returned for the key again. A failed one is refused.
      */
     private suspend fun settleSentResult(paymentHash: String, payment: Payment, wasHeld: Boolean) {
+        // Noted before the hold ends: until its event, the list can still show only an earlier try.
+        if (payment.status == PaymentStatus.COMPLETED) toldPaid.add(paymentHash.lowercase())
         uncertainSends.remove(paymentHash.lowercase())
         bestEffort("end the hold of Spark send '$paymentHash'") {
             cacheStore.removeSparkUncertainSend(paymentHash)
