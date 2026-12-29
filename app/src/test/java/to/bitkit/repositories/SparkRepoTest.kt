@@ -5785,6 +5785,23 @@ class SparkRepoTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `a send spark told as paid never reads as failed, also when its row can't be saved`() = test {
+        val pending = SparkLightningSend.Found(PaymentStatus.PENDING, null)
+        val earlier = sentPayment(fees = 0).copy(id = "earlier", status = PaymentStatus.FAILED)
+        val (sut, events) = startUncertainSend()
+        whenever { activityRepo.getActivity(eq("hash"), any()) }
+            .thenReturn(Result.success(Activity.Lightning(storedSend(PaymentState.FAILED))))
+        whenever { activityRepo.upsertActivity(any()) }.thenReturn(Result.failure(AppError("disk full")))
+        whenever { sparkService.listPayments() }.thenReturn(listOf(earlier))
+
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 0).copy(id = sentKey())))
+        advanceUntilIdle()
+
+        assertIs<Event.PaymentSuccessful>(events.single())
+        assertEquals(pending, sut.lightningSend("hash", checksActivity = true))
+    }
+
     /** Sends an invoice that expires in an hour, of which Spark never tells the outcome, though it synced since. */
     private suspend fun TestScope.startUncertainSend(): Pair<SparkRepo, List<Event>> {
         whenever(sparkService.isSupported).thenReturn(true)
