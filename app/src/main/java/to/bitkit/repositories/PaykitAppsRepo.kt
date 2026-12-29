@@ -51,6 +51,7 @@ import to.bitkit.services.paykit.PaykitSigner
 import to.bitkit.services.paykit.PaykitSignerRestoreUsed
 import to.bitkit.services.paykit.PaykitSigningWallet
 import to.bitkit.services.paykit.PaykitWalletClosedError
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -72,6 +73,7 @@ private class TakeoverCutOffError(val unavailable: WalletException) : AppError(u
 @Singleton
 class PaykitAppsRepo @Inject constructor(
     private val walletService: PaykitWalletService,
+    private val requests: PaykitWalletRequests,
     private val pubkyService: PubkyService,
     private val pubkyRepo: PubkyRepo,
     private val watchOnlyAccountRepo: WatchOnlyAccountRepo,
@@ -89,6 +91,9 @@ class PaykitAppsRepo @Inject constructor(
 
         /** How long a pending approval waits before Bitkit goes on with it again. */
         private val PENDING_INTERVAL = 1.minutes
+
+        /** How long Bitkit waits after a change of the identity's document before it looks at the next one. */
+        private val UPDATE_INTERVAL = 1.minutes
     }
 
     /**
@@ -225,7 +230,10 @@ class PaykitAppsRepo @Inject constructor(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 
-    /** Each time an app joined or a disconnect was finished here, so that an open list of the apps is out of date. */
+    /**
+     * Each time an app joined or was disconnected here, and at the end of each resume, however it ended: another
+     * installation may sign for the identity by then, and a list that found the wallet closed can load now.
+     */
     val listChanges = _listChanges.asSharedFlow()
 
     init {
@@ -234,6 +242,16 @@ class PaykitAppsRepo @Inject constructor(
         scope.launch {
             walletService.signInId.collectLatest {
                 resumeRequests.receiveAsFlow().collect { scope.launch { resumeOnce() }.join() }
+            }
+        }
+        // Another installation may sign for the identity since its document changed, and only the signer's own work in
+        // a resume finds that out. That work can change the document too, so the next look waits. A resume that finds
+        // the wallet closed stays due for the next return to the app.
+        scope.launch {
+            requests.identityUpdates.filter { it > 0 }.collect {
+                pubkyRepo.awaitProfileDeletion()
+                resume()
+                delay(UPDATE_INTERVAL)
             }
         }
     }
@@ -343,7 +361,10 @@ class PaykitAppsRepo @Inject constructor(
             }
         } catch (e: WalletException.Storage) {
             Logger.warn("Failed to save an approval: '${PaykitWalletService.describe(e)}'", context = TAG)
-            resumeAfterFailedSave(wallet, shop.appId, link) ?: throw e
+            val kept = resumeAfterFailedSave(wallet, shop.appId, link)
+            // However it ended, as this resume too can find out that another app signs.
+            _listChanges.tryEmit(Unit)
+            kept ?: throw e
         } catch (e: WalletException.Recovery) {
             // It approved nothing and used up the review.
             finishStart(wallet, e)
@@ -509,17 +530,19 @@ class PaykitAppsRepo @Inject constructor(
     internal suspend fun resumeOnce() {
         val signInId = walletService.signInId.value
         val leftOpenBefore = updateApprovals(signInId) { it.copy(resumedAt = null) }.leftOpen
-        // The pubky's own key ends or publishes nothing by itself while Pubky Ring has to approve Bitkit first. Another
-        // installation may sign by now, and what is left here is due again after that.
-        if (walletService.mayBeSessionRefused()) return
+        if (!mayGoOn()) return
         val startedAt = clock.nowMs()
         val areApprovalsFinished = attempt("resume app approvals") { finishApprovals() }
-        // Once more, as Ring can have ended Bitkit's sign-in meanwhile.
-        if (walletService.mayBeSessionRefused()) return
-        val areDisconnectsFinished = attempt("finish disconnecting apps") { finishDisconnects() }
+        // Once more, as Ring can have ended Bitkit's sign-in meanwhile, or a deletion have begun.
+        val areDisconnectsFinished = mayGoOn() && attempt("finish disconnecting apps") { finishDisconnects() }
+        _listChanges.tryEmit(Unit)
         if (!areApprovalsFinished || !areDisconnectsFinished) return
         updateApprovals(signInId) { if (it.leftOpen == leftOpenBefore) it.copy(resumedAt = startedAt) else it }
     }
+
+    // The pubky's own key ends or publishes nothing by itself while Pubky Ring has to approve Bitkit first, or while
+    // the profile is deleted. Another installation may sign by now, and what is left here is due again after that.
+    private suspend fun mayGoOn() = !walletService.mayBeSessionRefused() && !pubkyRepo.isDeletingProfile()
 
     private fun isCurrent(signInId: Long) = signInId == walletService.signInId.value
 
@@ -599,6 +622,8 @@ class PaykitAppsRepo @Inject constructor(
     private suspend fun finishApprovals(): Boolean {
         val wallet = walletService.signingWallet()
         return signerTurn(wallet).withLock {
+            // It can have begun while another call had its turn.
+            if (pubkyRepo.isDeletingProfile()) return@withLock false
             val resumed = resumeApprovals(wallet) { pubkyService.republishIdentityIfNeeded() }
             report(wallet, resumed)
             recordUnnamed(wallet, resumed)
@@ -611,11 +636,10 @@ class PaykitAppsRepo @Inject constructor(
     private suspend fun finishDisconnects(): Boolean {
         val wallet = walletService.signingWallet()
         val finished = finishedDisconnects(wallet)
-        val areFinished = withSigner(wallet) { it.apps() }
+        return withSigner(wallet) { it.apps() }
             .filter { it.isRevoked() && it.appId.toHex() !in finished }
             .map { app -> attempt("finish disconnecting an app") { finishDisconnect(wallet, app.appId.toHex()) } }
-        if (areFinished.any { it }) _listChanges.tryEmit(Unit)
-        return areFinished.all { it }
+            .all { it }
     }
 
     // The user's own disconnect may have finished it while this waited for its turn.

@@ -68,6 +68,7 @@ import to.bitkit.services.paykit.PaykitRingSignInResult
 import to.bitkit.services.paykit.PaykitSigner
 import to.bitkit.services.paykit.PaykitSigningWallet
 import to.bitkit.services.paykit.PaykitWalletClosedError
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.errorBack
@@ -198,8 +199,18 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
         whenever(walletService.isSessionRefused()).thenReturn(true)
         whenever(walletService.mayBeSessionRefused()).thenReturn(true)
         whenever(pubkyRepo.checkExpectedSigner(LINK)).thenReturn(Result.success(SELLER))
+        val requests = mock<PaykitWalletRequests> { on { identityUpdates } doReturn MutableStateFlow(0L) }
         sut = createSut(
-            PaykitAppsRepo(walletService, pubkyService, pubkyRepo, accountRepo, mock(), mock(), testDispatcher),
+            PaykitAppsRepo(
+                walletService = walletService,
+                requests = requests,
+                pubkyService = pubkyService,
+                pubkyRepo = pubkyRepo,
+                watchOnlyAccountRepo = accountRepo,
+                pubkyStore = mock(),
+                clock = mock(),
+                ioDispatcher = testDispatcher,
+            ),
         )
 
         assertNull(connect().getOrThrow())

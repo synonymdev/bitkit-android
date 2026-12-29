@@ -16,6 +16,7 @@ import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -44,7 +45,13 @@ class AuthorizedAppsViewModel @Inject constructor(
     private var loadJob: Job? = null
 
     init {
-        viewModelScope.launch { paykitAppsRepo.listChanges.collect { reload() } }
+        viewModelScope.launch {
+            paykitAppsRepo.listChanges.collect {
+                // While Bitkit takes the pubky over nothing is loaded, as in [onResume].
+                _uiState.first { !it.isManaging }
+                reload()
+            }
+        }
         load()
     }
 
