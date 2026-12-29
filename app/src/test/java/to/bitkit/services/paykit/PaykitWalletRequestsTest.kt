@@ -1587,6 +1587,14 @@ class PaykitWalletRequestsTest {
         assertEquals(listOf(started, "look", "pay"), payAfter(4_999L))
         assertEquals(listOf(started, "read", "look", "pay"), payAfter(5_000L))
         assertEquals(listOf(started, "read", "look", "pay"), payAfter(1L) { sut.onReturn() }, "The app was left")
+        val readAnew = payAfter(1L) {
+            read = { throw WalletException.RetryLater(failure("transport")) }
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                assertFailsWith<WalletException.RetryLater> { sut.receive(wallet) }
+            }
+            read = { end }
+        }
+        assertEquals(listOf(started, "read", "read", "look", "pay"), readAnew, "A read failed")
         val stopped = payAfter(5_000L, isCovered = false)
         assertEquals(listOf(PaykitAutomaticPayResult.STOPPED, "read", "look"), stopped)
         val unread = payAfter(5_000L) { read = { throw WalletException.RetryLater(failure("transport")) } }
@@ -1651,10 +1659,11 @@ class PaykitWalletRequestsTest {
 
             val once = listOf("read", "look", "pay")
             val again = listOf("read", "look", "read", "look", "pay")
+            val readAnew = listOf("read", "look", "read", "read", "look", "pay")
             val expected = mapOf(
                 "nothing" to once,
                 "a read" to again,
-                "a read that failed" to again,
+                "a read that failed" to readAnew,
                 "a short look" to once,
                 "a long look" to again,
                 "outcomes that take long" to listOf("read", "read", "look", "pay"),
@@ -2037,6 +2046,21 @@ class PaykitWalletRequestsTest {
         doReturn(end).whenever(wallet).receive()
         assertEquals(PaykitAutomaticPayResult.REFUSED, pay())
         verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
+    }
+
+    @Test
+    fun `nothing is paid under an allowance by a read from before one that failed`() = runTest {
+        sut.readFeedAs(receiveReport())
+        whenever(wallet.receive()).thenAnswer { throw WalletException.RetryLater(failure("transport")) }
+        var looks = 0
+
+        val result = sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) {
+            if (looks++ == 0) assertFailsWith<WalletException.RetryLater> { sut.receive(wallet) }
+            true
+        }
+
+        assertEquals(PaykitAutomaticPayResult.WAITING, result)
+        verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
     }
 
     @Test

@@ -1338,7 +1338,11 @@ class PaykitWalletRequests internal constructor(
         val isWhole: Boolean,
         val isAtEnd: Boolean,
         val wasStopped: Boolean,
-    )
+    ) {
+        /** Whether another one failed since, which can have missed a cancellation. */
+        @Volatile
+        var hasFailedSince = false
+    }
 
     /** The latest read of the feed that a payment by hand waited for. */
     private class ReadToPay(val wallet: NativeWallet, val end: Deferred<Result<PaykitFeedReadEnd>>)
@@ -1770,7 +1774,7 @@ class PaykitWalletRequests internal constructor(
         val id = request.id
         // The payee may have cancelled it, or either side ended the Allowance, since the last read. Paykit doesn't look
         // in the feed before it pays, so nothing is paid after a read that failed.
-        val readAtMs = newReadAtMs(wallet) ?: run {
+        val read = newReadToPayBy(wallet) ?: run {
             logWait("read-failed")
             return PaykitAutomaticPayResult.WAITING
         }
@@ -1785,7 +1789,7 @@ class PaykitWalletRequests internal constructor(
             val payment = payReviewed(plan, PaidObligation(id.requestHash), wallet, automaticScreen) {
                 val readsBefore = reads.value.begun
                 // Another payment to the payee can have taken long.
-                if (!isNew(readAtMs) || !isReadSinceReturn()) throw NotBegun(null)
+                if (!mayPayBy(read)) throw NotBegun(null)
                 // Or further on in the feed: it is paid once that is read.
                 requireNoMore(wallet)
                 val isCovered = runSuspendCatching { isStillCovered(wallet) }.getOrElse {
@@ -1797,7 +1801,7 @@ class PaykitWalletRequests internal constructor(
                 if (!isCovered) throw NotBegun(PaykitAutomaticPayResult.STOPPED)
                 // Again as the last thing, as a read can begin or end, or the user leave, while that asks the wallet,
                 // which can take long too.
-                if (!isNew(readAtMs) || !isReadSinceReturn()) throw NotBegun(null)
+                if (!mayPayBy(read)) throw NotBegun(null)
                 requireNoMore(wallet)
                 // What was asked can be from before a read that is over by now.
                 if (reads.value.begun != readsBefore) throw NotBegun(null)
@@ -1812,15 +1816,14 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    /** When Paykit answered the read a payment under an Allowance goes by, made now unless one just was, or null. */
-    private suspend fun newReadAtMs(wallet: NativeWallet): Long? {
-        val last = newRead(wallet)?.takeIf { isReadSinceReturn() }
-        // By the read itself, as what follows it can take long.
-        return last?.atMs ?: readFeedToPay(wallet).map { lastRead?.takeIf { it.wallet === wallet }?.atMs }.getOrNull()
-    }
+    /** The read of the feed a payment under an Allowance goes by, made now unless one just was, or null. */
+    private suspend fun newReadToPayBy(wallet: NativeWallet): FeedRead? = newRead(wallet)?.takeIf(::mayPayBy)
+        ?: readFeedToPay(wallet).map { lastRead?.takeIf { it.wallet === wallet } }.getOrNull()
 
-    // Whom the wallet keeps as a contact and what an Allowance allows can have changed elsewhere since.
-    private fun isReadSinceReturn() = returnsAtRead == paymentNews.value.returns
+    // By the time of the read itself, as what follows it can take long. Whom the wallet keeps as a contact and what an
+    // Allowance allows can have changed elsewhere since the user left.
+    private fun mayPayBy(read: FeedRead): Boolean =
+        isNew(read.atMs) && !read.hasFailedSince && returnsAtRead == paymentNews.value.returns
 
     // The wallet takes one call at a time: a payment goes out right after a read under way, whatever that brings. The
     // reads are asked first, as each notes what it left before it is over.
@@ -3481,10 +3484,14 @@ class PaykitWalletRequests internal constructor(
 
     // The next read can begin before [onRead], and looks at what is stored by now. One that failed can have stored
     // something too.
-    private suspend fun readOnce(wallet: NativeWallet): WalletReceiveReport = try {
-        wallet.receive()
-    } finally {
-        expireReads()
+    private suspend fun readOnce(wallet: NativeWallet): WalletReceiveReport {
+        var isAnswered = false
+        return try {
+            wallet.receive().also { isAnswered = true }
+        } finally {
+            if (!isAnswered) lastRead?.hasFailedSince = true
+            expireReads()
+        }
     }
 
     // What Paykit kept was sent or refused for good, so the records say how the requests stand. An answer of the payer
