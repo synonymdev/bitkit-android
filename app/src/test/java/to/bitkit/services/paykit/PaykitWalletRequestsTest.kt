@@ -4048,6 +4048,7 @@ class PaykitWalletRequestsTest {
 
     private fun recordingEffects(
         onKeep: (PaykitMethodAttempt, ByteArray?, ULong?, Boolean) -> Unit = { _, _, _, _ -> },
+        onPaidAutomatically: (PaykitMethodAttempt, String) -> Unit = { _, _ -> },
         onApply: (PaymentOutcome, Boolean) -> Unit,
     ) = object : PaykitOutcomeEffects {
         override suspend fun apply(
@@ -4067,6 +4068,35 @@ class PaykitWalletRequestsTest {
         ) = onKeep(attempt, requestHash, periodStartsAt, isToldPaid)
 
         override suspend fun tellPaid(attempt: PaykitMethodAttempt) = Unit
+
+        override fun tellPaidAutomatically(attempt: PaykitMethodAttempt, publicKey: String) =
+            onPaidAutomatically(attempt, publicKey)
+    }
+
+    @Test
+    fun `an automatic payment is told as soon as the method paid it, and not while that is pending`() = runTest {
+        val told = mutableListOf<Pair<String, String>>()
+        val effects = recordingEffects(
+            onPaidAutomatically = { attempt, publicKey -> told += attempt.attemptId to publicKey },
+        ) { _, _ -> }
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), effects = effects)
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
+            sut.journal.begin(lightningAttempt())
+            stage.began("attempt")
+            delay(2.seconds)
+            sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.PAID) }
+            delay(4.seconds)
+            paid
+        }
+
+        val paying = async { sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true } }
+        advanceTimeBy(1.seconds)
+        assertEquals(emptyList(), told)
+        advanceTimeBy(2.seconds)
+        assertEquals(listOf("attempt" to PubkyPublicKeyFormat.fromBytes(PAYER_BYTES)), told)
+        assertTrue(paying.isActive, "Paykit still writes its records")
+
+        assertEquals(PaykitAutomaticPayResult.STARTED, paying.await())
     }
 
     @Test
@@ -7569,6 +7599,8 @@ class PaykitWalletRequestsTest {
             ) = Unit
 
             override suspend fun tellPaid(attempt: PaykitMethodAttempt) = Unit
+
+            override fun tellPaidAutomatically(attempt: PaykitMethodAttempt, publicKey: String) = Unit
         }
         val concurrent = createSut(effects = effects)
         whenever(wallet.payments()).thenReturn(emptyList())

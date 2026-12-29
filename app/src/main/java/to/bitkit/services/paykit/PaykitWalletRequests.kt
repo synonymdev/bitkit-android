@@ -2173,6 +2173,7 @@ class PaykitWalletRequests internal constructor(
                     payment.attemptId = attemptId
                     journal.note { it.began(attemptId) }
                     screen.onBegan(attemptId)
+                    if (screen === automaticScreen) scope.launch { tellPaidAutomatically(attemptId, plan.payee) }
                 }
                 plans.during(plan, onBegan) {
                     unanswered += payment
@@ -2219,6 +2220,12 @@ class PaykitWalletRequests internal constructor(
             if (!isShownAtOnce) withContext(NonCancellable) { keeping.join() }
             journal.note(end)
         }
+    }
+
+    // As soon as the payment method knows, as for a payment by hand: Paykit still writes its records then.
+    private suspend fun tellPaidAutomatically(attemptId: String, payee: String?) {
+        val attempt = endOf(attemptId)?.takeIf { it.state == PaykitMethodAttempt.State.PAID } ?: return
+        effects()?.tellPaidAutomatically(attempt, payee ?: return)
     }
 
     // The method can still be told to pay it, by then beside another payment to the same contact.
@@ -4323,6 +4330,9 @@ interface PaykitOutcomeEffects {
 
     /** Tells that [attempt], whose screen closed, went through, unless it was told before. */
     suspend fun tellPaid(attempt: PaykitMethodAttempt)
+
+    /** Tells that [attempt], made under an Allowance, paid [publicKey], unless it was told before. */
+    fun tellPaidAutomatically(attempt: PaykitMethodAttempt, publicKey: String)
 }
 
 sealed class PaykitRequestsError(message: String, cause: Throwable? = null) : AppError(message, cause) {

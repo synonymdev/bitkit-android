@@ -75,6 +75,8 @@ data class PaykitMethodAttempt(
     val usdtProofJson: String? = null,
     /** The record of the Allowance it was paid under, as hex; null for a payment the user made. */
     val allowance: String? = null,
+    /** The user was told that this payment under an Allowance went through, which Paykit says only later. */
+    val isToldPaid: Boolean = false,
 ) {
     /** The hash of the request it pays. */
     val requestHash: ByteArray? get() = paysFor?.let(PaykitIncomingRequest::requestHash)
@@ -268,6 +270,16 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
             }
             changed
         }
+
+    /** Saves that the user is told now that [attemptId] was paid, and answers whether nobody told it before. */
+    fun noteToldPaid(attemptId: String): Boolean {
+        var isFirst = false
+        update(attemptId) {
+            isFirst = !it.isToldPaid
+            it.copy(isToldPaid = true)
+        }
+        return isFirst
+    }
 }
 
 /** The attempts whose `pay` runs in this process, and when each last started or ended. */

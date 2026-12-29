@@ -508,6 +508,42 @@ class PaykitPaymentOutcomesTest {
     }
 
     @Test
+    fun `an automatic payment is told once, by whoever knows first, also after a restart`() = runTest {
+        val file = File(folder.root, "method-attempts.json")
+        fun journal() = PaykitMethodJournal(
+            PaykitJsonFile(file, ListSerializer(PaykitMethodAttempt.serializer())) { emptyList() },
+        )
+        val payee = ByteArray(32) { 2 }
+        val payment = mock<PaymentEntry> { on { this.payee } doReturn payee }
+        val paid = mutableListOf<ULong>()
+        fun effects() = PaykitAppOutcomeEffects(
+            mock(),
+            linkContact = { _, _ -> },
+            notify = { _, _ -> },
+            onPaidAutomatically = { _, sats -> paid += sats },
+            noteToldPaid = journal()::noteToldPaid,
+        )
+        val attempts = listOf("early" to "0.00001", "late" to "0.00002").map { (id, amount) ->
+            PaykitMethodAttempt(
+                attemptId = id,
+                endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+                payload = "lnbcrt1",
+                amountValue = amount,
+                rail = PaykitMethodAttempt.Rail.LIGHTNING,
+                createdAtMs = 1,
+                allowance = "0303",
+            ).also { journal().begin(it) }
+        }
+
+        effects().tellPaidAutomatically(attempts[0], requireNotNull(PubkyPublicKeyFormat.fromBytes(payee)))
+        repeat(2) {
+            attempts.forEach { effects().apply(PaymentOutcome.Paid(it.attemptId, "proof"), payment, it) }
+        }
+
+        assertEquals(listOf(1_000uL, 2_000uL), paid)
+    }
+
+    @Test
     fun `a swap-routed on-chain payment is checked and linked on its lightning hold payment`() = runTest {
         val checks = PaykitPaymentChecks(
             PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {

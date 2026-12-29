@@ -48,6 +48,7 @@ class PaykitAppOutcomeEffects internal constructor(
     private val isToldPaid: (attemptId: String) -> Boolean = { false },
     private val follow: (attemptId: String, isShown: () -> Boolean) -> Unit = { _, _ -> },
     private val onPaidAutomatically: (publicKey: String, sats: ULong) -> Unit = { _, _ -> },
+    private val noteToldPaid: (attemptId: String) -> Boolean = { true },
 ) : PaykitOutcomeEffects {
     companion object {
         private const val TAG = "PaykitAppOutcomeEffects"
@@ -143,6 +144,7 @@ class PaykitAppOutcomeEffects internal constructor(
         isToldPaid = pendingPaymentRepo::isToldPaid,
         follow = pendingPaymentRepo::follow,
         onPaidAutomatically = { publicKey, sats -> automaticPayments.get().onPaid(publicKey, sats) },
+        noteToldPaid = { requests.get().journal.noteToldPaid(it) },
     )
 
     override suspend fun apply(
@@ -158,7 +160,9 @@ class PaykitAppOutcomeEffects internal constructor(
                 link(payment, attempt)
                 addNote(payment, attempt)
                 when {
-                    attempt?.allowance != null -> notifyPaidAutomatically(payment, attempt)
+                    attempt?.allowance != null ->
+                        payment?.payee?.let(PubkyPublicKeyFormat::fromBytes)?.let { tellPaidAutomatically(attempt, it) }
+
                     !isToldByApp(attemptId, true, isShown) ->
                         notify(Notice.PAID, Ended(attemptId, earlierPayment = earlierPayment(payment)))
                 }
@@ -210,6 +214,16 @@ class PaykitAppOutcomeEffects internal constructor(
         if (!isToldByApp(attempt.attemptId, true, false)) notify(Notice.PAID, Ended(attempt.attemptId))
     }
 
+    // Saved first, so it is told once, also after a restart, and never once its wallet closed.
+    override fun tellPaidAutomatically(attempt: PaykitMethodAttempt, publicKey: String) {
+        val sats = attempt.sats ?: return
+        val isFirst = runCatching { noteToldPaid(attempt.attemptId) }.getOrElse {
+            Logger.warn("Failed to save that an automatic payment is told", it, context = TAG)
+            false
+        }
+        if (isFirst) onPaidAutomatically(publicKey, sats)
+    }
+
     /** The check of a payment whose end nobody told, see [keepUnanswered]. */
     fun check(
         attempt: PaykitMethodAttempt,
@@ -225,11 +239,6 @@ class PaykitAppOutcomeEffects internal constructor(
         publicKey = payment?.payee?.let(PubkyPublicKeyFormat::fromBytes),
         sats = payment?.amount?.let(PaykitBitcoin::sats),
     )
-
-    private fun notifyPaidAutomatically(payment: PaymentEntry?, attempt: PaykitMethodAttempt) {
-        val publicKey = payment?.payee?.let(PubkyPublicKeyFormat::fromBytes) ?: return
-        onPaidAutomatically(publicKey, attempt.sats ?: return)
-    }
 
     private fun activityOf(attempt: PaykitMethodAttempt): Activity? {
         val send = attempt.takeIf { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }?.let { onchainSend(it.attemptId) }
