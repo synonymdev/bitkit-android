@@ -1034,6 +1034,14 @@ class WalletViewModel @Inject constructor(
         lightningRepo.refreshChannelsAndPeers(onRefreshed = walletRepo::refreshMaxSendLightning)
     }
 
+    /** Re-derives the Spending limit each time a channel can be used, whoever finds it. Runs until it is canceled. */
+    suspend fun followUsableChannels() {
+        lightningRepo.lightningState
+            .map { state -> state.nodeLifecycleState.isRunning() && state.channels.any { it.isUsable } }
+            .distinctUntilChanged()
+            .collect { hasUsableChannel -> if (hasUsableChannel) walletRepo.refreshMaxSendLightning() }
+    }
+
     /**
      * Refresh wallet balances and channel state from the running node without a chain sync, so a
      * just-received payment is reflected immediately (e.g. when entering the transfer-to-savings flow).

@@ -528,6 +528,9 @@ fun SendSheet(
         hasAnyChannels = hasAnyChannels,
         hasUsableChannels = lightningState.channels.any { it.isUsable },
     )
+    // Beside the look below, which ends once anyone finds a usable channel.
+    LaunchedEffect(Unit) { walletViewModel.followUsableChannels() }
+
     LaunchedEffect(isWaitingForUsableChannel) {
         if (!isWaitingForUsableChannel) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {

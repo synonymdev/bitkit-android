@@ -407,8 +407,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { changes } doReturn requestChanges
         on { payableCount } doReturn MutableStateFlow(0)
         on { expired } doReturn expiredRequests
-        onBlocking { presentNextAllowance(any(), any()) } doReturn false
-        onBlocking { presentNextSubscription(any(), any()) } doReturn false
     }
     private val paykitWalletService = mock<PaykitWalletService>()
     private var readClock: () -> Instant = Clock.System::now
@@ -3584,6 +3582,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 sut.setSendEvent(SendEvent.PayConfirmed)
                 advanceUntilIdle()
                 assertFalse(sut.sendUiState.value.shouldConfirmPay)
+                assertEquals(SendEffect.ReviewAgain, awaitItem())
                 expectNoEvents()
 
                 sut.setSendEvent(SendEvent.SpeedAndFee)
@@ -4673,7 +4672,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `swipe and confirm do nothing while the retained record check is pending`() = test {
+    fun `swipe and confirm pay nothing while the retained record check is pending`() = test {
         stubRetainedReviewFiatValue()
         setSendState(retainedReviewState())
         assertTrue(sut.sendUiState.value.isRetainedSendCheckPending)
@@ -4684,6 +4683,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             advanceUntilIdle()
             assertFalse(sut.sendUiState.value.shouldConfirmPay)
             assertNull(sut.sendUiState.value.showSanityWarningDialog)
+            assertEquals(SendEffect.ReviewAgain, awaitItem())
 
             setSendState(sut.sendUiState.value.copy(shouldConfirmPay = true))
             sut.setSendEvent(SendEvent.PayConfirmed)
@@ -8939,6 +8939,46 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment waits for the screen only after a warning or the PIN`() = test {
+        val warnings = persistentListOf(SanityWarning.VALUE_OVER_100_USD)
+        val auth = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
+        val reviews = listOf(
+            Triple("plain", SettingsData(isPinEnabled = true), persistentListOf<SanityWarning>()),
+            Triple("warned", SettingsData(), warnings),
+            Triple("pin", auth, persistentListOf()),
+        )
+        reviews.forEach { (name, settings, confirmed) ->
+            val bolt11 = "lnbcrt1$name"
+            val invoice = lightningInvoice(bolt11, 1_000u)
+            whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null))
+                .thenReturn(Result.failure(AppError("no route")))
+            settingsData.value = settings
+            runCurrent()
+            setSendState(
+                SendUiState(
+                    address = bolt11,
+                    amount = 1_000u,
+                    payMethod = SendMethod.LIGHTNING,
+                    decodedInvoice = invoice,
+                    confirmedWarnings = confirmed,
+                )
+            )
+
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            runCurrent()
+            val atOnce = if (name == "plain") 1 else 0
+            verify(lightningRepo, times(atOnce)).payInvoice(eq(bolt11), anyOrNull(), anyOrNull(), any())
+            advanceTimeBy(TRANSITION_SCREEN_MS - 1)
+            verify(lightningRepo, times(atOnce)).payInvoice(eq(bolt11), anyOrNull(), anyOrNull(), any())
+
+            advanceTimeBy(1)
+            runCurrent()
+            verify(lightningRepo, times(1)).payInvoice(eq(bolt11), anyOrNull(), anyOrNull(), any())
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
     fun `paying an invoice already paid this session shows its success again`() = test {
         val bolt11 = "lnbcrt1alreadypaid"
         val invoice = lightningInvoice(bolt11, 1_000u)
@@ -11230,7 +11270,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val txid = "ab".repeat(32)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         stubOnchainSend(address, 1_000u, Result.success(OnchainSendOutcome.Rejected(txid, "broadcast refused")))
-        setSendState(SendUiState(address = address, amount = 1_000u, payMethod = SendMethod.ONCHAIN))
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            )
+        )
 
         sut.sendEffect.test {
             confirmCurrentPayment()
@@ -11248,7 +11295,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val txid = "cd".repeat(32)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         stubOnchainSend(address, 1_000u, Result.success(OnchainSendOutcome.Unknown(txid)))
-        setSendState(SendUiState(address = address, amount = 1_000u, payMethod = SendMethod.ONCHAIN))
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            )
+        )
 
         sut.sendEffect.test {
             confirmCurrentPayment()
@@ -11263,7 +11317,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val txid = "ab".repeat(32)
         balanceState.value = BalanceState(maxSendOnchainSats = 1_000uL)
         stubOnchainSend(address, 1_000uL, Result.success(OnchainSendOutcome.Accepted(txid, 900uL)))
-        setSendState(SendUiState(address = address, amount = 1_000uL, payMethod = SendMethod.ONCHAIN))
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = 1_000uL,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            )
+        )
         sut.sendEffect.test {
             confirmCurrentPayment()
             awaitItem()
@@ -11277,7 +11338,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val address = "bcrt1qoutererror"
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         stubOnchainSend(address, 1_000u, Result.failure(IllegalStateException("outcome unknown")))
-        setSendState(SendUiState(address = address, amount = 1_000u, payMethod = SendMethod.ONCHAIN))
+        setSendState(
+            SendUiState(
+                address = address,
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            )
+        )
 
         sut.sendEffect.test {
             confirmCurrentPayment()
@@ -11352,7 +11420,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             originalInputs = listOf(to.bitkit.repositories.OnchainSendInput("11".repeat(32), 0u)),
         )
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
-        setSendState(SendUiState(address = "bcrt1qdifferentrecipient", amount = 2_000u, payMethod = SendMethod.ONCHAIN))
+        setSendState(
+            SendUiState(
+                address = "bcrt1qdifferentrecipient",
+                amount = 2_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            )
+        )
         stubOnchainSend("bcrt1qdifferentrecipient", 2_000u, Result.failure(OnchainSendBlockedError(previous)))
         whenever(lightningRepo.completeAcceptedOrdinaryFollowup(txid))
             .doSuspendableAnswer { Unit }
@@ -12671,9 +12746,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             acceptWarnings()
 
             sut.sendEffect.test {
-                sut.setSendEvent(SendEvent.PayConfirmed)
-                runCurrent()
                 if (isChangedBefore) changesAmount()
+                sut.setSendEvent(SendEvent.PayConfirmed)
                 advanceUntilIdle()
                 assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
             }
@@ -13149,6 +13223,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         } finally {
             Dispatchers.setMain(testDispatcher)
         }
+    }
+
+    @Test
+    fun `a swipe on an amount that no longer holds as it is handled goes back`() = test {
+        showReviewPayableBothWays()
+        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+        setSendState(sut.sendUiState.value.copy(isAmountInputValid = false))
+
+        sut.sendEffect.test {
+            swipeToPay()
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
     }
 
     @Test

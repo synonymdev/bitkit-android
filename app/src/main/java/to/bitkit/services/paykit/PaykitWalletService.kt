@@ -4510,13 +4510,13 @@ class PaykitWalletService @Inject constructor(
     }
 
     /**
-     * The app changed something in the wallet, or may have: what it queued goes out, and the store is backed up. That
-     * doesn't wait for a payment under an Allowance, as it can be what the user just did.
+     * The app changed something in the wallet, or may have: what it queued goes out, and the store is backed up. Only
+     * what the user just did doesn't wait for a payment under an Allowance, see
+     * [PaykitWalletRequests.endAutomaticPayment].
      */
     fun onStoreChanged() {
         requests.get().expireReads()
         storeBackups.onChanged()
-        requests.get().endAutomaticPayment()
         sendQueued()
     }
 

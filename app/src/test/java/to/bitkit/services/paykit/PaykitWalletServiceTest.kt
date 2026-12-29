@@ -890,7 +890,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `what the user just did goes out without waiting for an allowance's payment`() = feedTest {
+    fun `what a change queues waits for an allowance's payment, unless the user made it`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         stubAutomaticPayment()
         val wallet = mock<NativeWallet>()
@@ -901,7 +901,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         service.onStoreChanged()
         advanceTimeBy(3.seconds)
+        verifyBlocking(wallet, never()) { flush() }
 
+        requests.endAutomaticPayment()
+        service.onStoreChanged()
+        advanceTimeBy(3.seconds)
         verifyBlocking(wallet, atLeastOnce()) { flush() }
     }
 

@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.models.PubkyProfile
@@ -44,11 +45,26 @@ class ContactImportSelectViewModel @Inject constructor(
                     }.toImmutableList(),
                 )
             }
+            // Those of another identity are no longer this import's.
+            pubkyRepo.pendingImportContacts
+                .filter { pubkyRepo.pendingImportProfile.value?.publicKey == profile?.publicKey }
+                .collect(::showFound)
         }
         viewModelScope.launch {
             pubkyRepo.isImportingContacts.collect { isImporting ->
                 _uiState.update { it.copy(isImporting = isImporting) }
             }
+        }
+    }
+
+    // Each row stays where it is, or the user would tap another one as the profiles come in.
+    private fun showFound(contacts: List<PubkyProfile>) {
+        val found = contacts.associateBy { it.publicKey }
+        _uiState.update { state ->
+            state.copy(
+                contacts = state.contacts.map { it.copy(profile = found[it.profile.publicKey] ?: it.profile) }
+                    .toImmutableList(),
+            )
         }
     }
 

@@ -22,6 +22,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -270,6 +271,7 @@ class LightningRepo @Inject constructor(
     private val configChangeMutex = Mutex()
     private val isChangingAddressType = AtomicBoolean(false)
     private val refreshFailureLogged = AtomicBoolean(false)
+    private val startedChannels = AtomicReference<Job?>()
 
     init {
         observeConnectivityForSyncRetry()
@@ -664,6 +666,8 @@ class LightningRepo @Inject constructor(
                             shouldRestartForGraphReset = true
                             return@withLock Result.success(Unit)
                         }
+
+                        followStartedChannels()
 
                         // Post-startup tasks (non-blocking)
                         disconnectIdlePeers().onFailure {
@@ -1085,6 +1089,7 @@ class LightningRepo @Inject constructor(
                 // Its native handle cancels the unsent transaction through the wallet of the node about to stop,
                 // so it is dropped before the state change that ends its review.
                 reviewedPreparedSend.getAndSet(null)?.release()
+                stopFollowingStartedChannels()
                 _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopping) }
                 lightningService.stop()
                 clearProbeOutcomes()
@@ -1124,6 +1129,7 @@ class LightningRepo @Inject constructor(
             Logger.warn("Resetting network graph (manual)", context = TAG)
             runSuspendCatching {
                 if (lightningService.node != null) {
+                    stopFollowingStartedChannels()
                     lightningService.stop()
                 }
                 // Propagate VSS failures: a manual reset that leaves the graph in VSS is ineffective.
@@ -2845,12 +2851,28 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    private suspend fun awaitUsableChannels(): LightningState? = withTimeoutOrNull(CHANNELS_USABLE_TIMEOUT) {
+    private suspend fun awaitUsableChannels(
+        pollDelay: Duration = CHANNELS_USABLE_POLL_DELAY,
+    ): LightningState? = withTimeoutOrNull(CHANNELS_USABLE_TIMEOUT) {
         while (!_lightningState.value.shouldStopWaitingForUsableChannels()) {
-            delay(CHANNELS_USABLE_POLL_DELAY)
-            refreshChannelsAndPeers()
+            // Another look can find a usable one meanwhile, so this one doesn't sleep past that.
+            withTimeoutOrNull(pollDelay) { _lightningState.first { it.hasUsableChannels() } }
+                ?: refreshChannelsAndPeers()
         }
         _lightningState.value
+    }
+
+    /**
+     * Re-reads the channels of a node that just started, whose channels are published, until one is usable. No node
+     * event tells when a peer is back, so without this it is known only after the first full sync.
+     */
+    private fun followStartedChannels() {
+        startedChannels.getAndSet(scope.launch { awaitUsableChannels(STARTED_CHANNELS_POLL_DELAY) })?.cancel()
+    }
+
+    // Before the node goes, also a read under way: it would publish what is left of the node meanwhile.
+    private suspend fun stopFollowingStartedChannels() {
+        startedChannels.getAndSet(null)?.cancelAndJoin()
     }
 
     private suspend fun waitForChannelsToLoadIfNeeded(state: LightningState): LightningState? {
@@ -4474,6 +4496,7 @@ class LightningRepo @Inject constructor(
         private const val NO_WIPE_COUNT = -1L
         private val CHANNELS_USABLE_TIMEOUT = 15.seconds
         private val CHANNELS_USABLE_POLL_DELAY = 1.seconds
+        private val STARTED_CHANNELS_POLL_DELAY = 250.milliseconds
         private val ABANDON_SYNC_TIMEOUT = 30.seconds
         private val NO_USABLE_CHANNELS_FEEDBACK_DELAY = 2_500.milliseconds
 

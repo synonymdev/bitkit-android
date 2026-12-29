@@ -364,7 +364,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
             isEnabled = flowOf(true),
             enabledAtMs = flowOf(0L),
             isReconciled = { true },
-            lookUpPayments = { true },
+            lookUpPayments = { PaykitUncertainPayments(emptySet(), wholeReads = 0L) },
             hasUnjudgedMessage = { _, _ -> false },
             isAppOnScreen = isAppOnScreen,
             isSessionRefused = { false },

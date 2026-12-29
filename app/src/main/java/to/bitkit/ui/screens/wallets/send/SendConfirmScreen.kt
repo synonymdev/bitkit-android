@@ -38,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -113,7 +114,7 @@ import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.canSwipeToPay
-import kotlin.time.Duration.Companion.milliseconds
+import to.bitkit.viewmodels.swipeTerms
 import kotlin.time.Duration.Companion.seconds
 
 private val EXPIRY_REFRESH_INTERVAL = 60.seconds
@@ -281,7 +282,8 @@ fun SendConfirmScreen(
             handSwipedSession = uiState.session
             isSwipeReleased = false
             scope.launch {
-                delay(300.milliseconds)
+                // Its loading is on screen first, so a swipe that is refused at once ends it and the circle goes back
+                withFrameNanos { }
                 onEvent(SendEvent.SwipeToPay(uiState.session))
             }
         },
@@ -657,6 +659,7 @@ private fun ContentRunning(
                 enabled = !isPreparing && !isAwaitingSavingsSync && uiState.canSwipeToPay(),
                 loading = isPreparing || isLoading,
                 confirmed = !isPreparing && isLoading,
+                confirms = uiState.swipeTerms(),
                 progress = swipeProgress,
                 onConfirm = onSwipeToConfirm,
                 onRelease = onSwipeRelease,

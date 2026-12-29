@@ -108,6 +108,7 @@ import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.dto.AppUpdate
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.RECOVERY_PIN_EXHAUSTED
+import to.bitkit.data.requiresPaymentAuth
 import to.bitkit.data.resetPin
 import to.bitkit.di.BgDispatcher
 import to.bitkit.domain.commands.NotifyPaymentReceived
@@ -275,6 +276,7 @@ import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.pushNotification
+import to.bitkit.ui.screens.paymentrequests.PaykitNextToOpen
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
 import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
@@ -2943,21 +2945,24 @@ class AppViewModel @Inject constructor(
     private suspend fun presentNextPaymentRequest() {
         if (!arePaykitPaymentsOn()) return
         if (!walletRepo.walletExists()) return
-        val isAllowanceShown = settingsStore.areAllowancesEnabled.first() &&
-            paymentRequestPresenter.presentNextAllowance(canPresent = ::canPresentPaymentRequest) {
-                showSheet(Sheet.Allowance(AllowanceRoute.Review(it.id)))
-            }
-        if (isAllowanceShown) return
-        val isSubscriptionShown = paymentRequestPresenter.presentNextSubscription(
+        paymentRequestPresenter.presentNext(
+            withAllowances = settingsStore.areAllowancesEnabled.first(),
             canPresent = ::canPresentPaymentRequest,
         ) {
-            showSheet(Sheet.Subscription(SubscriptionRoute.Review(it.id)))
-        }
-        if (isSubscriptionShown) return
-        paymentRequestPresenter.presentNext(canPresent = ::canPresentPaymentRequest) { request, destinations ->
-            // Without its ways it is the one of a reminder the user tapped. That waited for a deletion too, but it is
-            // presented only once, so nothing would bring it back from here.
-            openPaymentRequest(request, persistentListOf(), destinations, opensByItself = destinations != null)
+            when (it) {
+                is PaykitNextToOpen.Allowance -> showSheet(Sheet.Allowance(AllowanceRoute.Review(it.allowance.id)))
+                is PaykitNextToOpen.Subscription ->
+                    showSheet(Sheet.Subscription(SubscriptionRoute.Review(it.subscription.id)))
+
+                // Without its ways it is the one of a reminder the user tapped. That waited for a deletion too, but it
+                // is presented only once, so nothing would bring it back from here.
+                is PaykitNextToOpen.Request -> openPaymentRequest(
+                    request = it.request,
+                    tags = persistentListOf(),
+                    known = it.destinations,
+                    opensByItself = it.destinations != null,
+                )
+            }
         }
     }
 
@@ -3842,12 +3847,15 @@ class AppViewModel @Inject constructor(
         if (_sendUiState.value.hardwareWalletId == null) setSendEffect(SendEffect.ReviewAgain)
     }
 
+    private fun logReviewChanged() = Logger.info("Asking to swipe again on a review that changed", context = TAG)
+
     private fun goesAsSwiped(payment: ContactPaymentContext, state: SendUiState): Boolean {
         val (session, way) = swipedContactWay ?: return true
         val isAsSwiped = way == payment.reviewedWay(state) && !state.differsFromSwiped()
         if (session != sendSession || isAsSwiped) return true
         // Its warnings and PIN were for the way shown then, so what came in since is approved with another swipe.
         _sendUiState.update { it.copy(confirmedWarnings = persistentListOf()) }
+        logReviewChanged()
         setSendEffect(SendEffect.ReviewAgain)
         return false
     }
@@ -4330,7 +4338,10 @@ class AppViewModel @Inject constructor(
             }
 
             isReviewChanged -> setSendEffect(SendEffect.ShowPaykitConfirmation(step))
-            step == SendRoute.Confirm -> setSendEffect(SendEffect.ReviewAgain)
+            step == SendRoute.Confirm -> {
+                logReviewChanged()
+                setSendEffect(SendEffect.ReviewAgain)
+            }
         }
         refreshOnchainSendIfNeeded()
         estimateLightningRoutingFeesIfNeeded()
@@ -6060,13 +6071,6 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun SendUiState.selectedFundingSource(): SendFundingSource = when {
-        paykitUsesUsdt -> SendFundingSource.Usdt
-        hardwareWalletId != null -> SendFundingSource.Hardware(hardwareWalletId)
-        payMethod == SendMethod.LIGHTNING -> SendFundingSource.Spending
-        else -> SendFundingSource.Savings
-    }
-
     private fun rejectExpiredInvoiceScan() {
         hideSheet()
         toast(
@@ -6474,7 +6478,11 @@ class AppViewModel @Inject constructor(
         Logger.debug("Swipe to pay event, checking send confirmation conditions", context = TAG)
         // A payment link can open another send at any time, and a swipe pays only the one it was made on.
         if (session != sendSession) return
-        if (!_sendUiState.value.isAmountInputValid || !_sendUiState.value.isHardwareReviewReady) return
+        if (!_sendUiState.value.isAmountInputValid || !_sendUiState.value.isHardwareReviewReady) {
+            // Its circle waits at the end, so it goes back rather than staying there with nothing running.
+            setSendEffect(SendEffect.ReviewAgain)
+            return
+        }
         swipedSend = approved ?: _sendUiState.value.let {
             SwipedSend(session, it.amount, it.selectedFundingSource(), it.onchainFeeUi)
         }
@@ -6658,6 +6666,11 @@ class AppViewModel @Inject constructor(
         showSanityWarning(session, null)
     }
 
+    /** Whether the sheet just opened, or a warning or the PIN closes over the review, as the payment begins. */
+    private suspend fun isScreenChangingBeforePayment(): Boolean = with(_sendUiState.value) {
+        isInitialSubscriptionPayment || confirmedWarnings.isNotEmpty() || settingsStore.data.first().requiresPaymentAuth
+    }
+
     private suspend fun proceedWithPayment() {
         // Not the fee on screen now, which a refresh can replace while the PIN is entered. A swipe made without a fee
         // approved none, so the fee is reviewed.
@@ -6666,7 +6679,7 @@ class AppViewModel @Inject constructor(
         val reviewedOnchainFeeSats = reviewedFee.sats?.toULong() ?: 0uL
         val session = swipedSend?.session ?: sendSession
         val generation = sendStateGeneration
-        delay(SCREEN_TRANSITION_DELAY) // wait for screen transitions when applicable
+        if (isScreenChangingBeforePayment()) delay(SCREEN_TRANSITION_DELAY)
         if (session != sendSession) return
 
         activeContactPayment?.let {
@@ -6744,7 +6757,7 @@ class AppViewModel @Inject constructor(
     /** Asks to review [send] again when it isn't what the swipe approved. Returns whether it did. */
     private fun asksToReviewAgain(send: SendUiState): Boolean {
         if (!send.differsFromSwiped()) return false
-        Logger.info("Asking to review a send whose amount or balance changed", context = TAG)
+        logReviewChanged()
         returnToReview()
         return true
     }
@@ -8686,8 +8699,10 @@ class AppViewModel @Inject constructor(
         Logger.debug("Payment checks confirmed, proceeding…", context = TAG)
         val session = swipedSend?.session ?: sendSession
         // The PIN or biometrics were for the send that was swiped, once its warnings were accepted.
-        if (isSwipeUnchecked || isSwipeOfEarlierSend() || _sendUiState.value.differsFromSwiped()) {
+        val isReviewChanged = _sendUiState.value.differsFromSwiped()
+        if (isSwipeUnchecked || isSwipeOfEarlierSend() || isReviewChanged) {
             _sendUiState.update { it.copy(shouldConfirmPay = false) }
+            if (isReviewChanged) logReviewChanged()
             setSendEffect(SendEffect.ReviewAgain)
             return
         }
@@ -9443,6 +9458,30 @@ internal fun SendUiState.canSwipeToPay() = isAmountInputValid &&
     !isContactRouteLoading &&
     isHardwareReviewReady &&
     !(payMethod == SendMethod.ONCHAIN && onchainFeeUi.isLoading)
+
+/**
+ * What a swipe on Confirm approves: how much is paid, to whom and how, with its comment and tags. The fee of a
+ * Lightning payment is left out, as its estimate comes in while the review can be swiped already.
+ */
+internal fun SendUiState.swipeTerms(): List<Any?> = listOf(
+    amount,
+    contactPaymentId,
+    address,
+    decodedInvoice?.bolt11,
+    lnurl,
+    selectedFundingSource(),
+    spendingOnchain,
+    onchainFeeUi.sats.takeIf { payMethod == SendMethod.ONCHAIN },
+    comment,
+    selectedTags,
+)
+
+private fun SendUiState.selectedFundingSource(): SendFundingSource = when {
+    paykitUsesUsdt -> SendFundingSource.Usdt
+    hardwareWalletId != null -> SendFundingSource.Hardware(hardwareWalletId)
+    payMethod == SendMethod.LIGHTNING -> SendFundingSource.Spending
+    else -> SendFundingSource.Savings
+}
 
 @Stable
 data class SendUiState(

@@ -11,10 +11,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.SavedStateHandle
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
@@ -29,6 +31,7 @@ import to.bitkit.ui.LocalAppViewModel
 import to.bitkit.ui.LocalSettingsViewModel
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AppViewModel
+import to.bitkit.viewmodels.OnchainFeeUi
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
@@ -54,6 +57,7 @@ class SendConfirmApprovalTest {
     private val approvals = mutableListOf<Boolean>()
     private val events = mutableListOf<SendEvent>()
     private var isLocked = false
+    private var onEvent: () -> Unit = {}
 
     @Test
     fun `a node stop during a released swipe ends its approval`() {
@@ -143,6 +147,59 @@ class SendConfirmApprovalTest {
     }
 
     @Test
+    fun `a swipe under way as the fee is estimated again counts only at the fee it began on`() {
+        shown = reviewed.copy(onchainFeeUi = OnchainFeeUi(sats = 250L))
+        renderSend()
+        for (feeSats in listOf(300L, 250L)) {
+            composeRule.runOnUiThread { shown = shown.copy(onchainFeeUi = OnchainFeeUi(sats = 250L)) }
+            composeRule.waitForIdle()
+            dragPastThreshold()
+
+            composeRule.runOnUiThread { shown = shown.copy(onchainFeeUi = shown.onchainFeeUi.copy(isLoading = true)) }
+            composeRule.waitForIdle()
+            composeRule.runOnUiThread { shown = shown.copy(onchainFeeUi = OnchainFeeUi(sats = feeSats)) }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+            composeRule.waitForIdle()
+
+            assertEquals(if (feeSats == 250L) listOf(shown) else emptyList(), released)
+        }
+    }
+
+    @Test
+    fun `a swipe under way does not count once the comment or a tag is another one`() {
+        val tagged = reviewed.copy(selectedTags = persistentListOf("Lunch"), comment = "Thanks")
+        shown = tagged
+        renderSend()
+        for (changed in listOf(tagged.copy(comment = "Thank you"), tagged.copy(selectedTags = persistentListOf()))) {
+            dragPastThreshold()
+
+            composeRule.runOnUiThread { shown = changed }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+            composeRule.waitForIdle()
+            assertEquals(emptyList(), released)
+
+            composeRule.runOnUiThread { shown = tagged }
+            composeRule.waitForIdle()
+        }
+    }
+
+    @Test
+    fun `a Lightning fee estimated during a swipe leaves it alone`() {
+        shown = reviewed.copy(payMethod = SendMethod.LIGHTNING)
+        renderSend()
+        dragPastThreshold()
+
+        composeRule.runOnUiThread { shown = shown.copy(lightningFeeSats = 3L) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(shown), released)
+    }
+
+    @Test
     fun `a send opened during a released swipe is not approved by it`() {
         releaseSwipe()
 
@@ -157,9 +214,10 @@ class SendConfirmApprovalTest {
 
     @Test
     fun `a swipe pays the send it was made on when another opens right after it`() {
+        val loadingShown = mutableListOf<Boolean>()
+        onEvent = { loadingShown += isLocked }
         releaseSwipe()
         composeRule.mainClock.advanceTimeUntil { isLocked }
-        assertEquals(emptyList(), events)
 
         composeRule.runOnUiThread { shown = opened }
         composeRule.mainClock.autoAdvance = true
@@ -167,6 +225,7 @@ class SendConfirmApprovalTest {
         composeRule.waitForIdle()
 
         assertEquals(listOf<SendEvent>(SendEvent.SwipeToPay(reviewed.session)), events)
+        assertEquals(listOf(true), loadingShown)
     }
 
     @Test
@@ -213,6 +272,66 @@ class SendConfirmApprovalTest {
         composeRule.waitForIdle()
 
         assertEquals(true, isLocked)
+    }
+
+    @Test
+    fun `a swipe is handled as soon as its loading is on screen`() {
+        val loadingShown = mutableListOf<Boolean>()
+        onEvent = { loadingShown += isLocked }
+        releaseSwipe()
+        composeRule.mainClock.advanceTimeUntil { isLocked }
+
+        repeat(2) { composeRule.mainClock.advanceTimeByFrame() }
+
+        assertEquals(listOf<SendEvent>(SendEvent.SwipeToPay(reviewed.session)), events)
+        assertEquals(listOf(true), loadingShown)
+    }
+
+    @Test
+    fun `a swipe refused as soon as it is handled goes back and takes another one`() {
+        val handle = SavedStateHandle()
+        onEvent = { handle.resetSendConfirm() }
+        renderSend(handle = handle)
+        val start = composeRule.onNodeWithTag("GRAB").getBoundsInRoot().left
+        dragPastThreshold()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitUntil { events.isNotEmpty() }
+        composeRule.waitForIdle()
+
+        assertEquals(false, isLocked)
+        assertEquals(start, composeRule.onNodeWithTag("GRAB").getBoundsInRoot().left)
+
+        dragPastThreshold()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitUntil { events.size == 2 }
+        assertEquals(listOf(reviewed, reviewed), released)
+    }
+
+    @Test
+    fun `a circle caught as it goes back for a prepared fee does not approve that fee`() {
+        renderSend()
+        val start = composeRule.onNodeWithTag("GRAB").getBoundsInRoot().left
+        swipeToTheEnd()
+        composeRule.waitForIdle()
+        val end = composeRule.onNodeWithTag("GRAB").getBoundsInRoot().left
+        composeRule.mainClock.autoAdvance = false
+
+        composeRule.runOnUiThread {
+            shown = reviewed.copy(onchainFeeUi = OnchainFeeUi(sats = 500L), isPreparedFeeReview = true)
+        }
+        composeRule.mainClock.advanceTimeUntil { composeRule.onNodeWithTag("GRAB").getBoundsInRoot().left < end }
+        composeRule.onNodeWithTag("GRAB").performTouchInput {
+            down(center)
+            moveBy(Offset(x = viewConfiguration.touchSlop + 1f, y = 0f))
+            // To the end, though from where it was caught
+            repeat(5) { moveBy(Offset(x = (end - start).toPx() * 0.12f, y = 0f)) }
+            up()
+        }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(reviewed), released)
+        assertEquals(start, composeRule.onNodeWithTag("GRAB").getBoundsInRoot().left)
     }
 
     @Test
@@ -291,7 +410,10 @@ class SendConfirmApprovalTest {
                         canAutoStart = false,
                         canGoBack = true,
                         onBack = {},
-                        onEvent = { events += it },
+                        onEvent = {
+                            events += it
+                            onEvent()
+                        },
                         onClickAddTag = {},
                         onClickTag = {},
                         onNavigateToPin = {},
