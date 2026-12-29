@@ -48,17 +48,12 @@ internal class PaykitSharedRead<T>(
 
     /** What [of] gives, with when it was read, which isn't before [sinceMs]. */
     suspend fun timed(wallet: NativeWallet, sinceMs: Long = 0): Timed<T> {
-        val isForList = isReadingForList()
-        val isForReminders = isReadingForReminders()
-        fun mayAsk() = when {
-            isForList -> awaited.mayReadLists(isFirst = !wasRead)
-            isForReminders -> awaited.mayReadReminders
-            else -> true
-        }
+        val waiting = waitingRead()
+        fun mayAsk() = waiting == null || awaited.mayRead(waiting, isFirst = !wasRead)
         while (true) {
             readInTurn(wallet, sinceMs, ::mayAsk)?.let { return it }
             // Without a turn of its own, so whoever decides something by the same list gets it meanwhile.
-            if (isForReminders) awaited.awaitMayReadReminders() else awaited.awaitMayReadLists(isFirst = !wasRead)
+            waiting?.let { awaited.awaitMayRead(it, isFirst = !wasRead) }
         }
     }
 
@@ -66,7 +61,8 @@ internal class PaykitSharedRead<T>(
      * Has what [of] gives ready for the lists, unless they wait for a payment as its turn comes, see [readingForList].
      */
     suspend fun prepare(wallet: NativeWallet) {
-        readInTurn(wallet, sinceMs = 0, mayAsk = { awaited.mayReadLists(isFirst = !wasRead) })
+        val list = PaykitWaitingRead(isForReminders = false)
+        readInTurn(wallet, sinceMs = 0, mayAsk = { awaited.mayRead(list, isFirst = !wasRead) })
     }
 
     // Null when it would have to ask the wallet as its turn comes, and [mayAsk] says no.
