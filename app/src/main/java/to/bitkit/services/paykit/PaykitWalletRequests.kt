@@ -2230,10 +2230,10 @@ class PaykitWalletRequests internal constructor(
     }
 
     // As soon as the payment method knows, as for a payment by hand: Paykit still writes its records then.
-    // Not once [wallet] closed, as after a sign-out: the next identity would hear of it.
+    // Not once the user signed out, when [wallet] can stay open for a while: the next identity would hear of it.
     private suspend fun tellPaidAutomatically(attemptId: String, payee: String?, wallet: NativeWallet) {
         val attempt = endOf(attemptId)?.takeIf { it.state == PaykitMethodAttempt.State.PAID } ?: return
-        if (!isOpen(wallet)) return
+        if (listedWallet() !== wallet) return
         effects()?.tellPaidAutomatically(attempt, payee ?: return)
     }
 
