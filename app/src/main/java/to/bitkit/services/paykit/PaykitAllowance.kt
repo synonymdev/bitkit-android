@@ -48,6 +48,8 @@ data class PaykitAllowance(
     val isPaused: Boolean = false,
     /** What the payer's wallet paid under it, null while Paykit can't vouch for an amount. */
     val paidSats: ULong? = null,
+    /** What its payments count for whose end Paykit doesn't know yet, also those the payment method never heard of. */
+    val unfinishedSats: ULong = 0uL,
     /**
      * Whether Paykit pays under it now. It doesn't before this wallet's consent is written, nor while it can't tell
      * what was already paid.
@@ -170,6 +172,7 @@ data class PaykitAllowance(
                 limits = limits,
                 isPaused = isPaused,
                 paidSats = view.totals?.paid?.let(PaykitBitcoin::sats),
+                unfinishedSats = view.totals?.reserved?.let(PaykitBitcoin::sats) ?: 0uL,
                 isReadyToPay = view.consented && view.totals != null,
                 canPayHere = canPayHere,
                 isPaidByOtherApp = isPaidByOtherApp,

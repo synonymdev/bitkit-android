@@ -855,9 +855,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             advanceTimeBy(9.seconds)
             verifyBlocking(wallet) { resumePayments() }
             verifyBlocking(wallet, atLeastOnce()) { updateHistory() }
-            verifyBlocking(wallet) { flush() }
+            verifyBlocking(wallet, atLeastOnce()) { flush() }
             verifyBlocking(publicEndpoints) { syncIfOwed(wallet) }
         }
+
+    @Test
+    fun `an allowance's payment has Paykit look up earlier ones at once, though the lists wait for it`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        stubAutomaticPayment()
+        val wallet = mock<NativeWallet>()
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+
+        val lookUp = async { service.lookUpPayments(wallet) }
+        runCurrent()
+
+        assertNotNull(lookUp.await())
+        verifyBlocking(wallet) { resumePayments() }
+        whenever(wallet.resumePayments()).doSuspendableAnswer { throw WalletException.RetryLater(failure("transport")) }
+        assertNull(service.lookUpPayments(wallet))
+    }
 
     @Test
     fun `what the user just did goes out without waiting for an allowance's payment`() = feedTest {

@@ -91,6 +91,8 @@ class PaykitAutomaticPayments internal constructor(
     private val enabledAtMs: Flow<Long>,
     /** Whether the open wallet has accounted for what was paid before it opened, which its feed read asks Paykit. */
     private val isReconciled: (NativeWallet) -> Boolean,
+    /** Has Paykit look up its open payments, and tells whether it did and what it learned is handled. */
+    private val lookUpPayments: suspend (NativeWallet) -> Boolean,
     /** Whether a message of the contact with this key waits to be judged, as while its sender is looked up. */
     private val hasUnjudgedMessage: suspend (NativeWallet, ByteArray) -> Boolean,
     private val isAppOnScreen: Flow<Boolean>,
@@ -217,6 +219,7 @@ class PaykitAutomaticPayments internal constructor(
         isEnabled = settingsStore.areAllowancesEnabled,
         enabledAtMs = settingsStore.allowancesEnabledAtMs,
         isReconciled = { walletService.get().isReconciled(it) },
+        lookUpPayments = { walletService.get().lookUpPayments(it) != null },
         hasUnjudgedMessage = { wallet, counterparty -> wallet.hasUnjudgedMessageFrom(counterparty) },
         isSessionRefused = { walletService.get().mayBeSessionRefused() },
         isAppOnScreen = flow { emitAll(App.currentActivity?.isOnScreen ?: flowOf(false)) },
@@ -285,6 +288,16 @@ class PaykitAutomaticPayments internal constructor(
 
     // How many [endedReads] there were once Paykit first held back the payment of each request, by key.
     private val heldAfter = ConcurrentHashMap<String, Long>()
+
+    // What was still unfinished after [endEarlier]. Only used under [passMutex].
+    private var lookedUp = emptySet<Unfinished>()
+
+    private data class Unfinished(
+        val wallet: NativeWallet,
+        val isNodeRunning: Boolean,
+        val allowanceId: String,
+        val sats: ULong,
+    )
 
     // The requests nothing was paid for while the node was off, by key, as only that can tell how an earlier payment
     // ended or pay their invoice. That says nothing of the Allowance, so they are tried again once it runs.
@@ -495,8 +508,27 @@ class PaykitAutomaticPayments internal constructor(
         val paying = startNew(wallet)
         if (paying.isEmpty()) return
         requests().awaitPaymentsByHand()
-        if (isReconciled(wallet)) payCovered(paying)
+        if (isReconciled(wallet)) payCovered(endEarlier(wallet, paying))
     }
+
+    // An earlier payment that was cut off counts in the limits of its Allowance, or has Paykit hold back the next one,
+    // until Paykit looks it up. So that goes first, once for what is unfinished as long as the wallet is open, and
+    // again once the node runs, as only that can tell of some. Answers with the Allowances as they are after it.
+    private suspend fun endEarlier(wallet: NativeWallet, paying: List<PaykitAllowance>): List<PaykitAllowance> {
+        val isNodeRunning = lightning.isNodeRunning()
+        fun PaykitAllowance.unfinished() = Unfinished(wallet, isNodeRunning, id, unfinishedSats)
+        val unfinished = paying.filter { it.unfinishedSats > 0uL && it.unfinished() !in lookedUp }
+        if (unfinished.isEmpty() && heldAfter.isEmpty()) return paying
+        val kept = journal.read()
+        val isOwed = coveredBy(paying).filter { it.sats?.let(::canPay) == true }
+            .any { unfinished.anyCovers(it, kept) || heldAfter.containsKey(it.key) && !isHeldBack(it) }
+        if (!isOwed || !lookUpPayments(wallet)) return paying
+        return payingAllowances(allowances.allowances()).also { now -> lookedUp = now.map { it.unfinished() }.toSet() }
+    }
+
+    // Paykit holds it back until another read brings what it lacks, so no try before that tells more.
+    private fun isHeldBack(request: PaykitIncomingRequest): Boolean =
+        heldAfter[request.key]?.let { it >= endedReads.get() } == true
 
     // One that became active between two reads needs a read of its own to start, or its first request would come with
     // the next one and be the user's.
@@ -885,8 +917,7 @@ class PaykitAutomaticPayments internal constructor(
     ): Boolean {
         val isNodeRunning = lightning.isNodeRunning()
         if (isNodeRunning) awaitingNode -= request.key else if (request.key in awaitingNode) return false
-        // Paykit holds it back until another read brings what it lacks, so no try before that tells more.
-        if (heldAfter[request.key]?.let { it >= endedReads.get() } == true) return false
+        if (isHeldBack(request)) return false
         val result = payUnderFirst(request, sats, fitting)
         Logger.info("Decided '$result' for a request an allowance covers", context = TAG)
         // Also when it stopped before the answer.

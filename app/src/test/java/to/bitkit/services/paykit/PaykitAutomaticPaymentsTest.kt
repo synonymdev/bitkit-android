@@ -137,6 +137,7 @@ class PaykitAutomaticPaymentsTest {
     private val entries = MutableStateFlow<List<PaykitAllowance>?>(listOf(allowance()))
     private var allowances = mock<PaykitWalletAllowances> {
         onBlocking { current() } doAnswer { entries.value.orEmpty() }
+        onBlocking { allowances() } doAnswer { entries.value.orEmpty() }
         onBlocking { listed(any()) } doAnswer {
             onListed()
             PaykitListedAllowances(entries.value.orEmpty(), hasAll = isListWhole)
@@ -158,6 +159,10 @@ class PaykitAutomaticPaymentsTest {
     }
     private val paid = mutableListOf<Triple<String, String, PaykitPaymentPlan?>>()
     private var isReconciled = true
+
+    /** How often Paykit was asked how its open payments ended, and what comes of it: whether it could tell. */
+    private var lookUps = 0
+    private var onLookUp: () -> Boolean = { true }
     private var isSessionRefused = false
     private var isPaused = false
     private var isInUse = true
@@ -3704,6 +3709,116 @@ class PaykitAutomaticPaymentsTest {
     /** As Paykit answers while it can't tell how an earlier payment under the Allowance ended. */
     private val heldByEarlier get() = refused(WalletException.NeedsUser(failure("allowance_execution_held")))
 
+    /** The Allowance while [sats] of its payments have no end that Paykit knows. */
+    private fun unfinished(sats: ULong) = listOf(allowance().copy(unfinishedSats = sats))
+
+    @Test
+    fun `an earlier payment that was cut off is looked up before the next one, which is made once`() = runTest {
+        startPaying()
+        val answers = listOf(heldByEarlier, refused(WalletException.RetryLater(failure("allowance_limit"))))
+        answers.forEachIndexed { index, answer ->
+            attemptId = "attempt$index"
+            entries.value = unfinished(700uL)
+            pay = { if (entries.value == unfinished(700uL)) answer else paidResult(it) }
+            val request = receive(index + 1)
+            onLookUp = {
+                assertEquals(index, paid.size, "It pays nothing by itself")
+                entries.value = unfinished(0uL)
+                true
+            }
+
+            sut.afterReceive()
+
+            assertEquals(index + 1, lookUps)
+            assertEquals(index + 1, paid.size)
+            assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+        }
+    }
+
+    @Test
+    fun `what stays unfinished is looked up once, not before each payment`() = runTest {
+        startPaying()
+        payingWallet.nodeRuns = false
+        fun payNext(seed: Int) {
+            attemptId = "attempt$seed"
+            receive(seed)
+        }
+        payNext(1)
+        sut.afterReceive()
+        assertEquals(0, lookUps, "Nothing is unfinished")
+
+        entries.value = unfinished(700uL)
+        sut.afterReceive()
+        assertEquals(0, lookUps, "Nothing is there to pay")
+
+        for (seed in 2..4) {
+            payNext(seed)
+            sut.afterReceive()
+        }
+        assertEquals(1, lookUps)
+
+        payingWallet.nodeRuns = true
+        for (seed in 5..6) {
+            payNext(seed)
+            sut.afterReceive()
+        }
+        assertEquals(2, lookUps, "The node can tell of more")
+
+        entries.value = unfinished(900uL)
+        for (seed in 7..8) {
+            payNext(seed)
+            sut.afterReceive()
+        }
+        assertEquals(3, lookUps, "Another one is unfinished")
+        assertEquals(8, paid.size)
+    }
+
+    @Test
+    fun `a payment held also after the look at earlier ones is made twice at most, then its request is the user's`() =
+        runTest {
+            startPaying()
+            entries.value = unfinished(700uL)
+            pay = { heldByEarlier }
+            // It says whether Paykit could be asked.
+            for ((index, isAnswered) in listOf(true, false).withIndex()) {
+                running = Running()
+                startPaying()
+                onLookUp = { isAnswered }
+                lookUps = 0
+                paid.clear()
+                val request = receive(index + 1)
+                sut.afterReceive()
+                assertEquals(1 to 1, lookUps to paid.size)
+                assertPaidByAllowance(request)
+
+                sut.afterReceive()
+                assertEquals(2 to 2, lookUps to paid.size)
+                assertLeftToUser(request)
+
+                sut.afterReceive()
+                assertEquals(2 to 2, lookUps to paid.size)
+                received.clear()
+            }
+        }
+
+    @Test
+    fun `a request canceled during the look at earlier payments isn't paid`() = runTest {
+        startPaying()
+        entries.value = unfinished(700uL)
+        val request = receive(1)
+        onLookUp = {
+            received[0] = received[0].copy(status = OneTimeRequestStatus.CANCELLED)
+            requests.notifyChanged()
+            true
+        }
+
+        sut.afterReceive()
+
+        assertEquals(1, lookUps)
+        assertEquals(emptyList(), paid)
+        assertEquals(PaykitIncomingRequest.Status.CANCELLED, status(request))
+    }
+
     @Test
     fun `a payment held only because the node is off stays the allowance's, and is made once that runs`() = runTest {
         val events = events()
@@ -6286,6 +6401,10 @@ class PaykitAutomaticPaymentsTest {
         isEnabled = isEnabled,
         enabledAtMs = enabledAtMs,
         isReconciled = { isReconciled },
+        lookUpPayments = {
+            lookUps++
+            onLookUp()
+        },
         hasUnjudgedMessage = { _, payee ->
             onUnjudgedAsked()
             PubkyPublicKeyFormat.fromBytes(payee) in unjudged

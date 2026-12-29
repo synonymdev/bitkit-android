@@ -4130,16 +4130,23 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    /**
-     * Lets Paykit ask how its open payments ended and handles what it learned. Returns the payments it couldn't tell
-     * of, now or before, as it says so only until that is acknowledged. While those from before can't be read they are
-     * the [known] ones. Null when it couldn't ask, or named none and what it learned wasn't handled.
-     */
     private suspend fun resumePayments(
         wallet: NativeWallet,
         known: Set<String> = emptySet(),
     ): PaykitUncertainPayments? {
         letListsBeRead(wallet)
+        return lookUpPayments(wallet, known)
+    }
+
+    /**
+     * Lets Paykit ask how its open payments ended and handles what it learned. Returns the payments it couldn't tell
+     * of, now or before, as it says so only until that is acknowledged. While those from before can't be read they are
+     * the [known] ones. Null when it couldn't ask, or named none and what it learned wasn't handled.
+     */
+    internal suspend fun lookUpPayments(
+        wallet: NativeWallet,
+        known: Set<String> = emptySet(),
+    ): PaykitUncertainPayments? {
         // Kept before the outcomes are handled, as that can fail, and a read can end meanwhile.
         var resumed: PaykitUncertainPayments? = null
         val isHandled = runSuspendCatching {
