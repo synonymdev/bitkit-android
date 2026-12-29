@@ -37,6 +37,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -180,6 +182,7 @@ class PaykitAutomaticPaymentsTest {
             },
         )
     }
+    private var requestsDispatcher: CoroutineDispatcher = Dispatchers.Unconfined
     private var running = Running()
     private val requests get() = running.requests
     private val sut get() = running.sut
@@ -2182,7 +2185,8 @@ class PaykitAutomaticPaymentsTest {
         }
         val byHand = launch(UnconfinedTestDispatcher(testScheduler)) {
             val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
-            requests.pay(received.single().id, plan, destination) { true }
+            // Its screen is gone, as nothing is paid automatically before that.
+            requests.pay(received.single().id, plan, destination) { false }
         }
         assertEquals(setOf(request), requests.paying.value)
 
@@ -2342,6 +2346,133 @@ class PaykitAutomaticPaymentsTest {
         byHandEnds.complete(Unit)
         byHand.join()
         assertEquals(emptySet(), requests.paying.value)
+    }
+
+    @Test
+    fun `a payment by hand goes before the automatic ones that haven't begun, and each is paid once`() = runTest {
+        startPaying()
+        val covered = (1..10).map { receive(it) }
+        val order = mutableListOf<String>()
+        val isRead = CompletableDeferred<Unit>()
+        var reads = 0
+        val byHand = received[6].id
+        whenever(nativeWallet.payRequest(any(), any())).doSuspendableAnswer {
+            order += PaykitIncomingRequest.key(byHand)
+            paidResult(byHand)
+        }
+        pay = { id ->
+            order += PaykitIncomingRequest.key(id)
+            if (order.size == 3) {
+                // The user pays the seventh now, for which the feed is read first.
+                nowMs += MINUTE
+                onReceive = {
+                    reads++
+                    isRead.await()
+                    report()
+                }
+                payByHand(byHand)
+            }
+            paidResult(id)
+        }
+
+        val pass = startPass()
+        assertEquals(covered.take(3), order)
+        assertEquals(1, reads, "The next automatic payment waits before it reads anything")
+        assertTrue(pass.isActive)
+
+        isRead.complete(Unit)
+        pass.join()
+        assertEquals(covered.take(3) + covered[6] + covered.subList(3, 6) + covered.drop(7), order)
+    }
+
+    @Test
+    fun `automatic payments read and pay nothing while the user waits for one by hand, and go on by themselves`() =
+        runTest {
+            startPaying()
+            val request = receive(1)
+            val answer = CompletableDeferred<Unit>()
+            val byHand = payOtherByHand { answer.await() }
+            clearInvocations(nativeWallet)
+
+            val pass = startPass()
+            assertTrue(pass.isActive)
+            verify(nativeWallet, never()).requests()
+            assertEquals(emptyList(), paid)
+
+            answer.complete(Unit)
+            byHand.join()
+            pass.join()
+            assertEquals(listOf(request), paid.map { it.first })
+        }
+
+    @Test
+    fun `automatic payments go on once the screen of the payment by hand is gone, whose answer is still to come`() =
+        runTest {
+            requestsDispatcher = UnconfinedTestDispatcher(testScheduler)
+            startPaying()
+            val request = receive(1)
+            var isShown = true
+            val byHand = payOtherByHand({ isShown }) { awaitCancellation() }
+            val pass = startPass()
+            advanceTimeBy(5.seconds)
+            assertEquals(emptyList(), paid)
+
+            isShown = false
+            advanceTimeBy(1.seconds)
+            runCurrent()
+            assertTrue(pass.isCompleted)
+            assertEquals(listOf(request), paid.map { it.first })
+            assertFalse(byHand.isCancelled)
+        }
+
+    @Test
+    fun `what ends while automatic payments wait for one by hand isn't paid after it`() = runTest {
+        startPaying()
+        val ends = listOf<Pair<() -> Unit, () -> Unit>>(
+            { entries.value = listOf(allowance().copy(lifecycle = AllowanceStatus.ENDED)) } to
+                { entries.value = listOf(allowance()) },
+            { isEnabled.value = false } to { isEnabled.value = true },
+            { received[received.lastIndex] = received.last().copy(status = OneTimeRequestStatus.CANCELLED) } to {},
+        )
+        ends.forEachIndexed { index, (end, undo) ->
+            receive(index + 1)
+            val answer = CompletableDeferred<Unit>()
+            val byHand = payOtherByHand { answer.await() }
+            val pass = startPass()
+            assertTrue(pass.isActive, "$index")
+
+            end()
+            answer.complete(Unit)
+            byHand.join()
+            pass.join()
+
+            assertEquals(emptyList(), paid, "$index")
+            received.clear()
+            undo()
+        }
+    }
+
+    @Test
+    fun `a pass that waits for a payment by hand ends with its wallet, and the next one pays`() = runTest {
+        startPaying()
+        val request = receive(1)
+        val answer = CompletableDeferred<Unit>()
+        val byHand = payOtherByHand { answer.await() }
+        val pass = startPass()
+        // As at a sign-out or a wipe, which waits for nothing here.
+        pass.cancelAndJoin()
+
+        val ofClosed = startPass()
+        val open = openWallet
+        openWallet = { null }
+        answer.complete(Unit)
+        byHand.join()
+        ofClosed.join()
+        assertEquals(emptyList(), paid)
+
+        openWallet = open
+        sut.pay()
+        assertEquals(listOf(request), paid.map { it.first })
     }
 
     @Test
@@ -4992,10 +5123,31 @@ class PaykitAutomaticPaymentsTest {
     }
 
     /** The user pays the request that came last. */
-    private fun TestScope.payByHand() = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+    private fun TestScope.payByHand(
+        id: RequestId = received.last().id,
+        screen: PaykitPaymentScreen = PaykitPaymentScreen { true },
+    ) = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
         val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING)
-        requests.pay(received.last().id, plan, destination) { true }
+        requests.pay(id, plan, destination, screen = screen)
     }
+
+    /** The user pays another contact by hand, and Paykit answers with what [answer] gives. */
+    private suspend fun TestScope.payOtherByHand(
+        screen: PaykitPaymentScreen = PaykitPaymentScreen { true },
+        answer: suspend () -> Unit,
+    ): Job {
+        val id = RequestId(OTHER_PAYEE_BYTES, ByteArray(32) { 99 })
+        whenever(nativeWallet.payRequest(any(), any())).doSuspendableAnswer {
+            // Another payment can be staged from now on.
+            plans.began("attempt")
+            answer()
+            refused(WalletException.NotSent(failure("no_destination")))
+        }
+        return payByHand(id, screen)
+    }
+
+    private fun TestScope.startPass() =
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.pay() }
 
     /** A read of the feed, which must not wait for a payment. */
     private fun TestScope.readOn() {
@@ -5413,7 +5565,7 @@ class PaykitAutomaticPaymentsTest {
         orderPayments = mock(),
         receipts = mock(),
         rails = { mock() },
-        ioDispatcher = Dispatchers.Unconfined,
+        ioDispatcher = requestsDispatcher,
         clock = clock,
         isPaused = { isPaused },
         covered = { incoming, tried -> sut.covered(incoming, tried) },

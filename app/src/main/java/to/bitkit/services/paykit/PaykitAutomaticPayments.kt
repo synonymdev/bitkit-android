@@ -416,6 +416,8 @@ class PaykitAutomaticPayments internal constructor(
     internal suspend fun pay() = withContext(ioDispatcher) {
         passMutex.withLock {
             logged {
+                // A payment the user waits for goes first, and what is asked here is asked after it.
+                requests().awaitPaymentsByHand()
                 val wallet = wallet() ?: return@logged
                 val paying = startNew(wallet)
                 if (paying.isNotEmpty() && isReconciled(wallet)) payCovered(paying)
@@ -741,6 +743,7 @@ class PaykitAutomaticPayments internal constructor(
     private val List<PaykitIncomingRequest>.keys: Set<String> get() = map { it.key }.toSet()
 
     private suspend fun payCovered(atStart: List<PaykitAllowance>) {
+        requests().awaitPaymentsByHand()
         val received = requests().receivedRequests()
         val keptAtStart = journal.read()
         received.forEach { logLeftToUser(it, atStart, keptAtStart) }
@@ -749,6 +752,7 @@ class PaykitAutomaticPayments internal constructor(
             .mapNotNull { request -> request.sats?.let { request to it } }
         var hasStarted = false
         for ((request, sats) in unanswered) {
+            requests().awaitPaymentsByHand()
             // A payment can take a while, and Allowances can end, pause or be turned off meanwhile. All by one read, as
             // one whose check ends between two would be in neither.
             val listed = allowances.current()
@@ -773,6 +777,7 @@ class PaykitAutomaticPayments internal constructor(
         }
         if (!hasStarted) return
         // The Allowances show what they paid.
+        requests().awaitPaymentsByHand()
         allowances.refresh()
     }
 
