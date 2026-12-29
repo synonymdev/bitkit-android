@@ -1500,7 +1500,7 @@ class PaykitWalletRequests internal constructor(
     private suspend fun periodDestinations(
         request: PaykitIncomingRequest,
         isReviewed: Boolean,
-        onRead: () -> Unit = {},
+        onRead: suspend () -> Unit = {},
     ): List<PaykitDestination> = withContext(ioDispatcher) {
         val period = request.period ?: throw PaykitRequestsError.NoDestination()
         val wallet = openWallet()
@@ -2556,7 +2556,7 @@ class PaykitWalletRequests internal constructor(
      */
     private suspend fun proposedDestinations(
         request: PaykitIncomingRequest,
-        onRead: () -> Unit,
+        onRead: suspend () -> Unit,
     ): List<PaykitDestination>? {
         val startsAt = request.period?.startsAt?.toLong() ?: return null
         if (startsAt > clock.nowMs()) return null

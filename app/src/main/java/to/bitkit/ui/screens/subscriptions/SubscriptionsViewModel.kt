@@ -207,9 +207,8 @@ class SubscriptionsViewModel @Inject constructor(
         if (isShown() && actions.tellsUnconfirmed(subject)) ToastEventBus.sendUnconfirmed(context)
     }
 
-    /** Whether Paykit accepted the subscription [subject] that the user swiped for, while its lists are still read. */
-    fun isAccepted(subject: Subject): Boolean =
-        underWay.value[subject] == Action.ACCEPT && actions.isAnswered(subject)
+    /** See [PaykitActionsUnderWay.isAccepted]. */
+    fun isAccepted(subject: Subject): Boolean = actions.isAccepted(subject)
 
     private fun received(subscription: PaykitSubscription) =
         received[subscription.id] ?: throw PaykitRequestsError.UnknownRequest()

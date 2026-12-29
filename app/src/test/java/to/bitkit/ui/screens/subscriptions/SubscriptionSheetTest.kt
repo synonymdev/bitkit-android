@@ -78,6 +78,7 @@ class SubscriptionSheetTest {
         manualOnly = false,
         recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L),
     )
+    private val subject: Subject = Subject.Subscription(proposal.key)
     private val running = proposal.copy(isSubscribed = true)
     private val canceled = proposal.copy(status = PaykitIncomingRequest.Status.CANCELLED, acceptedAtMs = 1L)
 
@@ -257,7 +258,6 @@ class SubscriptionSheetTest {
                 PaykitSubscriptionAcceptance.Kept
             }
         }
-        val subject = Subject.Subscription(proposal.key)
         var presentation by mutableIntStateOf(0)
         val viewModel = createViewModel()
         composeRule.setContent {
@@ -283,30 +283,47 @@ class SubscriptionSheetTest {
     }
 
     @Test
-    fun `an acceptance answered after its sheet closed for that opens no payment, and nothing says that it went out`() {
+    fun `an acceptance answered after the wait opens no payment, also while its sheet is still there`() {
         val answer = CompletableDeferred<Unit>()
         stubSlowSubscribe { answer.await() }
         val viewModel = createViewModel()
-        var isOpen by mutableStateOf(true)
-        composeRule.setContent {
-            AppThemeSurface { if (isOpen) Sheet(SubscriptionRoute.Review(proposal.key), viewModel) }
-        }
+        composeRule.setContent { AppThemeSurface { Sheet(SubscriptionRoute.Review(proposal.key), viewModel) } }
         composeRule.waitForIdle()
         swipe()
         pass(ANSWER_WAIT)
         assertEquals(1, closed)
         assertUnconfirmed()
-
-        isOpen = false
-        composeRule.waitForIdle()
         toasts.clear()
+
         answer.complete(Unit)
         composeRule.waitForIdle()
 
         assertEquals(PaykitSubscription.State.ACTIVE, viewModel.uiState.value.subscriptions.single().state)
         assertEquals(emptyList(), opened)
+        assertSubscribed(false)
+        assertEquals(1, closed)
         assertEquals(emptyList(), toasts)
         verifyBlocking(requests) { subscribe(any()) }
+    }
+
+    @Test
+    fun `the review doesn't say that the user subscribed while the sheet of the payment due takes long to open`() {
+        requests.stub {
+            onBlocking { subscribe(any()) } doSuspendableAnswer {
+                actions.onAnswered(subject)
+                PaykitSubscriptionAcceptance.Sent(PaykitFirstPayment(running))
+            }
+        }
+        show(SubscriptionRoute.Review(proposal.key))
+        swipe()
+        assertEquals(mapOf(subject to Action.ACCEPT), actions.actions.value, "The list doesn't show it yet")
+
+        pass(ANSWER_WAIT)
+
+        assertSubscribed(false)
+        assertEquals(listOf(PaykitFirstPayment(running)), opened)
+        assertEquals(0, closed)
+        assertEquals(emptyList(), toasts)
     }
 
     @Test
@@ -316,10 +333,10 @@ class SubscriptionSheetTest {
             onBlocking { subscribe(any()) } doSuspendableAnswer {
                 for (step in steps.take(2)) {
                     step.await()
-                    actions.onStep(Subject.Subscription(proposal.key))
+                    actions.onStep(subject)
                 }
                 steps[2].await()
-                actions.onAnswered(Subject.Subscription(proposal.key))
+                actions.onAnswered(subject)
                 received = running
                 steps[3].await()
                 PaykitSubscriptionAcceptance.Sent(PaykitFirstPayment(running))
@@ -347,7 +364,7 @@ class SubscriptionSheetTest {
         val step = CompletableDeferred<Unit>()
         stubSlowSubscribe {
             step.await()
-            actions.onStep(Subject.Subscription(proposal.key))
+            actions.onStep(subject)
             awaitCancellation()
         }
         show(SubscriptionRoute.Review(proposal.key))
@@ -375,23 +392,70 @@ class SubscriptionSheetTest {
     @Test
     fun `the sheet says that the user subscribed when only the read of the list takes long`() {
         val read = CompletableDeferred<Unit>()
-        stubSlowSubscribe()
-        requests.stub {
-            onBlocking { recurringRequests() } doSuspendableAnswer {
-                if (received == running) read.await()
-                listOfNotNull(received)
-            }
-        }
+        stubSlowList(read)
 
         assertSubscribedWithoutPayment(read)
     }
 
     @Test
-    fun `the review of a proposal being ended never says that the user subscribed`() {
-        val subject = Subject.Subscription(proposal.key)
+    fun `the sheet says so too when a read of the feed ended the acceptance before the list was read`() {
         val read = CompletableDeferred<Unit>()
-        CoroutineScope(Dispatchers.Unconfined).launch { actions.run(Action.END, subject) { read.await() } }
-        actions.onAnswered(subject)
+        stubSlowList(read)
+
+        assertSubscribedWithoutPayment(read) {
+            actions.feedWasRead(actions.feedReadBegins())
+            assertEquals(emptyMap(), actions.actions.value)
+        }
+    }
+
+    @Test
+    fun `the review closes when the subscription ended while the read of its first payment takes long`() {
+        val read = CompletableDeferred<Unit>()
+        stubSlowSubscribe(afterAnswer = { read.await() })
+        show(SubscriptionRoute.Review(proposal.key))
+        swipe()
+        received = canceled
+        requestChanges.tryEmit(Unit)
+        composeRule.waitForIdle()
+        assertEquals(0, closed)
+
+        pass(ANSWER_WAIT)
+        assertEquals(1, closed)
+        assertSubscribed(false)
+
+        read.complete(Unit)
+        composeRule.waitForIdle()
+        assertEquals(1, closed)
+        assertEquals(emptyList(), opened)
+    }
+
+    @Test
+    fun `the review closes also when a sign-out took its acceptance off what is under way`() {
+        val answer = CompletableDeferred<Unit>()
+        stubSlowSubscribe { answer.await() }
+        show(SubscriptionRoute.Review(proposal.key))
+        swipe()
+        actions.reset()
+        composeRule.waitForIdle()
+
+        pass(ANSWER_WAIT)
+        assertEquals(1, closed)
+
+        answer.complete(Unit)
+        composeRule.waitForIdle()
+        assertEquals(emptyList(), opened)
+        assertSubscribed(false)
+    }
+
+    @Test
+    fun `the review of a proposal being ended never says that the user subscribed`() {
+        val read = CompletableDeferred<Unit>()
+        CoroutineScope(Dispatchers.Unconfined).launch {
+            actions.run(Action.END, subject) {
+                actions.onAnswered(subject)
+                read.await()
+            }
+        }
         show(SubscriptionRoute.Review(proposal.key))
 
         pass(ANSWER_WAIT)
@@ -633,17 +697,30 @@ class SubscriptionSheetTest {
     ) = requests.stub {
         onBlocking { subscribe(any()) } doSuspendableAnswer {
             answer()
-            actions.onAnswered(Subject.Subscription(proposal.key))
+            actions.onAnswered(subject)
             received = running
             afterAnswer()
             PaykitSubscriptionAcceptance.Sent(PaykitFirstPayment(running))
         }
     }
 
+    /** An acceptance that starts with a payment, after which the list only comes with [read]. */
+    private fun stubSlowList(read: CompletableDeferred<Unit>) {
+        stubSlowSubscribe()
+        requests.stub {
+            onBlocking { recurringRequests() } doSuspendableAnswer {
+                if (received == running) read.await()
+                listOfNotNull(received)
+            }
+        }
+    }
+
     /** Paykit accepted, and what is read after that only comes [late], once the sheet said so. */
-    private fun assertSubscribedWithoutPayment(late: CompletableDeferred<Unit>) {
+    private fun assertSubscribedWithoutPayment(late: CompletableDeferred<Unit>, meanwhile: () -> Unit = {}) {
         show(SubscriptionRoute.Review(proposal.key))
         swipe()
+        meanwhile()
+        composeRule.waitForIdle()
         pass(ANSWER_WAIT - 1.seconds)
         assertSubscribed(false)
         pass(1.seconds)

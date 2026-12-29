@@ -6,6 +6,7 @@ import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -17,6 +18,8 @@ import kotlinx.coroutines.withContext
 import to.bitkit.ext.runSuspendCatching
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /**
  * The answers and changes to subscriptions and Allowances that aren't over yet. They belong to the app and not to the
@@ -89,8 +92,16 @@ class PaykitActionsUnderWay(
             get() = endedAt != null && (isListed || !mayBeRefused || action == Action.PROPOSE)
     }
 
+    // Marks the call an entry is for, so that one from before a [reset] says nothing about a later one.
+    private class Call(val entry: Entry) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<Call>
+    }
+
     private val lock = Any()
     private val entries = mutableMapOf<Subject, Entry>()
+
+    // Those whose [run] isn't over, also when [feedWasRead] ended the action while [run] still reads the list.
+    private val running = mutableMapOf<Subject, Entry>()
 
     // Numbers the reads of the feed and the calls that went through in the order they came.
     private var order = 0L
@@ -103,8 +114,8 @@ class PaykitActionsUnderWay(
     private val _steps = MutableStateFlow<ImmutableMap<Subject, Int>>(persistentMapOf())
 
     /**
-     * How many steps of what is under way are over, as [onStep] and [onAnswered] tell. One more says that Paykit's
-     * server answers, however slowly, so whoever waits only for so long waits anew.
+     * How many steps of each acceptance are over, as [onStep] and [onAnswered] tell. One more says that Paykit's server
+     * answers, however slowly, so whoever waits only for so long waits anew.
      */
     val steps: StateFlow<ImmutableMap<Subject, Int>> = _steps.asStateFlow()
 
@@ -153,7 +164,7 @@ class PaykitActionsUnderWay(
     ): Result<T>? {
         val entry = Entry(action)
         if (!enter(on, entry)) return null
-        return withContext(NonCancellable) {
+        return withContext(NonCancellable + Call(entry)) {
             try {
                 runSuspendCatching { call() }.onSuccess {
                     onWentThrough(on, entry, newId(it))
@@ -163,6 +174,7 @@ class PaykitActionsUnderWay(
                     if (isUnderWay(on, entry)) onFailed(it)
                 }
             } finally {
+                onRunOver(on, entry)
                 if (entry.endedAt == null || entry.isListed) leave(on, entry)
                 if (isUnderWay(on, entry)) onAwaitsRead()
             }
@@ -171,21 +183,29 @@ class PaykitActionsUnderWay(
 
     /**
      * Paykit answered the call on [subject], and kept nothing of it to send it later. What is read after that can take
-     * long, and the action stays under way until then.
+     * long, and the action stays under way until then. Only the call itself says so, from within [run].
      */
-    fun onAnswered(subject: Subject) = synchronized(lock) {
-        entries[subject]?.isAnswered = true
-        onStep(subject)
+    suspend fun onAnswered(subject: Subject) = report(subject) {
+        it.isAnswered = true
+        it.steps++
     }
 
-    /** Whether Paykit answered the call on [subject], which is still under way, as [onAnswered] says. */
-    fun isAnswered(subject: Subject): Boolean = synchronized(lock) { entries[subject]?.isAnswered == true }
+    /** A step of the call on [subject] is over, see [steps]. Only the call itself says so, from within [run]. */
+    suspend fun onStep(subject: Subject) = report(subject) { it.steps++ }
 
-    /** A step of the call on [subject] is over, see [steps]. */
-    fun onStep(subject: Subject): Unit = synchronized(lock) {
-        val entry = entries[subject] ?: return@synchronized
-        entry.steps++
-        publish()
+    /** Whether Paykit accepted [subject], as [onAnswered] says, while that is under way or its lists are still read. */
+    fun isAccepted(subject: Subject): Boolean = synchronized(lock) {
+        val entry = running[subject] ?: entries[subject]
+        entry?.action == Action.ACCEPT && entry.isAnswered
+    }
+
+    private suspend fun report(subject: Subject, change: (Entry) -> Unit) {
+        val entry = currentCoroutineContext()[Call]?.entry ?: return
+        synchronized(lock) {
+            if (running[subject] !== entry) return
+            change(entry)
+            publish()
+        }
     }
 
     /**
@@ -220,14 +240,22 @@ class PaykitActionsUnderWay(
     /** The identity they were for signed out. */
     fun reset() = synchronized(lock) {
         entries.clear()
+        running.clear()
         publish()
     }
 
     private fun enter(subject: Subject, entry: Entry): Boolean = synchronized(lock) {
         if (subject in entries) return@synchronized false
         entries[subject] = entry
+        running[subject] = entry
         publish()
         true
+    }
+
+    private fun onRunOver(subject: Subject, entry: Entry) = synchronized(lock) {
+        if (running[subject] !== entry) return@synchronized
+        running -= subject
+        publish()
     }
 
     private fun isUnderWay(subject: Subject, entry: Entry): Boolean = synchronized(lock) { entries[subject] === entry }
@@ -253,7 +281,8 @@ class PaykitActionsUnderWay(
     }
 
     private fun publish() {
-        _steps.update { entries.mapValues { it.value.steps }.toImmutableMap() }
+        val acceptances = (entries + running).filterValues { it.action == Action.ACCEPT }
+        _steps.update { acceptances.mapValues { it.value.steps }.toImmutableMap() }
         _actions.update { entries.mapValues { it.value.action }.toImmutableMap() }
     }
 }
