@@ -756,9 +756,12 @@ class WalletRepoTest : BaseUnitTest() {
         testScheduler.runCurrent()
         assertEquals(balanceWithSpark, sut.balanceState.value)
 
-        sparkState.update { it.copy(hasSynced = true, hasReadSinceSync = true) }
+        sparkState.update { it.copy(hasSynced = true) }
         testScheduler.runCurrent()
+        assertEquals(balanceWithSpark, sut.balanceState.value)
 
+        sparkState.update { it.copy(hasReadSinceSync = true) }
+        testScheduler.runCurrent()
         assertEquals(90_000uL, sut.balanceState.value.sparkBalanceSats)
     }
 
