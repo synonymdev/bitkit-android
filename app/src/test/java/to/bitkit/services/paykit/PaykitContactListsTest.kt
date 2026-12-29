@@ -2123,6 +2123,26 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a contact added just before a deletion of all gets no list once that is over`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        // Bob's first list waits while another app of the identity removes both.
+        val answer = CompletableDeferred<Unit>()
+        whenever(backupRepo.awaitReservationImport()).doSuspendableAnswer { answer.await() }
+        sut.contactsSaving(wallet, listOf(BOB))
+        sut.contactSaved(wallet, BOB)
+        runCurrent()
+        peers.clear()
+
+        sut.whileDeletingAll { sut.takeAllBack(wallet, emptyList()) { it() } }
+        answer.complete(Unit)
+        runCurrent()
+
+        assertEquals(emptyList(), seen())
+    }
+
+    @Test
     fun `a list being made as a deletion of all contacts begins is taken back and never sent`() = test {
         val wallet = wallet()
         val answer = CompletableDeferred<Unit>()

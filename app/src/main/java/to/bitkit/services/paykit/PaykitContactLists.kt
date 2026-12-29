@@ -338,7 +338,8 @@ class PaykitContactLists internal constructor(
         try {
             return delete()
         } finally {
-            // Whom a pass under way read before is no contact any more.
+            // Whom a pass under way knows from before is no contact any more. The next one reads who still is.
+            added.clear()
             contactsVersion.incrementAndGet()
             isDeletingAll = false
             passes.update { it?.plus(1) }
