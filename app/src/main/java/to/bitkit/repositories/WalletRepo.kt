@@ -20,6 +20,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
@@ -163,6 +164,15 @@ class WalletRepo @Inject constructor(
                     Logger.error("Failed to refresh receive state for event '${update.event}'", it, context = TAG)
                 }
             }
+        }
+        repoScope.launch {
+            // A channel payment lowers Spending, which is otherwise read again only after the node's next sync.
+            // Payments that succeed during a read share the next one.
+            lightningRepo.nodeEventUpdates
+                .filter { it.event is Event.PaymentSuccessful }
+                .conflate()
+                // A child per read: one that a wallet change cancels leaves the collection running.
+                .collect { coroutineScope { launch { syncBalances() } } }
         }
         repoScope.launch {
             hwWalletRepo.wallets.collect { wallets ->

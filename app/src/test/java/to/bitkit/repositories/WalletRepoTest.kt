@@ -32,6 +32,7 @@ import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.Network
+import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.SyncType
 import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.WordCount
@@ -350,6 +351,66 @@ class WalletRepoTest : BaseUnitTest() {
         sparkState.update { it.copy(balanceSats = 10_000uL) }
         testScheduler.runCurrent()
         verify(deriveBalanceStateUseCase, never()).invoke()
+    }
+
+    @Test
+    fun `payments that succeed during a balance read share one more read`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        val release = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever(deriveBalanceStateUseCase.invoke()).doSuspendableAnswer {
+            if (reads++ == 0) release.await()
+            Result.success(BalanceState())
+        }
+        sut = createSut()
+        val succeeded = NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL))
+
+        events.emit(succeeded)
+        testScheduler.runCurrent()
+        assertEquals(1, reads)
+
+        repeat(90) { events.emit(succeeded) }
+        testScheduler.runCurrent()
+        assertEquals(1, reads)
+
+        release.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(2, reads)
+    }
+
+    @Test
+    fun `only a payment that succeeded reads the balance`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        sut = createSut()
+
+        events.emit(NodeEventUpdate(Event.PaymentFailed("payment", "hash", PaymentFailureReason.UNEXPECTED_ERROR)))
+        events.emit(NodeEventUpdate(Event.PaymentReceived("received", "other", 1000uL, emptyList())))
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase, never()).invoke()
+
+        events.emit(NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL)))
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase).invoke()
+    }
+
+    @Test
+    fun `a balance read refused while the wallet is replaced does not end the later ones`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        sut = createSut()
+        val succeeded = NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL))
+
+        vssClients.withSuspendedClients(shutdown = {}) {
+            events.emit(succeeded)
+            testScheduler.runCurrent()
+            verify(deriveBalanceStateUseCase, never()).invoke()
+        }
+
+        events.emit(succeeded)
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase).invoke()
     }
 
     @Test
