@@ -16,6 +16,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.SavedStateHandle
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
@@ -162,6 +163,25 @@ class SendConfirmApprovalTest {
             composeRule.waitForIdle()
 
             assertEquals(if (feeSats == 250L) listOf(shown) else emptyList(), released)
+        }
+    }
+
+    @Test
+    fun `a swipe under way does not count once the comment or a tag is another one`() {
+        val tagged = reviewed.copy(selectedTags = persistentListOf("Lunch"), comment = "Thanks")
+        shown = tagged
+        renderSend()
+        for (changed in listOf(tagged.copy(comment = "Thank you"), tagged.copy(selectedTags = persistentListOf()))) {
+            dragPastThreshold()
+
+            composeRule.runOnUiThread { shown = changed }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+            composeRule.waitForIdle()
+            assertEquals(emptyList(), released)
+
+            composeRule.runOnUiThread { shown = tagged }
+            composeRule.waitForIdle()
         }
     }
 

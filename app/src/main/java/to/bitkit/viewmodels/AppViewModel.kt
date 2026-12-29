@@ -9450,8 +9450,8 @@ internal fun SendUiState.canSwipeToPay() = isAmountInputValid &&
     !(payMethod == SendMethod.ONCHAIN && onchainFeeUi.isLoading)
 
 /**
- * What a swipe on Confirm approves: how much is paid, to whom and how. The fee of a Lightning payment is left out, as
- * its estimate comes in while the review can be swiped already.
+ * What a swipe on Confirm approves: how much is paid, to whom and how, with its comment and tags. The fee of a
+ * Lightning payment is left out, as its estimate comes in while the review can be swiped already.
  */
 internal fun SendUiState.swipeTerms(): List<Any?> = listOf(
     amount,
@@ -9462,6 +9462,8 @@ internal fun SendUiState.swipeTerms(): List<Any?> = listOf(
     selectedFundingSource(),
     spendingOnchain,
     onchainFeeUi.sats.takeIf { payMethod == SendMethod.ONCHAIN },
+    comment,
+    selectedTags,
 )
 
 private fun SendUiState.selectedFundingSource(): SendFundingSource = when {
