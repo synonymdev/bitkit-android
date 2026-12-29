@@ -3667,13 +3667,13 @@ class PubkyRepo @Inject constructor(
                     if (isFirst) {
                         launch {
                             delay(CONTACT_REFRESH_BATCH_WINDOW)
-                            showFollows()
+                            showFollows(signIn)
                         }
                     }
                 }
                 coroutineContext.cancelChildren()
             }
-            showFollows()
+            showFollows(signIn)
         }.onFailure { Logger.info("Ended looking up follows with the Pubky sign-in", context = TAG) }
     }
 
@@ -3688,9 +3688,9 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    private suspend fun showFollows() {
+    private suspend fun showFollows(signIn: PubkySignIn) {
         val lookup = currentCoroutineContext().job
-        synchronized(contactsLock) { if (lookup.isActive) showFoundFollows() }
+        synchronized(contactsLock) { if (lookup.isActive && isCurrent(signIn)) showFoundFollows() }
     }
 
     // Under [contactsLock]. What is found always belongs to the pending import, as its look-ups end with it.
