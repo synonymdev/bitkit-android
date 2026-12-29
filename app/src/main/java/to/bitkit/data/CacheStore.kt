@@ -238,6 +238,11 @@ class CacheStore internal constructor(
         }
     }
 
+    /** Drops the contacts kept for [paymentIds], as [AppCacheData.paykitPaymentContacts] has them. */
+    suspend fun removePaykitPaymentContacts(paymentIds: Set<String>) {
+        store.updateData { it.copy(paykitPaymentContacts = it.paykitPaymentContacts - paymentIds) }
+    }
+
     suspend fun removePendingLightningMessage(paymentHash: String) {
         if (paymentHash !in store.data.first().pendingLightningMessages) return
         store.updateData { it.copy(pendingLightningMessages = it.pendingLightningMessages - paymentHash) }
@@ -564,7 +569,7 @@ data class AppCacheData(
     val paykitSwapHolds: Map<String, PaykitSwapHold> = mapOf(),
     /** Notes of payment requests, sent or paid, whose invoice has no description, by lowercase payment hash. */
     val paykitRequestNotes: Map<String, String> = mapOf(),
-    /** Contacts of Paykit payments whose activity was not recorded yet, by lowercase payment hash or txid. */
+    /** Contacts of Paykit payments, by lowercase payment hash or txid, kept until their activity has them for good. */
     val paykitPaymentContacts: Map<String, String> = mapOf(),
     /**
      * When a Spark leaf optimization last ran or was cut short, in epoch milliseconds; cleared once it completed or

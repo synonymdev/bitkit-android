@@ -3806,6 +3806,23 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `kept paykit contacts are only dropped before spark connects, when it records nothing`() = test {
+        whenever(sparkService.isConnected).thenReturn(false)
+        val sut = createSut()
+
+        sut.start(0).getOrThrow()
+        inOrder(activityRepo, sparkService) {
+            verifyBlocking(activityRepo) { dropSettledPaymentContacts() }
+            verifyBlocking(sparkService) { connect(any(), any()) }
+        }
+
+        clearInvocations(activityRepo)
+        whenever(sparkService.isConnected).thenReturn(true)
+        sut.start(0).getOrThrow()
+        verify(activityRepo, never()).dropSettledPaymentContacts()
+    }
+
+    @Test
     fun `a paykit withdrawal reported while spark records it gets its contact`() = test {
         whenever { sparkService.listPayments() }.thenReturn(listOf(contactWithdrawal()))
         cacheData.value =

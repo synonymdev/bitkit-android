@@ -101,6 +101,15 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the contacts kept for paykit payments stay until they are dropped`() = test {
+        for (id in listOf("HASH", "txid", "other")) sut.addPaykitPaymentContact(id, "contact")
+
+        sut.removePaykitPaymentContacts(setOf("hash", "txid"))
+
+        assertEquals(mapOf("other" to "contact"), sut.data.first().paykitPaymentContacts)
+    }
+
+    @Test
     fun `the contacts kept under a jade's older id move in one write`() = test {
         val ids = listOf("waiting", "kept", "shown", "removed")
         val (waiting, kept, shown) = ids.map { scopedActivityId("jade:new", it) }
