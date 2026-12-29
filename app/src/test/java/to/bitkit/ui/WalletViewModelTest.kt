@@ -3,6 +3,7 @@ package to.bitkit.ui
 import android.app.Activity
 import android.content.Context
 import app.cash.turbine.test
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -21,12 +22,14 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.ChannelDataMigration
+import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.PeerDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
@@ -169,6 +172,27 @@ class WalletViewModelTest : BaseUnitTest() {
         nodeServiceFgState = nodeServiceFgState,
         sparkRepo = sparkRepo,
     )
+
+    @Test
+    fun `the send limit follows a channel that is usable again before the first sync`() = test {
+        fun channel(isBack: Boolean) = mock<ChannelDetails> { on { isUsable } doReturn isBack }
+        fun running(isBack: Boolean) = LightningState(
+            nodeLifecycleState = NodeLifecycleState.Running,
+            channels = listOf(channel(isBack)).toImmutableList(),
+        )
+        lightningState.value = running(isBack = false)
+        val following = launch { sut.followUsableChannels() }
+        verify(walletRepo, never()).refreshMaxSendLightning()
+
+        lightningState.value = running(isBack = true)
+        verify(walletRepo).refreshMaxSendLightning()
+
+        // Found before Send opened: it refreshes the limit as it opens.
+        following.cancel()
+        val reopened = launch { sut.followUsableChannels() }
+        verify(walletRepo, times(2)).refreshMaxSendLightning()
+        reopened.cancel()
+    }
 
     @Test
     fun `clear cleanup state resumes deferred rn migration`() = test {
