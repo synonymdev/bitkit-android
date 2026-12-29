@@ -3958,9 +3958,10 @@ class PaykitWalletService @Inject constructor(
                         }.isFailure
                         if (isClosed) return
                         requests.get().showRead(wallet, hasEvents = parts.show())
-                        passes.ask()
                         wasRead(last)
                         parts.end()
+                        // After those, as a pass first lets what the last read brought be shown.
+                        passes.ask()
                     } else {
                         endRead()
                     }
