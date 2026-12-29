@@ -449,6 +449,17 @@ class AppViewModel @Inject constructor(
         .map { it > 0 }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    /** Whether Spending is surely too low for the request under review, so that it doesn't wait for the node. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val isRequestShortWithoutNode: StateFlow<Boolean> = _sendUiState
+        .map { state -> state.paykitRoute?.takeIf { state.isPaymentRequest && state.hardwareWalletId == null } }
+        .distinctUntilChanged()
+        .flatMapLatest { route ->
+            if (route == null) return@flatMapLatest flowOf(false)
+            lightningRepo.sparkAloneChanges.map { isShortWithoutNode(route) }
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     /**
      * Whether nothing of the request under review waits for the node, as Spark alone pays it. It stays so once the node
      * runs, which the sheet can see a moment later.
@@ -3508,8 +3519,8 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Runs a [wait] for the node, which ends once Spark alone can pay the invoice of a request. A payment without a
-     * request waits for the node.
+     * Runs a [wait] for the node, which ends once Spark alone can pay the invoice of a request, or nothing can. A
+     * payment without a request waits for the node.
      */
     private suspend fun untilSparkAlonePays(
         payment: ContactPaymentContext,
@@ -3523,7 +3534,9 @@ class AppViewModel @Inject constructor(
         val paysAlone = coroutineScope {
             val waiting = async { wait() }
             val paying = launch {
-                lightningRepo.sparkAloneChanges.first { lightningRepo.canPayWithSparkAlone(sats, bolt11) }
+                lightningRepo.sparkAloneChanges.first {
+                    lightningRepo.canPayWithSparkAlone(sats, bolt11) || isShortWithoutNode(route)
+                }
             }
             select {
                 waiting.onAwait { false }
@@ -3537,6 +3550,18 @@ class AppViewModel @Inject constructor(
         requireCurrentPaymentPreparation(walletGeneration)
         walletRepo.refreshMaxSendLightning()
         requireCurrentPaymentPreparation(walletGeneration)
+    }
+
+    /**
+     * Whether Spending doesn't cover a request that only it can pay on [route], and a running node wouldn't change
+     * that. False whenever that isn't certain, as while a transfer runs. With an address the node's sync may tell of a
+     * deposit to Savings.
+     */
+    private suspend fun isShortWithoutNode(route: PaykitRouteUi): Boolean {
+        val sats = route.lightningSats ?: return false
+        val bolt11 = route.invoice?.bolt11 ?: return false
+        if (route.onchainSats != null || route.usdtUnits != null && isUsdtEnabled.value) return false
+        return lightningRepo.isShortWithSparkAlone(sats, bolt11) && transferRepo.activeTransfers.first().isEmpty()
     }
 
     private fun applyPaykitEndpoints(payment: ContactPaymentContext, route: PaykitRouteUi) {

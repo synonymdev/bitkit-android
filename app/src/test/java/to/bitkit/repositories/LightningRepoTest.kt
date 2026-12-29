@@ -3572,6 +3572,41 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `spending is short without the node only when spark alone decides and nothing on its way changes it`() = test {
+        val settled = SparkState(isReady = true, hasReadSinceSync = true, balanceSats = 900uL)
+        val spark = MutableStateFlow(settled)
+        whenever(sparkRepo.state).thenReturn(spark)
+        launchWhileNodeStarts()
+        assertTrue(sut.isShortWithSparkAlone(1_000uL, "bolt11"))
+        assertFalse(sut.isShortWithSparkAlone(1uL, "bolt11"), "Spark covers it")
+
+        val deposit = SparkDeposit(txid = "deposit", amountSats = 5_000uL, isClaimed = false)
+        val unsettled = mapOf(
+            "Spark isn't ready" to settled.copy(isReady = false),
+            "its balance isn't known" to settled.copy(hasReadSinceSync = false),
+            "it reads less than it holds" to settled.copy(keptBalanceSats = 5_000uL),
+            "a deposit is on its way" to settled.copy(pendingDepositSats = 5_000uL),
+            "a deposit isn't claimed" to settled.copy(deposits = persistentListOf(deposit)),
+            "Spark is being left" to settled.copy(isExiting = true),
+        )
+        for ((name, state) in unsettled) {
+            spark.value = state
+            assertFalse(sut.isShortWithSparkAlone(1_000uL, "bolt11"), name)
+        }
+
+        spark.value = settled
+        val unknown = mapOf(
+            "it has a channel" to knownNode.copy(knownChannelCount = 1),
+            "its channels aren't known" to knownNode.copy(knownChannelCount = null),
+            "the node sent it" to knownNode.copy(ldkSendHashes = listOf("bolt11")),
+        )
+        for ((name, cache) in unknown) {
+            launchWhileNodeStarts(cache)
+            assertFalse(sut.isShortWithSparkAlone(1_000uL, "bolt11"), name)
+        }
+    }
+
+    @Test
     fun `spark alone pays nothing while the wallet has a channel or their number isn't known`() = test {
         for (count in listOf(null, 1, 2)) {
             launchWhileNodeStarts(knownNode.copy(knownChannelCount = count))

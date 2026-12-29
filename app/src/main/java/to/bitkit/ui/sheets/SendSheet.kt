@@ -436,6 +436,7 @@ fun SendSheet(
     val sendUiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
     val isWaitingForNode by appViewModel.isSendWaitingForNode.collectAsStateWithLifecycle()
     val isPaidBySparkAlone by appViewModel.isPaidBySparkAlone.collectAsStateWithLifecycle()
+    val isRequestShortWithoutNode by appViewModel.isRequestShortWithoutNode.collectAsStateWithLifecycle()
     val isSendSwipeRunning by appViewModel.isSendSwipeRunning.collectAsStateWithLifecycle()
     var routingCacheResetAttempted by rememberSaveable(startDestination) { mutableStateOf(false) }
 
@@ -496,7 +497,7 @@ fun SendSheet(
     // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
     val isPastReview = entry?.destination?.isPastReview() == true
     val isOverlayExempt = showsReviewWhilePreparing(preparingRequest != null, lightningState.nodeLifecycleState) ||
-        sendUiState.paykitUsesUsdt || sendUiState.hardwareWalletId != null ||
+        sendUiState.paykitUsesUsdt || sendUiState.hardwareWalletId != null || isRequestShortWithoutNode ||
         isPastSubmission(isPastReview, isSendSwipeRunning)
     val isWaitingForSavingsSync = !isOverlayExempt && waitsForSavingsSync(
         isConfirmStep = isConfirmStep,

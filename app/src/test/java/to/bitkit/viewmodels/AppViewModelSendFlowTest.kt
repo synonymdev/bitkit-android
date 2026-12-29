@@ -138,6 +138,7 @@ import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.dto.PlatformDetails
 import to.bitkit.data.dto.Platforms
 import to.bitkit.data.dto.ReleaseInfoDTO
+import to.bitkit.data.entities.TransferEntity
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.RECOVERY_PIN_EXHAUSTED
 import to.bitkit.data.keychain.hasPendingWalletRestore
@@ -169,6 +170,7 @@ import to.bitkit.models.SamRockPaymentMethod
 import to.bitkit.models.SamRockSetupRequest
 import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.models.TransferType
 import to.bitkit.models.TransportType
 import to.bitkit.models.USD
 import to.bitkit.models.WalletScope
@@ -16810,6 +16812,62 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         isSparkAloneReady.value = false
         advanceUntilIdle()
         assertFalse(sut.isPaidBySparkAlone.value)
+    }
+
+    @Test
+    fun `a request that only spending could pay says without the node that it is too low`() = test {
+        val lightning = lightningDestination("lnbcrt1short")
+        stubShortSpending(lightning.payload)
+
+        openRequest(incomingRequest(), lightning)
+
+        val sheet = assertIs<Sheet.Send>(sut.currentSheet.value)
+        assertFalse(sheet.isPreparing)
+        assertEquals(SendRoute.Amount, sheet.route)
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+        assertFalse(sut.isSendWaitingForNode.value)
+        assertTrue(sut.isRequestShortWithoutNode.value, "The amount would be covered")
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
+        verifyBlocking(paykitRequests, never()) { payReviewedRequest() }
+    }
+
+    @Test
+    fun `a request waits for the node while something could still pay it`() = test {
+        val lightning = lightningDestination("lnbcrt1maybe")
+        val transfer = TransferEntity("transfer", TransferType.TO_SPENDING, amountSats = 50_000L, createdAt = 1L)
+        usdtState.value = UsdtWalletState(balance = 0uL)
+        val cases = mapOf<String, suspend () -> List<PaykitDestination>>(
+            "Spending isn't known to be short" to {
+                whenever(lightningRepo.isShortWithSparkAlone(any(), any())).thenReturn(false)
+                listOf(lightning)
+            },
+            "a transfer runs" to {
+                whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(transfer)))
+                listOf(lightning)
+            },
+            "it takes an address" to { listOf(lightning, onchainDestination(2_000u)) },
+            "it takes USDT" to { listOf(lightning, usdtDestination(2_000_000u)) },
+        )
+        for ((name, change) in cases) {
+            stubShortSpending(lightning.payload)
+            val destinations = change()
+
+            openRequest(incomingRequest(), *destinations.toTypedArray())
+
+            assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value, name).isPreparing, name)
+            assertFalse(sut.isRequestShortWithoutNode.value, name)
+            verify(toastManager, never()).enqueue(any())
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    /** A wallet without a channel, whose node starts and whose Spark is known not to cover the 2,000 sats asked. */
+    private suspend fun stubShortSpending(bolt11: String) {
+        stubStartingNode(bolt11)
+        balanceState.value = BalanceState(maxSendLightningSats = 1_000u)
+        whenever(lightningRepo.isShortWithSparkAlone(2_000u, bolt11)).thenReturn(true)
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
     }
 
     @Test

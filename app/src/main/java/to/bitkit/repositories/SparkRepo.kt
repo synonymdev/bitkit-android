@@ -3405,6 +3405,11 @@ data class SparkState(
     /** Whether Spark is ready and can send [amountSats] once its service fee is paid. */
     fun canSend(amountSats: ULong): Boolean = isReady && sendableSats >= amountSats
 
+    /** Whether [balanceSats] is known, and no deposit or exit under way still changes it. */
+    val isBalanceSettled: Boolean
+        get() = isUsable && hasReadSinceSync && keptBalanceSats == null && pendingDepositSats == 0uL &&
+            deposits.all { it.isClaimed }
+
     /** The balance shown in Spending and on the Spark connection, which [keptBalanceSats] stands in for. */
     val shownBalanceSats: ULong get() = keptBalanceSats ?: balanceSats
 
