@@ -12161,22 +12161,34 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
             val service = createSut(StandardTestDispatcher(testScheduler))
             var resumes = 0
+            var stage = PaymentStage.PAYING
+            // Paykit tells it only until that is acknowledged, and what it told is kept from then on.
+            var kept = emptySet<String>()
             val wallet = mock<NativeWallet>()
             stubReads(wallet, ArrayDeque(listOf(report())))
             whenever(wallet.resumePayments()).doSuspendableAnswer {
-                if (++resumes < 3) listOf(PaymentOutcome.Uncertain("first")) else emptyList()
+                if (++resumes == 5) {
+                    stage = PaymentStage.FINISHED
+                    return@doSuspendableAnswer listOf(PaymentOutcome.Paid("first", "message"))
+                }
+                if (kept.isEmpty()) listOf(PaymentOutcome.Uncertain("first")) else emptyList()
             }
-            whenever(requests.handleOutcomes(any(), any())).doSuspendableAnswer { if (resumes == 1) error("full") }
+            whenever(requests.handleOutcomes(any(), any())).doSuspendableAnswer {
+                if (resumes == 1) error("full")
+                kept = if (stage == PaymentStage.FINISHED) emptySet() else setOf("first")
+            }
+            // What is kept can't be read once.
+            whenever(requests.uncertainPayments()).thenAnswer { kept.takeUnless { resumes == 4 } }
             service.runWallet(wallet)
             advanceTimeBy(1.minutes)
-            val payment = paymentEntry { PaymentStage.PAYING }
+            val payment = paymentEntry { stage }
             whenever(wallet.payments()).thenReturn(listOf(payment))
 
             paymentNews.update { it.copy(results = mapOf("first" to PaykitMethodAttempt.State.PAID)) }
             advanceTimeBy(1.hours)
             assertEquals(1, resumes, "It isn't asked again by itself")
 
-            for (asked in listOf(2, 3, 3)) {
+            for (asked in listOf(2, 3, 4, 5, 5)) {
                 paymentNews.update { it.copy(returns = it.returns + 1) }
                 advanceTimeBy(1.hours)
                 assertEquals(asked, resumes)

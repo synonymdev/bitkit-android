@@ -3916,6 +3916,7 @@ class PaykitWalletService @Inject constructor(
     // method can tell nothing of that.
     private suspend fun resumePaid(wallet: NativeWallet) {
         var asked = emptySet<String>()
+        var uncertain = emptySet<String>()
         requests.get().paymentNews.collect { news ->
             val paid = news.lateResults.filterValues { it == PaykitMethodAttempt.State.PAID }.keys
             if (asked.containsAll(paid)) return@collect
@@ -3923,8 +3924,8 @@ class PaykitWalletService @Inject constructor(
                 .filter { it.isOpen || it.attemptId in paid && it.isBehind(PaykitMethodAttempt.State.PAID) }
                 .map { it.attemptId }
             if (asked.containsAll(behind) || !paid.containsAll(behind)) return@collect
-            val resumed = resumePayments(wallet) ?: return@collect
-            asked = asked + (behind - resumed.attemptIds)
+            uncertain = resumePayments(wallet, uncertain)?.attemptIds ?: return@collect
+            asked = asked + (behind - uncertain)
         }
     }
 
