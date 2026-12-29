@@ -664,7 +664,7 @@ class WalletRepoTest : BaseUnitTest() {
     fun `Spark balance changes show at once while the balances wait for the node`() = test {
         val node = MutableStateFlow(LightningState())
         whenever(lightningRepo.lightningState).thenReturn(node)
-        val sparkState = MutableStateFlow(SparkState(hasSynced = true))
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
         val fullRead = CompletableDeferred<BalanceState>()
         startWithBalancesWaitingForNode(sparkState, balanceWithSpark, fullRead)
         assertEquals(balanceWithSpark, sut.balanceState.value)
@@ -696,7 +696,7 @@ class WalletRepoTest : BaseUnitTest() {
         val wallets = MutableStateFlow<ImmutableList<HwWallet>>(persistentListOf())
         whenever(hwWalletRepo.wallets).thenReturn(wallets)
         val shown = listOf(HwWalletBalance("hardware", 7_000uL))
-        val sparkState = MutableStateFlow(SparkState(hasSynced = true))
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
         startWithBalancesWaitingForNode(sparkState, balanceWithSpark.copy(hardwareWallets = shown))
 
         sparkState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
@@ -721,7 +721,7 @@ class WalletRepoTest : BaseUnitTest() {
     @Test
     fun `Spark's part waits for the node when it isn't known, isn't synced or leaves Spark`() = test {
         val unknown = balanceWithSpark.copy(sparkBalanceSats = null, sparkPendingDepositSats = null)
-        val sparkState = MutableStateFlow(SparkState(hasSynced = true))
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
         startWithBalancesWaitingForNode(sparkState, unknown)
         sparkState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
         testScheduler.runCurrent()
@@ -733,13 +733,13 @@ class WalletRepoTest : BaseUnitTest() {
         testScheduler.runCurrent()
         assertEquals(balanceWithSpark, sut.balanceState.value)
 
-        val exitingState = MutableStateFlow(SparkState(hasSynced = true))
+        val exitingState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
         startWithBalancesWaitingForNode(exitingState, balanceWithSpark)
         exitingState.update { it.copy(isReady = true, isExiting = true, balanceSats = 90_000uL) }
         testScheduler.runCurrent()
         assertEquals(balanceWithSpark, sut.balanceState.value)
 
-        val exitRecordState = MutableStateFlow(SparkState(hasSynced = true))
+        val exitRecordState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
         startWithBalancesWaitingForNode(exitRecordState, balanceWithSpark)
         sparkExitState.value = SparkExitState(record = SparkExitFixtures.record())
         exitRecordState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
@@ -749,16 +749,33 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `Spark's part shows before the node runs once Spark synced, also with the balance it read before`() = test {
+    fun `Spark's part shows before the node runs once it is read after a sync, also when it stays the same`() = test {
         val sparkState = MutableStateFlow(SparkState())
         startWithBalancesWaitingForNode(sparkState, balanceWithSpark)
         sparkState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
         testScheduler.runCurrent()
         assertEquals(balanceWithSpark, sut.balanceState.value)
 
-        sparkState.update { it.copy(hasSynced = true) }
+        sparkState.update { it.copy(hasSynced = true, hasReadSinceSync = true) }
         testScheduler.runCurrent()
 
+        assertEquals(90_000uL, sut.balanceState.value.sparkBalanceSats)
+    }
+
+    @Test
+    fun `what Spark read before its first sync never shows, also when the read after that fails`() = test {
+        val sparkState = MutableStateFlow(SparkState())
+        startWithBalancesWaitingForNode(sparkState, balanceWithSpark)
+        sparkState.update { it.copy(isReady = true, balanceSats = 0uL) }
+        testScheduler.runCurrent()
+
+        sparkState.update { it.copy(hasSynced = true) }
+        testScheduler.runCurrent()
+        assertEquals(balanceWithSpark, sut.balanceState.value)
+        verify(cacheStore, never()).cacheBalance(any())
+
+        sparkState.update { it.copy(balanceSats = 90_000uL, hasReadSinceSync = true) }
+        testScheduler.runCurrent()
         assertEquals(90_000uL, sut.balanceState.value.sparkBalanceSats)
     }
 
@@ -766,7 +783,7 @@ class WalletRepoTest : BaseUnitTest() {
     fun `Spark's part waits for the balances while the node is running`() = test {
         whenever(lightningRepo.lightningState)
             .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
-        val sparkState = MutableStateFlow(SparkState(hasSynced = true))
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
         startWithBalancesWaitingForNode(sparkState, balanceWithSpark)
 
         sparkState.update { it.copy(isReady = true, balanceSats = 90_000uL) }
@@ -777,7 +794,7 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `Spark's part shown before the node runs does not come back after the wallet is replaced`() = test {
-        val sparkState = MutableStateFlow(SparkState(hasSynced = true))
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
         startWithBalancesWaitingForNode(sparkState, balanceWithSpark)
         val isWriting = CompletableDeferred<Unit>()
         whenever(cacheStore.cacheBalance(any())).doSuspendableAnswer {

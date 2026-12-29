@@ -195,11 +195,11 @@ class WalletRepo @Inject constructor(
         }
         repoScope.launch {
             // The read balance too, as sends use it: it can come back to the shown one while that stays the same. An
-            // exit's start or end changes what Spending counts with no balance change. A first sync that ends only when
-            // Spark is ready can confirm the balance it read before, which isn't shown until then.
+            // exit's start or end changes what Spending counts with no balance change. A read since Spark's first
+            // sync can bring the balance it read before, which isn't shown until then.
             val spark = sparkRepo.state
                 .map {
-                    Triple(it.isReady, it.isReady && it.hasSynced, it.isExiting) to
+                    Triple(it.isReady, it.hasReadSinceSync, it.isExiting) to
                         listOf(it.balanceSats, it.shownBalanceSats, it.pendingDepositSats)
                 }
                 .distinctUntilChanged()
@@ -619,13 +619,14 @@ class WalletRepo @Inject constructor(
 
     /**
      * Shows Spark's balance at once while the node isn't running, which [syncBalances] can wait for. Only where the
-     * shown balance is known to include Spark's part and no exit moves that to savings, and once Spark synced, as it
-     * can read 0 before. The hardware balances stay as shown, as they can be unread this early.
+     * shown balance is known to include Spark's part and no exit moves that to savings, and once Spark's balance was
+     * read since it synced, as that can read 0 before. The hardware balances stay as shown, as they can be unread this
+     * early.
      */
     private suspend fun showSparkBalanceBeforeNode() = vssClients.withWallet {
         balanceMutex.withLock {
             if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) return@withLock
-            if (!sparkRepo.state.value.hasSynced) return@withLock
+            if (!sparkRepo.state.value.hasReadSinceSync) return@withLock
             val shown = _balanceState.value
             val updated = updateSparkBalance(shown)?.takeIf { it.sparkBalanceSats != null } ?: return@withLock
             if (updated == shown) return@withLock
