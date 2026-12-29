@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.retry
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -152,10 +153,10 @@ class PaykitAutomaticPayments internal constructor(
                         .distinctUntilChanged()
                         .filter { (isRunning) -> isRunning }
                         .map { },
-                    // Asked for the least, as each payment is weighed by its own amount.
-                    lightningRepo.get().sparkAloneChanges.map { lightningRepo.get().canPayWithSparkAlone(1uL) }
-                        .distinctUntilChanged()
-                        .filter { it }
+                    // Only more than before, as a payment leaves less and mustn't start the next pass.
+                    lightningRepo.get().sparkAloneSats
+                        .runningFold(0uL to 0uL) { (_, before), now -> before to now }
+                        .filter { (before, now) -> now > before }
                         .map { },
                 ),
             )

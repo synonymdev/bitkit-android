@@ -2097,6 +2097,12 @@ class LightningRepo @Inject constructor(
             cached,
         ) { _, _, _ -> }
 
+    /** How much Spark alone can pay now, see [canPayWithSparkAlone]: 0 while it can't. */
+    val sparkAloneSats: Flow<ULong>
+        get() = sparkAloneChanges
+            .map { if (canPayWithSparkAlone(1uL)) sparkRepo.state.value.sendableSats else 0uL }
+            .distinctUntilChanged()
+
     private fun paymentHash(bolt11: String): String? =
         runCatching { Bolt11Invoice.fromStr(bolt11).paymentHash() }.getOrNull()
 

@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -3326,6 +3327,27 @@ class LightningRepoTest : BaseUnitTest() {
         sut.syncState()
 
         assertEquals(1, store.data.first().knownChannelCount)
+    }
+
+    @Test
+    fun `what spark alone can pay follows its funds until the node runs`() = test {
+        launchWhileNodeStarts()
+        val spark = MutableStateFlow(SparkState())
+        whenever(sparkRepo.state).thenReturn(spark)
+        whenever(sparkRepo.canSend(1uL)).thenAnswer { spark.value.canSend(1uL) }
+        val sats = mutableListOf<ULong>()
+        val watching = launch { sut.sparkAloneSats.toList(sats) }
+        runCurrent()
+
+        for (balance in listOf(1_000uL, 5_000uL, 0uL, 2_000uL)) {
+            spark.value = SparkState(isReady = true, balanceSats = balance)
+            runCurrent()
+        }
+        startNodeForTesting()
+        runCurrent()
+        watching.cancel()
+
+        assertEquals(listOf(0uL, 997uL, 4_987uL, 0uL, 1_995uL, 0uL), sats)
     }
 
     @Test
