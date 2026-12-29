@@ -7,6 +7,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.data.serializers.AppCacheSerializer
@@ -395,6 +397,11 @@ class CacheStore internal constructor(
         }
     }
 
+    /** Keeps how many channels the node listed, unless [isCurrent] says no, as after its wallet was wiped. */
+    suspend fun setKnownChannelCount(count: Int, isCurrent: () -> Boolean) {
+        store.updateData { if (isCurrent()) it.copy(knownChannelCount = count) else it }
+    }
+
     /** After a restore, keeps [paymentHashes], the node's pending and paid sends from its own list, once. */
     suspend fun seedRestoredLdkSendHashes(paymentHashes: List<String>) {
         if (store.data.first().ldkHistoryUnseededSince == null) return
@@ -489,6 +496,7 @@ class CacheStore internal constructor(
     }
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class AppCacheData(
     val cachedRates: List<FxRate> = listOf(),
@@ -607,6 +615,13 @@ data class AppCacheData(
      * unless the Spark operators show it unsent.
      */
     val sparkRestoredAt: Long? = null,
+    /**
+     * How many channels the node listed last on this install, unusable and closing ones too. Null while that isn't
+     * known, as before the node first ran, after a wipe and after a restore. Written only when known, as the backup,
+     * which leaves it out, never held it.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val knownChannelCount: Int? = null,
 ) {
     fun isContactDetached(activityId: String, walletId: String): Boolean =
         scopedActivityId(walletId, activityId) in detachedActivityContacts
@@ -620,9 +635,9 @@ data class AppCacheData(
 
     /**
      * The cache without what only means something on this phone, which the backup leaves out and whose changes
-     * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers and the
-     * deposits this install sent. The receive address stays, since a restore keeps it out of reuse, and so does the
-     * Spark withdrawal in flight, which a restored install needs to record and settle it.
+     * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers, the
+     * number of channels and the deposits this install sent. The receive address stays, since a restore keeps it out of
+     * reuse, and so does the Spark withdrawal in flight, which a restored install needs to record and settle it.
      */
     fun withoutDeviceOnlyFields() = copy(
         cachedRates = listOf(),
@@ -637,6 +652,7 @@ data class AppCacheData(
         sparkHistoryUnseededSince = null,
         ldkHistoryUnseededSince = null,
         sparkRestoredAt = null,
+        knownChannelCount = null,
     )
 
     fun resetBip21() = copy(bip21 = "", bolt11 = "", bolt11PaymentHash = "", onchainAddress = "")

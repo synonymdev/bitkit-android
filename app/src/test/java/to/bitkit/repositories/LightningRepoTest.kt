@@ -3288,6 +3288,54 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(listOf("paid"), store.data.first().ldkSendHashes)
     }
 
+    @Test
+    fun `the channels the node lists are counted, whatever their state`() = test {
+        val store = CacheStore(InMemoryDataStore(AppCacheData()))
+        sut = repoWith(store)
+        val unusable = createChannelDetails().copy(isUsable = false, isChannelReady = false)
+        whenever(lightningService.channels).thenReturn(listOf(unusable))
+
+        startNodeForTesting()
+        assertEquals(1, store.data.first().knownChannelCount)
+
+        whenever(lightningService.channels).thenReturn(emptyList())
+        sut.syncState()
+        assertEquals(0, store.data.first().knownChannelCount)
+    }
+
+    @Test
+    fun `a node that can't list its channels leaves their number as it was known`() = test {
+        for (known in listOf(null, 2)) {
+            val store = CacheStore(InMemoryDataStore(AppCacheData(knownChannelCount = known)))
+            sut = repoWith(store)
+            whenever(lightningService.channels).thenReturn(null)
+
+            startNodeForTesting()
+
+            assertEquals(known, store.data.first().knownChannelCount)
+        }
+    }
+
+    @Test
+    fun `a wipe leaves the number of channels unknown until the next wallet's node lists them`() = test {
+        val store = CacheStore(InMemoryDataStore(AppCacheData()))
+        sut = repoWith(store)
+        whenever(lightningService.channels).thenReturn(emptyList())
+        startNodeForTesting()
+        assertEquals(0, store.data.first().knownChannelCount)
+        whenever(lightningService.stop()).thenReturn(Unit)
+
+        sut.setWiping(true)
+        assertTrue(sut.wipeStorage(0).isSuccess)
+        store.reset()
+        sut.setWiping(false)
+        runCurrent()
+        assertNull(store.data.first().knownChannelCount)
+
+        startNodeForTesting()
+        assertEquals(0, store.data.first().knownChannelCount)
+    }
+
     /** Holds the node's stop until [block] releases it or ends, as a stop left held would hang a failed test. */
     private suspend fun withHeldStop(block: suspend (CompletableDeferred<Unit>) -> Unit) {
         val stopped = CompletableDeferred<Unit>()

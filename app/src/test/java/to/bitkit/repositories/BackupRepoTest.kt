@@ -2407,6 +2407,18 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a metadata backup has no trace of the known channel count`() = test {
+        stubMetadataBackupReads()
+        cacheData.update { it.copy(knownChannelCount = 0) }
+        val dataCaptor = argumentCaptor<ByteArray>()
+
+        sut.triggerBackup(BackupCategory.METADATA)
+
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), dataCaptor.capture()) }
+        assertFalse("knownChannelCount" in dataCaptor.firstValue.decodeToString())
+    }
+
+    @Test
     fun `a metadata backup carries the jade wallets removed without their data, sorted`() = test {
         stubMetadataBackupReads()
         whenever { hwWalletStore.loadBackedUpDroppedJadeWalletIds() }.thenReturn(setOf("jade:b", "jade:a"))
@@ -2453,11 +2465,14 @@ class BackupRepoTest : BaseUnitTest() {
             cacheData.update(it.getArgument<(AppCacheData) -> AppCacheData>(0))
         }
 
+        cacheData.update { it.copy(knownChannelCount = 0) }
+
         sut.performFullRestoreFromLatestBackup().getOrThrow()
 
         assertNotNull(cacheData.value.sparkHistoryUnseededSince)
         assertNotNull(cacheData.value.ldkHistoryUnseededSince)
         assertNotNull(cacheData.value.sparkRestoredAt)
+        assertNull(cacheData.value.knownChannelCount)
     }
 
     @Test
@@ -8881,6 +8896,24 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(listOf("hash"), cacheData.value.ldkSendHashes)
         assertTrue(cacheData.value.ldkSendHashesSeeded)
         assertNotNull(cacheData.value.ldkHistoryUnseededSince)
+    }
+
+    @Test
+    fun `a metadata restore leaves the known channel count unknown`() = test {
+        val publicAddress = "bcrt1qpublic"
+        stubPublicAddressRestore(publicAddress)
+        stubMetadataRestore(
+            envelope = metadataEnvelope(
+                metadata = listOf(preActivityMetadata()),
+                cache = AppCacheData(onchainAddress = publicAddress, knownChannelCount = 0),
+            ),
+        )
+        cacheData.update { it.copy(knownChannelCount = 1) }
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        assertNotNull(cacheData.value.sparkRestoredAt, "the metadata restore ran")
+        assertNull(cacheData.value.knownChannelCount)
     }
 
     @Test

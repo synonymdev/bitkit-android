@@ -35,6 +35,23 @@ class AppCacheDataTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a backup has no trace of the known channel count`() {
+        val backedUp = AppCacheData(knownChannelCount = 0).withoutDeviceOnlyFields()
+
+        assertNull(backedUp.knownChannelCount)
+        assertFalse("knownChannelCount" in json.encodeToString(backedUp))
+    }
+
+    @Test
+    fun `the known channel count is kept on this phone, zero too`() {
+        for (count in listOf(null, 0, 2)) {
+            val stored = json.encodeToString(AppCacheData(knownChannelCount = count))
+
+            assertEquals(count, json.decodeFromString<AppCacheData>(stored).knownChannelCount)
+        }
+    }
+
+    @Test
     fun `AppCacheSerializer reads a legacy receive invoice without a stored payment hash`() = test {
         val cachedReceive = AppCacheSerializer.readFrom(
             """{"bolt11":"$LEGACY_BOLT11","bip21":"bitcoin:bc1qtest?lightning=$LEGACY_BOLT11"}"""

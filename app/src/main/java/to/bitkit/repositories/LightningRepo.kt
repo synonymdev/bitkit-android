@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
@@ -191,6 +192,9 @@ class LightningRepo @Inject constructor(
     /** Channels from the last read of a running node, kept while the node stops and restarts. */
     val lastKnownChannels = _lastKnownChannels.asStateFlow()
 
+    /** How many channels the running node listed last, null until it did and after a wipe. */
+    private val listedChannelCount = MutableStateFlow<Int?>(null)
+
     @Volatile
     private var isWiping = false
 
@@ -265,6 +269,12 @@ class LightningRepo @Inject constructor(
     init {
         observeConnectivityForSyncRetry()
         scope.launch { sparkRepo.nodeEvents.collect { onSparkEvent(it) } }
+        scope.launch { listedChannelCount.filterNotNull().collect { keepChannelCount(it) } }
+    }
+
+    private suspend fun keepChannelCount(count: Int) {
+        runSuspendCatching { cacheStore.setKnownChannelCount(count) { listedChannelCount.value == count } }
+            .onFailure { Logger.warn("Failed to keep the number of channels '$count'", it, context = TAG) }
     }
 
     private fun observeConnectivityForSyncRetry() {
@@ -1430,6 +1440,7 @@ class LightningRepo @Inject constructor(
                 Logger.debug("node stopped, calling wipeStorage", context = TAG)
                 lastKnownNodeId = null
                 _lastKnownChannels.update { persistentListOf() }
+                listedChannelCount.update { null }
                 lightningService.wipeStorage(walletIndex)
                 sparkRepo.wipe(walletIndex).getOrThrow()
                 clearProbeOutcomes()
@@ -3566,13 +3577,15 @@ class LightningRepo @Inject constructor(
     suspend fun refreshChannelsAndPeers(onRefreshed: () -> Unit = {}): Result<Unit> = withContext(bgDispatcher) {
         if (!_lightningState.value.nodeLifecycleState.isRunning()) return@withContext Result.success(Unit)
         runCatching {
+            var listed: List<ChannelDetails>? = null
             val committed = _lightningState.updateAndGet {
+                listed = getChannels()
                 it.copy(
                     peers = getPeers().orEmpty().toImmutableList(),
-                    channels = getChannels().orEmpty().toImmutableList(),
+                    channels = listed.orEmpty().toImmutableList(),
                 )
             }
-            if (committed.nodeLifecycleState.isRunning()) publishLastKnownChannels()
+            if (committed.nodeLifecycleState.isRunning()) publishLastKnownChannels(listed)
             onRefreshed()
         }.onSuccess {
             refreshFailureLogged.set(false)
@@ -3584,16 +3597,18 @@ class LightningRepo @Inject constructor(
     }
 
     fun syncState() {
+        var listed: List<ChannelDetails>? = null
         val committed = _lightningState.updateAndGet {
+            listed = getChannels()
             it.copy(
                 nodeId = getNodeId().orEmpty(),
                 nodeStatus = getStatus(),
                 peers = getPeers().orEmpty().toImmutableList(),
-                channels = getChannels().orEmpty().toImmutableList(),
+                channels = listed.orEmpty().toImmutableList(),
                 balances = getBalances(),
             )
         }
-        if (committed.nodeLifecycleState.isRunning()) publishLastKnownChannels()
+        if (committed.nodeLifecycleState.isRunning()) publishLastKnownChannels(listed)
         if (_lightningState.value.nodeLifecycleState.isRunning()) scheduleOrdinaryFollowupRetry()
     }
 
@@ -3745,9 +3760,18 @@ class LightningRepo @Inject constructor(
     fun getChannels(): List<ChannelDetails>? =
         if (_lightningState.value.nodeLifecycleState.isRunning()) lightningService.channels else null
 
-    private fun publishLastKnownChannels() = _lastKnownChannels.update {
-        val state = _lightningState.value
-        if (state.nodeLifecycleState.isRunning()) state.channels else it
+    private fun publishLastKnownChannels(listed: List<ChannelDetails>?) {
+        _lastKnownChannels.update {
+            val state = _lightningState.value
+            if (state.nodeLifecycleState.isRunning()) state.channels else it
+        }
+        // Null when the node couldn't list them, which says nothing about their number.
+        val count = listed?.size ?: return
+        listedChannelCount.update {
+            val state = _lightningState.value
+            // A later list publishes its own.
+            if (state.nodeLifecycleState.isRunning() && state.channels.size == count) count else it
+        }
     }
 
     /**
