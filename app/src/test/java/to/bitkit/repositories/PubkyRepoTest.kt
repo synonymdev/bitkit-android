@@ -8649,6 +8649,7 @@ class PubkyRepoTest : BaseUnitTest() {
         }
         whenever { paykitWalletService.keepContacts(any(), any()) }.doSuspendableAnswer {
             found.getValue(VALID_CONTACT_KEY_A).complete(Unit)
+            Unit
         }
         assertTrue(sut.prepareImport().isSuccess)
 
