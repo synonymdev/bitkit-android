@@ -2084,6 +2084,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer {
             answer.await()
             val endpoints = it.getArgument<List<PrivateListEndpoint>>(1)
+            steps += "arrive"
             sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to endpoints
         }
         open(wallet = wallet)
@@ -2098,7 +2099,27 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         deletion.join()
 
         assertEquals(listOf(ALICE), seen().map { it.first })
-        assertEquals(List(2) { "withdraw" }, steps.filter { it == "withdraw" })
+        assertEquals(listOf("arrive", "withdraw", "withdraw"), steps.filter { it == "arrive" || it == "withdraw" })
+    }
+
+    @Test
+    fun `a pass that read the contacts before a deletion of all sends no list once that is over`() = test {
+        val wallet = wallet()
+        // Another app of the identity removes Alice while the pass waits for its answer.
+        val answer = CompletableDeferred<Unit>()
+        whenever(wallet.allowList()).doSuspendableAnswer {
+            val known = peers.toList()
+            answer.await()
+            AllowList(known, deny = emptyList(), flagged = emptyList(), inviteCodes = emptyList())
+        }
+        open(wallet = wallet)
+
+        sut.whileDeletingAll { sut.takeAllBack(wallet, emptyList()) { it() } }
+        peers.clear()
+        answer.complete(Unit)
+        runCurrent()
+
+        assertEquals(emptyList(), seen())
     }
 
     @Test
