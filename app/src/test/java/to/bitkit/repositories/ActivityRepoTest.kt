@@ -1066,6 +1066,31 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paykit payment's contact leaves the one the user set or removed on its replacement`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        val original = createOnchainActivity(id = "original", txId = "txid", doesExist = false)
+        val replacements = listOf("removed" to null, "changed" to "other", "new" to null).map { (id, contact) ->
+            createOnchainActivity(id = id, txId = "$id-tx", boostTxIds = listOf("txid"), contact = contact)
+        }
+        whenever(coreService.activity.getActivity("txid", WalletScope.default)).thenReturn(original)
+        whenever(
+            coreService.activity.get(
+                any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            )
+        ).thenReturn(replacements + original)
+        whenever(coreService.activity.setStoredContactIfNone(any(), any(), any())).thenReturn(false)
+        for (id in listOf("original", "new")) {
+            whenever(coreService.activity.setStoredContactIfNone(id, WalletScope.default, PAYEE)).thenReturn(true)
+        }
+
+        sut.setPaymentContact(PAYEE, "txid").getOrThrow()
+
+        verify(coreService.activity, never()).update(any(), any())
+        verify(coreService.activity).setStoredContactIfNone("new", WalletScope.default, PAYEE)
+    }
+
+    @Test
     fun `the contact of a paykit payment made before the node runs is set or kept without waiting for that`() = test {
         setupSyncActivitiesMocks(AppCacheData())
         whenever(lightningRepo.lightningState)

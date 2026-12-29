@@ -606,7 +606,7 @@ class ActivityRepo @Inject constructor(
 
     /**
      * Sets the contact as [setContact] says. With [isOnlyIfNone] it goes onto the row as that is then, as Spark or the
-     * node can settle the payment since it was read, and only where it has none.
+     * node can settle the payment since it was read, and only where it has none, as onto each of its replacements.
      */
     private suspend fun writeContact(
         contactPublicKey: String,
@@ -644,7 +644,7 @@ class ActivityRepo @Inject constructor(
                 }
             }
             cacheStore.setActivityContact(activity.rawId(), walletId, normalizedKey)
-            updateReplacementContactIfNeeded(updatedActivity, normalizedKey, updatedAt, walletId)
+            updateReplacementContactIfNeeded(updatedActivity, normalizedKey, updatedAt, walletId, isOnlyIfNone)
             notifyHardwareContactChanged(walletId)
         }.onFailure {
             Logger.error("Failed to set contact for payment '$forPaymentId'", it, context = TAG)
@@ -692,6 +692,7 @@ class ActivityRepo @Inject constructor(
         normalizedKey: String?,
         updatedAt: ULong,
         walletId: String = WalletScope.default,
+        isOnlyIfNone: Boolean = false,
     ) {
         if (activity !is Activity.Onchain || activity.v1.doesExist || activity.v1.txType != PaymentType.SENT) return
 
@@ -700,6 +701,12 @@ class ActivityRepo @Inject constructor(
             .filter { activity.v1.txId in it.v1.boostTxIds }
             .filterNot { PubkyPublicKeyFormat.matches(it.v1.contact, normalizedKey) }
             .forEach {
+                if (isOnlyIfNone && normalizedKey != null) {
+                    if (coreService.activity.setStoredContactIfNone(it.rawId(), walletId, normalizedKey)) {
+                        notifyActivitiesChanged()
+                    }
+                    return@forEach
+                }
                 val updatedReplacement = Activity.Onchain(it.v1.copy(contact = normalizedKey, updatedAt = updatedAt))
                 updateActivity(updatedReplacement.rawId(), updatedReplacement).getOrThrow()
             }
