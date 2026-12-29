@@ -90,12 +90,19 @@ class CacheStore internal constructor(
 
     /**
      * Records the [contact] set on a payment, or with null its removal by the user, which no other device's contact
-     * undoes. A contact kept for the payment follows, or it would come back once the payment is stored anew.
+     * undoes. A contact kept for the payment follows, or it would come back once the payment is stored anew. With
+     * [keepsRemoval] nothing changes for a payment whose contact the user removed.
      */
-    suspend fun setActivityContact(activityId: String, walletId: String, contact: String?) {
+    suspend fun setActivityContact(
+        activityId: String,
+        walletId: String,
+        contact: String?,
+        keepsRemoval: Boolean = false,
+    ) {
         val id = scopedActivityId(walletId, activityId)
         store.updateData {
             val detached = it.detachedActivityContacts
+            if (keepsRemoval && id in detached) return@updateData it
             val kept = it.hwActivityContacts
             it.copy(
                 detachedActivityContacts = if (contact == null) detached + id else detached - id,

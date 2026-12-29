@@ -18,6 +18,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -52,6 +53,7 @@ import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
 import to.bitkit.services.HwSnapshotResult
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.UsdtSpendingFixtures
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
@@ -163,18 +165,20 @@ class ActivityRepoTest : BaseUnitTest() {
         whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState()))
         whenever { transferRepo.getChannelIdsByFundingTxId() }.thenReturn(Result.success(emptyMap()))
 
-        sut = ActivityRepo(
-            bgDispatcher = testDispatcher,
-            ioDispatcher = testDispatcher,
-            coreService = coreService,
-            lightningRepo = lightningRepo,
-            blocktankRepo = blocktankRepo,
-            cacheStore = cacheStore,
-            hwWalletStore = hwWalletStore,
-            transferRepo = transferRepo,
-            clock = clock,
-        )
+        sut = createSut()
     }
+
+    private fun createSut(cacheStore: CacheStore = this.cacheStore) = ActivityRepo(
+        bgDispatcher = testDispatcher,
+        ioDispatcher = testDispatcher,
+        coreService = coreService,
+        lightningRepo = lightningRepo,
+        blocktankRepo = blocktankRepo,
+        cacheStore = cacheStore,
+        hwWalletStore = hwWalletStore,
+        transferRepo = transferRepo,
+        clock = clock,
+    )
 
     @Test
     fun `RBF publishes only a complete replacement and resolves stale rows across repeated boosts`() = test {
@@ -912,7 +916,7 @@ class ActivityRepoTest : BaseUnitTest() {
             .thenThrow(RuntimeException("Core write failed"))
         val result = sut.setContact("new-contact", "detached-tx", syncLdkPayments = false)
         assertTrue(result.isFailure)
-        verify(cacheStore, never()).setActivityContact(any(), any(), anyOrNull())
+        verify(cacheStore, never()).setActivityContact(any(), any(), anyOrNull(), any())
     }
 
     @Test
@@ -968,7 +972,8 @@ class ActivityRepoTest : BaseUnitTest() {
         verify(cacheStore).addPaykitPaymentContact("txid", contact)
         verify(cacheStore, never()).removePaykitPaymentContacts(any())
         verify(coreService.activity).setStoredContactIfNone("ldk-payment-id", WalletScope.default, contact)
-        verify(cacheStore).setActivityContact("ldk-payment-id", WalletScope.default, contact)
+        verify(cacheStore)
+            .setActivityContact("ldk-payment-id", WalletScope.default, contact, keepsRemoval = true)
         assertTrue(sut.activitiesChanged.value > 0L)
     }
 
@@ -1000,6 +1005,34 @@ class ActivityRepoTest : BaseUnitTest() {
         sut.setPaymentContact(PAYEE, "hash").getOrThrow()
 
         assertEquals(paid.copy(contact = PAYEE), row)
+    }
+
+    @Test
+    fun `a contact the user removes just as a paykit payment gets it stays removed`() = test {
+        val cache = CacheStore(InMemoryDataStore(AppCacheData()))
+        sut = createSut(cacheStore = cache)
+        var row = LightningActivity.create(
+            id = "hash",
+            txType = PaymentType.SENT,
+            status = PaymentState.SUCCEEDED,
+            value = 1_000uL,
+            invoice = "invoice",
+            timestamp = 1uL,
+        )
+        whenever(coreService.activity.getActivity("hash", WalletScope.default)).thenAnswer { Activity.Lightning(row) }
+        whenever(coreService.activity.update(eq("hash"), any())).thenAnswer {
+            row = it.getArgument<Activity.Lightning>(1).v1
+        }
+        whenever(coreService.activity.setStoredContactIfNone("hash", WalletScope.default, PAYEE)).doSuspendableAnswer {
+            row = row.copy(contact = PAYEE)
+            sut.clearContact("hash", syncLdkPayments = false).getOrThrow()
+            true
+        }
+
+        sut.setPaymentContact(PAYEE, "hash").getOrThrow()
+
+        assertNull(row.contact)
+        assertTrue(cache.data.first().isContactDetached("hash", WalletScope.default))
     }
 
     @Test
@@ -1149,7 +1182,7 @@ class ActivityRepoTest : BaseUnitTest() {
         sut.setPaymentContact(PAYEE, "txid").getOrThrow()
 
         verify(coreService.activity).setStoredContactIfNone("row", HARDWARE_WALLET_ID, PAYEE)
-        verify(cacheStore).setActivityContact("row", HARDWARE_WALLET_ID, PAYEE)
+        verify(cacheStore).setActivityContact("row", HARDWARE_WALLET_ID, PAYEE, keepsRemoval = true)
         assertTrue(sut.activityTagsChanged.value > 0L, "The metadata backup carries it")
     }
 
