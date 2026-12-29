@@ -791,6 +791,7 @@ class PaykitAutomaticPayments internal constructor(
                 isSessionRefused() -> Unit
                 // Off screen the node may stop, or the process end, in the middle of it.
                 !isAppOnScreen.first() -> Unit
+                !canPayNext(sats) -> Unit
                 pay(request, sats, fitting, paying) -> hasStarted = true
             }
             // However it ended: while a payment runs, a contact can be gone and back before the next review.
@@ -800,6 +801,13 @@ class PaykitAutomaticPayments internal constructor(
         // The Allowances show what they paid.
         requests().awaitPaymentsByHand()
         allowances.refresh()
+    }
+
+    // The user can have begun to pay by hand during the checks. That goes first, and what it left is looked at anew.
+    // The rest is asked again right before a payment goes out, see [stillPays].
+    private suspend fun canPayNext(sats: ULong): Boolean {
+        requests().awaitPaymentsByHand()
+        return canPay(sats) && wallet()?.let(isReconciled) == true
     }
 
     // The code of a refused one is logged where Paykit refuses it.

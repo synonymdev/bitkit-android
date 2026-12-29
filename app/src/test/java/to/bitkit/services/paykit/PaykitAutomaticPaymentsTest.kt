@@ -2459,6 +2459,71 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `an automatic payment waits for one by hand that began during its checks, and goes by what that left`() =
+        runTest {
+            val byHand = payByHandDuringChecks()
+            startPaying()
+            val changes = listOf<Pair<() -> Unit, () -> Unit>>(
+                { payingWallet.funds = 10uL } to { payingWallet.funds = 1_000_000uL },
+                { isReconciled = false } to { isReconciled = true },
+                { entries.value = listOf(allowance().copy(lifecycle = AllowanceStatus.ENDED)) } to
+                    { entries.value = listOf(allowance()) },
+                { received[received.lastIndex] = received.last().copy(status = OneTimeRequestStatus.CANCELLED) } to {},
+            )
+            changes.forEachIndexed { index, (change, undo) ->
+                receive(index + 1)
+                val answer = byHand.begin()
+                val pass = startPass()
+                assertTrue(pass.isActive, "$index")
+                assertEquals(emptyList(), paid, "$index")
+
+                change()
+                answer.complete(Unit)
+                pass.join()
+
+                assertEquals(emptyList(), paid, "$index")
+                received.clear()
+                undo()
+            }
+
+            val request = receive(changes.size + 1)
+            val answer = byHand.begin()
+            val pass = startPass()
+            answer.complete(Unit)
+            pass.join()
+            assertEquals(listOf(request), paid.map { it.first })
+        }
+
+    /** The user pays another contact once each time after [begin], as the next automatic payment is about to go out. */
+    private inner class PaymentDuringChecks(private val scope: TestScope) {
+        private var answer: CompletableDeferred<Unit>? = null
+
+        fun begin() = CompletableDeferred<Unit>().also { answer = it }
+
+        suspend fun onChecked() {
+            val answer = answer ?: return
+            this.answer = null
+            val isUnderWay = CompletableDeferred<Unit>()
+            scope.payOtherByHand {
+                isUnderWay.complete(Unit)
+                answer.await()
+            }
+            isUnderWay.await()
+        }
+    }
+
+    private fun TestScope.payByHandDuringChecks(): PaymentDuringChecks {
+        val byHand = PaymentDuringChecks(this)
+        // The screen is looked at last.
+        val isOnScreen = flow {
+            byHand.onChecked()
+            emit(true)
+        }
+        running = Running { createSut(isAppOnScreen = isOnScreen) }
+        return byHand
+    }
+
+    @Test
     fun `nothing is paid automatically after a payment by hand during which the restore check came due`() = runTest {
         startPaying()
         val request = receive(1)
