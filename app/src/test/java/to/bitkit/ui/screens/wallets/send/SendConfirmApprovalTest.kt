@@ -323,6 +323,8 @@ class SendConfirmApprovalTest {
         composeRule.onNodeWithTag("GRAB").performTouchInput {
             down(center)
             moveBy(Offset(x = viewConfiguration.touchSlop + 1f, y = 0f))
+            // To the end, though from where it was caught
+            repeat(5) { moveBy(Offset(x = (end - start).toPx() * 0.12f, y = 0f)) }
             up()
         }
         composeRule.mainClock.autoAdvance = true
