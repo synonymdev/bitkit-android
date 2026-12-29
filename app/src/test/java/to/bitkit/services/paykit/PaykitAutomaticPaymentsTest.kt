@@ -4076,6 +4076,42 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `an earlier payment isn't looked up again by the read that was there before`() = runTest {
+        startPaying()
+        entries.value = unfinished(700uL)
+        uncertain = setOf("earlier")
+        pay = { refused(WalletException.RetryLater(failure("allowance_limit"))) }
+        val request = receive(1)
+        requests.receive(nativeWallet)
+
+        sut.afterReceive()
+
+        assertEquals(1 to 1, lookUps to paid.size)
+        assertLeftToUser(request)
+    }
+
+    @Test
+    fun `a payment by hand goes before the second look at an earlier payment`() = runTest {
+        startPaying()
+        entries.value = unfinished(700uL)
+        uncertain = setOf("earlier")
+        val answer = CompletableDeferred<Unit>()
+        pay = {
+            if (paid.size == 1) payOtherByHand { answer.await() }
+            refused(WalletException.RetryLater(failure("allowance_limit")))
+        }
+        receive(1)
+
+        val pass = startPass()
+        assertEquals(1 to 1, lookUps to paid.size)
+        assertTrue(pass.isActive)
+
+        answer.complete(Unit)
+        pass.join()
+        assertEquals(2 to 2, lookUps to paid.size)
+    }
+
+    @Test
     fun `an earlier payment paykit could tell of is looked up once, and a limit after that is the user's`() = runTest {
         startPaying()
         entries.value = unfinished(700uL)

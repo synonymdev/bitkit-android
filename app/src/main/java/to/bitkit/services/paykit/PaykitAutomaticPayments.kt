@@ -561,6 +561,9 @@ class PaykitAutomaticPayments internal constructor(
         val before = lookedUp?.takeIf { it.isUncertain && it.wallet.get() === wallet } ?: return false
         val wholeRead = requests().lastWholeRead(wallet)
         if (wholeRead == null || wholeRead == before.wholeRead) return false
+        // The user can have begun to pay by hand meanwhile, which the wallet would answer only after this.
+        requests().awaitPaymentsByHand()
+        if (wallet !== wallet()) return false
         lookedUp = LookedUp(before.wallet, before.unfinished)
         return lookUpPayments(wallet) != null
     }
