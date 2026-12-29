@@ -21,6 +21,7 @@ import com.synonym.paykit.FeedWake
 import com.synonym.paykit.GrantException
 import com.synonym.paykit.HomeserverException
 import com.synonym.paykit.InboxEvent
+import com.synonym.paykit.KeptPeer
 import com.synonym.paykit.LeaveOutcome
 import com.synonym.paykit.ListsLeftOut
 import com.synonym.paykit.LocalSigner
@@ -33,9 +34,11 @@ import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PaidFor
 import com.synonym.paykit.PayeeRequest
+import com.synonym.paykit.PaymentDecision
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentOutcome
+import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.ReconciliationFinish
 import com.synonym.paykit.RecordBaseCause
@@ -99,6 +102,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import org.junit.Rule
 import org.junit.Test
@@ -1289,6 +1294,112 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment by hand sends nothing once the feed brings its request's cancellation while it is prepared`() =
+        feedTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val wallet = mock<NativeWallet>()
+            val plans = PaykitPaymentPlans()
+            val requests = requestsOf(wallet, plans, dispatcher)
+            val service = createSut(dispatcher, requests = requests)
+            val news = Channel<Unit>(Channel.UNLIMITED)
+            val open = request(BOB_BYTES, OneTimeRequestStatus.OPEN)
+            stubLists(wallet, open)
+            val report = report()
+            stubReads(wallet) { report }
+            whenever(wallet.feedWait(any())).doSuspendableAnswer {
+                news.receive()
+                FeedWake.READY
+            }
+            service.runIfCurrent(wallet, isCurrent = true)
+            runCurrent()
+
+            val prepared = CompletableDeferred<Unit>()
+            val steps = mutableListOf<String>()
+            whenever(rails.isNodeRunning()).thenReturn(true)
+            whenever(rails.hasPaid(any())).thenReturn(false)
+            whenever(rails.stagedPlan()).thenAnswer { plans.current }
+            whenever(rails.began(any(), any())).thenAnswer { plans.began(it.getArgument(0), it.getArgument(1)) }
+            whenever(
+                rails.sendOnchain(
+                    any(), any(), any(), any(), anyOrNull(), any(), any(), any(), anyOrNull(), anyOrNull(), any(),
+                    any(), any(), any(),
+                )
+            ).doSuspendableAnswer {
+                steps += "prepares"
+                prepared.await()
+                it.getArgument<() -> Unit>(BEFORE_ONCHAIN_SUBMIT)()
+                steps += "sent"
+                "txid"
+            }
+            val shown = shown(open.id)
+            val payment = onchainPayment("attempt").copy(
+                payer = ALICE_BYTES,
+                payee = BOB_BYTES,
+                amount = shown.amount,
+                paymentReference = shown.paymentReference,
+            )
+            val method = service.paymentMethod()
+            whenever(wallet.payRequest(any(), any())).doSuspendableAnswer {
+                method.pay(payment)
+                PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Failed("attempt", "message")), emptyList())
+            }
+            val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 5uL, satsPerVbyte = 1u)
+            val destination = PaykitDestination("0a", payment.endpoint, payment.payload, "0b", payment.amount)
+            backgroundScope.launch { requests.pay(shown, plan, destination) { true } }
+            runCurrent()
+            assertEquals(listOf("prepares"), steps)
+
+            stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.CANCELLED))
+            news.send(Unit)
+            runCurrent()
+            prepared.complete(Unit)
+            runCurrent()
+
+            assertEquals(listOf("prepares"), steps)
+            val failure = requests.journal.attempt("attempt")?.failure
+            assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, failure)
+        }
+
+    private suspend fun stubLists(wallet: NativeWallet, request: OneTimeRequest) {
+        whenever(wallet.requests()).thenReturn(requestList(request))
+        whenever(wallet.request(any())).thenReturn(request)
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList())
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+        whenever(wallet.keptPeer(any())).thenReturn(KeptPeer.KEPT)
+    }
+
+    /** The requests of [wallet] themselves, for what they and the feed do together. */
+    private fun requestsOf(wallet: NativeWallet, plans: PaykitPaymentPlans, ioDispatcher: CoroutineDispatcher) =
+        PaykitWalletRequests(
+            wallet = { wallet },
+            orders = PaykitJsonFile(
+                File(folder.root, "orders.json"),
+                ListSerializer(PaykitSentRequest.serializer()),
+            ) { emptyList() },
+            journal = attempts(),
+            ledger = PaykitJsonFile(
+                File(folder.root, "outcomes.json"),
+                MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
+            ) { emptyMap() },
+            walletBackup = walletBackup,
+            plans = plans,
+            effects = { null },
+            usdtAddress = { "" },
+            orderPayments = mock(),
+            receipts = receipts,
+            rails = { rails },
+            ioDispatcher = ioDispatcher,
+        )
+
+    private fun attempts() = PaykitMethodJournal(
+        PaykitJsonFile(File(folder.root, "attempts.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
+            emptyList()
+        },
+    )
+
+    @Test
     fun `the contact of a received usdt payment is kept for the profile paid, also while the wallet closes`() = test {
         val kept = contactsOnceChecked { it.shutdown() }
 
@@ -1338,11 +1449,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
     /** An invoice that the spending balance can pay, see [payment]. Returns the journal of the payments. */
     private suspend fun stubInvoice(): PaykitMethodJournal {
-        val journal = PaykitMethodJournal(
-            PaykitJsonFile(File(folder.root, "attempts.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
-                emptyList()
-            },
-        )
+        val journal = attempts()
         whenever(requests.journal).thenReturn(journal)
         whenever<suspend () -> Boolean>(requests.isUsdtEnabled).thenReturn { false }
         whenever(rails.isNodeRunning()).thenReturn(true)
@@ -7885,6 +7992,52 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(wallet, never()) { flush() }
         runCurrent()
         verifyBlocking(wallet) { flush() }
+    }
+
+    @Test
+    fun `reminders hold up nothing that follows a read, and one look makes up for all reads meanwhile`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        val arrivals = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+        stubReads(wallet) { arrivals.receive() }
+        val looks = mutableListOf<CompletableDeferred<Unit>>()
+        whenever(reminders.reschedule(any())).doSuspendableAnswer {
+            CompletableDeferred<Unit>().also { look -> looks += look }.await()
+        }
+        service.runIfCurrent(wallet, isCurrent = true)
+
+        repeat(3) {
+            arrivals.send(report())
+            runCurrent()
+        }
+
+        verifyBlocking(automaticPayments, times(3)) { onReceived(any(), any()) }
+        assertEquals(1, looks.size, "Never two at once")
+        repeat(2) {
+            looks.last().complete(Unit)
+            runCurrent()
+        }
+        assertEquals(2, looks.size)
+    }
+
+    @Test
+    fun `the reminders wait for a payment by hand as the lists do`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        val forList = mutableListOf<Boolean>()
+        whenever(requests.recurringRequests()).doSuspendableAnswer {
+            emptyList<PaykitIncomingRequest>().also { forList += isReadingForList() }
+        }
+        whenever(reminders.reschedule(any())).doSuspendableAnswer {
+            it.getArgument<suspend () -> List<PaykitIncomingRequest>>(0)()
+            Unit
+        }
+
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+
+        assertEquals(listOf(true), forList)
     }
 
     @Test
@@ -14912,6 +15065,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         contactLists: PaykitContactLists = this.contactLists,
         usdtContacts: PaykitUsdtContacts = this.usdtContacts,
         storeBackups: PaykitStoreBackups = this.storeBackups,
+        requests: PaykitWalletRequests = this.requests,
         timeSource: TimeSource = TimeSource.Monotonic,
     ) = PaykitWalletService(
         store = store,

@@ -45,6 +45,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.isListIncomplete
+import to.bitkit.services.paykit.readingForList
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.sendPaused
 import to.bitkit.ui.utils.toastDescription
@@ -193,7 +194,7 @@ class PaymentRequestsViewModel @Inject constructor(
         suspend fun load() = mutex.withLock {
             val current = requests.storeVersion.value
             runSuspendCatching {
-                val list = read(false)
+                val list = readingForList { read(false) }
                 store = current
                 wholeStore = current
                 showRead(list, current)
@@ -233,8 +234,9 @@ class PaymentRequestsViewModel @Inject constructor(
             }
         }
 
-        private suspend fun showSoFar(store: Long) = runSuspendCatching { showRead(read(true), store) }
-            .onFailure { Logger.warn("Failed to load the payment requests there are so far", it, context = TAG) }
+        private suspend fun showSoFar(store: Long) = runSuspendCatching {
+            showRead(readingForList { read(true) }, store)
+        }.onFailure { Logger.warn("Failed to load the payment requests there are so far", it, context = TAG) }
 
         private fun showRead(list: T, store: Long) {
             val readAtMs = clock.nowMs()

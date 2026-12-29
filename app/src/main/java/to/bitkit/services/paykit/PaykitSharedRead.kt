@@ -18,6 +18,8 @@ internal class PaykitSharedRead<T>(
     /** Counts the news: what was read before the last one may be out of date. */
     private val news: () -> Long,
     private val nowMs: () -> Long,
+    /** What a read for a list waits for, see [readingForList]. */
+    private val awaited: PaykitAwaitedPayments,
     private val read: suspend (NativeWallet) -> T,
 ) {
     /** What the wallet gave to a read that began at [atMs]: it says nothing of what came since. */
@@ -36,6 +38,21 @@ internal class PaykitSharedRead<T>(
 
     /** What [of] gives, with when it was read, which isn't before [sinceMs]. */
     suspend fun timed(wallet: NativeWallet, sinceMs: Long = 0): Timed<T> {
+        val isForList = isReadingForList()
+        while (true) {
+            readInTurn(wallet, sinceMs, mayAsk = { !isForList || awaited.isEmpty })?.let { return it }
+            // Without a turn of its own, so whoever decides something by the same list gets it meanwhile.
+            awaited.awaitNone()
+        }
+    }
+
+    /** Has what [of] gives ready for the lists, unless a screen waits for a payment by hand as its turn comes. */
+    suspend fun prepare(wallet: NativeWallet) {
+        readInTurn(wallet, sinceMs = 0, mayAsk = { awaited.isEmpty })
+    }
+
+    // Null when it would have to ask the wallet as its turn comes, and [mayAsk] says no.
+    private suspend fun readInTurn(wallet: NativeWallet, sinceMs: Long, mayAsk: () -> Boolean): Timed<T>? {
         val caller = currentCoroutineContext()
         return scope.async {
             mutex.withLock {
@@ -45,6 +62,7 @@ internal class PaykitSharedRead<T>(
                     ?.let { return@withLock it.read }
                 // Given up while it waited for its turn: nobody would get what it reads.
                 caller.ensureActive()
+                if (!mayAsk()) return@withLock null
                 val startedMs = nowMs()
                 val value = read(wallet)
                 Timed(value, readTimeMs(startedMs, nowMs())).also { last = Result(wallet, current, it) }

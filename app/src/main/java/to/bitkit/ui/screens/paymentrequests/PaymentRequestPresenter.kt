@@ -9,7 +9,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -131,8 +133,11 @@ class PaymentRequestPresenter internal constructor(
     /** The requests that expired since the last check, before the user paid or dismissed them. */
     val expired: SharedFlow<List<PaykitIncomingRequest>> = _expired.asSharedFlow()
 
-    /** Request and Allowance changes, and the wallet opening or closing, so the badge and the next request follow. */
-    val changes = merge(requests.changes, allowances.updates)
+    /**
+     * Request and Allowance changes, and the wallet opening or closing, so the badge and the next request follow. Those
+     * during a check fold into one more. The `map` is for that: a `merge` alone drops no change, conflated or not.
+     */
+    val changes: Flow<Unit> = merge(requests.changes, allowances.updates).map {}.conflate()
 
     /** Opens the payment [key] names next, also when it was shown before; other requests wait for it. */
     fun open(key: String) = synchronized(lock) { requested = key }
@@ -147,7 +152,7 @@ class PaymentRequestPresenter internal constructor(
         canPresent: suspend () -> Boolean,
         present: (PaykitIncomingRequest, List<PaykitDestination>?) -> Unit,
     ) {
-        checkMutex.withLock {
+        checking {
             // A reset while this check waits ends it: what it read belongs to the wallet before the reset.
             val started = synchronized(lock) { generation }
             val identity = identity() ?: return
@@ -192,6 +197,13 @@ class PaymentRequestPresenter internal constructor(
                 }
             }
         }
+    }
+
+    // Nothing opens over a payment by hand the user waits for, whose answer would wait for what is read here. A check
+    // that has the lock waits for no payment, as a wipe waits for that check.
+    private suspend inline fun <T> checking(check: () -> T): T {
+        requests.awaitPaymentsByHand()
+        return checkMutex.withLock(action = check)
     }
 
     // Null where [request] waits in the list: Paykit can't pay it now, or its review says what to check before that, as
@@ -251,7 +263,7 @@ class PaymentRequestPresenter internal constructor(
         key: (T) -> String,
         present: (T) -> Unit,
         load: suspend () -> List<T>,
-    ): Boolean = checkMutex.withLock {
+    ): Boolean = checking {
         val started = synchronized(lock) { if (requested != null) return false else generation }
         val identity = identity()?.let(PubkyPublicKeyFormat::toBytes) ?: return false
         if (!requests.isSynced) return false
