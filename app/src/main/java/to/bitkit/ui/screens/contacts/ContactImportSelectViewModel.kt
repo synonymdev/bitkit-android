@@ -44,11 +44,23 @@ class ContactImportSelectViewModel @Inject constructor(
                     }.toImmutableList(),
                 )
             }
+            pubkyRepo.pendingImportContacts.collect(::showFound)
         }
         viewModelScope.launch {
             pubkyRepo.isImportingContacts.collect { isImporting ->
                 _uiState.update { it.copy(isImporting = isImporting) }
             }
+        }
+    }
+
+    // Each row stays where it is, or the user would tap another one as the profiles come in.
+    private fun showFound(contacts: List<PubkyProfile>) {
+        val found = contacts.associateBy { it.publicKey }
+        _uiState.update { state ->
+            state.copy(
+                contacts = state.contacts.map { it.copy(profile = found[it.profile.publicKey] ?: it.profile) }
+                    .toImmutableList(),
+            )
         }
     }
 

@@ -202,6 +202,24 @@ class ContactImportOverviewViewModelTest : BaseUnitTest() {
         effectsJob.cancel()
     }
 
+    @Test
+    fun `profiles found later show in the overview and are the ones imported`() = test {
+        val alice = createProfile(publicKey = "pubkyalice")
+        stubPendingImport(profile = createProfile(publicKey = "pubkyself"), contacts = listOf(alice))
+        val sut = createSut()
+        advanceUntilIdle()
+
+        val found = listOf(alice.copy(name = "Alice"))
+        pendingImportContacts.value = found
+        advanceUntilIdle()
+        assertEquals(found, sut.uiState.value.contacts)
+
+        whenever(pubkyRepo.importContacts(found)).thenReturn(Result.success(Unit))
+        sut.importAll()
+        advanceUntilIdle()
+        verify(pubkyRepo).importContacts(found)
+    }
+
     private fun createSut() = ContactImportOverviewViewModel(
         pubkyRepo = pubkyRepo,
     )

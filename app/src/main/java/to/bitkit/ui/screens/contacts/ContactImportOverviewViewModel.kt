@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.models.PubkyProfile
@@ -45,6 +46,10 @@ class ContactImportOverviewViewModel @Inject constructor(
                     profile = profile,
                     contacts = contacts.toImmutableList(),
                 )
+            }
+            // The profiles come in as they are found. None is left once the import is over.
+            pubkyRepo.pendingImportContacts.filter { it.isNotEmpty() }.collect { found ->
+                _uiState.update { it.copy(contacts = found.toImmutableList()) }
             }
         }
         viewModelScope.launch {

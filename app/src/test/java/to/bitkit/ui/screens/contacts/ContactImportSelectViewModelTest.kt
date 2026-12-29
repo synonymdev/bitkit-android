@@ -111,6 +111,29 @@ class ContactImportSelectViewModelTest : BaseUnitTest() {
         assertEquals(listOf(true, false), sut.uiState.value.contacts.map { it.isSelected })
     }
 
+    @Test
+    fun `a profile found later changes neither the order nor the selection`() = test {
+        val alice = createProfile(publicKey = "pubkyalice")
+        val bob = createProfile(publicKey = "pubkybob")
+        stubPendingImport(profile = createProfile(publicKey = "pubkyself"), contacts = listOf(alice, bob))
+        val pending = MutableStateFlow(listOf(alice, bob))
+        whenever(pubkyRepo.pendingImportContacts).thenReturn(pending)
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.toggleContact("pubkybob")
+
+        val found = bob.copy(name = "Aaron")
+        pending.value = listOf(found, alice)
+        advanceUntilIdle()
+        val expected = listOf(SelectableContact(alice, isSelected = true), SelectableContact(found, isSelected = false))
+        assertEquals(expected, sut.uiState.value.contacts)
+
+        // The import ended, with nothing pending any more.
+        pending.value = emptyList()
+        advanceUntilIdle()
+        assertEquals(expected, sut.uiState.value.contacts)
+    }
+
     private fun createSut() = ContactImportSelectViewModel(
         pubkyRepo = pubkyRepo,
     )
