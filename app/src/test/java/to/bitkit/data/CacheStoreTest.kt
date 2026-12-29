@@ -482,13 +482,19 @@ class CacheStoreTest : BaseUnitTest() {
 
     @Test
     fun `a send is dropped unless the cache inside the write says to keep it, and the others stay complete`() = test {
-        for ((completeAtBefore, left) in listOf(NOW to emptyList<String>(), NOW - 1 to listOf("h"))) {
-            val store = expiringStore(AppCacheData(ldkSendHashes = listOf("h"), ldkSendHashesCompleteAt = NOW))
+        for ((listedAt, left) in listOf(NOW to emptyList(), NOW + 1 to listOf("h"))) {
+            val data = InMemoryDataStore(AppCacheData(ldkSendHashes = listOf("h"), ldkSendHashesCompleteAt = NOW))
+            val listedBeforeWrite = object : DataStore<AppCacheData> by data {
+                override suspend fun updateData(transform: suspend (t: AppCacheData) -> AppCacheData): AppCacheData {
+                    data.updateData { it.copy(ldkSendHashesCompleteAt = listedAt) }
+                    return data.updateData(transform)
+                }
+            }
 
-            store.removeLdkSendHash("h") { it.ldkSendHashesCompleteAt != completeAtBefore }
+            CacheStore(listedBeforeWrite).removeLdkSendHash("h") { it.ldkSendHashesCompleteAt != NOW }
 
-            assertEquals(left, store.data.first().ldkSendHashes)
-            assertEquals(NOW, store.data.first().ldkSendHashesCompleteAt)
+            assertEquals(left, data.data.first().ldkSendHashes)
+            assertEquals(listedAt, data.data.first().ldkSendHashesCompleteAt)
         }
     }
 
