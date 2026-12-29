@@ -849,6 +849,24 @@ class PaykitWalletStarterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `what is still due of the approvals and disconnects goes on once the app is back online`() = test {
+        started()
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        nodeState.value = nodeState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        online.value = ConnectivityState.DISCONNECTED
+        advanceUntilIdle()
+        verify(appsRepo, never()).resumeIfDue()
+        online.value = ConnectivityState.CONNECTED
+        advanceUntilIdle()
+
+        verify(appsRepo).resumeIfDue()
+        verify(appsRepo, times(1)).resume()
+    }
+
+    @Test
     fun `a wallet that did not open opens once another phone's backup brought a signer ID`() = test {
         started()
         signerIdMerges.value = 1

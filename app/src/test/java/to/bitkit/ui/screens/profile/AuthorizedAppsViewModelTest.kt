@@ -199,7 +199,7 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a list that is out of date while bitkit takes the pubky over is loaded once that ended`() = test {
+    fun `a list that is out of date while bitkit takes the pubky over loads after it`() = test {
         whenever { paykitAppsRepo.loadApps() }.thenReturn(Result.failure(WalletException.NotSigner()))
         whenever { paykitAppsRepo.canManageHere() }.thenReturn(true)
         val isManaged = CompletableDeferred<Unit>()
@@ -222,6 +222,7 @@ class AuthorizedAppsViewModelTest : BaseUnitTest() {
         isManaged.complete(Unit)
         advanceUntilIdle()
         assertEquals(listOf(OWN, SHOP), sut.uiState.value.apps)
+        // For the takeover, and for what changed meanwhile.
         verifyBlocking(paykitAppsRepo, times(3)) { loadApps() }
     }
 

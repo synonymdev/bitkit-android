@@ -120,8 +120,6 @@ class PaykitAppsRepo @Inject constructor(
         val open: Map<String, Int>? = null,
         // Whether Paykit may go on with an approval [last] doesn't show as pending, as an earlier one of an app.
         val isUnfinished: Boolean = false,
-        // Whether another installation signs for the identity, as the last resume that could tell found.
-        val isSignedElsewhere: Boolean = false,
         // The apps whose approval ended and whose user wasn't told yet.
         val untold: Set<String> = emptySet(),
         // The apps in [following], once for each call.
@@ -233,8 +231,8 @@ class PaykitAppsRepo @Inject constructor(
     )
 
     /**
-     * Each time an app joined or a disconnect was finished here, or another installation began or ceased to sign for
-     * the identity, so that an open list of the apps is out of date.
+     * Each time an app joined or was disconnected here, and at the end of each resume, however it ended: another
+     * installation may sign for the identity by then, and a list that found the wallet closed can load now.
      */
     val listChanges = _listChanges.asSharedFlow()
 
@@ -529,17 +527,19 @@ class PaykitAppsRepo @Inject constructor(
     internal suspend fun resumeOnce() {
         val signInId = walletService.signInId.value
         val leftOpenBefore = updateApprovals(signInId) { it.copy(resumedAt = null) }.leftOpen
-        // The pubky's own key ends or publishes nothing by itself while Pubky Ring has to approve Bitkit first. Another
-        // installation may sign by now, and what is left here is due again after that.
-        if (walletService.mayBeSessionRefused()) return
+        if (!mayGoOn()) return
         val startedAt = clock.nowMs()
         val areApprovalsFinished = attempt("resume app approvals") { finishApprovals() }
-        // Once more, as Ring can have ended Bitkit's sign-in meanwhile.
-        if (walletService.mayBeSessionRefused()) return
-        val areDisconnectsFinished = attempt("finish disconnecting apps") { finishDisconnects() }
+        // Once more, as Ring can have ended Bitkit's sign-in meanwhile, or a deletion have begun.
+        val areDisconnectsFinished = mayGoOn() && attempt("finish disconnecting apps") { finishDisconnects() }
+        _listChanges.tryEmit(Unit)
         if (!areApprovalsFinished || !areDisconnectsFinished) return
         updateApprovals(signInId) { if (it.leftOpen == leftOpenBefore) it.copy(resumedAt = startedAt) else it }
     }
+
+    // The pubky's own key ends or publishes nothing by itself while Pubky Ring has to approve Bitkit first, or while
+    // the profile is deleted. Another installation may sign by now, and what is left here is due again after that.
+    private suspend fun mayGoOn() = !walletService.mayBeSessionRefused() && !pubkyRepo.isDeletingProfile()
 
     private fun isCurrent(signInId: Long) = signInId == walletService.signInId.value
 
@@ -619,12 +619,9 @@ class PaykitAppsRepo @Inject constructor(
     private suspend fun finishApprovals(): Boolean {
         val wallet = walletService.signingWallet()
         return signerTurn(wallet).withLock {
-            val resumed = try {
-                resumeApprovals(wallet) { pubkyService.republishIdentityIfNeeded() }
-            } catch (e: WalletException.NotSigner) {
-                noteSigner(wallet, isElsewhere = true)
-                throw e
-            }
+            // It can have begun while another call had its turn.
+            if (pubkyRepo.isDeletingProfile()) return@withLock false
+            val resumed = resumeApprovals(wallet) { pubkyService.republishIdentityIfNeeded() }
             report(wallet, resumed)
             recordUnnamed(wallet, resumed)
             updateApprovals(wallet.signInId) { it.counting(resumed) }
@@ -636,11 +633,10 @@ class PaykitAppsRepo @Inject constructor(
     private suspend fun finishDisconnects(): Boolean {
         val wallet = walletService.signingWallet()
         val finished = finishedDisconnects(wallet)
-        val areFinished = withSigner(wallet) { it.apps() }
+        return withSigner(wallet) { it.apps() }
             .filter { it.isRevoked() && it.appId.toHex() !in finished }
             .map { app -> attempt("finish disconnecting an app") { finishDisconnect(wallet, app.appId.toHex()) } }
-        if (areFinished.any { it }) _listChanges.tryEmit(Unit)
-        return areFinished.all { it }
+            .all { it }
     }
 
     // The user's own disconnect may have finished it while this waited for its turn.
@@ -736,12 +732,9 @@ class PaykitAppsRepo @Inject constructor(
         link: String? = null,
         superseded: String? = null,
     ) {
-        val error = resumed.periodicWorkError
-        if (error != null) {
-            Logger.warn("Failed to keep apps up to date: '${PaykitWalletService.describe(error)}'", context = TAG)
+        resumed.periodicWorkError?.let {
+            Logger.warn("Failed to keep apps up to date: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
-        // Any other error, as without a connection, tells nothing of who signs.
-        if (error == null || error is WalletException.NotSigner) noteSigner(wallet, isElsewhere = error != null)
         updateApprovals(wallet.signInId) { it.settled(resumed.approvals) }
         // Paykit goes on with each link of an app and names them in the order the user accepted them. Only the last one
         // is shown and told, because the user started anew with it.
@@ -758,11 +751,6 @@ class PaykitAppsRepo @Inject constructor(
             val isNews = outcome != last?.outcome
             record(wallet, appId, LastApproval(last?.links.orEmpty(), outcome), isNews)
         }
-    }
-
-    private fun noteSigner(wallet: PaykitSigningWallet, isElsewhere: Boolean) {
-        val before = updateApprovals(wallet.signInId) { it.copy(isSignedElsewhere = isElsewhere) }
-        if (before.isSignedElsewhere != isElsewhere) _listChanges.tryEmit(Unit)
     }
 
     // The app [appId] joined by its last approval or an earlier one, and has what was shared for that.

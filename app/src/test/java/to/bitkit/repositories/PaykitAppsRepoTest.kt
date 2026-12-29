@@ -1101,14 +1101,14 @@ class PaykitAppsRepoTest : BaseUnitTest() {
                 approve()
             }
             expectNoEvents()
+            // As soon as it joined, and at the end of the resume.
             resume(AppApprovalOutcome.COMPLETED)
-            awaitItem()
+            repeat(2) { awaitItem() }
 
             signer.resumed = ResumedAppApprovals(SIGNER_ID, emptyList(), null)
             signer.listed = listOf(app(SHOP.appId, AppStandingView.Removed))
             sut.resumeOnce()
             awaitItem()
-            sut.resumeOnce()
             expectNoEvents()
 
             sut.disconnect(SHOP.appId).getOrThrow()
@@ -1158,12 +1158,6 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             awaitItem()
             assertIs<WalletException.NotSigner>(sut.loadApps().exceptionOrNull())
 
-            // Whatever else the other app changes is no news to the list.
-            identityUpdates.value++
-            advanceTimeBy(61.seconds)
-            assertEquals(3, signer.resumes)
-            expectNoEvents()
-
             signer.takeOver()
             identityUpdates.value++
             advanceTimeBy(61.seconds)
@@ -1173,16 +1167,65 @@ class PaykitAppsRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a list hears that another app signs also when another call found it first`() = test {
-        sut.resumeOnce()
-        signer.failures += WalletException.NotSigner()
-
+    fun `an open list hears of the end of each resume, however it ended`() = test {
         sut.listChanges.test {
-            identityUpdates.value++
-            runCurrent()
+            // The second time too, as the list may not have loaded after the first one.
+            repeat(2) {
+                signer.failures += WalletException.NotSigner()
+                sut.resumeOnce()
+                awaitItem()
+            }
+            signer.failures += WalletException.RuntimeUnavailable()
+            sut.resumeOnce()
             awaitItem()
-            assertEquals(2, signer.resumes)
+
+            signer.resumedFirst += signer.resumed.copy(periodicWorkError = WalletException.SignerRestoreRequired())
+            whenever(walletService.repairSigner(wallet)).doSuspendableAnswer { throw WalletException.NotSigner() }
+            sut.resumeOnce()
+            awaitItem()
+
+            whenever(walletService.signingWallet()).thenAnswer { throw PaykitWalletClosedError() }
+            sut.resumeOnce()
+            awaitItem()
+            expectNoEvents()
         }
+    }
+
+    @Test
+    fun `nothing goes on while the profile is deleted, and what is pending does once that failed`() = test {
+        resume(AppApprovalOutcome.PENDING)
+        backgroundScope.launch { sut.followPendingApprovals() }
+        whenever(pubkyRepo.isDeletingProfile()).thenReturn(true)
+
+        advanceTimeBy(5.minutes)
+        sut.resumeIfDue()
+        runCurrent()
+        assertEquals(1, signer.resumes)
+        assertTrue(sut.isResumeDue())
+
+        whenever(pubkyRepo.isDeletingProfile()).thenReturn(false)
+        advanceTimeBy(61.seconds)
+        assertEquals(2, signer.resumes)
+    }
+
+    @Test
+    fun `a deletion of the profile that begins while a resume waits for its turn holds it back`() = test {
+        signer.listed = listOf(app(SHOP.appId, AppStandingView.Removed))
+        val listGate = CompletableDeferred<Unit>()
+        signer.listGate = listGate
+        val list = launch { sut.loadApps() }
+        val resume = launch { sut.resumeOnce() }
+        runCurrent()
+
+        whenever(pubkyRepo.isDeletingProfile()).thenReturn(true)
+        listGate.complete(Unit)
+        list.join()
+        resume.join()
+
+        assertEquals(0, signer.resumes)
+        verifyBlocking(pubkyService, never()) { republishIdentityIfNeeded() }
+        assertTrue(signer.disconnects.isEmpty())
+        assertTrue(sut.isResumeDue())
     }
 
     @Test
@@ -1224,14 +1267,15 @@ class PaykitAppsRepoTest : BaseUnitTest() {
         sut.resumeOnce()
         // As when an app's certificate is due: what is published then isn't due again.
         signer.onResume = { if (signer.resumes == 2) identityUpdates.value++ }
+        // An open list loads after each resume, and asks for none.
+        var loads = 0
+        backgroundScope.launch { sut.listChanges.collect { sut.loadApps().onSuccess { loads++ } } }
 
-        sut.listChanges.test {
-            identityUpdates.value++
-            advanceTimeBy(3.hours)
+        identityUpdates.value++
+        advanceTimeBy(3.hours)
 
-            assertEquals(3, signer.resumes)
-            expectNoEvents()
-        }
+        assertEquals(3, signer.resumes)
+        assertEquals(2, loads)
         assertEquals(2, identityUpdates.value)
     }
 
@@ -1285,7 +1329,7 @@ class PaykitAppsRepoTest : BaseUnitTest() {
             signer.busy?.complete(Unit)
             advanceTimeBy(2.seconds)
             assertEquals(2, signer.resumes)
-            expectNoEvents()
+            awaitItem()
         }
     }
 
