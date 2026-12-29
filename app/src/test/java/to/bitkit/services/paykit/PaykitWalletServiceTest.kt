@@ -812,6 +812,121 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `back in the app the feed is read at once, as the lists still show what they had`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque())
+        whenever(requests.hasReadLists).thenReturn(true)
+        whenever(requests.readLists(wallet)).doSuspendableAnswer { awaitCancellation() }
+
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+
+        verifyBlocking(wallet) { receive() }
+    }
+
+    /** An Allowance is about to pay while this is true. */
+    private suspend fun stubAutomaticPayment() = MutableStateFlow(true).also { isFirst ->
+        whenever(requests.isAutomaticPaymentFirst).thenAnswer { isFirst.value }
+        whenever(requests.awaitAutomaticPayment()).doSuspendableAnswer {
+            isFirst.first { !it }
+            Unit
+        }
+        doAnswer { isFirst.value = false }.whenever(requests).endAutomaticPayment()
+    }
+
+    @Test
+    fun `what can wait follows the payment an allowance is about to make, and the feed waits for nothing`() =
+        feedTest {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val isFirst = stubAutomaticPayment()
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet, ArrayDeque(listOf(report())))
+            whenever(wallet.resumePayments()).thenReturn(emptyList())
+            service.runIfCurrent(wallet, isCurrent = true)
+
+            advanceTimeBy(9.seconds)
+            verifyBlocking(wallet, times(2)) { receive() }
+            verifyBlocking(automaticPayments) { onReceived(eq(true), any()) }
+            verifyBlocking(wallet, never()) { resumePayments() }
+            verifyBlocking(wallet, never()) { updateHistory() }
+            verifyBlocking(wallet, never()) { flush() }
+            verifyBlocking(publicEndpoints, never()) { syncIfOwed(wallet) }
+
+            isFirst.value = false
+            advanceTimeBy(9.seconds)
+            verifyBlocking(wallet) { resumePayments() }
+            verifyBlocking(wallet, atLeastOnce()) { updateHistory() }
+            verifyBlocking(wallet, atLeastOnce()) { flush() }
+            verifyBlocking(publicEndpoints) { syncIfOwed(wallet) }
+        }
+
+    @Test
+    fun `an allowance's payment has Paykit look up earlier ones at once, though the lists wait for it`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        stubAutomaticPayment()
+        val wallet = mock<NativeWallet>()
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+
+        val lookUp = async { service.lookUpPayments(wallet) }
+        runCurrent()
+
+        assertNotNull(lookUp.await())
+        verifyBlocking(wallet) { resumePayments() }
+        whenever(wallet.resumePayments()).doSuspendableAnswer { throw WalletException.RetryLater(failure("transport")) }
+        assertNull(service.lookUpPayments(wallet))
+    }
+
+    @Test
+    fun `once an identity's lists end nothing waits for an allowance's payment any more`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val isFirst = stubAutomaticPayment()
+
+        service.endLists()
+
+        assertFalse(isFirst.value)
+    }
+
+    @Test
+    fun `what the user just did goes out without waiting for an allowance's payment`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        stubAutomaticPayment()
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        service.runIfCurrent(wallet, isCurrent = true)
+        advanceTimeBy(3.seconds)
+        verifyBlocking(wallet, never()) { flush() }
+
+        service.onStoreChanged()
+        advanceTimeBy(3.seconds)
+
+        verifyBlocking(wallet, atLeastOnce()) { flush() }
+    }
+
+    @Test
+    fun `whether an allowance may pay is known before anything follows a read, and again before the lists`() =
+        feedTest {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            val part = report(more = true, events = listOf(newsEvent()))
+            val report = report()
+            stubReads(wallet, ArrayDeque(listOf(part, report)))
+            whenever(requests.hasReadLists).thenReturn(true)
+            service.runIfCurrent(wallet, isCurrent = true)
+            runCurrent()
+
+            inOrder(automaticPayments, requests) {
+                verify(automaticPayments).onArrived(part)
+                verify(requests).onRead(wallet, part)
+                verify(automaticPayments).onArrived(report)
+                verify(requests).onRead(wallet, report)
+                verifyBlocking(requests) { showRead(wallet, hasEvents = true) }
+                verifyBlocking(automaticPayments) { onListed(follows = true) }
+                verifyBlocking(requests) { readLists(wallet) }
+            }
+        }
+
+    @Test
     fun `at launch the contacts are read before the first read of the feed, but not for good`() = feedTest {
         publicKey.value = null
         for (areRead in listOf(true, false)) {
@@ -8797,8 +8912,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             verifyBlocking(requests, never()) { showRead(any(), any()) }
             advanceTimeBy(8.seconds)
 
-            inOrder(requests) {
+            inOrder(requests, automaticPayments) {
                 verifyBlocking(requests) { showRead(wallet, hasEvents = true) }
+                // Or a request no Allowance pays would wait for the end of the feed.
+                verifyBlocking(automaticPayments) { onListed(follows = true) }
                 verifyBlocking(requests) { showRead(wallet, hasEvents = false) }
             }
             verifyBlocking(wallet, times(7)) { receive() }

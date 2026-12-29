@@ -7,12 +7,15 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 import org.mockito.kotlin.mock
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitSharedReadTest : BaseUnitTest() {
@@ -79,6 +82,35 @@ class PaykitSharedReadTest : BaseUnitTest() {
         }
         val since = sut.timed(wallet, sinceMs = 1L)
         assertEquals(2 to 1L, since.value to since.atMs)
+    }
+
+    @Test
+    fun `what can wait does so for ten seconds in all, however many payments allowances are about to make`() = test {
+        var news = 0L
+        val wallet = mock<NativeWallet>()
+        val sut = read({ news }) { news }
+        sut.of(wallet)
+        news++
+        awaited.expectAutomatic()
+        val first = CompletableDeferred<Unit>()
+        launch { awaited.duringPass { first.await() } }
+        val waiting = listOf(
+            async { readingForList { sut.of(wallet) } },
+            async { readingForReminders { sut.of(wallet) } },
+            async { awaited.awaitNoAutomatic() },
+        )
+        advanceTimeBy(6.seconds)
+        // The next one is there before the first one ends.
+        awaited.expectAutomatic()
+        first.complete(Unit)
+        advanceTimeBy(4.seconds - 1.milliseconds)
+        assertTrue(awaited.isAutomaticFirst && waiting.all { it.isActive })
+
+        advanceTimeBy(1.milliseconds)
+        runCurrent()
+
+        assertTrue(awaited.isAutomaticFirst && waiting.all { it.isCompleted })
+        awaited.endAutomatic()
     }
 
     @Test

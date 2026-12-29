@@ -2098,11 +2098,10 @@ class LightningRepo @Inject constructor(
         ) { _, _, _ -> }
 
     /**
-     * How much Spark can pay now: while the node runs all it can send, else what it can pay alone, see
-     * [canPayWithSparkAlone]. 0 while it can't pay.
+     * How much Spark can pay now: all it can send when [isNodeRunning], as the caller knows the node, else what it can
+     * pay alone, see [canPayWithSparkAlone]. 0 while it can't pay.
      */
-    fun sparkPayableSats(): ULong {
-        val isNodeRunning = _lightningState.value.nodeLifecycleState.isRunning()
+    fun sparkPayableSats(isNodeRunning: Boolean): ULong {
         val canPay = if (isNodeRunning) sparkRepo.canSend(1uL) else canPayWithSparkAlone(1uL)
         return if (canPay) sparkRepo.state.value.sendableSats else 0uL
     }

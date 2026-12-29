@@ -159,11 +159,13 @@ class PaykitAllowanceTest {
         LimitPeriod.Anchored(every, unit, PaykitWalletAllowances.MONTH_ANCHOR)
 
     @Test
-    fun `what was paid is Paykit's total, and unknown rather than nothing without one`() {
+    fun `what was paid and what is unfinished are Paykit's totals, and the paid is unknown without them`() {
         val totals = AllowanceTotals(paid = PaykitBitcoin.amount(3_000uL), reserved = PaykitBitcoin.amount(4_000uL))
 
-        assertEquals(3_000uL, PaykitAllowance.from(view(totals = totals))?.paidSats)
-        assertNull(checkNotNull(PaykitAllowance.from(view())).paidSats)
+        val counted = checkNotNull(PaykitAllowance.from(view(totals = totals)))
+        val unknown = checkNotNull(PaykitAllowance.from(view()))
+        assertEquals(3_000uL to 4_000uL, counted.paidSats to counted.unfinishedSats)
+        assertEquals(null to 0uL, unknown.paidSats to unknown.unfinishedSats)
     }
 
     @Test

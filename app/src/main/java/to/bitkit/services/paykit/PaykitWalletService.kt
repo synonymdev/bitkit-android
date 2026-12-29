@@ -2887,10 +2887,12 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Empties the lists of an identity that signs out, and forgets what it had under way: the next one can sign in
-     * before the wallet is closed. That can stay open, as for the store's last backup.
+     * before the wallet is closed. That can stay open, as for the store's last backup, and nothing waits for a payment
+     * under an Allowance any more.
      */
     fun endLists() {
         hasSignedOut = true
+        requests.get().endAutomaticPayment()
         requests.get().forgetActions()
         requests.get().onStoreReplaced()
         requests.get().notifyChanged()
@@ -3584,15 +3586,19 @@ class PaykitWalletService @Inject constructor(
             // An offer made without the node lacks what only the node knows, and the next read can be a while off.
             launch {
                 nodeReceives().filter { parts.isHandedOver(reads.value) }.collect {
-                    besideFeed(wallet, "publish endpoints for the node") { publicEndpoints.get().syncIfOwed(wallet) }
+                    besideFeed(wallet, "publish endpoints for the node") {
+                        requests.get().awaitAutomaticPayment()
+                        publicEndpoints.get().syncIfOwed(wallet)
+                    }
                 }
             }
             launch { reads.filterNotNull().collect { besideFeed(wallet, "publish endpoints") { publish(wallet, it) } } }
         }
-        // The wallet takes one call at a time, and the first read of the feed can take long. At launch the contacts are
-        // read with the sign-in, which is on its way when there is a connection.
+        // The wallet takes one call at a time, and the first read of the feed can take long. Back in the app the lists
+        // show what they had. At launch the contacts are read with the sign-in, which is on its way when there is a
+        // connection.
         withTimeoutOrNull(LISTS_FIRST) {
-            readLists(wallet)
+            if (!requests.get().hasReadLists) readLists(wallet)
             if (pubkyRepo.get().publicKey.value == null) unreadOpen.first { it == 0L }
         }
         val signIn = launch { noteUnreachedSession() }
@@ -3633,8 +3639,17 @@ class PaykitWalletService @Inject constructor(
     }
 
     // The wallet takes one call at a time, so the lists that show what the feed or the user just changed would wait
-    // for a long one that came first. Nothing keeps that waiting for good, though.
-    private suspend fun letListsBeRead(wallet: NativeWallet) = withTimeoutOrNull(LISTS_FIRST) {
+    // for a long one that came first, and so would a payment an Allowance is about to make. Nothing keeps that waiting
+    // for good, though.
+    private suspend fun letListsBeRead(wallet: NativeWallet) {
+        letFollowedBeListed(wallet)
+        if (!requests.get().isAutomaticPaymentFirst) return
+        requests.get().awaitAutomaticPayment()
+        // Those waited for it too.
+        letFollowedBeListed(wallet)
+    }
+
+    private suspend fun letFollowedBeListed(wallet: NativeWallet) = withTimeoutOrNull(LISTS_FIRST) {
         val handed = handedRead
         // A read is followed only once there is a sign-in.
         if (pubkyRepo.get().publicKey.value != null) followedRead.first { it >= handed }
@@ -4117,16 +4132,23 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    /**
-     * Lets Paykit ask how its open payments ended and handles what it learned. Returns the payments it couldn't tell
-     * of, now or before, as it says so only until that is acknowledged. While those from before can't be read they are
-     * the [known] ones. Null when it couldn't ask, or named none and what it learned wasn't handled.
-     */
     private suspend fun resumePayments(
         wallet: NativeWallet,
         known: Set<String> = emptySet(),
     ): PaykitUncertainPayments? {
         letListsBeRead(wallet)
+        return lookUpPayments(wallet, known)
+    }
+
+    /**
+     * Lets Paykit ask how its open payments ended and handles what it learned. Returns the payments it couldn't tell
+     * of, now or before, as it says so only until that is acknowledged. While those from before can't be read they are
+     * the [known] ones. Null when it couldn't ask, or named none and what it learned wasn't handled.
+     */
+    internal suspend fun lookUpPayments(
+        wallet: NativeWallet,
+        known: Set<String> = emptySet(),
+    ): PaykitUncertainPayments? {
         // Kept before the outcomes are handled, as that can fail, and a read can end meanwhile.
         var resumed: PaykitUncertainPayments? = null
         val isHandled = runSuspendCatching {
@@ -4309,6 +4331,8 @@ class PaykitWalletService @Inject constructor(
         // The phone that goes on hears of the other one too, so Paykit says which of them this is.
         if (report.events.any { it.isRegisteredElsewhere } && checkPause(wallet)) return true
         if (reconciled?.generation != report.generation) reconciled = null
+        // First, or what waits for the wallet comes between the request and its payment.
+        automaticPayments.get().onArrived(report)
         val end = requests.get().onRead(wallet, report)
         val hasAllOwn = PaykitFeedReadEnd.hasAllOwn(report)
         contactLists.get().onRead(removals, hasSentAll = hasAllOwn)
@@ -4346,7 +4370,10 @@ class PaykitWalletService @Inject constructor(
             // Not left for the last part, as the payment could go out before that.
             requests.get().stopEndedPayments(wallet)
             parts.add(read, bringsEvents = report.events.isNotEmpty())
-            if (parts.isUnshownForLong()) requests.get().showRead(wallet, hasEvents = parts.show())
+            if (parts.isUnshownForLong()) {
+                requests.get().showRead(wallet, hasEvents = parts.show())
+                automaticPayments.get().onListed(follows = true)
+            }
             return false
         }
         val wasReconciled = isReconciled(wallet)
@@ -4361,6 +4388,7 @@ class PaykitWalletService @Inject constructor(
             requests.get().onSynced()
             contactLists.get().afterReceive()
         }
+        automaticPayments.get().onListed(follows = isAtEnd)
         // The screens ask for what this brought right now, and the next read would take the wallet before them.
         if (hasEvents) withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) }
         wasRead(read)
@@ -4427,6 +4455,7 @@ class PaykitWalletService @Inject constructor(
 
     /** Publishes what this wallet shares, also what [read] says is due. */
     internal suspend fun publish(wallet: NativeWallet, read: FeedRead) {
+        requests.get().awaitAutomaticPayment()
         handleNotices(wallet)
         runSuspendCatching { keepContactPaymentsOn.get()() }
             .onFailure { Logger.warn("Failed to keep contact payments on: '${describe(it)}'", context = TAG) }
@@ -4449,12 +4478,19 @@ class PaykitWalletService @Inject constructor(
         sendPasses?.ask()
     }
 
-    /** The app changed something in the wallet, or may have: what it queued goes out, and the store is backed up. */
+    /**
+     * The app changed something in the wallet, or may have: what it queued goes out, and the store is backed up. That
+     * doesn't wait for a payment under an Allowance, as it can be what the user just did.
+     */
     fun onStoreChanged() {
         requests.get().expireReads()
         storeBackups.onChanged()
+        requests.get().endAutomaticPayment()
         sendQueued()
     }
+
+    /** Waits until no Allowance is about to pay, see [PaykitWalletRequests.awaitAutomaticPayment]. */
+    suspend fun awaitAutomaticPayment() = requests.get().awaitAutomaticPayment()
 
     /**
      * A call failed that can have left a message for a contact all the same. The next read of the feed finishes that,

@@ -3437,7 +3437,8 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(sparkRepo.state).thenReturn(spark)
         whenever(sparkRepo.canSend(1uL)).thenAnswer { spark.value.canSend(1uL) }
         val sats = mutableListOf<ULong>()
-        val watching = launch { sut.sparkAloneChanges.map { sut.sparkPayableSats() }.toList(sats) }
+        fun isNodeRunning() = sut.lightningState.value.nodeLifecycleState.isRunning()
+        val watching = launch { sut.sparkAloneChanges.map { sut.sparkPayableSats(isNodeRunning()) }.toList(sats) }
         runCurrent()
 
         for (balance in listOf(1_000uL, 5_000uL, 0uL, 2_000uL)) {
@@ -3459,11 +3460,11 @@ class LightningRepoTest : BaseUnitTest() {
         launchWhileNodeStarts(knownNode.copy(knownChannelCount = 1))
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true, balanceSats = 1_000uL)))
         whenever(sparkRepo.canSend(1uL)).thenReturn(true)
-        assertEquals(0uL, sut.sparkPayableSats())
+        assertEquals(0uL, sut.sparkPayableSats(isNodeRunning = false))
 
         startNodeForTesting()
 
-        assertEquals(997uL, sut.sparkPayableSats())
+        assertEquals(997uL, sut.sparkPayableSats(isNodeRunning = true))
     }
 
     private fun List<ULong>.withoutRepeats() = filterIndexed { i, sats -> i == 0 || this[i - 1] != sats }

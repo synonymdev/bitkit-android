@@ -201,9 +201,11 @@ class PaymentRequestPresenter internal constructor(
     }
 
     // Nothing opens over a request open to pay or a payment by hand the user waits for, whose review and answer would
-    // wait for what is read here. A check that has the lock waits for neither, as a wipe waits for that check.
+    // wait for what is read here, and so would a payment an Allowance is about to make. That goes after what the user
+    // tapped, though. A check that has the lock waits for none of them, as a wipe waits for that check.
     private suspend inline fun <T> checking(check: () -> T): T {
         requests.awaitNothingToPay()
+        if (synchronized(lock) { requested } == null) requests.awaitAutomaticPayment()
         return checkMutex.withLock(action = check)
     }
 

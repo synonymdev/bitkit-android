@@ -878,6 +878,9 @@ class BackupRepo @Inject constructor(
                             BACKUP_DEBOUNCE
                         }
                         delay(debounce)
+                        // It reads the whole store from the wallet, which can as well come after the payment. Not
+                        // under the lock, as the last backup before a sign-out needs that soon.
+                        if (category == BackupCategory.PAYKIT_STORE) paykitWalletService.get().awaitAutomaticPayment()
                         categoryMutexes.getValue(category).withLock {
                             runningBackups += category
                             try {
