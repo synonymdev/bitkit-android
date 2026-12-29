@@ -8937,6 +8937,44 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment waits for the screen only after a warning or the PIN`() = test {
+        val warnings = persistentListOf(SanityWarning.VALUE_OVER_100_USD)
+        val auth = SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)
+        val reviews = listOf(
+            Triple("plain", SettingsData(isPinEnabled = true), persistentListOf<SanityWarning>()),
+            Triple("warned", SettingsData(), warnings),
+            Triple("pin", auth, persistentListOf()),
+        )
+        reviews.forEach { (name, settings, confirmed) ->
+            val bolt11 = "lnbcrt1$name"
+            val invoice = lightningInvoice(bolt11, 1_000u)
+            whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null))
+                .thenReturn(Result.failure(AppError("no route")))
+            settingsData.value = settings
+            runCurrent()
+            setSendState(
+                SendUiState(
+                    address = bolt11,
+                    amount = 1_000u,
+                    payMethod = SendMethod.LIGHTNING,
+                    decodedInvoice = invoice,
+                    confirmedWarnings = confirmed,
+                )
+            )
+
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            runCurrent()
+            val atOnce = if (name == "plain") 1 else 0
+            verify(lightningRepo, times(atOnce)).payInvoice(eq(bolt11), anyOrNull(), anyOrNull(), any())
+
+            advanceTimeBy(TRANSITION_SCREEN_MS)
+            runCurrent()
+            verify(lightningRepo, times(1)).payInvoice(eq(bolt11), anyOrNull(), anyOrNull(), any())
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
     fun `paying an invoice already paid this session shows its success again`() = test {
         val bolt11 = "lnbcrt1alreadypaid"
         val invoice = lightningInvoice(bolt11, 1_000u)
