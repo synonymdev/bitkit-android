@@ -394,6 +394,8 @@ class SubscriptionSheetTest {
             assertTrue(viewModel.isFirstPaymentWanted(), name)
 
             change()
+            // Drawn first, as a phone does: the clock alone would run out for the sheet from before.
+            composeRule.waitForIdle()
             pass(ANSWER_WAIT)
 
             assertEquals(1, closed, name)
@@ -521,6 +523,7 @@ class SubscriptionSheetTest {
             composeRule.waitForIdle()
             swipe()
             actions.reset()
+            composeRule.waitForIdle()
             if (isLate) {
                 pass(ANSWER_WAIT)
                 assertEquals(1, closed)
