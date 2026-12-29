@@ -8673,7 +8673,7 @@ class PubkyRepoTest : BaseUnitTest() {
         stubProfileReads(VALID_CONTACT_KEY_A, {
             lookup.await()
             createPubkyProfile(name = "Alice")
-        })
+        }, { throw TestAppError("Offline") })
         stubProfileReads(VALID_CONTACT_KEY_B, { createPubkyProfile(name = "Bob") })
         sut.loadContacts()
         assertEquals(listOf("Ali"), sut.contacts.value.map { it.name })
@@ -9059,12 +9059,23 @@ class PubkyRepoTest : BaseUnitTest() {
             failSave.await()
             throw TestAppError("Storage unavailable")
         }
+        var isLookupEnded = false
+        stubProfileReads(VALID_CONTACT_KEY_A, {
+            try {
+                awaitCancellation()
+            } finally {
+                isLookupEnded = true
+            }
+        })
         assertTrue(sut.prepareImport().isSuccess)
         val pending = sut.pendingImportContacts.value
         val screen = launch { sut.importContacts(pending) }
         saveStarted.await()
 
+        assertFalse(isLookupEnded)
+
         sut.discardPendingImport()
+        assertTrue(isLookupEnded)
         screen.cancelAndJoin()
         assertEquals(pending, sut.pendingImportContacts.value)
         failSave.complete(Unit)
