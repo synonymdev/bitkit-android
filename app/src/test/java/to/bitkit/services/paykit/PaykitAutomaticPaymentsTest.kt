@@ -1846,11 +1846,11 @@ class PaykitAutomaticPaymentsTest {
         startPaying()
         receive(1, sats = PER_PAYMENT + 1uL)
         sut.afterReceive()
-        sut.onPaid(PAYEE, 1_000uL)
+        sut.onPaid("a1", PAYEE, 1_000uL)
 
         val expected = listOf(
             PaykitAllowanceEvent.LimitReached(PAYEE, PER_PAYMENT + 1uL),
-            PaykitAllowanceEvent.PaidAutomatically(PAYEE, 1_000uL),
+            PaykitAllowanceEvent.PaidAutomatically("a1", PAYEE, 1_000uL),
         )
         assertEquals(expected, events())
         assertEquals(emptyList(), events())
@@ -1858,12 +1858,39 @@ class PaykitAutomaticPaymentsTest {
 
     @Test
     fun `what the user didn't hear before a sign-out is never told`() = runTest {
-        sut.onPaid(PAYEE, 1_000uL)
-        sut.onPaid(PAYEE, 2_000uL)
+        sut.onPaid("a1", PAYEE, 1_000uL)
+        sut.onPaid("a2", PAYEE, 2_000uL)
 
         sut.reset()
 
         assertEquals(emptyList(), events())
+        // The same identity signs in again, and Paykit's outcome comes only now.
+        sut.onPaid("a1", PAYEE, 1_000uL)
+        assertEquals(1, events().size)
+    }
+
+    @Test
+    fun `an automatic payment is told once, and saved as told only after that`() = runTest {
+        val attempt = PaykitMethodAttempt(
+            attemptId = "a1",
+            endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+            payload = "lnbcrt1",
+            amountValue = "0.00001",
+            rail = PaykitMethodAttempt.Rail.LIGHTNING,
+            createdAtMs = 1,
+            allowance = "0303",
+        )
+        requests.journal.begin(attempt)
+
+        repeat(2) { sut.onPaid("a1", PAYEE, 1_000uL) }
+
+        assertEquals(1, events().size)
+        assertEquals(listOf(false), requests.journal.attempts().map { it.isToldPaid }, "The app can still close")
+        sut.onPaidTold("a1")
+        assertEquals(listOf(true), requests.journal.attempts().map { it.isToldPaid })
+        // One that went with its wallet is none to save.
+        sut.onPaidTold("gone")
+        assertEquals(1, requests.journal.attempts().size)
     }
 
     @Test

@@ -271,14 +271,9 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
             changed
         }
 
-    /**
-     * Saves that the user is told now that [attemptId] was paid. Answers whether nobody told it before, or null when
-     * the attempt isn't kept here, as once its wallet was replaced.
-     */
-    fun noteToldPaid(attemptId: String): Boolean? = writing {
-        val attempt = load().firstOrNull { it.attemptId == attemptId } ?: return@writing null
-        if (!attempt.isToldPaid) update(attemptId) { it.copy(isToldPaid = true) }
-        !attempt.isToldPaid
+    /** Saves that the user was told that [attemptId] was paid. */
+    fun noteToldPaid(attemptId: String) {
+        update(attemptId) { it.copy(isToldPaid = true) }
     }
 }
 

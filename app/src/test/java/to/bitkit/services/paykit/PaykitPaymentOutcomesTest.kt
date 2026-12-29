@@ -485,7 +485,7 @@ class PaykitPaymentOutcomesTest {
             checks,
             linkContact = { _, _ -> },
             notify = { notice, _ -> notices += notice },
-            onPaidAutomatically = { publicKey, sats -> paid += publicKey to sats },
+            onPaidAutomatically = { _, publicKey, sats -> paid += publicKey to sats },
         )
         val attempt = PaykitMethodAttempt(
             attemptId = "a1",
@@ -508,59 +508,15 @@ class PaykitPaymentOutcomesTest {
     }
 
     @Test
-    fun `an automatic payment is told once, by whoever knows first, also after a restart`() = runTest {
-        val file = File(folder.root, "method-attempts.json")
-        fun journal() = PaykitMethodJournal(
-            PaykitJsonFile(file, ListSerializer(PaykitMethodAttempt.serializer())) { emptyList() },
-        )
+    fun `an automatic payment saved as told is told no more`() = runTest {
         val payee = ByteArray(32) { 2 }
         val payment = mock<PaymentEntry> { on { this.payee } doReturn payee }
-        val paid = mutableListOf<ULong>()
-        fun effects() = PaykitAppOutcomeEffects(
-            mock(),
-            linkContact = { _, _ -> },
-            notify = { _, _ -> },
-            onPaidAutomatically = { _, sats -> paid += sats },
-            noteToldPaid = journal()::noteToldPaid,
-        )
-        val attempts = listOf("early" to "0.00001", "late" to "0.00002").map { (id, amount) ->
-            PaykitMethodAttempt(
-                attemptId = id,
-                endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
-                payload = "lnbcrt1",
-                amountValue = amount,
-                rail = PaykitMethodAttempt.Rail.LIGHTNING,
-                createdAtMs = 1,
-                allowance = "0303",
-            ).also { journal().begin(it) }
-        }
-
-        val publicKey = requireNotNull(PubkyPublicKeyFormat.fromBytes(payee))
-        effects().tellPaidAutomatically(attempts[0], publicKey)
-        repeat(2) {
-            attempts.forEach { effects().apply(PaymentOutcome.Paid(it.attemptId, "proof"), payment, it) }
-        }
-        effects().tellPaidAutomatically(attempts[1], publicKey)
-
-        assertEquals(listOf(1_000uL, 2_000uL), paid)
-        val before = file.lastModified().also { file.setReadOnly() }
-        assertEquals(false, journal().noteToldPaid("early"))
-        assertEquals(before, file.lastModified())
-        assertEquals(null, journal().noteToldPaid("unknown"))
-    }
-
-    @Test
-    fun `an automatic payment that can't be noted as told is told by its outcome alone`() = runTest {
-        val payee = ByteArray(32) { 2 }
-        val payment = mock<PaymentEntry> { on { this.payee } doReturn payee }
-        val paid = mutableListOf<Pair<String, ULong>>()
-        var note: () -> Boolean? = { null }
+        val told = mutableListOf<String>()
         val effects = PaykitAppOutcomeEffects(
             mock(),
             linkContact = { _, _ -> },
             notify = { _, _ -> },
-            onPaidAutomatically = { publicKey, sats -> paid += publicKey to sats },
-            noteToldPaid = { note() },
+            onPaidAutomatically = { attemptId, _, _ -> told += attemptId },
         )
         val attempt = PaykitMethodAttempt(
             attemptId = "a1",
@@ -573,15 +529,12 @@ class PaykitPaymentOutcomesTest {
         )
         val publicKey = requireNotNull(PubkyPublicKeyFormat.fromBytes(payee))
 
-        // The disk is full, or the attempt is gone with its wallet.
-        listOf<() -> Boolean?>({ throw IOException("disk full") }, { null }).forEach {
-            note = it
-            effects.tellPaidAutomatically(attempt, publicKey)
-            assertEquals(emptyList(), paid)
-            effects.apply(PaymentOutcome.Paid("a1", "proof"), payment, attempt)
-            assertEquals(listOf(publicKey to 1_000uL), paid)
-            paid.clear()
+        listOf(attempt.copy(isToldPaid = true), attempt).forEach {
+            effects.tellPaidAutomatically(it, publicKey)
+            effects.apply(PaymentOutcome.Paid("a1", "proof"), payment, it)
         }
+
+        assertEquals(listOf("a1", "a1"), told, "By both ways, while it isn't saved")
     }
 
     @Test
