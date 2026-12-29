@@ -1732,7 +1732,8 @@ class BackupRepo @Inject constructor(
     /**
      * Uploads metadata over the stored copy. Core deletes a tag row once its payment becomes an activity, and only the
      * activity backup then carries the tag, so a write that leaves out a row the stored copy may hold uploads the
-     * activity backup first. A row Core deletes after this read stays in this copy, and is held for the next write.
+     * activity backup first. A row Core deletes after this read stays in this copy, and is held for the next write. A
+     * contact kept for a payment goes the same way: it is held from when it is dropped, as its activity then has it.
      */
     private suspend fun putMetadataBackup(owner: BackupOwner, firstPayload: MetadataBackupV1) {
         val captured = AtomicReference<MetadataBackupV1?>(firstPayload)
@@ -1747,15 +1748,17 @@ class BackupRepo @Inject constructor(
 
     private suspend fun buildMetadataBackup(owner: BackupOwner, payload: MetadataBackupV1): ByteArray {
         val kept = payload.tagMetadata.tagRowIds()
-        val held = cacheStore.data.first().backupStatuses[BackupCategory.METADATA]?.heldTagRowIds
+        val held = cacheStore.data.first().backupStatuses[BackupCategory.METADATA]?.heldRowIds
         if (held == null || !kept.containsAll(held)) {
             categoryMutexes.getValue(BackupCategory.ACTIVITY).withLock {
                 uploadActivityBackup(owner, explicitAttempt = true).getOrThrow()
             }
         }
         // Every row now gone has its tag in the activity backup, so only the kept rows stay held, whether this put
-        // stores or fails, or stores without telling.
-        updateBackupStatus(BackupCategory.METADATA, owner) { it.copy(heldTagRowIds = kept) }
+        // stores or fails, or stores without telling. A contact dropped since they were read stays held as well.
+        updateBackupStatus(BackupCategory.METADATA, owner) {
+            it.copy(heldRowIds = kept + (it.heldRowIds.orEmpty() - held.orEmpty()))
+        }
         return json.encodeToString(payload).toByteArray()
     }
 
@@ -1918,7 +1921,7 @@ class BackupRepo @Inject constructor(
         // rows are unknown, this copy's rows are all the next write replaces, so they become the held rows.
         val storedRows = stored.tagRowIds().mapTo(mutableSetOf()) { merged.folded[it] ?: it }
         updateBackupStatus(BackupCategory.METADATA, owner) {
-            it.copy(heldTagRowIds = it.heldTagRowIds?.plus(storedRows) ?: storedRows)
+            it.copy(heldRowIds = it.heldRowIds?.plus(storedRows) ?: storedRows)
         }
         mergeStoredCacheAndNames(dataBytes)
     }
@@ -2447,7 +2450,7 @@ class BackupRepo @Inject constructor(
         cacheStore.update {
             // The stored copy holds the restored tag rows, so the first write that leaves one out backs up activities.
             val metadataStatus = (it.backupStatuses[BackupCategory.METADATA] ?: BackupItemStatus())
-                .copy(heldTagRowIds = parsed.tagMetadata.tagRowIds())
+                .copy(heldRowIds = parsed.tagMetadata.tagRowIds())
             cleanCache.copy(
                 backupStatuses = it.backupStatuses + (BackupCategory.METADATA to metadataStatus),
                 // The rates this install already fetched, so fiat shows until the next poll.
@@ -3030,5 +3033,5 @@ internal fun AppCacheData.withoutPaymentDetails() = copy(
     sparkUnsavedOwnFailures = emptySet(),
     ldkSendHashes = emptyList(),
     ldkSendExpiries = emptyMap(),
-    backupStatuses = backupStatuses.mapValues { (_, status) -> status.copy(heldTagRowIds = null) },
+    backupStatuses = backupStatuses.mapValues { (_, status) -> status.copy(heldRowIds = null) },
 )

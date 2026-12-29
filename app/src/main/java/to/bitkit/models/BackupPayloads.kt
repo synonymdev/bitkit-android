@@ -118,6 +118,9 @@ fun List<PreActivityMetadata>.tagRowIds(): Set<String> =
     filter { row -> row.walletId == WalletScope.default && row.tags.any { it.isNotBlank() } }
         .mapTo(mutableSetOf()) { "${it.walletId}/${it.paymentId}" }
 
+/** The ids that hold the contacts dropped for these payments, by hash or txid: never one of [tagRowIds]. */
+fun Set<String>.contactRowIds(): Set<String> = mapTo(mutableSetOf()) { "contact:$it" }
+
 /**
  * An earlier Spark exit address as both apps back it up. [kind] is `keptChange` or `cancelledFunding`; a reader skips
  * one it does not know. What the address holds is read again from the chain.

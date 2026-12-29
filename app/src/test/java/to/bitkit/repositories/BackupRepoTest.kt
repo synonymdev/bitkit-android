@@ -159,8 +159,10 @@ import to.bitkit.models.WalletScope
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.WidgetsBackupV1
+import to.bitkit.models.contactRowIds
 import to.bitkit.models.tagRowIds
 import to.bitkit.services.ActivityBackupSnapshot
+import to.bitkit.services.ActivityService
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.LightningService
 import to.bitkit.services.PreActivityMetadataMerge
@@ -176,6 +178,7 @@ import to.bitkit.services.paykit.PaykitUsdtContacts
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.legacyAttempt
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.memoryKeychain
 import to.bitkit.usecases.WipeStep
@@ -253,7 +256,7 @@ class BackupRepoTest : BaseUnitTest() {
 
     // Metadata writes compare against a known set of held tag rows, so only the tests about it back up activities.
     private val cacheData = MutableStateFlow(
-        AppCacheData(backupStatuses = mapOf(BackupCategory.METADATA to BackupItemStatus(heldTagRowIds = emptySet())))
+        AppCacheData(backupStatuses = mapOf(BackupCategory.METADATA to BackupItemStatus(heldRowIds = emptySet())))
     )
     private val settingsData = MutableStateFlow(SettingsData())
     private val widgetsData = MutableStateFlow(WidgetsData())
@@ -4347,7 +4350,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `a metadata write backs up activities first when a merged row goes before the snapshot`() = test {
         stubMetadataBackupReads()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         stubStoredMetadataMerge()
         // The merge imports the stored row, and a payment sync stores its activity before the snapshot.
         whenever(preActivityMetadataRepo.getAllPreActivityMetadata()).thenReturn(Result.success(emptyList()))
@@ -4366,7 +4369,7 @@ class BackupRepoTest : BaseUnitTest() {
             verify(vssBackupClient).putObject(eq(BackupCategory.ACTIVITY.name), any())
             verify(vssBackupClient).putObject(eq(BackupCategory.METADATA.name), any())
         }
-        assertEquals(emptySet(), heldTagRows())
+        assertEquals(emptySet(), heldRows())
     }
 
     @Test
@@ -4433,7 +4436,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `a metadata write takes over the contacts of another device's copy before it reads its own`() = test {
         stubMetadataBackupReads()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         stubStoredMetadataMerge()
         val ringContacts = mapOf(RING_IDENTITY to listOf(RingContact(RING_CONTACT, "Alice")))
         val edits = mapOf(RING_IDENTITY to mapOf(RING_CONTACT to PubkyContactEdit(PubkyProfileData("Al", ""), 5)))
@@ -4480,7 +4483,7 @@ class BackupRepoTest : BaseUnitTest() {
     @Test
     fun `contacts' photos follow their edits, and one that fails is tried again without holding the edits up`() = test {
         stubMetadataBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         var attempts = 0
         whenever { contactPhotos.backUp() }.doSuspendableAnswer {
             attempts += 1
@@ -4509,7 +4512,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `a metadata write carries the contacts of hardware payments, another device's too`() = test {
         stubMetadataBackupReads()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         stubStoredMetadataMerge()
         val contacts = mapOf("$HARDWARE_WALLET_ID:row" to RING_CONTACT)
         whenever(activityRepo.getHardwareContacts()).thenReturn(Result.success(contacts))
@@ -4537,7 +4540,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `a metadata write uploads the tags a merge of another device's copy brought in`() = test {
         stubMetadataBackupReads()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         stubStoredMetadataMerge()
         whenever(preActivityMetadataRepo.getAllPreActivityMetadata())
             .thenReturn(Result.success(emptyList()))
@@ -4562,7 +4565,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `a metadata write backs up activities first when a held row is gone`() = test {
         stubMetadataBackupReads()
         stubActivityBackupReads()
-        stubHeldTagRows(listOf(preActivityMetadata()).tagRowIds())
+        stubHeldRows(listOf(preActivityMetadata()).tagRowIds())
         whenever(preActivityMetadataRepo.getAllPreActivityMetadata()).thenReturn(Result.success(emptyList()))
 
         assertTrue(sut.triggerBackup(BackupCategory.METADATA).isSuccess)
@@ -4571,27 +4574,27 @@ class BackupRepoTest : BaseUnitTest() {
             verify(vssBackupClient).putObject(eq(BackupCategory.ACTIVITY.name), any())
             verify(vssBackupClient).putObject(eq(BackupCategory.METADATA.name), any())
         }
-        assertEquals(emptySet(), heldTagRows())
+        assertEquals(emptySet(), heldRows())
     }
 
     @Test
     fun `a metadata write that keeps every held row backs up no activities`() = test {
         stubMetadataBackupReads()
         val held = listOf(preActivityMetadata()).tagRowIds()
-        stubHeldTagRows(held)
+        stubHeldRows(held)
 
         assertTrue(sut.triggerBackup(BackupCategory.METADATA).isSuccess)
 
         verify(vssBackupClient, never()).putObject(eq(BackupCategory.ACTIVITY.name), any())
         verify(vssBackupClient).putObject(eq(BackupCategory.METADATA.name), any())
-        assertEquals(held, heldTagRows())
+        assertEquals(held, heldRows())
     }
 
     @Test
     fun `a metadata write backs up activities first when the held rows are unknown`() = test {
         stubMetadataBackupReads()
         stubActivityBackupReads()
-        stubHeldTagRows(null)
+        stubHeldRows(null)
 
         assertTrue(sut.triggerBackup(BackupCategory.METADATA).isSuccess)
 
@@ -4599,26 +4602,100 @@ class BackupRepoTest : BaseUnitTest() {
             verify(vssBackupClient).putObject(eq(BackupCategory.ACTIVITY.name), any())
             verify(vssBackupClient).putObject(eq(BackupCategory.METADATA.name), any())
         }
-        assertEquals(listOf(preActivityMetadata()).tagRowIds(), heldTagRows())
+        assertEquals(listOf(preActivityMetadata()).tagRowIds(), heldRows())
     }
 
     @Test
     fun `a metadata write keeps the stored rows when the activity backup fails`() = test {
         stubMetadataBackupReads()
-        stubHeldTagRows(null)
+        stubHeldRows(null)
         whenever(activityRepo.getBackupSnapshot()).thenReturn(Result.failure(BackupRepoTestError("activities")))
 
         assertTrue(sut.triggerBackup(BackupCategory.METADATA).isFailure)
 
         verify(vssBackupClient, never()).putObject(eq(BackupCategory.METADATA.name), any())
-        assertNull(heldTagRows())
+        assertNull(heldRows())
+    }
+
+    @Test
+    fun `a contact set without the node leaves the metadata backup only once the activities were backed up`() = test {
+        stubMetadataBackupReads()
+        val cache = cacheStoreHolding(listOf(preActivityMetadata()).tagRowIds())
+        val paid = LightningActivity.create(
+            id = "hash",
+            txType = PaymentType.SENT,
+            status = PaymentState.SUCCEEDED,
+            value = 1_000uL,
+            invoice = "invoice",
+            timestamp = 1uL,
+        )
+        var row = paid
+        val activities = mock<ActivityService>()
+        whenever(coreService.activity).thenReturn(activities)
+        whenever { activities.getActivity("hash", WalletScope.default) }.thenAnswer { Activity.Lightning(row) }
+        whenever { activities.setStoredContactIfNone(any(), any(), any()) }.thenAnswer {
+            row = paid.copy(contact = it.getArgument(2))
+            true
+        }
+        fun startApp() = ActivityRepo(
+            bgDispatcher = testDispatcher,
+            ioDispatcher = testDispatcher,
+            coreService = coreService,
+            lightningRepo = lightningRepo,
+            blocktankRepo = blocktankRepo,
+            cacheStore = cache,
+            hwWalletStore = hwWalletStore,
+            transferRepo = mock(),
+            clock = clock,
+        )
+        // Nothing is backed up while the node is off.
+        startApp().setPaymentContact("contact", "hash").getOrThrow()
+        assertEquals("contact", row.contact)
+        assertEquals(setOf("hash"), cache.data.first().paykitPaymentContacts.keys)
+        startApp().dropSettledPaymentContacts()
+        assertEquals(emptySet(), cache.data.first().paykitPaymentContacts.keys)
+
+        val repo = createSut(backupCache = cache)
+        whenever(activityRepo.getBackupSnapshot()).thenReturn(Result.failure(BackupRepoTestError("activities")))
+        repeat(2) { assertTrue(repo.triggerBackup(BackupCategory.METADATA).isFailure) }
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.METADATA.name), any())
+
+        stubActivityBackupReads()
+        repeat(2) { assertTrue(repo.triggerBackup(BackupCategory.METADATA).isSuccess) }
+        inOrder(vssBackupClient) {
+            verify(vssBackupClient).putObject(eq(BackupCategory.ACTIVITY.name), any())
+            verify(vssBackupClient, times(2)).putObject(eq(BackupCategory.METADATA.name), any())
+        }
+    }
+
+    @Test
+    fun `a contact dropped during a metadata backup is held for the next one`() = test {
+        stubMetadataBackupReads()
+        val cache = cacheStoreHolding(setOf("${WalletScope.default}/gone"))
+        cache.addPaykitPaymentContact("hash", "contact")
+        whenever(activityRepo.getBackupSnapshot()).doSuspendableAnswer {
+            cache.removePaykitPaymentContacts(setOf("hash"))
+            Result.success(activitySnapshot())
+        }
+
+        assertTrue(createSut(backupCache = cache).triggerBackup(BackupCategory.METADATA).isSuccess)
+
+        assertEquals(
+            listOf(preActivityMetadata()).tagRowIds() + setOf("hash").contactRowIds(),
+            cache.data.first().backupStatuses[BackupCategory.METADATA]?.heldRowIds,
+        )
+    }
+
+    private fun cacheStoreHolding(held: Set<String>): CacheStore {
+        val status = BackupCategory.METADATA to BackupItemStatus(heldRowIds = held)
+        return CacheStore(InMemoryDataStore(AppCacheData(backupStatuses = mapOf(status))))
     }
 
     @Test
     fun `the startup merge holds the stored tag rows and backs up no activities`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         stubStoredMetadataMerge()
         whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(
             Result.success(
@@ -4635,7 +4712,7 @@ class BackupRepoTest : BaseUnitTest() {
             runCurrent()
 
             verifyBlocking(preActivityMetadataRepo) { mergeStored(listOf(preActivityMetadata())) }
-            assertEquals(listOf(preActivityMetadata()).tagRowIds(), heldTagRows())
+            assertEquals(listOf(preActivityMetadata()).tagRowIds(), heldRows())
             verify(vssBackupClient, never()).putObject(eq(BackupCategory.ACTIVITY.name), any())
         } finally {
             sut.stopObservingBackups()
@@ -4646,7 +4723,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `the startup merge applies the cache fields and names the rules merge, and no send holds`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         stubStoredMetadataMerge()
         cacheData.update {
             it.copy(
@@ -4699,7 +4776,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `the startup merge applies the other device's wallet copy and leaves it for the next write to carry`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any(), any()) }
             .thenReturn(Result.success(true))
         whenever { walletRepo.replaceReusableReceiveAddress() }.thenReturn(Result.success(Unit))
@@ -4749,7 +4826,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `a new receive address waits for the startup read of the wallet copy and sees its ceilings`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         var raised = false
         whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any(), any()) }.thenAnswer {
             raised = true
@@ -4790,7 +4867,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `a wipe during the startup read leaves no receive address waiting`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }.doSuspendableAnswer { awaitCancellation() }
 
         try {
@@ -4836,7 +4913,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `a new receive address stops waiting for a wallet copy read that never ends`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }.doSuspendableAnswer { awaitCancellation() }
 
         try {
@@ -4858,7 +4935,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `receive addresses taken one after another wait for a wallet copy read that never ends only once`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }.doSuspendableAnswer { awaitCancellation() }
 
         try {
@@ -4880,7 +4957,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `the startup merge applies the wallet copy before receive goes on when activities fail`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         var raised = false
         whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any(), any()) }.thenAnswer {
             raised = true
@@ -4925,7 +5002,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `a slow wallet copy read holds up no activity merge`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         whenever { vssBackupClient.mergeStored(any(), any(), any()) }.thenReturn(Result.success(null))
         val read = CompletableDeferred<Unit>()
         whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }.doSuspendableAnswer {
@@ -4952,7 +5029,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `the startup merge goes past a stored metadata copy the merge rules can't decode`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         stubStoredMetadataMerge()
         whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(
             Result.success(
@@ -4976,7 +5053,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `the startup merge holds the stored copy's rows while the held rows are unknown`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(null)
+        stubHeldRows(null)
         stubStoredMetadataMerge()
         whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(
             Result.success(
@@ -4992,7 +5069,7 @@ class BackupRepoTest : BaseUnitTest() {
             sut.startObservingBackups()
             runCurrent()
 
-            assertEquals(listOf(preActivityMetadata()).tagRowIds(), heldTagRows())
+            assertEquals(listOf(preActivityMetadata()).tagRowIds(), heldRows())
         } finally {
             sut.stopObservingBackups()
         }
@@ -5009,7 +5086,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `a startup merge that fails to apply the stored tag rows holds none of them`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         stubStoredMetadataMerge()
         whenever { preActivityMetadataRepo.mergeStored(any()) }.thenReturn(Result.failure(AppError("merge failed")))
         whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(
@@ -5027,7 +5104,7 @@ class BackupRepoTest : BaseUnitTest() {
             runCurrent()
 
             verifyBlocking(preActivityMetadataRepo) { mergeStored(listOf(preActivityMetadata())) }
-            assertEquals(emptySet(), heldTagRows())
+            assertEquals(emptySet(), heldRows())
         } finally {
             sut.stopObservingBackups()
         }
@@ -5037,7 +5114,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `the startup merge reads activities again after metadata`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         stubStoredMetadataMerge()
         whenever(activityRepo.migrateBackupActivitiesJson(any())).thenAnswer {
             it.getArgument<String>(0)
@@ -5096,7 +5173,7 @@ class BackupRepoTest : BaseUnitTest() {
     fun `a stored tag row folded into a local row is held as the local row`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         stubStoredMetadataMerge()
         val own = preActivityMetadata().copy(paymentId = "mine")
         val folded = listOf(preActivityMetadata()).tagRowIds().single()
@@ -5123,7 +5200,7 @@ class BackupRepoTest : BaseUnitTest() {
             sut.startObservingBackups()
             runCurrent()
 
-            assertEquals(listOf(own).tagRowIds(), heldTagRows())
+            assertEquals(listOf(own).tagRowIds(), heldRows())
         } finally {
             sut.stopObservingBackups()
         }
@@ -5159,10 +5236,10 @@ class BackupRepoTest : BaseUnitTest() {
     @Test
     fun `log copies of the cache leave out the held tag rows`() {
         val cache = AppCacheData(
-            backupStatuses = mapOf(BackupCategory.METADATA to BackupItemStatus(heldTagRowIds = setOf("bitkit/p1"))),
+            backupStatuses = mapOf(BackupCategory.METADATA to BackupItemStatus(heldRowIds = setOf("bitkit/p1"))),
         )
 
-        assertNull(cache.withoutPaymentDetails().backupStatuses[BackupCategory.METADATA]?.heldTagRowIds)
+        assertNull(cache.withoutPaymentDetails().backupStatuses[BackupCategory.METADATA]?.heldRowIds)
     }
 
     @Test
@@ -5380,7 +5457,7 @@ class BackupRepoTest : BaseUnitTest() {
         stubBackupObservers()
         whenever { privatePaykitAddressReservationRepo.quarantinedPublicAddressesSnapshot() }
             .thenReturn(setOf("bcrt1qpublic"))
-        val pending = BackupItemStatus(synced = 1_000, required = 2_000, heldTagRowIds = emptySet())
+        val pending = BackupItemStatus(synced = 1_000, required = 2_000, heldRowIds = emptySet())
         val statuses = MutableStateFlow(mapOf(BackupCategory.WALLET to pending, BackupCategory.METADATA to pending))
         stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
         whenever(cacheStore.data).thenReturn(statuses.map { AppCacheData(backupStatuses = it) })
@@ -5858,7 +5935,7 @@ class BackupRepoTest : BaseUnitTest() {
         val rent = Result.success(activitySnapshot(listOf(defaultTag().copy(tags = listOf("rent")))))
         whenever { activityRepo.getBackupSnapshot() }.thenReturn(coffee, coffee, rent, rent)
         // Saves statuses into the cache, so the second write reads what the first one saved.
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
 
         sut.triggerBackup(BackupCategory.ACTIVITY).getOrThrow()
         sut.triggerBackup(BackupCategory.ACTIVITY).getOrThrow()
@@ -6100,9 +6177,9 @@ class BackupRepoTest : BaseUnitTest() {
         return JsonObject(patched).toString()
     }
 
-    private fun stubHeldTagRows(held: Set<String>?) {
+    private fun stubHeldRows(held: Set<String>?) {
         cacheData.update {
-            it.copy(backupStatuses = mapOf(BackupCategory.METADATA to BackupItemStatus(heldTagRowIds = held)))
+            it.copy(backupStatuses = mapOf(BackupCategory.METADATA to BackupItemStatus(heldRowIds = held)))
         }
         whenever(cacheStore.backupStatuses).thenReturn(cacheData.map { it.backupStatuses })
         whenever { cacheStore.updateBackupStatus(any(), any()) }.doSuspendableAnswer {
@@ -6115,13 +6192,13 @@ class BackupRepoTest : BaseUnitTest() {
         }
     }
 
-    private fun heldTagRows() = cacheData.value.backupStatuses[BackupCategory.METADATA]?.heldTagRowIds
+    private fun heldRows() = cacheData.value.backupStatuses[BackupCategory.METADATA]?.heldRowIds
 
     /** Metadata merges past the stored activity copy [activityRead] gives, and the merge runs again later. */
     private suspend fun TestScope.assertStartupMergeGoesPastActivities(activityRead: Result<VssItem?>) {
         stubBackupObservers()
         stubActivityBackupReads()
-        stubHeldTagRows(emptySet())
+        stubHeldRows(emptySet())
         stubStoredMetadataMerge()
         whenever(vssBackupClient.getObject(BackupCategory.ACTIVITY.name)).thenReturn(activityRead)
         whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(
@@ -8039,7 +8116,7 @@ class BackupRepoTest : BaseUnitTest() {
             val transform = it.getArgument<(AppCacheData) -> AppCacheData>(0)
             val updated = transform(cacheData.value)
             // The metadata cache write is the one that holds the restored tag rows.
-            val held = { cache: AppCacheData -> cache.backupStatuses[BackupCategory.METADATA]?.heldTagRowIds }
+            val held = { cache: AppCacheData -> cache.backupStatuses[BackupCategory.METADATA]?.heldRowIds }
             if (failCacheWrite && held(updated) != held(cacheData.value)) {
                 failCacheWrite = false
                 throw BackupRepoTestError("cache store unavailable")
@@ -8849,11 +8926,11 @@ class BackupRepoTest : BaseUnitTest() {
     @Test
     fun `a metadata restore holds the restored tag rows`() = test {
         stubPublicAddressRestore("bcrt1qpublic")
-        stubHeldTagRows(null)
+        stubHeldRows(null)
 
         sut.performFullRestoreFromLatestBackup().getOrThrow()
 
-        assertEquals(listOf(preActivityMetadata()).tagRowIds(), heldTagRows())
+        assertEquals(listOf(preActivityMetadata()).tagRowIds(), heldRows())
     }
 
     @Test

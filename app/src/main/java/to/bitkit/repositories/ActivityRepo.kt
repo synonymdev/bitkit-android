@@ -47,10 +47,8 @@ import to.bitkit.ext.rawId
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.ext.scopedId
-import to.bitkit.ext.timestamp
 import to.bitkit.ext.walletId
 import to.bitkit.models.ActivityBackupV1
-import to.bitkit.models.BackupCategory
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WalletScope
 import to.bitkit.services.ActivityBackupSnapshot
@@ -791,21 +789,17 @@ class ActivityRepo @Inject constructor(
     }
 
     /**
-     * Drops the contacts kept for Paykit payments whose activity has one, or had it removed by the user, and was backed
-     * up since. Only for before Spark connects, as it writes an activity from what it read before, which may have had
-     * no contact yet. Those of a hardware wallet's payments stay, as its activities can go and come back.
+     * Drops the contacts kept for Paykit payments whose activity has one or had it removed by the user. Only for before
+     * Spark connects, as it writes an activity from what it read before, which may have had no contact yet. Those of a
+     * hardware wallet's payments stay, as its activities can go and come back.
      */
     suspend fun dropSettledPaymentContacts(): Unit = withContext(bgDispatcher) {
         runSuspendCatching {
             val cache = cacheStore.data.first()
             if (cache.paykitPaymentContacts.isEmpty()) return@runSuspendCatching
-            val backedUpAt = cache.backupStatuses[BackupCategory.ACTIVITY]?.takeUnless { it.isRequired }?.synced
-                ?: return@runSuspendCatching
             val settled = cache.paykitPaymentContacts.keys.filterTo(mutableSetOf()) { paymentId ->
                 val activity = getActivityByPaymentId(paymentId) ?: return@filterTo false
-                val isSettled = activity.contact() != null ||
-                    cache.isContactDetached(activity.rawId(), activity.walletId())
-                isSettled && activity.timestamp() * SECONDS_TO_MILLIS < backedUpAt.toULong()
+                activity.contact() != null || cache.isContactDetached(activity.rawId(), activity.walletId())
             }
             if (settled.isNotEmpty()) cacheStore.removePaykitPaymentContacts(settled)
         }.onFailure {

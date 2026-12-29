@@ -21,6 +21,7 @@ import to.bitkit.models.FxRate
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.QuickPayLedger
 import to.bitkit.models.WalletScope
+import to.bitkit.models.contactRowIds
 import to.bitkit.repositories.PendingSparkWithdrawal
 import to.bitkit.repositories.PendingUsdtSpendingSend
 import to.bitkit.repositories.SentSparkWithdrawal
@@ -238,9 +239,21 @@ class CacheStore internal constructor(
         }
     }
 
-    /** Drops the contacts kept for [paymentIds], as [AppCacheData.paykitPaymentContacts] has them. */
+    /**
+     * Drops the contacts kept for [paymentIds], as [AppCacheData.paykitPaymentContacts] has them. The next metadata
+     * backup, the first without them, then backs up the activities before, see [BackupItemStatus.heldRowIds].
+     */
     suspend fun removePaykitPaymentContacts(paymentIds: Set<String>) {
-        store.updateData { it.copy(paykitPaymentContacts = it.paykitPaymentContacts - paymentIds) }
+        val dropped = paymentIds.contactRowIds()
+        store.updateData {
+            it.copy(
+                paykitPaymentContacts = it.paykitPaymentContacts - paymentIds,
+                backupStatuses = it.backupStatuses.mapValues { (category, status) ->
+                    if (category != BackupCategory.METADATA) return@mapValues status
+                    status.copy(heldRowIds = status.heldRowIds?.plus(dropped))
+                },
+            )
+        }
     }
 
     suspend fun removePendingLightningMessage(paymentHash: String) {

@@ -12,7 +12,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.di.json
 import to.bitkit.ext.scopedActivityId
+import to.bitkit.models.BackupCategory
+import to.bitkit.models.BackupItemStatus
+import to.bitkit.models.contactRowIds
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import java.io.IOException
@@ -107,6 +111,27 @@ class CacheStoreTest : BaseUnitTest() {
         sut.removePaykitPaymentContacts(setOf("hash", "txid"))
 
         assertEquals(mapOf("other" to "contact"), sut.data.first().paykitPaymentContacts)
+        assertNull(sut.data.first().backupStatuses[BackupCategory.METADATA]?.heldRowIds, "Unknown stays unknown")
+    }
+
+    @Test
+    fun `dropping a kept contact holds it for the next metadata backup`() = test {
+        sut.updateBackupStatus(BackupCategory.METADATA) { it.copy(synced = 5, heldRowIds = setOf("wallet0/tagged")) }
+        for (id in listOf("hash", "other")) sut.addPaykitPaymentContact(id, "contact")
+
+        sut.removePaykitPaymentContacts(setOf("hash"))
+
+        assertEquals(
+            BackupItemStatus(synced = 5, heldRowIds = setOf("wallet0/tagged") + setOf("hash").contactRowIds()),
+            sut.data.first().backupStatuses[BackupCategory.METADATA],
+        )
+    }
+
+    @Test
+    fun `the held rows of an older version are read`() {
+        val status = json.decodeFromString<BackupItemStatus>("""{"heldTagRowIds":["wallet0/tagged"]}""")
+
+        assertEquals(setOf("wallet0/tagged"), status.heldRowIds)
     }
 
     @Test

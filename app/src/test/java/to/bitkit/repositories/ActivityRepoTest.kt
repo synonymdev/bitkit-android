@@ -46,8 +46,6 @@ import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.ext.create
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.ActivityBackupV1
-import to.bitkit.models.BackupCategory
-import to.bitkit.models.BackupItemStatus
 import to.bitkit.models.KnownDevice
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.WalletScope
@@ -1035,7 +1033,7 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the contacts kept for paykit payments go once their activities have theirs and were backed up`() = test {
+    fun `the contacts kept for paykit payments go once their activities have one or had it removed`() = test {
         val linked = LightningActivity.create(
             id = "linked",
             txType = PaymentType.SENT,
@@ -1045,37 +1043,25 @@ class ActivityRepoTest : BaseUnitTest() {
             timestamp = 100uL,
             contact = PAYEE,
         )
-        val others = listOf(
-            linked.copy(id = "removed", contact = null),
-            linked.copy(id = "unlinked", contact = null),
-            linked.copy(id = "later", timestamp = 200uL),
-        )
+        val others = listOf(linked.copy(id = "removed", contact = null), linked.copy(id = "unlinked", contact = null))
         whenever(coreService.activity.getActivity(any(), any())).thenReturn(null)
         for (row in others + linked) {
             whenever(coreService.activity.getActivity(row.id, WalletScope.default)).thenReturn(Activity.Lightning(row))
         }
-        val sent = createOnchainActivity(id = "ldk-payment-id", txId = "txid").v1
-            .copy(timestamp = 100uL, contact = "other")
+        val sent = createOnchainActivity(id = "ldk-payment-id", txId = "txid").v1.copy(contact = "other")
         whenever(coreService.activity.getOnchainActivityByTxId("txid", WalletScope.default)).thenReturn(sent)
         // A hardware wallet's activities can go and come back.
         val signed = sent.copy(id = "row", txId = "signed", walletId = HARDWARE_WALLET_ID)
         whenever(coreService.activity.getOnchainActivityByTxId("signed", HARDWARE_WALLET_ID)).thenReturn(signed)
-        val ids = listOf("linked", "removed", "unlinked", "later", "txid", "signed", "unrecorded")
-        val backup = BackupItemStatus(synced = 150_000, required = 150_000)
-        fun cache(status: BackupItemStatus?) = AppCacheData(
+        val ids = listOf("linked", "removed", "unlinked", "txid", "signed", "unrecorded")
+        val cache = AppCacheData(
             paykitPaymentContacts = ids.associateWith { PAYEE },
             detachedActivityContacts = setOf(scopedActivityId(WalletScope.default, "removed")),
-            backupStatuses = listOfNotNull(status).associateBy { BackupCategory.ACTIVITY },
         )
+        whenever(cacheStore.data).thenReturn(flowOf(cache))
 
-        for (status in listOf(null, backup.copy(required = 150_001))) {
-            whenever(cacheStore.data).thenReturn(flowOf(cache(status)))
-            sut.dropSettledPaymentContacts()
-        }
-        verify(cacheStore, never()).removePaykitPaymentContacts(any())
-
-        whenever(cacheStore.data).thenReturn(flowOf(cache(backup)))
         sut.dropSettledPaymentContacts()
+
         verify(cacheStore).removePaykitPaymentContacts(setOf("linked", "removed", "txid"))
     }
 
