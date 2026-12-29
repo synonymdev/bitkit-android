@@ -6,6 +6,7 @@ import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
+import com.synonym.paykit.KeptPeer
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.ListWaitReason
 import com.synonym.paykit.ListWaitingForEndpoints
@@ -129,6 +130,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private var hasRouteHints = true
     private var isMadeBySpark = false
     private var appId = byteArrayOf(1)
+    private var isReadToEnd = true
     private var enrolledAppId: () -> String? = { appId.toHex() }
     private var channels: List<String>? = listOf("channel")
 
@@ -220,6 +222,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             isBackupUploaded
         }
         whenever(requests.usdtEndpoint()).thenReturn(ListEndpoint(PaykitUsdtProfile.IDENTIFIER, USDT))
+        whenever(requests.wasLastReadToEnd(any())).thenAnswer { isReadToEnd }
         whenever(requests.refusalCode(any())).thenAnswer {
             (it.getArgument<Throwable>(0) as? WalletException.NotSent)?.failure?.code()
         }
@@ -1931,6 +1934,81 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         }
 
         assertEquals(listOf(ALICE to list(2)), seen())
+        assertFalse("withdraw" in steps)
+    }
+
+    @Test
+    fun `the list of a contact removed or blocked in another app is taken back until paykit kept that`() = test {
+        for (answer in listOf(KeptPeer.NOT_KEPT, KeptPeer.BLOCKED)) {
+            val wallet = wallet()
+            val following = open(wallet = wallet)
+            assertEquals(1, seen().size)
+            whenever(wallet.keptPeer(ALICE_BYTES)).thenReturn(answer)
+            read()
+            assertFalse("withdraw" in steps, "Still a contact as last read")
+
+            peers.clear()
+            now += 15.minutes
+            withdrawalRefusals += "transport"
+            val asked = queued
+            read()
+            assertEquals(asked, queued, "Paykit refused the withdrawal")
+            now += 1.hours
+            repeat(2) { read() }
+
+            assertEquals(2, steps.count { it == "withdraw" })
+            assertEquals(asked + 1, queued)
+            verify(wallet, times(1)).keptPeer(any())
+            assertEquals(emptyList(), seen())
+            close(following)
+            steps.clear()
+            peers += AllowedPeer(ALICE_BYTES, kept = true, reply = null)
+        }
+    }
+
+    @Test
+    fun `a list stays while the wallet doesn't say that who holds it is no contact`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        peers.clear()
+        val answers = listOf<() -> KeptPeer>({ KeptPeer.KEPT }, { KeptPeer.UNKNOWN }, { refuse("transport") })
+        for (answer in answers) {
+            whenever(wallet.keptPeer(ALICE_BYTES)).doSuspendableAnswer { answer() }
+            now += 15.minutes
+            read()
+        }
+        verify(wallet, times(answers.size)).keptPeer(any())
+
+        // It can't know before it read the feed to its end.
+        whenever(wallet.keptPeer(ALICE_BYTES)).doSuspendableAnswer { KeptPeer.NOT_KEPT }
+        isReadToEnd = false
+        now += 15.minutes
+        read()
+        assertFalse("withdraw" in steps)
+
+        isReadToEnd = true
+        read()
+        assertEquals(1, steps.count { it == "withdraw" })
+    }
+
+    @Test
+    fun `no list is taken back after a failed read of the contacts, nor from one being saved again`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        whenever(wallet.keptPeer(ALICE_BYTES)).doSuspendableAnswer { KeptPeer.NOT_KEPT }
+        whenever(wallet.allowList()).thenAnswer { refuse("transport") }
+        now += 15.minutes
+        read()
+        verify(wallet, never()).keptPeer(any())
+
+        whenever(wallet.allowList()).thenAnswer {
+            sut.contactsSaving(wallet, listOf(ALICE))
+            AllowList(peers = emptyList(), deny = emptyList(), flagged = emptyList(), inviteCodes = emptyList())
+        }
+        read()
+        verify(wallet, never()).keptPeer(any())
         assertFalse("withdraw" in steps)
     }
 

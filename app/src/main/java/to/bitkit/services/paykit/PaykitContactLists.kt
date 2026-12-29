@@ -4,6 +4,7 @@ import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.paykit.AllowList
+import com.synonym.paykit.KeptPeer
 import com.synonym.paykit.ListWaitReason
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PrivateListEndpoint
@@ -401,8 +402,9 @@ class PaykitContactLists internal constructor(
         open.checkedActivities = activities.takeIf { renewal.isChecked }
         val hasSent = send(open, contacts - renewal.held)
         val hasWithdrawn = repeatWithdrawals(open, contacts)
+        val hasTakenBack = takeBackFromRemoved(open, allowed.list.contacts())
         // Paykit only keeps them until it is told to send.
-        if (hasSent || hasWithdrawn) onQueued()
+        if (hasSent || hasWithdrawn || hasTakenBack) onQueued()
     }
 
     // The other contacts' lists wait for the next pass, which begins with the added ones.
@@ -842,6 +844,27 @@ class PaykitContactLists internal constructor(
                 contact in record().withdrawing && !added.containsKey(contact) && withdraw(open.native, contact)
             }
         } > 0
+
+    // Paykit goes on renewing the list of a contact another app of the user removed or blocked. What was read can lack
+    // one who still is a contact, so the wallet has to say it too. Whether Paykit took any withdrawal.
+    private suspend fun takeBackFromRemoved(open: OpenWallet, contacts: List<String>): Boolean {
+        val others = record().lists.keys - contacts.toSet()
+        if (others.isEmpty() || !requests.get().wasLastReadToEnd(open.native)) return false
+        return others.count { contact ->
+            mutex.withLock {
+                !isHalted() && contact in record().lists && !added.containsKey(contact) &&
+                    isRemoved(open.native, contact) && withdraw(open.native, contact)
+            }
+        } > 0
+    }
+
+    private suspend fun isRemoved(wallet: NativeWallet, contact: String): Boolean =
+        runSuspendCatching { wallet.keptPeer(peer(contact)) }
+            .onFailure {
+                if (it is WalletException.Closed) throw it
+                warn("Failed to look up who holds a payment list", it)
+            }
+            .getOrNull().let { it == KeptPeer.NOT_KEPT || it == KeptPeer.BLOCKED }
 
     // Forgotten first, so a contact whose removal is cut short gets a new list. A failure stops no removal: the passes
     // that follow try again, until Paykit kept the withdrawal and delivers it by itself. Whether it did now.
