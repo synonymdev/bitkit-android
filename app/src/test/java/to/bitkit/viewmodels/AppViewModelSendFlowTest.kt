@@ -8963,9 +8963,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             )
 
             sut.setSendEvent(SendEvent.PayConfirmed)
-            advanceTimeBy(TRANSITION_SCREEN_MS - 1)
             runCurrent()
             val atOnce = if (name == "plain") 1 else 0
+            verify(lightningRepo, times(atOnce)).payInvoice(eq(bolt11), anyOrNull(), anyOrNull(), any())
+            advanceTimeBy(TRANSITION_SCREEN_MS - 1)
             verify(lightningRepo, times(atOnce)).payInvoice(eq(bolt11), anyOrNull(), anyOrNull(), any())
 
             advanceTimeBy(1)
@@ -12708,9 +12709,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             acceptWarnings()
 
             sut.sendEffect.test {
-                sut.setSendEvent(SendEvent.PayConfirmed)
-                runCurrent()
                 if (isChangedBefore) changesAmount()
+                sut.setSendEvent(SendEvent.PayConfirmed)
                 advanceUntilIdle()
                 assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
             }
