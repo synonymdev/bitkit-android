@@ -194,6 +194,8 @@ class SendConfirmApprovalTest {
 
     @Test
     fun `a swipe pays the send it was made on when another opens right after it`() {
+        val loadingShown = mutableListOf<Boolean>()
+        onEvent = { loadingShown += isLocked }
         releaseSwipe()
         composeRule.mainClock.advanceTimeUntil { isLocked }
 
@@ -203,6 +205,7 @@ class SendConfirmApprovalTest {
         composeRule.waitForIdle()
 
         assertEquals(listOf<SendEvent>(SendEvent.SwipeToPay(reviewed.session)), events)
+        assertEquals(listOf(true), loadingShown)
     }
 
     @Test
@@ -253,12 +256,15 @@ class SendConfirmApprovalTest {
 
     @Test
     fun `a swipe is handled as soon as its loading is on screen`() {
+        val loadingShown = mutableListOf<Boolean>()
+        onEvent = { loadingShown += isLocked }
         releaseSwipe()
         composeRule.mainClock.advanceTimeUntil { isLocked }
 
         repeat(2) { composeRule.mainClock.advanceTimeByFrame() }
 
         assertEquals(listOf<SendEvent>(SendEvent.SwipeToPay(reviewed.session)), events)
+        assertEquals(listOf(true), loadingShown)
     }
 
     @Test

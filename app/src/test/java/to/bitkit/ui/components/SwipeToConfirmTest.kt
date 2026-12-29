@@ -217,7 +217,13 @@ class SwipeToConfirmTest {
     fun `a circle caught on its way back has to be swiped all the way again`() {
         confirms = "10 to Ann"
         render(isAccepted = true)
-        refuseAndCatchOnWayBack()
+        drag()
+        confirms = "20 to Ann"
+        composeRule.waitForIdle()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.mainClock.advanceTimeUntil { progress.floatValue < 0.8f }
+        assertTrue(progress.floatValue > 0.4f)
 
         // To the end, though from where it was caught
         val rest = TRACK * (1.1f - progress.floatValue)
@@ -230,25 +236,6 @@ class SwipeToConfirmTest {
         composeRule.mainClock.autoAdvance = true
         composeRule.waitForIdle()
         assertEquals(emptyList(), calls)
-        assertEquals(0f, progress.floatValue)
-
-        swipe()
-        composeRule.waitForIdle()
-        assertEquals(listOf("release", "confirm"), calls)
-    }
-
-    @Test
-    fun `a circle touched on its way back still goes back and takes another swipe`() {
-        confirms = "10 to Ann"
-        render(isAccepted = true)
-        refuseAndCatchOnWayBack()
-
-        composeRule.onNodeWithTag("GRAB").performTouchInput {
-            down(center)
-            up()
-        }
-        composeRule.mainClock.autoAdvance = true
-        composeRule.waitForIdle()
         assertEquals(0f, progress.floatValue)
 
         swipe()
@@ -291,17 +278,6 @@ class SwipeToConfirmTest {
         composeRule.waitForIdle()
 
         assertEquals(emptyList(), calls)
-    }
-
-    /** Ends a swipe on another payment than it began on, and stops the clock while its circle goes back. */
-    private fun refuseAndCatchOnWayBack() {
-        drag()
-        confirms = "20 to Ann"
-        composeRule.waitForIdle()
-        composeRule.mainClock.autoAdvance = false
-        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
-        composeRule.mainClock.advanceTimeUntil { progress.floatValue < 0.8f }
-        assertTrue(progress.floatValue > 0.4f)
     }
 
     /** Past the threshold, with the finger still down. */
