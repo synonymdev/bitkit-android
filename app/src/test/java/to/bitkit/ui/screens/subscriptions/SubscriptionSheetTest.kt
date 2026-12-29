@@ -340,27 +340,24 @@ class SubscriptionSheetTest {
     }
 
     @Test
-    fun `a sheet drawn anew while the payment due opens waits on, and gives it up in the end`() {
+    fun `a sheet drawn anew while the payment due opens says that the user subscribed, and gives it up`() {
         var drawn by mutableIntStateOf(0)
         val viewModel = createViewModel()
         composeRule.setContent {
             AppThemeSurface { key(drawn) { Sheet(SubscriptionRoute.Review(proposal.key), viewModel) } }
         }
-        composeRule.waitForIdle()
-        swipe()
-
         drawn++
         composeRule.waitForIdle()
         assertSubscribed(false)
-        assertEquals(0, closed)
+        swipe()
         assertTrue(viewModel.isFirstPaymentWanted())
-
-        pass(ANSWER_WAIT)
-        assertSubscribed(true)
-        assertFalse(viewModel.isFirstPaymentWanted())
 
         drawn++
         composeRule.waitForIdle()
+
+        assertSubscribed(true)
+        assertFalse(viewModel.isFirstPaymentWanted(), "It opens from a sheet that is gone")
+        pass(ANSWER_WAIT)
         assertSubscribed(true)
         assertEquals(listOf(PaykitFirstPayment(running)), opened)
         assertEquals(0, closed)
@@ -368,16 +365,25 @@ class SubscriptionSheetTest {
 
     @Test
     fun `the sheet closes when the subscription ends or the user signs out while the payment due opens`() {
-        val changes = mapOf(
+        var viewModel by mutableStateOf(createViewModel())
+        var drawn by mutableIntStateOf(0)
+        val changes = mapOf<String, () -> Unit>(
             "ends" to {
                 received = canceled
                 requestChanges.tryEmit(Unit)
             },
             "signs out" to { actions.reset() },
+            "signs out, and the payment can't open" to {
+                actions.reset()
+                viewModel.leaveFirstPayment()
+            },
+            "signs out, and the sheet is drawn anew" to {
+                actions.reset()
+                drawn++
+            },
         )
-        var viewModel by mutableStateOf(createViewModel())
         composeRule.setContent {
-            AppThemeSurface { key(viewModel) { Sheet(SubscriptionRoute.Review(proposal.key), viewModel) } }
+            AppThemeSurface { key(viewModel, drawn) { Sheet(SubscriptionRoute.Review(proposal.key), viewModel) } }
         }
         for ((name, change) in changes) {
             received = proposal

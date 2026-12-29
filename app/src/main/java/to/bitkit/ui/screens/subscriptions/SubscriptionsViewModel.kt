@@ -81,7 +81,7 @@ class SubscriptionsViewModel @Inject constructor(
 
     private val _firstPayment = MutableStateFlow<FirstPayment?>(null)
 
-    /** Kept here, as this sheet can be drawn anew before the payment's sheet is there. */
+    /** Kept here, as this sheet can be drawn anew before the payment's sheet is there: see [onSheetGone]. */
     val firstPayment: StateFlow<FirstPayment?> = _firstPayment.asStateFlow()
 
     /** The sign-in of the last swipe, see [PaykitActionsUnderWay.signIn]. */
@@ -202,18 +202,25 @@ class SubscriptionsViewModel @Inject constructor(
                 if (it == PaykitSubscriptionAcceptance.Kept) tellUnconfirmed(subscription, isShown)
             }
         }
-        return if (swipedIn == actions.signIn) result else Result.failure(PaykitRequestsError.Unavailable())
+        return if (isSignedInAsSwiped()) result else Result.failure(PaykitRequestsError.Unavailable())
     }
 
     /** The first payment's sheet is to open. False once this sheet gave up on it. */
     fun openFirstPayment(): Boolean = _firstPayment.compareAndSet(null, FirstPayment.OPENING)
 
     /** Whether the first payment's sheet may still take this one's place: asked right before it does. */
-    fun isFirstPaymentWanted(): Boolean =
-        _firstPayment.value == FirstPayment.OPENING && swipedIn == actions.signIn
+    fun isFirstPaymentWanted(): Boolean = _firstPayment.value == FirstPayment.OPENING && isSignedInAsSwiped()
+
+    /** Whether nobody signed out since the last swipe. */
+    fun isSignedInAsSwiped(): Boolean = swipedIn == actions.signIn
 
     /** Gives up on the first payment, as its sheet couldn't open or takes too long. */
     fun leaveFirstPayment() = _firstPayment.update { FirstPayment.LEFT }
+
+    /** The first payment opens only in place of the sheet that was swiped, not of one drawn anew. */
+    fun onSheetGone() {
+        _firstPayment.compareAndSet(FirstPayment.OPENING, FirstPayment.LEFT)
+    }
 
     /**
      * Ends a subscription the user pays, or withdraws one they created: no later period is due. Null while another

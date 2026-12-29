@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -837,7 +838,7 @@ fun SubscriptionSheet(
     // Until its answer is here, and then until it is clear what becomes of the first payment. As it is right now.
     val isLoading = { isAnswering || viewModel.firstPayment.value != null }
     // Also one from a sheet closed before this one.
-    val isWorking = isLoading() || isLeaving || subject in underWay
+    val isWorking = isLoading() || firstPayment != null || isLeaving || subject in underWay
     val subscription = uiState.subscriptions.firstOrNull { it.id == route.id }
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val now = rememberSubscriptionNow(listOfNotNull(subscription).toImmutableList())
@@ -866,9 +867,7 @@ fun SubscriptionSheet(
     LaunchedEffect(route, subscription, isLoading(), uiState.hasLoaded, now) {
         if (route.isGone(uiState, now, isLoading())) leave()
     }
-    LaunchedEffect(firstPayment) {
-        if (firstPayment == FirstPayment.LEFT) onAccepted(null)
-    }
+    FirstPaymentLeft(viewModel, onLeft = { onAccepted(null) }, onSignedOut = leave)
     LaunchedEffect(viewModel, initialRoute) {
         viewModel.awaitDone(initialRoute) {
             // An acceptance made in this sheet says itself what comes next.
@@ -1005,6 +1004,22 @@ private suspend fun SubscriptionsViewModel.awaitDone(route: SubscriptionRoute, c
         else -> awaitCancellation()
     }
     wentThrough.first { it == Done(action, Subject.Subscription(route.id)) && closes() }
+}
+
+/**
+ * Says once the first payment is given up, with [onSignedOut] when the user signed out since the swipe, else with
+ * [onLeft]. It is given up too when the sheet that was swiped goes, as with a recreated activity.
+ */
+@Composable
+private fun FirstPaymentLeft(viewModel: SubscriptionsViewModel, onLeft: () -> Unit, onSignedOut: () -> Unit) {
+    val firstPayment by viewModel.firstPayment.collectAsStateWithLifecycle()
+    LaunchedEffect(firstPayment) {
+        if (firstPayment != FirstPayment.LEFT) return@LaunchedEffect
+        if (viewModel.isSignedInAsSwiped()) onLeft() else onSignedOut()
+    }
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.onSheetGone() }
+    }
 }
 
 /**
