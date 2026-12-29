@@ -4,6 +4,8 @@ import com.synonym.paykit.KeyEvent
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletNotice
+import com.synonym.paykit.WalletNoticeKind
 import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
@@ -81,6 +83,12 @@ class PaykitStoreBackups internal constructor(
 
         private const val SEPARATOR = ","
 
+        /** Those Paykit adds as it checks a payment and credits nothing for it. */
+        private val UNCREDITED_NOTICES = setOf(
+            WalletNoticeKind.SETTLEMENT_CREDITED_ELSEWHERE,
+            WalletNoticeKind.DUPLICATE_PAYMENT_PROOF,
+        )
+
         internal fun sentFile(file: File, store: PaykitWalletStore? = null) =
             PaykitJsonFile(file, PaykitSentCopiesSerializer, store = store) { PaykitSentCopies() }
     }
@@ -126,6 +134,9 @@ class PaykitStoreBackups internal constructor(
     @Volatile
     private var asked: Cursor? = null
 
+    // The standing [UNCREDITED_NOTICES] a backup was asked for with. Under [readLock].
+    private var noticed = emptySet<String>()
+
     // Whether the last upload was refused for its size, and how often older payments moved. Under [readLock].
     private var isTooLarge = false
     private var historyMoves = 0
@@ -163,6 +174,13 @@ class PaykitStoreBackups internal constructor(
             (isRotated || isWhole && cursor != asked).also { if (it) asked = cursor }
         }
         if (isDue) onChanged()
+    }
+
+    /** The [notices] that stand now. One that Paykit added as it credited nothing for a payment is backed up. */
+    fun onNotices(notices: List<WalletNotice>) {
+        val standing = notices.filter { it.kind in UNCREDITED_NOTICES }.mapTo(mutableSetOf()) { it.id }
+        val hasNew = synchronized(readLock) { (standing - noticed).isNotEmpty().also { noticed = standing } }
+        if (hasNew) onChanged()
     }
 
     /** Whether [copy] is the one this phone stored last, or restored since, and no other phone goes on with the app. */
@@ -225,6 +243,7 @@ class PaykitStoreBackups internal constructor(
     fun forgetReads() = synchronized(readLock) {
         lastRead = null
         asked = null
+        noticed = emptySet()
         isTooLarge = false
     }
 

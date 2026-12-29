@@ -59,6 +59,8 @@ import com.synonym.paykit.WalletEventData
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletHost
+import com.synonym.paykit.WalletNotice
+import com.synonym.paykit.WalletNoticeKind
 import com.synonym.paykit.WalletPause
 import com.synonym.paykit.WalletReceiveReport
 import com.synonym.paykit.WalletReconciliation
@@ -9120,6 +9122,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(wallet.notices()).thenReturn(emptyList())
         whenever(wallet.feedWait(any())).thenReturn(FeedWake.QUIET)
         return wallet
+    }
+
+    @Test
+    fun `the notices that stand after each feed read are looked at for a backup`() = test {
+        val wallet = readWallet()
+        val notice = mock<WalletNotice> { on { kind } doReturn WalletNoticeKind.SETTLEMENT_CREDITED_ELSEWHERE }
+        whenever(wallet.notices()).thenReturn(emptyList(), listOf(notice))
+
+        repeat(2) { readOnce(wallet) }
+
+        inOrder(storeBackups) {
+            verify(storeBackups).onNotices(emptyList())
+            verify(storeBackups).onNotices(listOf(notice))
+        }
     }
 
     @Test

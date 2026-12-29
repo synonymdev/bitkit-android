@@ -4471,7 +4471,9 @@ class PaykitWalletService @Inject constructor(
         get() = (data as? WalletEventData.Account)?.event is AccountEvent.RegisteredElsewhere
 
     private suspend fun handleNotices(wallet: NativeWallet) {
-        wallet.notices().forEach {
+        val notices = wallet.notices()
+        storeBackups.onNotices(notices)
+        notices.forEach {
             Logger.info(
                 "Received Paykit notice '${noticeName(it.kind)}' subject '${subjectName(it.settlement)}'",
                 context = TAG,

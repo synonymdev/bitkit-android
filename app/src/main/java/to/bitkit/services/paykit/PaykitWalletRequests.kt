@@ -543,6 +543,9 @@ class PaykitWalletRequests internal constructor(
     // The records Paykit couldn't say whether to credit, each as it read then, with the wallet that was asked.
     private val unconfirmedCredits = ConcurrentHashMap<String, UnconfirmedCredit>()
 
+    // The same for those Paykit credited nothing for, which every read asks for again.
+    private val uncredited = ConcurrentHashMap<String, UnconfirmedCredit>()
+
     // Only what was answered since the wallet last reconciled counts.
     private val reconciliations = AtomicInteger()
 
@@ -3710,14 +3713,15 @@ class PaykitWalletRequests internal constructor(
         records.filter { it.status == PayeeStatus.PROOF_RECEIVED && !it.recurring && it.requestHash != null }
             .filterNot { isLeftUnconfirmed(it.record, it.creditState(), wallet) }
             .forEach { record ->
+                val asked = UnconfirmedCredit(WeakReference(wallet), record.creditState(), reconciliation)
                 runSuspendCatching { wallet.confirmPayment(record.record, null) }.also {
                     keepChecked(it.getOrNull(), record, wallet)
                 }.onSuccess {
+                    if (!isNewAnswer(it, record.record, asked)) return@onSuccess
                     isStale = true
                     onStoreChanged()
                 }.onFailure {
                     onCallFailed(it, readsNow = false)
-                    val asked = UnconfirmedCredit(WeakReference(wallet), record.creditState(), reconciliation)
                     leaveUnconfirmed(it, record.record, asked, isReadWhole)
                     Logger.warn(
                         "Failed to credit a Paykit payment: '${PaykitWalletService.describe(it)}'",
@@ -3730,12 +3734,13 @@ class PaykitWalletRequests internal constructor(
         records.filter { it.recurring }.flatMap { request -> request.periods.filter { it.paid && !it.credited } }
             .filterNot { isLeftUnconfirmed(it.record, it.creditState(), wallet) }
             .forEach { period ->
+                val asked = UnconfirmedCredit(WeakReference(wallet), period.creditState(), reconciliation)
                 runSuspendCatching { wallet.confirmPayment(period.record, null) }.onSuccess {
+                    if (!isNewAnswer(it, period.record, asked)) return@onSuccess
                     isStale = true
                     onStoreChanged()
                 }.onFailure {
                     onCallFailed(it, readsNow = false)
-                    val asked = UnconfirmedCredit(WeakReference(wallet), period.creditState(), reconciliation)
                     leaveUnconfirmed(it, period.record, asked, isReadWhole)
                     Logger.warn(
                         "Failed to credit a subscription's period: '${PaykitWalletService.describe(it)}'",
@@ -3772,6 +3777,12 @@ class PaykitWalletRequests internal constructor(
         if (code !in UNCONFIRMED_CREDIT_CODES || code == MAYBE_CREDITED && !isReadWhole) return
         unconfirmedCredits[record.toHex()] = asked
     }
+
+    // Without a [receipt] Paykit credits nothing, as while the payment confirms. Every read asks again, but only the
+    // first such answer counts as a change until the record changes or the wallet opens anew. A notice that Paykit adds
+    // with a later one is backed up by itself, see [PaykitStoreBackups.onNotices].
+    private fun isNewAnswer(receipt: String?, record: ByteArray, asked: UnconfirmedCredit): Boolean =
+        receipt != null || uncredited.put(record.toHex(), asked)?.isSameAs(asked) != true
 
     /** Paykit finished reconciling the wallet, which can lift maybe_credited: each credit is asked about once more. */
     fun onReconciled() {
@@ -4191,7 +4202,10 @@ private class UnconfirmedCredit(
     val wallet: WeakReference<NativeWallet>,
     val state: List<Any?>,
     val reconciliation: Int,
-)
+) {
+    fun isSameAs(other: UnconfirmedCredit): Boolean = wallet.get() === other.wallet.get() &&
+        state == other.state && reconciliation == other.reconciliation
+}
 
 /** A screen that makes a payment. */
 fun interface PaykitPaymentScreen {
