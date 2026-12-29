@@ -12088,7 +12088,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val failures = listOf(unanswered, WalletException.RuntimeUnavailable())
         val left = ArrayDeque(failures)
         whenever(wallet.flush()).thenAnswer { throw left.removeFirst() }
-        for (failure in failures) assertEquals(failure, assertFails { sut.deleteAllContacts { begun += it } })
+        // By its kind, as an error without a message is copied on its way up.
+        for (failure in failures) {
+            assertEquals(failure::class, assertFails { sut.deleteAllContacts { begun += it } }::class)
+        }
+
+        assertEquals(emptySet(), begun)
+        verify(wallet, never()).removeKeptPeer(any())
+    }
+
+    @Test
+    fun `no contact is deleted once another phone took over while the withdrawals were sent`() = test {
+        val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+        var pause: WalletPause? = null
+        whenever(wallet.paused()).thenAnswer { pause }
+        whenever(wallet.flush()).thenAnswer { pause = WalletPause(1uL, 2uL) }
+        val begun = mutableSetOf<String>()
+
+        assertIs<PaykitRequestsError.WalletPaused>(assertFails { sut.deleteAllContacts { begun += it } })
 
         assertEquals(emptySet(), begun)
         verify(wallet, never()).removeKeptPeer(any())

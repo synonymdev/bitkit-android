@@ -2339,6 +2339,8 @@ class PaykitWalletService @Inject constructor(
             if (canPass(it)) throw it
             Logger.warn("Failed to send the withdrawals before a deletion: '${describe(it)}'", context = TAG)
         }
+        // Another phone can go on with the wallet by now, and has the contacts then.
+        requireNotPaused(wallet)
     }
 
     private suspend fun <T : Any> deleting(step: suspend () -> T): T =
