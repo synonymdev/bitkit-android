@@ -4396,7 +4396,7 @@ class PaykitWalletService @Inject constructor(
     // By the requests as they are once [read] was followed, which waits for none of this.
     internal suspend fun scheduleReminders(read: FeedRead) {
         followedRead.first { it >= read.number }
-        reminders.get().reschedule { readingForList { requests.get().recurringRequests() } }
+        reminders.get().reschedule { withoutPaidWith { readingForList { requests.get().recurringRequests() } } }
     }
 
     /** Publishes what this wallet shares, also what [read] says is due. */

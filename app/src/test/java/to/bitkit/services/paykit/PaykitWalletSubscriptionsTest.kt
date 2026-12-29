@@ -1195,6 +1195,19 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `subscribing reads no payments, as neither its reminders nor its first payment show one`() = runTest {
+        withDays {
+            val sut = createSut(scheduleReminders = { it() })
+            nowMs = 2 * DAY + 1
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(acceptedAtMs = nowMs)))
+
+            assertEquals(day(2), sut.subscribed(proposal(day(2)))?.request?.period)
+
+            verify(wallet, never()).payments()
+        }
+    }
+
+    @Test
     fun `where the first payment goes is read before the acceptance that approves it`() = runTest {
         withDays {
             nowMs = 2 * DAY + 1
@@ -3123,7 +3136,7 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
-    fun `what only decides on a period reads no payments and leaves what the lists last showed`() = runTest {
+    fun `what only decides on a period reads no payments, and the lists keep the ways last known`() = runTest {
         withDays {
             nowMs = DAY + 1
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription(paid = listOf(day(0)))))
@@ -3133,6 +3146,8 @@ class PaykitWalletSubscriptionsTest {
             sut.sentRequests()
             assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, shown.single().paidPayments().single().paidWith)
             clearInvocations(wallet)
+            val renamed = subscription(paid = listOf(day(0))).copy(paymentReference = "Pool")
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(renamed))
             sut.notifyChanged()
 
             val due = withoutPaidWith { sut.duePayments() }.single()
@@ -3140,7 +3155,10 @@ class PaykitWalletSubscriptionsTest {
             assertNotNull(sut.listedKeys())
 
             verify(wallet, never()).payments()
-            assertEquals(shown, sut.lastSubscriptions()?.first?.requests)
+            // A screen shows it at once as read since, with the ways last known.
+            val last = assertNotNull(sut.lastSubscriptions()).first.requests.single()
+            assertEquals("Pool", last.paymentReference)
+            assertEquals(PaykitMethodAttempt.Rail.LIGHTNING, last.paidPayments().single().paidWith)
         }
     }
 

@@ -909,10 +909,10 @@ class PaykitWalletRequests internal constructor(
     suspend fun recurringRequests(): List<PaykitIncomingRequest> = recurringForLists().requests
 
     /** What [recurringRequests] gives, with when that was read. */
-    suspend fun recurringForLists(): PaykitRecurringRead {
-        suspend fun read() = dueChange.reading(::readRecurringRequests)
-        // One without the way each period was paid isn't kept, as a screen shows the kept one.
-        return if (isWithoutPaidWith()) read() else lastRecurring.keep { read() }
+    suspend fun recurringForLists(): PaykitRecurringRead = lastRecurring.keep {
+        val read = dueChange.reading(::readRecurringRequests)
+        // A screen shows the kept one, so one read without the ways its periods were paid keeps those known before.
+        if (isWithoutPaidWith()) read.withPaidWaysOf(lastRecurring.value) else read
     }
 
     private suspend fun readRecurringRequests(): PaykitRecurringRead {
@@ -1659,7 +1659,7 @@ class PaykitWalletRequests internal constructor(
             }
         } finally {
             // A payment whose caller is gone still moves the subscription's reminders, and nobody waits for them.
-            scope.launch { rescheduleReminders { readingForList { recurringRequests() } } }
+            scope.launch { rescheduleReminders { withoutPaidWith { readingForList { recurringRequests() } } } }
         }
     }
 
@@ -2427,7 +2427,7 @@ class PaykitWalletRequests internal constructor(
         // The acceptance went out: a caller gone meanwhile still gets the subscription's reminders.
         withContext(NonCancellable) { rescheduleReminders() }
         // Accepted all the same when that can't be read: the payment then waits in the list.
-        val requests = runSuspendCatching { recurringRequests() }.onFailure {
+        val requests = runSuspendCatching { withoutPaidWith { recurringRequests() } }.onFailure {
             Logger.warn(
                 "Failed to read the first payment of a subscription: '${PaykitWalletService.describe(it)}'",
                 context = TAG,
@@ -2489,7 +2489,7 @@ class PaykitWalletRequests internal constructor(
 
     // A period paid or a subscription ended here moves its reminder now, not at the next `receive`.
     private suspend fun rescheduleReminders(
-        read: suspend () -> List<PaykitIncomingRequest> = { recurringRequests() },
+        read: suspend () -> List<PaykitIncomingRequest> = { withoutPaidWith { recurringRequests() } },
     ) {
         runSuspendCatching { scheduleReminders(read) }
             .onFailure { Logger.warn("Failed to reschedule subscription reminders", it, context = TAG) }
@@ -4194,6 +4194,11 @@ suspend fun PaykitWalletRequests.payRequest(
     payPeriod(request, plan, destination, screen)
 } else {
     pay(request, plan, destination, screen)
+}
+
+private fun PaykitRecurringRead.withPaidWaysOf(last: PaykitRecurringRead?): PaykitRecurringRead {
+    val known = last?.requests.orEmpty().associate { it.key to it.periodsPaidWith }
+    return PaykitRecurringRead(requests.map { it.copy(periodsPaidWith = known[it.key].orEmpty()) }, atMs)
 }
 
 private object WithoutPaidWith : CoroutineContext.Element, CoroutineContext.Key<WithoutPaidWith> {

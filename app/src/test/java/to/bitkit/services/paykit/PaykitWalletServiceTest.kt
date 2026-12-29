@@ -8021,13 +8021,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the reminders wait for a payment by hand as the lists do`() = feedTest {
+    fun `the reminders wait for a payment by hand as the lists do, and read no payments`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = mock<NativeWallet>()
         stubReads(wallet, ArrayDeque(listOf(report())))
-        val forList = mutableListOf<Boolean>()
+        val asked = mutableListOf<Pair<Boolean, Boolean>>()
         whenever(requests.recurringRequests()).doSuspendableAnswer {
-            emptyList<PaykitIncomingRequest>().also { forList += isReadingForList() }
+            emptyList<PaykitIncomingRequest>().also { asked += isReadingForList() to isWithoutPaidWith() }
         }
         whenever(reminders.reschedule(any())).doSuspendableAnswer {
             it.getArgument<suspend () -> List<PaykitIncomingRequest>>(0)()
@@ -8037,7 +8037,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.runIfCurrent(wallet, isCurrent = true)
         runCurrent()
 
-        assertEquals(listOf(true), forList)
+        assertEquals(listOf(true to true), asked)
     }
 
     @Test
