@@ -3769,7 +3769,10 @@ class PaykitAutomaticPaymentsTest {
             startPaying()
             val covered = listOf(receive(1), receive(2))
 
-            sut.pay()
+            val pass = startPass()
+            advanceTimeBy(1.seconds)
+            assertTrue(requests.isAutomaticPaymentFirst, "What can wait goes after it")
+            pass.join()
 
             assertEquals(covered, paid.map { it.first })
             assertEquals(4.seconds.inWholeMilliseconds, currentTime)
@@ -6669,6 +6672,7 @@ class PaykitAutomaticPaymentsTest {
         onReading = { wallet, isAlone -> sut.onReading(wallet, isAlone) },
         onReadAnswered = { sut.onRead() },
         leaveToUser = { key, canWrite -> sut.leaveToUser(key, canWrite) },
+        onStoreChanged = { requests.endAutomaticPayment() },
     )
 
     private fun file(name: String) = File(folder.root, "$name.json")

@@ -2113,6 +2113,7 @@ class PaykitWalletRequests internal constructor(
     ): PaykitPayment {
         val payment = UnansweredPayment(screen)
         var result: PaykitPayResult? = null
+        var wasTold = true
         // A call that gives no answer, or whose caller left, decided nothing.
         var end: (PaykitPaymentNews) -> PaykitPaymentNews = { it.ended(isDecided = false, payment.attemptId) }
         journal.note { it.begun() }
@@ -2147,10 +2148,11 @@ class PaykitWalletRequests internal constructor(
             throw error
         } catch (error: NotBegun) {
             end = { it.notBegun() }
+            wasTold = false
             throw error
         } finally {
             // Whatever its answer, Paykit may have kept the payment.
-            onStoreChanged()
+            if (wasTold) onStoreChanged()
             val keeping = scope.async(start = CoroutineStart.UNDISPATCHED) {
                 if (result !is PaykitPayResult.Outcome && payment in unanswered) record(result, payment, wallet)
                 val isDecided = result != null && result !is PaykitPayResult.Pending
