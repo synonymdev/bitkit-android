@@ -33,6 +33,7 @@ import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.Network
+import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.SyncType
 import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.WordCount
@@ -182,7 +183,7 @@ class WalletRepoTest : BaseUnitTest() {
             .thenReturn(false)
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
         whenever { settingsStore.update(any()) }.thenReturn(Unit)
-        whenever(deriveBalanceStateUseCase.invoke()).thenReturn(Result.success(BalanceState()))
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).thenReturn(Result.success(BalanceState()))
 
         whenever(coreService.onchain).thenReturn(onchainService)
         whenever(preActivityMetadataRepo.addPreActivityMetadataTags(any(), any())).thenReturn(Result.success(Unit))
@@ -246,6 +247,36 @@ class WalletRepoTest : BaseUnitTest() {
         verify(keychain, never()).saveString(eq(Keychain.Key.BIP39_MNEMONIC.name), any())
         assertEquals(attempt, profileRemovalStore.pendingAttempt())
     }
+
+    private fun stubNodeWithSavings(fee: () -> CompletableDeferred<ULong>) {
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
+        whenever { lightningRepo.getChannelFundableBalance() }.thenReturn(90_000uL)
+        whenever { lightningRepo.estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull()) }
+            .doSuspendableAnswer { Result.success(fee().await()) }
+    }
+
+    private fun stubNodeBalances(lightningSats: ULong, savingsSats: ULong = 80_000uL) {
+        val balances = BalanceDetails(
+            totalOnchainBalanceSats = 100_000uL,
+            spendableOnchainBalanceSats = savingsSats,
+            totalAnchorChannelsReserveSats = 0uL,
+            totalLightningBalanceSats = lightningSats,
+            lightningBalances = emptyList(),
+            pendingBalancesFromChannelClosures = emptyList(),
+        )
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balances))
+    }
+
+    private fun balancesFromNode() = DeriveBalanceStateUseCase(
+        bgDispatcher = testDispatcher,
+        lightningRepo = lightningRepo,
+        transferRepo = transferRepo,
+        settingsStore = settingsStore,
+        hwWalletRepo = hwWalletRepo,
+        sparkRepo = sparkRepo,
+        sparkExitRepo = sparkExitRepo,
+    )
 
     private fun lightningInvoice(
         bolt11: String,
@@ -351,6 +382,134 @@ class WalletRepoTest : BaseUnitTest() {
         sparkState.update { it.copy(balanceSats = 10_000uL) }
         testScheduler.runCurrent()
         verify(deriveBalanceStateUseCase, never()).invoke()
+    }
+
+    @Test
+    fun `payments that succeed during a balance read share one more read`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        val release = CompletableDeferred<Unit>()
+        var reads = 0
+        sut = createSut()
+        sut.syncBalances()
+        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).doSuspendableAnswer {
+            if (reads++ == 0) release.await()
+            Result.success(BalanceState())
+        }
+        val succeeded = NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL))
+
+        events.emit(succeeded)
+        testScheduler.runCurrent()
+        assertEquals(1, reads)
+
+        repeat(90) { events.emit(succeeded) }
+        testScheduler.runCurrent()
+        assertEquals(1, reads)
+
+        release.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(2, reads)
+    }
+
+    @Test
+    fun `only a payment that succeeded reads the balance`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        sut = createSut()
+        sut.syncBalances()
+        clearInvocations(deriveBalanceStateUseCase)
+
+        events.emit(NodeEventUpdate(Event.PaymentFailed("payment", "hash", PaymentFailureReason.UNEXPECTED_ERROR)))
+        events.emit(NodeEventUpdate(Event.PaymentReceived("received", "other", 1000uL, emptyList())))
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase, never()).invoke(anyOrNull())
+
+        events.emit(NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL)))
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase).invoke(anyOrNull())
+    }
+
+    @Test
+    fun `a balance read refused while the wallet is replaced does not end the later ones`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        sut = createSut()
+        sut.syncBalances()
+        clearInvocations(deriveBalanceStateUseCase)
+        val succeeded = NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL))
+
+        vssClients.withSuspendedClients(shutdown = {}) {
+            events.emit(succeeded)
+            testScheduler.runCurrent()
+            verify(deriveBalanceStateUseCase, never()).invoke(anyOrNull())
+        }
+
+        events.emit(succeeded)
+        testScheduler.runCurrent()
+        verify(deriveBalanceStateUseCase).invoke(anyOrNull())
+    }
+
+    @Test
+    fun `the read after a payment keeps what only savings change until the next ordinary read`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        var fee = CompletableDeferred(SATS)
+        stubNodeWithSavings { fee }
+        stubNodeBalances(lightningSats = 50_000uL)
+        sut = createSut(balances = balancesFromNode())
+        sut.syncBalances()
+        val before = sut.balanceState.value
+        assertEquals(89_000uL, before.channelFundableBalance)
+        assertEquals(79_000uL, before.maxSendOnchainSats)
+
+        // From here on no fee request answers.
+        fee = CompletableDeferred()
+        clearInvocations(lightningRepo)
+        for (lightningSats in listOf(40_000uL, 30_000uL)) {
+            stubNodeBalances(lightningSats)
+            events.emit(NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL)))
+            testScheduler.runCurrent()
+            assertEquals(before.copy(totalLightningSats = lightningSats), sut.balanceState.value)
+        }
+        verify(lightningRepo, never()).estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull())
+        verify(lightningRepo, never()).getChannelFundableBalance()
+
+        fee = CompletableDeferred(2_000uL)
+        whenever(lightningRepo.getChannelFundableBalance()).thenReturn(70_000uL)
+        stubNodeBalances(lightningSats = 30_000uL, savingsSats = 60_000uL)
+        sut.syncBalances()
+        assertEquals(68_000uL, sut.balanceState.value.channelFundableBalance)
+        assertEquals(58_000uL, sut.balanceState.value.maxSendOnchainSats)
+    }
+
+    @Test
+    fun `a payment before there is a live balance reads nothing, the start's read brings it`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        val fee = CompletableDeferred<ULong>()
+        stubNodeWithSavings { fee }
+        stubNodeBalances(lightningSats = 50_000uL)
+        sut = createSut(balances = balancesFromNode())
+        val succeeded = NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL))
+
+        events.emit(succeeded)
+        testScheduler.runCurrent()
+        verify(lightningRepo, never()).getBalancesAsync()
+        assertEquals(BalanceState(), sut.balanceState.value)
+
+        // One that succeeds while the start's read waits for its fee request is read after it.
+        val startRead = launch { sut.syncBalances() }
+        testScheduler.runCurrent()
+        stubNodeBalances(lightningSats = 40_000uL)
+        events.emit(succeeded)
+        testScheduler.runCurrent()
+        fee.complete(SATS)
+        startRead.join()
+        testScheduler.runCurrent()
+
+        assertEquals(40_000uL, sut.balanceState.value.totalLightningSats)
+        assertEquals(89_000uL, sut.balanceState.value.channelFundableBalance)
+        verify(lightningRepo).getChannelFundableBalance()
     }
 
     @Test

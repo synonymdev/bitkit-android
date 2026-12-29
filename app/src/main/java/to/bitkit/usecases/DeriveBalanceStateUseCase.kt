@@ -44,7 +44,13 @@ class DeriveBalanceStateUseCase @Inject constructor(
     private val sparkRepo: SparkRepo,
     private val sparkExitRepo: SparkExitRepo,
 ) {
-    suspend operator fun invoke(): Result<BalanceState> = withContext(bgDispatcher) {
+    /**
+     * [savingsLimitsFrom] keeps its fundable balance and max on-chain send, for after a channel payment, which changes
+     * neither: working them out asks the fee service and takes the wallet's lock.
+     */
+    suspend operator fun invoke(
+        savingsLimitsFrom: BalanceState? = null,
+    ): Result<BalanceState> = withContext(bgDispatcher) {
         runSuspendCatching {
             val (balanceDetails, walletTxids) = getBalancesWithWalletTxids()
             val channels = lightningRepo.getChannels().orEmpty()
@@ -57,11 +63,12 @@ class DeriveBalanceStateUseCase @Inject constructor(
             val lingeringCoopCloseSats = getLingeringCoopCloseSats(activeTransfers, channels, balanceDetails)
 
             val totalOnchainSats = balanceDetails.totalOnchainBalanceSats
-            val channelFundableBalance = getMaxChannelFundableAmount(lightningRepo.getChannelFundableBalance())
+            val channelFundableBalance = savingsLimitsFrom?.channelFundableBalance
+                ?: getMaxChannelFundableAmount(lightningRepo.getChannelFundableBalance())
             val afterPendingChannels = balanceDetails.totalLightningBalanceSats.safe() - pendingChannelsSats.safe()
             val afterClosingChannels = afterPendingChannels.safe() - toSavingsAmount.safe()
             val afterLingeringCoopClose = afterClosingChannels.safe() - lingeringCoopCloseSats.safe()
-            val maxSendOnchainSats = getMaxSendAmount(balanceDetails)
+            val maxSendOnchainSats = savingsLimitsFrom?.maxSendOnchainSats ?: getMaxSendAmount(balanceDetails)
             val spark = sparkRepo.state.value
             val exit = sparkExitRepo.state.value
             val sparkSats = spark.shownSpendingSats.safe() + (exit.outsideExitSats ?: 0uL).safe()
