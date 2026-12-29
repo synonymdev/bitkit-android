@@ -1372,8 +1372,12 @@ class PaykitWalletRequests internal constructor(
         val keys: MutableSet<String> = ConcurrentHashMap.newKeySet()
     }
 
-    /** A read of [wallet]'s feed that Paykit answered at [atMs], see [wasLastReadWhole] and [wasLastReadToEnd]. */
+    /**
+     * A read of [wallet]'s feed that Paykit answered at [atMs], see [wasLastReadWhole] and [wasLastReadToEnd]. No other
+     * read has its [number].
+     */
     private class FeedRead(
+        val number: Long,
         val wallet: NativeWallet,
         val atMs: Long,
         val isWhole: Boolean,
@@ -3497,6 +3501,7 @@ class PaykitWalletRequests internal constructor(
                 returnsAtRead = returns
                 // In the order of the answers: what follows this one can take longer than a later read, or fail.
                 lastRead = FeedRead(
+                    number = begun.begun,
                     wallet = wallet,
                     atMs = clock.nowMs(),
                     isWhole = PaykitFeedReadEnd.of(report) == PaykitFeedReadEnd.COMPLETE,
@@ -3632,7 +3637,11 @@ class PaykitWalletRequests internal constructor(
     }
 
     /** Whether the last feed read of [wallet] brought all there is, see [PaykitFeedReadEnd.COMPLETE]. */
-    fun wasLastReadWhole(wallet: NativeWallet): Boolean = lastRead?.let { it.wallet === wallet && it.isWhole } == true
+    fun wasLastReadWhole(wallet: NativeWallet): Boolean = lastWholeRead(wallet) != null
+
+    /** The number of the last feed read of [wallet] if that is so, see [wasLastReadWhole]. */
+    fun lastWholeRead(wallet: NativeWallet): Long? =
+        lastRead?.takeIf { it.wallet === wallet && it.isWhole }?.number
 
     /**
      * Whether the last feed read of [wallet] got to the end of the feed, so that it knows whom it keeps as contacts.

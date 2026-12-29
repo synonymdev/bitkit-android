@@ -165,6 +165,9 @@ class PaykitAutomaticPaymentsTest {
     /** How often Paykit was asked how its open payments ended, and what comes of it: whether it could tell. */
     private var lookUps = 0
     private var onLookUp: () -> Boolean = { true }
+
+    // The payments a look can't tell of.
+    private var uncertain = emptySet<String>()
     private var isSessionRefused = false
     private var isPaused = false
     private var isInUse = true
@@ -4043,6 +4046,49 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `an earlier payment is looked up again once the read before the next one brought the rest`() = runTest {
+        val overLimit = refused(WalletException.RetryLater(failure("allowance_limit")))
+        for (isDecidedThen in listOf(true, false)) {
+            running = Running()
+            startPaying()
+            lookUps = 0
+            paid.clear()
+            received.clear()
+            attemptId = "attempt$isDecidedThen"
+            entries.value = unfinished(700uL)
+            uncertain = setOf("earlier")
+            onLookUp = {
+                if (lookUps == 2 && isDecidedThen) entries.value = unfinished(0uL)
+                true
+            }
+            pay = { if (entries.value == unfinished(700uL)) overLimit else paidResult(it) }
+            val request = receive(if (isDecidedThen) 1 else 2)
+
+            repeat(2) { sut.afterReceive() }
+
+            assertEquals(2 to 2, lookUps to paid.size, "Decided then: $isDecidedThen")
+            if (isDecidedThen) {
+                assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+            } else {
+                assertLeftToUser(request)
+            }
+        }
+    }
+
+    @Test
+    fun `an earlier payment paykit could tell of is looked up once, and a limit after that is the user's`() = runTest {
+        startPaying()
+        entries.value = unfinished(700uL)
+        pay = { refused(WalletException.RetryLater(failure("allowance_limit"))) }
+        val request = receive(1)
+
+        repeat(2) { sut.afterReceive() }
+
+        assertEquals(1 to 1, lookUps to paid.size)
+        assertLeftToUser(request)
+    }
+
+    @Test
     fun `what stays unfinished is looked up once, not before each payment`() = runTest {
         startPaying()
         payingWallet.nodeRuns = false
@@ -6769,7 +6815,7 @@ class PaykitAutomaticPaymentsTest {
         isReconciled = { isReconciled },
         lookUpPayments = {
             lookUps++
-            onLookUp()
+            if (onLookUp()) PaykitUncertainPayments(uncertain, wholeReads = 0L) else null
         },
         hasUnjudgedMessage = { _, payee ->
             onUnjudgedAsked()
