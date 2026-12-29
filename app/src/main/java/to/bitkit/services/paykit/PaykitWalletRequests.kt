@@ -1659,7 +1659,7 @@ class PaykitWalletRequests internal constructor(
             }
         } finally {
             // A payment whose caller is gone still moves the subscription's reminders, and nobody waits for them.
-            scope.launch { rescheduleReminders { withoutPaidWith { readingForList { recurringRequests() } } } }
+            scope.launch { rescheduleReminders { withoutPaidWith { readingForReminders { recurringRequests() } } } }
         }
     }
 

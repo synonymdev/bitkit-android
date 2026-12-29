@@ -6233,14 +6233,17 @@ class PaykitWalletRequestsTest {
             showNews(sut)
         }.flatten()
         sut.readLists(wallet)
+        val reminders = async { readingForReminders { sut.recurringRequests() } }
+        runCurrent()
         verify(wallet).payRequest(any(), any())
         assertEquals(emptyList(), reads)
-        assertTrue(screens.all { it.isActive })
+        assertTrue(screens.all { it.isActive } && reminders.isActive)
 
         answer.complete(Unit)
         payment.await()
         reads.clear()
         screens.awaitAll()
+        reminders.await()
         assertEquals(listOf("payments", "recurringRequests", "requests"), reads.sorted())
     }
 
@@ -6429,16 +6432,14 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a request open to pay keeps the next one from opening, not an automatic payment or a decision`() = runTest {
+    fun `a request open to pay keeps the next one from opening, not a decision`() = runTest {
         val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
         openToPay(sut)
 
-        val automatic = async { sut.awaitPaymentsByHand() }
         val nextToOpen = async { sut.awaitNothingToPay() }
         val screen = async { readingForList { sut.receivedRequests() } }
         runCurrent()
 
-        assertTrue(automatic.isCompleted)
         assertTrue(nextToOpen.isActive)
         assertTrue(screen.isActive)
         assertEquals(0, sut.receivedRequests().size)

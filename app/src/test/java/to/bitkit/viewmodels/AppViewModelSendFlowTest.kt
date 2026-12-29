@@ -17274,7 +17274,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val activity = mock<Activity>()
         val app = CurrentActivity().also { it.onActivityStarted(activity) }
         App.currentActivity = app
+        var isShownAtStart: Boolean? = null
+        whenever { paykitRequests.whileOpen(any(), any(), any()) }.doSuspendableAnswer {
+            // What follows the request asks this first, and ends at once when Send doesn't show it yet.
+            isShownAtStart = it.getArgument<() -> Boolean>(2)()
+        }
         openRequest(incomingRequest(), lightningDestination(bolt11))
+        assertEquals(true, isShownAtStart)
         val onScreen = argumentCaptor<Flow<Boolean>>()
         val isShown = argumentCaptor<() -> Boolean>()
         verifyBlocking(paykitRequests) { whileOpen(eq(sut.currentSheet), onScreen.capture(), isShown.capture()) }

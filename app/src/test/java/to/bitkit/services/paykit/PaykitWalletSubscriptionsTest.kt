@@ -50,7 +50,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -882,6 +884,27 @@ class PaykitWalletSubscriptionsTest {
                 assertEquals(listOfNotNull(subscription), found.subscriptions, "$request")
                 assertTrue(found.isWhole)
             }
+        }
+    }
+
+    @Test
+    fun `a period paid while a request is still open to pay moves the reminders`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(activityList())
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscription()))
+        withDays {
+            nowMs = DAY + 1
+            val paid = PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message")), emptyList())
+            whenever(wallet.payPeriod(any(), any(), any())).thenReturn(paid)
+            val scheduled = mutableListOf<List<PaykitIncomingRequest>>()
+            val sut = createSut(scheduleReminders = { scheduled.add(it()) })
+            val open = launch(Dispatchers.Unconfined) {
+                sut.whileOpen(MutableStateFlow(Unit), flowOf(true)) { true }
+            }
+
+            sut.payPeriod(duePeriod(day(1)), plan, reviewed) { true }
+
+            assertEquals(1, scheduled.size)
+            open.cancel()
         }
     }
 

@@ -1965,7 +1965,11 @@ class PaykitWalletService @Inject constructor(
             watching.complete(Unit)
         }
         launch {
-            runSuspendCatching { reminders.get().followNotifications { requests.get().recurringRequests() } }
+            runSuspendCatching {
+                reminders.get().followNotifications {
+                    withoutPaidWith { readingForReminders { requests.get().recurringRequests() } }
+                }
+            }
                 .onFailure { Logger.warn("Failed to follow the notification setting", it, context = TAG) }
         }
         launch {
@@ -4396,7 +4400,7 @@ class PaykitWalletService @Inject constructor(
     // By the requests as they are once [read] was followed, which waits for none of this.
     internal suspend fun scheduleReminders(read: FeedRead) {
         followedRead.first { it >= read.number }
-        reminders.get().reschedule { withoutPaidWith { readingForList { requests.get().recurringRequests() } } }
+        reminders.get().reschedule { withoutPaidWith { readingForReminders { requests.get().recurringRequests() } } }
     }
 
     /** Publishes what this wallet shares, also what [read] says is due. */

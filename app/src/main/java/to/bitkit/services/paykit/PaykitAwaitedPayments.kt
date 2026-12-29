@@ -88,11 +88,23 @@ private object ReadingForList : CoroutineContext.Element, CoroutineContext.Key<R
     override val key: CoroutineContext.Key<*> get() = this
 }
 
+private object ReadingForReminders : CoroutineContext.Element, CoroutineContext.Key<ReadingForReminders> {
+    override val key: CoroutineContext.Key<*> get() = this
+}
+
 /**
- * Runs a [read] of the wallet that only shows a list, or reminds of what is in it. While a request is open to pay or a
- * payment by hand has no answer yet it waits, unless the list was read since the last news. Never for a read that
- * decides something, nor around more than the read, as all that it calls waits too.
+ * Runs a [read] of the wallet that only shows a list. While a request is open to pay or a payment by hand has no answer
+ * yet it waits, unless the list was read since the last news. Never for a read that decides something, nor around more
+ * than the read, as all that it calls waits too.
  */
 suspend fun <T> readingForList(read: suspend () -> T): T = withContext(ReadingForList) { read() }
 
 internal suspend fun isReadingForList(): Boolean = currentCoroutineContext()[ReadingForList] != null
+
+/**
+ * Like [readingForList], for a [read] that moves the reminders. It waits only for a payment by hand: one of what ended
+ * mustn't stay for as long as a request is open.
+ */
+suspend fun <T> readingForReminders(read: suspend () -> T): T = withContext(ReadingForReminders) { read() }
+
+internal suspend fun isReadingForReminders(): Boolean = currentCoroutineContext()[ReadingForReminders] != null

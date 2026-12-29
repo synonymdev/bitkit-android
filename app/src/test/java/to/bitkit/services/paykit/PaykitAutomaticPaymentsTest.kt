@@ -257,6 +257,19 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a request open to pay holds back no automatic payment`() = runTest {
+        startPaying()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            requests.whileOpen(MutableStateFlow(Unit), flowOf(true)) { true }
+        }
+        val request = receive(1)
+
+        sut.afterReceive()
+
+        assertEquals(listOf(request), paid.map { it.first })
+    }
+
+    @Test
     fun `requests that were open before the allowance paid stay the user's`() = runTest {
         val earlier = receive(1, createdAtMs = 0L)
         startPaying()

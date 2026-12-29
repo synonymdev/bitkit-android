@@ -42,7 +42,10 @@ import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.ReconciliationFinish
 import com.synonym.paykit.RecordBaseCause
+import com.synonym.paykit.RecurringRequest
+import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.ReplyGrant
+import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.ResumedAppApprovals
 import com.synonym.paykit.ReviewedApp
@@ -89,6 +92,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -1359,6 +1363,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val failure = requests.journal.attempt("attempt")?.failure
             assertEquals(PaykitPaymentFailure.REQUEST_UNAVAILABLE, failure)
         }
+
+    private fun cancelledSubscription() = RecurringRequest(
+        id = RequestId(BOB_BYTES, ByteArray(32) { 9 }),
+        record = ByteArray(8) { 7 },
+        amount = PaykitBitcoin.amount(5uL),
+        paymentReference = "Gym",
+        label = null,
+        proposalExpiresAtMs = null,
+        createdAtMs = 0uL,
+        acceptanceCreatedAtMs = 0uL,
+        periodDeadlineS = null,
+        acceptedEndpointIdentifiers = null,
+        conversion = null,
+        metadataJson = null,
+        status = RecurringRequestStatus.CANCELLED,
+        stopReason = null,
+        stoppedBy = null,
+        held = null,
+        manualOnly = true,
+        divergent = false,
+        receipt = null,
+        recurrence = SubscriptionFrequency.DAILY.recurrence(0L),
+        destination = RequestDestination.Any,
+        perPeriodEndpoints = false,
+        periods = emptyList(),
+    )
 
     private suspend fun stubLists(wallet: NativeWallet, request: OneTimeRequest) {
         whenever(wallet.requests()).thenReturn(requestList(request))
@@ -8027,7 +8057,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         stubReads(wallet, ArrayDeque(listOf(report())))
         val asked = mutableListOf<Pair<Boolean, Boolean>>()
         whenever(requests.recurringRequests()).doSuspendableAnswer {
-            emptyList<PaykitIncomingRequest>().also { asked += isReadingForList() to isWithoutPaidWith() }
+            emptyList<PaykitIncomingRequest>().also { asked += isReadingForReminders() to isWithoutPaidWith() }
         }
         whenever(reminders.reschedule(any())).doSuspendableAnswer {
             it.getArgument<suspend () -> List<PaykitIncomingRequest>>(0)()
@@ -8038,6 +8068,56 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         runCurrent()
 
         assertEquals(listOf(true to true), asked)
+    }
+
+    @Test
+    fun `news of a cancelled subscription moves the reminders also while a request is open to pay`() = feedTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wallet = mock<NativeWallet>()
+        val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
+        val service = createSut(dispatcher, requests = requests)
+        stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.OPEN))
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(cancelledSubscription()))
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        val reminded = mutableListOf<PaykitIncomingRequest>()
+        whenever(reminders.reschedule(any())).doSuspendableAnswer {
+            reminded += it.getArgument<suspend () -> List<PaykitIncomingRequest>>(0)()
+            Unit
+        }
+        backgroundScope.launch { requests.whileOpen(MutableStateFlow(Unit), flowOf(true)) { true } }
+        runCurrent()
+
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+
+        assertEquals(listOf(false), reminded.map { it.isRenewing })
+    }
+
+    @Test
+    fun `granting notifications moves the reminders as news does, and reads no payments`() = feedTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wallet = mock<NativeWallet>()
+        val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
+        val service = createSut(dispatcher, requests = requests)
+        stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.OPEN))
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(cancelledSubscription()))
+        stubReads(wallet, ArrayDeque(listOf(report())))
+        var onGranted: (suspend () -> List<PaykitIncomingRequest>)? = null
+        whenever(reminders.followNotifications(any())).doSuspendableAnswer {
+            onGranted = it.getArgument(0)
+            awaitCancellation()
+        }
+        backgroundScope.launch { requests.whileOpen(MutableStateFlow(Unit), flowOf(true)) { true } }
+        service.runIfCurrent(wallet, isCurrent = true)
+        runCurrent()
+        clearInvocations(wallet)
+        requests.notifyChanged()
+
+        val read = backgroundScope.async { checkNotNull(onGranted)() }
+        runCurrent()
+
+        assertTrue(read.isCompleted)
+        verify(wallet, never()).payments()
     }
 
     @Test
