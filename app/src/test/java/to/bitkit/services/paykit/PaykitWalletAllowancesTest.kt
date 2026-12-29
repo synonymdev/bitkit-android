@@ -116,6 +116,9 @@ class PaykitWalletAllowancesTest {
     private val isEnabled = MutableStateFlow(true)
     private var storeChanges = 0
 
+    /** How often the user changed an Allowance. */
+    private var userChanges = 0
+
     /** Whether the feed is read at once, for each failed call that can have left a message. */
     private val messagesLeft = mutableListOf<Boolean>()
 
@@ -149,6 +152,7 @@ class PaykitWalletAllowancesTest {
         onUnlisted = { wasReadWhole = false },
         requestsOf = { requestsOf(it) },
         onStoreChanged = { storeChanges++ },
+        onChangedByUser = { userChanges++ },
         onMessageLeft = { messagesLeft += it },
         isWalletExpected = { isWalletExpected },
         onEnding = { ending += it },
@@ -2662,27 +2666,33 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
-    fun `each change of an allowance asks for a backup of the store, and a read of none doesn't`() = runTest {
+    fun `each change of an allowance is backed up, and only the user's own waits for no payment`() = runTest {
         val asked = allowance(AllowanceStatus.PROPOSED)
         val accepted = allowance(AllowanceStatus.ACCEPTED)
-        whenever(wallet.proposeExecutableAllowance(any(), any(), any()))
-            .thenReturn(SentAllowance(RECORD, "id", "message", mock()))
+        val paused = allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true).copy(hold = mock())
+        val sent = SentAllowance(RECORD, "id", "message", mock())
+        whenever(wallet.proposeExecutableAllowance(any(), any(), any())).thenReturn(sent)
         val changes = mapOf<String, Pair<AllowanceView, suspend () -> Unit>>(
             "an allowance proposed" to
                 (accepted to { sut.propose(CONTACT, TERMS, LIMITS, listOf(RECORD.toHex())).getOrThrow() }),
             "an allowance accepted" to (asked to { sut.accept(RECORD.toHex()).getOrThrow() }),
             "an allowance rejected" to (asked to { sut.reject(RECORD.toHex()).getOrThrow() }),
-            "an allowance ended" to (accepted to { sut.end(RECORD.toHex()).getOrThrow() }),
+            "an allowance resumed" to (paused to { sut.resumeAutomaticPayments(shownPause()).getOrThrow() }),
             "an offer accepted" to (offer() to { sut.afterReceive(wallet) }),
             "an executor resumed" to (accepted to { sut.afterReceive(wallet) }),
+            // Last, as an allowance the user ended is shown for nothing else.
+            "an allowance ended" to (accepted to { sut.end(RECORD.toHex()).getOrThrow() }),
         )
+        val madeByFeed = setOf("an offer accepted", "an executor resumed")
         for ((name, change) in changes) {
             val (view, act) = change
             whenever(wallet.allowances()).thenReturn(allowanceList(view))
             sut.refresh()
             storeChanges = 0
+            userChanges = 0
             act()
             assertTrue(storeChanges > 0, name)
+            assertEquals(if (name in madeByFeed) 0 else 1, userChanges, name)
         }
 
         whenever(wallet.allowances()).thenReturn(allowanceList())

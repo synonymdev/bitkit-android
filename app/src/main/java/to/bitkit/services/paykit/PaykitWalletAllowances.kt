@@ -110,6 +110,8 @@ class PaykitWalletAllowances internal constructor(
     private val requestsOf: suspend (String) -> List<PaykitIncomingRequest> = { emptyList() },
     /** This wallet changed an Allowance, which Paykit's own store holds. */
     private val onStoreChanged: () -> Unit = {},
+    /** The user changed an Allowance, so what goes out for that waits for no payment under one. */
+    private val onChangedByUser: () -> Unit = {},
     /**
      * A call failed that can have left a message for a contact all the same. The feed is read again now, unless the
      * call is one that it makes again itself.
@@ -196,6 +198,7 @@ class PaykitWalletAllowances internal constructor(
         onUnlisted = { requests.get().onProposalUnlisted() },
         requestsOf = { requests.get().requestsOf(it) },
         onStoreChanged = { walletService.get().onStoreChanged() },
+        onChangedByUser = { requests.get().endAutomaticPayment() },
         onMessageLeft = { walletService.get().onMessageLeft(it) },
         isWalletExpected = { walletService.get().isWalletExpected() },
         onEnding = { requests.get().closeAllowance(it) },
@@ -804,6 +807,7 @@ class PaykitWalletAllowances internal constructor(
             // Paykit doesn't end this one.
             resume?.isHeldByAllowance(paused.view) == true -> {
                 sending { wallet.confirmAllowanceExecutor(paused.view.hold, true) }
+                onChangedByUser()
                 true
             }
 
@@ -975,7 +979,7 @@ class PaykitWalletAllowances internal constructor(
             } finally {
                 stops.cancel()
             }
-        }
+        }.also { onChangedByUser() }
     }
 
     // Whatever the call did, the screens show the Allowances as they are after it. The user reads an error first, as

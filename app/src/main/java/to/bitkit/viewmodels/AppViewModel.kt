@@ -108,6 +108,7 @@ import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.dto.AppUpdate
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.RECOVERY_PIN_EXHAUSTED
+import to.bitkit.data.requiresPaymentAuth
 import to.bitkit.data.resetPin
 import to.bitkit.di.BgDispatcher
 import to.bitkit.domain.commands.NotifyPaymentReceived
@@ -275,6 +276,7 @@ import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SubscriptionRoute
 import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.pushNotification
+import to.bitkit.ui.screens.paymentrequests.PaykitNextToOpen
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
 import to.bitkit.ui.screens.paymentrequests.toPaykitAmount
@@ -2943,21 +2945,24 @@ class AppViewModel @Inject constructor(
     private suspend fun presentNextPaymentRequest() {
         if (!arePaykitPaymentsOn()) return
         if (!walletRepo.walletExists()) return
-        val isAllowanceShown = settingsStore.areAllowancesEnabled.first() &&
-            paymentRequestPresenter.presentNextAllowance(canPresent = ::canPresentPaymentRequest) {
-                showSheet(Sheet.Allowance(AllowanceRoute.Review(it.id)))
-            }
-        if (isAllowanceShown) return
-        val isSubscriptionShown = paymentRequestPresenter.presentNextSubscription(
+        paymentRequestPresenter.presentNext(
+            withAllowances = settingsStore.areAllowancesEnabled.first(),
             canPresent = ::canPresentPaymentRequest,
         ) {
-            showSheet(Sheet.Subscription(SubscriptionRoute.Review(it.id)))
-        }
-        if (isSubscriptionShown) return
-        paymentRequestPresenter.presentNext(canPresent = ::canPresentPaymentRequest) { request, destinations ->
-            // Without its ways it is the one of a reminder the user tapped. That waited for a deletion too, but it is
-            // presented only once, so nothing would bring it back from here.
-            openPaymentRequest(request, persistentListOf(), destinations, opensByItself = destinations != null)
+            when (it) {
+                is PaykitNextToOpen.Allowance -> showSheet(Sheet.Allowance(AllowanceRoute.Review(it.allowance.id)))
+                is PaykitNextToOpen.Subscription ->
+                    showSheet(Sheet.Subscription(SubscriptionRoute.Review(it.subscription.id)))
+
+                // Without its ways it is the one of a reminder the user tapped. That waited for a deletion too, but it
+                // is presented only once, so nothing would bring it back from here.
+                is PaykitNextToOpen.Request -> openPaymentRequest(
+                    request = it.request,
+                    tags = persistentListOf(),
+                    known = it.destinations,
+                    opensByItself = it.destinations != null,
+                )
+            }
         }
     }
 
@@ -6658,6 +6663,11 @@ class AppViewModel @Inject constructor(
         showSanityWarning(session, null)
     }
 
+    /** Whether the sheet just opened, or a warning or the PIN closes over the review, as the payment begins. */
+    private suspend fun isScreenChangingBeforePayment(): Boolean = with(_sendUiState.value) {
+        isInitialSubscriptionPayment || confirmedWarnings.isNotEmpty() || settingsStore.data.first().requiresPaymentAuth
+    }
+
     private suspend fun proceedWithPayment() {
         // Not the fee on screen now, which a refresh can replace while the PIN is entered. A swipe made without a fee
         // approved none, so the fee is reviewed.
@@ -6666,7 +6676,7 @@ class AppViewModel @Inject constructor(
         val reviewedOnchainFeeSats = reviewedFee.sats?.toULong() ?: 0uL
         val session = swipedSend?.session ?: sendSession
         val generation = sendStateGeneration
-        delay(SCREEN_TRANSITION_DELAY) // wait for screen transitions when applicable
+        if (isScreenChangingBeforePayment()) delay(SCREEN_TRANSITION_DELAY)
         if (session != sendSession) return
 
         activeContactPayment?.let {
