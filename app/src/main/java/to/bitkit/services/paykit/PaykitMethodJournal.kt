@@ -273,7 +273,7 @@ class PaykitMethodJournal(private val file: PaykitJsonFile<List<PaykitMethodAtte
 
     /** Saves that the user is told now that [attemptId] was paid, and answers whether nobody told it before. */
     fun noteToldPaid(attemptId: String): Boolean {
-        var isFirst = false
+        var isFirst = true
         update(attemptId) {
             isFirst = !it.isToldPaid
             it.copy(isToldPaid = true)

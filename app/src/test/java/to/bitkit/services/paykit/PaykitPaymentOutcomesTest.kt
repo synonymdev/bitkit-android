@@ -535,12 +535,43 @@ class PaykitPaymentOutcomesTest {
             ).also { journal().begin(it) }
         }
 
-        effects().tellPaidAutomatically(attempts[0], requireNotNull(PubkyPublicKeyFormat.fromBytes(payee)))
+        val publicKey = requireNotNull(PubkyPublicKeyFormat.fromBytes(payee))
+        effects().tellPaidAutomatically(attempts[0], publicKey)
         repeat(2) {
             attempts.forEach { effects().apply(PaymentOutcome.Paid(it.attemptId, "proof"), payment, it) }
         }
+        effects().tellPaidAutomatically(attempts[1], publicKey)
 
         assertEquals(listOf(1_000uL, 2_000uL), paid)
+    }
+
+    @Test
+    fun `an automatic payment that can't be noted as told is told by its outcome`() = runTest {
+        val payee = ByteArray(32) { 2 }
+        val payment = mock<PaymentEntry> { on { this.payee } doReturn payee }
+        val paid = mutableListOf<Pair<String, ULong>>()
+        val effects = PaykitAppOutcomeEffects(
+            mock(),
+            linkContact = { _, _ -> },
+            notify = { _, _ -> },
+            onPaidAutomatically = { publicKey, sats -> paid += publicKey to sats },
+            noteToldPaid = { throw IOException("disk full") },
+        )
+        val attempt = PaykitMethodAttempt(
+            attemptId = "a1",
+            endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+            payload = "lnbcrt1",
+            amountValue = "0.00001",
+            rail = PaykitMethodAttempt.Rail.LIGHTNING,
+            createdAtMs = 1,
+            allowance = "0303",
+        )
+        val publicKey = requireNotNull(PubkyPublicKeyFormat.fromBytes(payee))
+
+        effects.tellPaidAutomatically(attempt, publicKey)
+        assertEquals(emptyList(), paid)
+        effects.apply(PaymentOutcome.Paid("a1", "proof"), payment, attempt)
+        assertEquals(listOf(publicKey to 1_000uL), paid)
     }
 
     @Test

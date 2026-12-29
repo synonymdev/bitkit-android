@@ -4074,29 +4074,50 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `an automatic payment is told as soon as the method paid it, and not while that is pending`() = runTest {
+    fun `an automatic payment is told as soon as the method paid it, and not while that is pending or failed`() = runTest {
         val told = mutableListOf<Pair<String, String>>()
         val effects = recordingEffects(
             onPaidAutomatically = { attempt, publicKey -> told += attempt.attemptId to publicKey },
         ) { _, _ -> }
         val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), effects = effects)
+        val payer = PubkyPublicKeyFormat.fromBytes(PAYER_BYTES)
+        listOf(PaykitMethodAttempt.State.FAILED, PaykitMethodAttempt.State.PAID).forEach { end ->
+            whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
+                sut.journal.begin(lightningAttempt().copy(attemptId = "$end", allowance = "0303"))
+                stage.began("$end")
+                delay(2.seconds)
+                sut.journal.update("$end") { it.copy(state = end) }
+                delay(4.seconds)
+                paid
+            }
+
+            val paying = async { sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true } }
+            advanceTimeBy(1.seconds)
+            assertEquals(emptyList(), told)
+            advanceTimeBy(2.seconds)
+            assertEquals(if (end == PaykitMethodAttempt.State.PAID) listOf("$end" to payer) else emptyList(), told)
+            assertTrue(paying.isActive, "Paykit still writes its records")
+
+            paying.await()
+        }
+    }
+
+    @Test
+    fun `an automatic payment that ends after Paykit answered is left to its outcome`() = runTest {
+        val told = mutableListOf<String>()
+        val effects = recordingEffects(onPaidAutomatically = { attempt, _ -> told += attempt.attemptId }) { _, _ -> }
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler), effects = effects)
         whenever(wallet.payUnderAllowance(any(), any(), anyOrNull())).doSuspendableAnswer {
-            sut.journal.begin(lightningAttempt())
+            sut.journal.begin(lightningAttempt().copy(allowance = "0303"))
             stage.began("attempt")
-            delay(2.seconds)
-            sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.PAID) }
-            delay(4.seconds)
             paid
         }
 
-        val paying = async { sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true } }
+        sut.payUnderAllowance(RequestId(PAYER_BYTES, HASH), "0303", 5uL) { true }
+        sut.journal.update("attempt") { it.copy(state = PaykitMethodAttempt.State.PAID) }
         advanceTimeBy(1.seconds)
-        assertEquals(emptyList(), told)
-        advanceTimeBy(2.seconds)
-        assertEquals(listOf("attempt" to PubkyPublicKeyFormat.fromBytes(PAYER_BYTES)), told)
-        assertTrue(paying.isActive, "Paykit still writes its records")
 
-        assertEquals(PaykitAutomaticPayResult.STARTED, paying.await())
+        assertEquals(emptyList(), told)
     }
 
     @Test

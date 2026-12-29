@@ -161,7 +161,7 @@ class PaykitAppOutcomeEffects internal constructor(
                 addNote(payment, attempt)
                 when {
                     attempt?.allowance != null ->
-                        payment?.payee?.let(PubkyPublicKeyFormat::fromBytes)?.let { tellPaidAutomatically(attempt, it) }
+                        payment?.payee?.let(PubkyPublicKeyFormat::fromBytes)?.let { notifyPaidAutomatically(attempt, it) }
 
                     !isToldByApp(attemptId, true, isShown) ->
                         notify(Notice.PAID, Ended(attemptId, earlierPayment = earlierPayment(payment)))
@@ -214,12 +214,19 @@ class PaykitAppOutcomeEffects internal constructor(
         if (!isToldByApp(attempt.attemptId, true, false)) notify(Notice.PAID, Ended(attempt.attemptId))
     }
 
-    // Saved first, so it is told once, also after a restart, and never once its wallet closed.
-    override fun tellPaidAutomatically(attempt: PaykitMethodAttempt, publicKey: String) {
+    override fun tellPaidAutomatically(attempt: PaykitMethodAttempt, publicKey: String) =
+        notifyPaidAutomatically(attempt, publicKey, isLast = false)
+
+    /**
+     * Saved before it is told, so it is told once, also after a restart. When that can't be saved, only the outcome
+     * tells it, which [isLast] says: nothing else would.
+     */
+    private fun notifyPaidAutomatically(attempt: PaykitMethodAttempt, publicKey: String, isLast: Boolean = true) {
         val sats = attempt.sats ?: return
+        if (attempt.isToldPaid) return
         val isFirst = runCatching { noteToldPaid(attempt.attemptId) }.getOrElse {
             Logger.warn("Failed to save that an automatic payment is told", it, context = TAG)
-            false
+            isLast
         }
         if (isFirst) onPaidAutomatically(publicKey, sats)
     }
