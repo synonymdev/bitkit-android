@@ -16749,34 +16749,40 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the swipe of a request spark alone pays goes by the funds spark has now`() = test {
-        val questions = listOf(2_100uL to SanityWarning.OVER_HALF_BALANCE, 100_000uL to null)
-        questions.forEachIndexed { index, (sendableNow, question) ->
-            val reviewedSats = if (question == null) 2_100uL else 100_000uL
-            var sendableSats = reviewedSats
-            val bolt11 = "lnbcrt1sparkalonefunds$index"
-            stubStartingNode(bolt11)
-            whenever(lightningRepo.canSend(any())).thenReturn(true)
-            whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
-            isSparkAloneReady.value = true
-            // As the last run left it.
-            balanceState.update { it.copy(maxSendLightningSats = 3_000u) }
-            whenever(walletRepo.refreshMaxSendLightning()).thenAnswer {
-                balanceState.update { it.copy(maxSendLightningSats = sendableSats) }
-            }
-            openRequest(incomingRequest(id = (index + 1).toByte()), lightningDestination(bolt11))
-            assertEquals(reviewedSats, balanceState.value.maxSendLightningSats, "on the review")
+    fun `the swipe of a request spark alone pays asks about funds that left since its review`() = test {
+        // As with a payment under an allowance.
+        swipeAsFundsChange(onReview = 100_000uL, atSwipe = 2_100uL)
 
-            // A payment under an allowance leaves, or funds arrive, while it is reviewed.
-            sendableSats = sendableNow
-            swipeToPay()
-            advanceUntilIdle()
+        assertEquals(SanityWarning.OVER_HALF_BALANCE, sut.sendUiState.value.showSanityWarningDialog)
+        assertFalse(sut.sendUiState.value.shouldConfirmPay)
+    }
 
-            assertEquals(question, sut.sendUiState.value.showSanityWarningDialog, "$sendableNow")
-            assertEquals(question == null, sut.sendUiState.value.shouldConfirmPay, "$sendableNow")
-            sut.hideSheet()
-            advanceUntilIdle()
+    @Test
+    fun `the swipe of a request spark alone pays counts funds that arrived since its review`() = test {
+        swipeAsFundsChange(onReview = 2_100uL, atSwipe = 100_000uL)
+
+        assertNull(sut.sendUiState.value.showSanityWarningDialog)
+        assertTrue(sut.sendUiState.value.shouldConfirmPay)
+    }
+
+    private suspend fun TestScope.swipeAsFundsChange(onReview: ULong, atSwipe: ULong) {
+        val bolt11 = "lnbcrt1sparkalonefunds"
+        stubStartingNode(bolt11)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        isSparkAloneReady.value = true
+        // As the last run left it.
+        balanceState.update { it.copy(maxSendLightningSats = 3_000u) }
+        var sendableSats = onReview
+        whenever(walletRepo.refreshMaxSendLightning()).thenAnswer {
+            balanceState.update { it.copy(maxSendLightningSats = sendableSats) }
         }
+        openRequest(incomingRequest(), lightningDestination(bolt11))
+        assertEquals(onReview, balanceState.value.maxSendLightningSats, "on the review")
+
+        sendableSats = atSwipe
+        swipeToPay()
+        advanceUntilIdle()
     }
 
     @Test
