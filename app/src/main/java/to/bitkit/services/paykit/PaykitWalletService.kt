@@ -2309,8 +2309,10 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Deletes every contact, as deleting the profile does. Every payment list is taken back and sent before the first
-     * one goes, as the wallet's store is deleted after this; while that fails, nothing is deleted. It goes on for as
-     * long as the server answers, and once that stays silent it ends with [PaykitRequestsError.DeletionTimeout].
+     * one goes, as the wallet's store is deleted after this; while the identity's own server keeps that from being
+     * done, nothing is deleted. It goes on for as long as that server answers, and once it stays silent it ends with
+     * [PaykitRequestsError.DeletionTimeout]. Contacts who can't be reached never end it: one of them can hold the list
+     * until it expires.
      * [onRemoving] comes for each as in [deleteContact].
      */
     suspend fun deleteAllContacts(onRemoving: suspend (String) -> Unit) = withContext(ioDispatcher) {
@@ -2328,7 +2330,11 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun takeListsBack(wallet: NativeWallet, peers: List<ByteArray>) {
         contactLists.get().takeAllBack(wallet, peers.mapNotNull(PubkyPublicKeyFormat::fromBytes)) { deleting(it) }
-        runSuspendCatching { deleting { flush(wallet) } }.onFailure {
+        // Paykit tries each message once and keeps what doesn't arrive: only contacts who can't be reached take long.
+        runSuspendCatching {
+            withTimeoutOrNull(DELETION_LIMIT) { flush(wallet) }
+                ?: Logger.warn("Gave up waiting for contacts before a deletion", context = TAG)
+        }.onFailure {
             if (canPass(it)) throw it
             Logger.warn("Failed to send the withdrawals before a deletion: '${describe(it)}'", context = TAG)
         }
