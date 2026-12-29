@@ -12122,6 +12122,40 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paid payment whose resume failed without the node is told with the next news or return, then no more`() =
+        feedTest {
+            nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val offline = WalletException.RetryLater(mock<WalletFailure>())
+            var resumes = 0
+            val wallet = mock<NativeWallet>()
+            stubReads(wallet, ArrayDeque(listOf(report())))
+            whenever(wallet.resumePayments()).doSuspendableAnswer {
+                if (++resumes < 3) throw offline
+                emptyList()
+            }
+            service.runWallet(wallet)
+            advanceTimeBy(1.minutes)
+            val payment = paymentEntry { PaymentStage.PAYING }
+            whenever(wallet.payments()).thenReturn(listOf(payment))
+
+            paymentNews.update { it.copy(results = mapOf("first" to PaykitMethodAttempt.State.PAID)) }
+            advanceTimeBy(1.hours)
+            assertEquals(1, resumes, "It isn't tried again by itself")
+
+            paymentNews.update { it.copy(results = it.results + ("later" to PaykitMethodAttempt.State.FAILED)) }
+            advanceTimeBy(1.hours)
+            assertEquals(2, resumes)
+
+            repeat(2) {
+                paymentNews.update { it.copy(returns = it.returns + 1) }
+                advanceTimeBy(1.hours)
+                assertEquals(3, resumes, "Paykit was told once")
+            }
+            service.shutdown()
+        }
+
+    @Test
     fun `paykit isn't asked without the node while another payment is open, which nothing can tell of`() = feedTest {
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
         val service = createSut(StandardTestDispatcher(testScheduler))
