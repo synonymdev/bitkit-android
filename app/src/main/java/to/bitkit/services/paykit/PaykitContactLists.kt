@@ -357,7 +357,8 @@ class PaykitContactLists internal constructor(
                 mutex.withLock {
                     if (!isOpen(wallet)) throw PaykitWalletClosedError()
                     // A pass can have taken the last ones back meanwhile.
-                    if (contact !in contacts && record().run { contact !in lists && contact !in withdrawing }) return@step
+                    val isHolding = contact in contacts || record().run { contact in lists || contact in withdrawing }
+                    if (!isHolding) return@step
                     val failure = tryWithdraw(wallet, contact) ?: return@step
                     if (PaykitWalletService.canPass(failure)) throw failure
                     // Trying again changes nothing, and it would come after all was sent.
