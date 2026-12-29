@@ -5829,8 +5829,11 @@ class LightningRepoTest : BaseUnitTest() {
         testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT)
         verify(lightningService, never()).channels
 
-        sut.stop()
-        startNodeForTesting()
+        // Also a node started again at once has one look each time, not the last one's too.
+        repeat(2) {
+            sut.stop()
+            startNodeForTesting()
+        }
         runCurrent()
         testScheduler.advanceTimeBy(251.milliseconds)
         clearInvocations(lightningService)

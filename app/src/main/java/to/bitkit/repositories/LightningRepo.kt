@@ -1088,6 +1088,7 @@ class LightningRepo @Inject constructor(
                 // Its native handle cancels the unsent transaction through the wallet of the node about to stop,
                 // so it is dropped before the state change that ends its review.
                 reviewedPreparedSend.getAndSet(null)?.release()
+                startedChannels.getAndSet(null)?.cancel()
                 _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopping) }
                 lightningService.stop()
                 clearProbeOutcomes()
