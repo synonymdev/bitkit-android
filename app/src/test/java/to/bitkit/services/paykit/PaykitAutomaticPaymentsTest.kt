@@ -225,10 +225,11 @@ class PaykitAutomaticPaymentsTest {
         var isReady = true
         var nodeRuns = true
         var funds = 1_000_000uL
+        var onAsked: () -> Unit = {}
         override val becameReady = MutableSharedFlow<Unit>()
         override fun isNodeRunning() = nodeRuns
         override fun isReady(sats: ULong) = isReady
-        override fun canSend(sats: ULong) = sats <= funds
+        override fun canSend(sats: ULong) = (sats <= funds).also { onAsked() }
     }
 
     @After
@@ -4172,6 +4173,8 @@ class PaykitAutomaticPaymentsTest {
     @Test
     fun `an earlier payment paykit could tell of is looked up once, and a limit after that is the user's`() = runTest {
         startPaying()
+        // As above: the payment takes a read of its own, newer than the look-up's.
+        nowMs += MINUTE
         entries.value = unfinished(700uL)
         pay = { refused(WalletException.RetryLater(failure("allowance_limit"))) }
         val request = receive(1)
@@ -4484,9 +4487,13 @@ class PaykitAutomaticPaymentsTest {
         pay = { refused(held) }
         val unread = receive(1)
         sut.afterReceive()
+        val waits = mutableListOf<Boolean>()
+        payingWallet.onAsked = { waits += requests.isAutomaticPaymentFirst }
         repeat(2) { sut.pay() }
+        payingWallet.onAsked = {}
         assertPaidByAllowance(unread)
         assertEquals(1, paid.count { it.first == unread }, "Nothing was read since")
+        assertEquals(setOf(false), waits.toSet(), "Nothing waits for it")
 
         pay = { paidResult(it) }
         sut.afterReceive()

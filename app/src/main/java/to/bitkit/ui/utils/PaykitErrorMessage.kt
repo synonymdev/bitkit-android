@@ -25,6 +25,9 @@ const val PAUSED_TOAST = "WalletPausedToast"
 /** Marks the toast of [sendUnconfirmed]. */
 const val UNCONFIRMED_TOAST = "PaymentRequestUnconfirmedToast"
 
+/** Marks the toast that an Allowance paid. */
+const val ALLOWANCE_PAID_TOAST = "AllowancePaidToast"
+
 /** The toast of a refusal because another phone goes on with the wallet, in the words of its card. Null for others. */
 fun Throwable.pausedToast(context: Context): Toast? {
     if (!PaykitWalletService.isFromPause(this)) return null

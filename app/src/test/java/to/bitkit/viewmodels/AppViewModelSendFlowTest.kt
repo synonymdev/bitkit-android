@@ -10145,6 +10145,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a notice of an automatic payment that still waits to be shown goes with its identity`() = test {
+        turnNotificationsOff()
+        whenever(context.getString(R.string.subscriptions__allowance_executed_title)).thenReturn("Payment Sent")
+        whenever(context.getString(R.string.subscriptions__allowance_executed_description))
+            .thenReturn("{amount} to {name}")
+        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
+            .thenReturn(Result.failure(IllegalStateException("No rate")))
+        val toasts = ToastQueueManager(backgroundScope)
+        whenever(toastManager.enqueue(any())).thenAnswer { toasts.enqueue(it.getArgument(0)) }
+        whenever(toastManager.dismissTagged(any())).thenAnswer { toasts.dismissTagged(it.getArgument(0)) }
+        val shown = Toast(type = Toast.ToastType.INFO, title = "Shown", autoHide = false, interruptible = false)
+        toasts.enqueue(shown)
+        runCurrent()
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
+        runCurrent()
+        verify(toastManager).enqueue(argThat { testTag == "AllowancePaidToast" })
+
+        signInEnds.emit(Unit)
+        runCurrent()
+        toasts.dismissCurrentToast()
+
+        assertNull(toasts.currentToast.value)
+    }
+
+    @Test
     fun `a contact last seen is named before the contacts are loaded`() = test {
         turnNotificationsOff()
         whenever(context.getString(R.string.subscriptions__allowance_executed_title)).thenReturn("Payment Sent")
