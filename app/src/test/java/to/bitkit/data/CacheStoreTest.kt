@@ -481,14 +481,14 @@ class CacheStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a dropped send leaves the others complete only if they were when it was recorded`() = test {
-        for (wereComplete in listOf(true, false)) {
+    fun `a dropped send leaves the others complete only if no listing came since it was recorded`() = test {
+        for ((completeAtBefore, left) in listOf(NOW to NOW, NOW - 1 to null, null to null)) {
             val store = expiringStore(AppCacheData(ldkSendHashes = listOf("h"), ldkSendHashesCompleteAt = NOW))
 
-            store.removeLdkSendHash("h", wereComplete)
+            store.removeLdkSendHash("h", { it == completeAtBefore })
 
             assertEquals(emptyList(), store.data.first().ldkSendHashes)
-            assertEquals(NOW.takeIf { wereComplete }, store.data.first().ldkSendHashesCompleteAt)
+            assertEquals(left, store.data.first().ldkSendHashesCompleteAt, "complete at $completeAtBefore before")
         }
     }
 

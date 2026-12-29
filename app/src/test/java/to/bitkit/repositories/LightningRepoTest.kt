@@ -2617,36 +2617,42 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Test
     fun `an earlier send listed while a node send of its invoice is stopped is kept by the next listing`() = test {
-        // The node paid the invoice before its sends were kept, and hasn't listed them yet.
-        val store = CacheStore(InMemoryDataStore(AppCacheData()))
-        sut = repoWith(store)
-        whenever(lightningService.listPayments()).thenReturn(null)
-        startNodeForTesting()
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        stubQueuedNodeSend()
-        val refusal = CompletableDeferred<Unit>()
-        var checks = 0
-        val refused = async {
-            sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null) {
-                if (++checks == 2) refusal.await()
-                checks < 2
+        // The node hasn't listed its sends yet, or did before another phone paid the invoice.
+        for (known in listOf(AppCacheData(), knownNode)) {
+            val store = CacheStore(InMemoryDataStore(known))
+            sut = repoWith(store)
+            whenever(lightningService.listPayments()).thenReturn(null)
+            whenever(sparkRepo.canSend(1_000uL)).thenReturn(false)
+            startNodeForTesting()
+            whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+            stubQueuedNodeSend()
+            val refusal = CompletableDeferred<Unit>()
+            var checks = 0
+            val refused = async {
+                sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null) {
+                    if (++checks == 2) refusal.await()
+                    checks < 2
+                }
             }
+            runCurrent()
+            // Another payment has the node list its sends while this one waits to be stopped.
+            whenever(lightningService.listPayments())
+                .thenReturn(listOf(nodeSend("bolt11", PaymentStatus.SUCCEEDED, updatedAt = completeAt)))
+            whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+            stubSparkSend()
+            sut.payInvoice("other", 1_000uL)
+            val listedAt = assertNotNull(store.data.first().ldkSendHashesCompleteAt)
+            assertNotEquals(known.ldkSendHashesCompleteAt, listedAt)
+
+            refusal.complete(Unit)
+
+            assertIs<ServiceError.PaymentStoppedAtSubmission>(refused.await().exceptionOrNull())
+            val left = store.data.first()
+            assertNull(left.ldkSendHashesCompleteAt, "The earlier send's hash went with the stopped one's")
+            sut.payInvoice("other", 1_000uL)
+            assertEquals(listOf("bolt11"), store.data.first().ldkSendHashes)
+            assertNotNull(store.data.first().ldkSendHashesCompleteAt)
         }
-        runCurrent()
-        // Another payment has the node list its sends while this one waits to be stopped.
-        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("bolt11", PaymentStatus.SUCCEEDED)))
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        stubSparkSend()
-        sut.payInvoice("other", 1_000uL)
-        assertNotNull(store.data.first().ldkSendHashesCompleteAt)
-
-        refusal.complete(Unit)
-
-        assertIs<ServiceError.PaymentStoppedAtSubmission>(refused.await().exceptionOrNull())
-        assertNull(store.data.first().ldkSendHashesCompleteAt, "The earlier send's hash went with the stopped one's")
-        sut.payInvoice("other", 1_000uL)
-        assertEquals(listOf("bolt11"), store.data.first().ldkSendHashes)
-        assertNotNull(store.data.first().ldkSendHashesCompleteAt)
     }
 
     @Test

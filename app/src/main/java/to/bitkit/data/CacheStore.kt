@@ -446,7 +446,7 @@ class CacheStore internal constructor(
     ) {
         store.updateData { data ->
             if (!isWalletCurrent()) return@updateData data
-            val shown = sends?.expiries.orEmpty()
+            val shown = sends?.expiries.orEmpty().mapKeys { (hash, _) -> hash.lowercase() }
             val hashes = (shown.keys - data.ldkSendHashes.toSet()) + data.ldkSendHashes
             val expiries = shown.mapNotNull { (hash, at) -> at?.let { hash to it } }.toMap() + data.ldkSendExpiries
             val listing = SendListing(paid, failed, listed, live + hashes.filter(isLive))
@@ -508,12 +508,12 @@ class CacheStore internal constructor(
 
     /**
      * Drops the node's send of [paymentHash] unless [isKept] holds inside the write, as for a send recorded since.
-     * Unless the kept sends [wereComplete] when it was recorded, a listing since may have shown an earlier send of the
-     * same invoice, so they end being complete in the same write and the next listing keeps them all again.
+     * The others stay complete only if [isStillComplete] holds for [AppCacheData.ldkSendHashesCompleteAt]: a listing
+     * since it was recorded may have shown an earlier send of the same invoice, which only a whole one keeps again.
      */
     suspend fun removeLdkSendHash(
         paymentHash: String,
-        wereComplete: Boolean = true,
+        isStillComplete: (completeAt: Long) -> Boolean = { true },
         isKept: () -> Boolean = { false },
     ) {
         val hash = paymentHash.lowercase()
@@ -523,7 +523,7 @@ class CacheStore internal constructor(
             it.copy(
                 ldkSendHashes = it.ldkSendHashes - hash,
                 ldkSendExpiries = it.ldkSendExpiries - hash,
-                ldkSendHashesCompleteAt = it.ldkSendHashesCompleteAt.takeIf { wereComplete },
+                ldkSendHashesCompleteAt = it.ldkSendHashesCompleteAt?.takeIf(isStillComplete),
             )
         }
     }
