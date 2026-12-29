@@ -7803,6 +7803,9 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertEquals(ProfileDeletion.COMPLETE, result.getOrThrow())
         assertNull(sut.publicKey.value)
+        // Its profile is Ring's: only Bitkit's own copy goes.
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+        verifyBlocking(pubkyService) { deleteBitkitProfileCopy(VALID_SELF_KEY) }
         assertEquals(mapOf(otherIdentity), store().ringContacts)
     }
 
