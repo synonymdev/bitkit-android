@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.merge
@@ -1887,21 +1888,29 @@ class PaykitWalletRequests internal constructor(
      * Has [pay] make a payment for [screen], and answers as soon as the payment method knows that it went through,
      * which it does long before Paykit while that waits for its server. Paykit's own answer is still handled as it
      * comes, and says nothing new to the user then. While the user waits for that server it is given up on, see
-     * [stopDispatchWaits]. [pay] fails while the profile is being deleted.
+     * [stopDispatchWaits]: the seconds count anew once Paykit is told to pay, as what comes before that can take long.
+     * [pay] fails while the profile is being deleted.
      */
     private suspend fun untilPaid(
         screen: PaykitPaymentScreen,
         pay: suspend (PaykitPaymentScreen) -> PaykitPayment,
     ): PaykitPayment {
         val began = CompletableDeferred<String>()
+        val isTold = MutableStateFlow(false)
         val watched = object : PaykitPaymentScreen by screen {
+            override fun onTold() = isTold.update { true }
+
             override fun onBegan(attemptId: String) {
                 screen.onBegan(attemptId)
                 began.complete(attemptId)
             }
         }
         val wallet = listedWallet()
-        val call = scope.async { runSuspendCatching { counted { pay(watched) } } }
+        val call = scope.async {
+            runSuspendCatching { counted { pay(watched) } }.onFailure {
+                if (it is WalletException) logRefused(refusalCode(it) ?: PaykitWalletService.describe(it))
+            }
+        }
         // From before the call: the payment can wait for its turn behind another one that is still recorded.
         val stops = scope.launch {
             var seen = 0L
@@ -1912,7 +1921,9 @@ class PaykitWalletRequests internal constructor(
                 seen = journal.running.events()
                 return began.isCompleted && journal.running.isMoving(began.await(), since, ownCalls = 0)
             }
-            stopDispatchWaits(screen::isShown, ::isPaying) { wallet?.stopWaitingForDispatch() }
+            isTold.collectLatest {
+                stopDispatchWaits(screen::isShown, ::isPaying) { wallet?.stopWaitingForDispatch() }
+            }
         }
         val paid = scope.launch {
             if (endOf(began.await())?.state != PaykitMethodAttempt.State.PAID) awaitCancellation()
@@ -1981,6 +1992,7 @@ class PaykitWalletRequests internal constructor(
                 plans.during(plan, onBegan) {
                     unanswered += payment
                     Logger.info("Telling Paykit to pay on '${plan.rail}'", context = TAG)
+                    screen.onTold()
                     try {
                         pay().also { if (payment.attemptId == null) refuseLate(it) }
                     } finally {
@@ -2323,10 +2335,12 @@ class PaykitWalletRequests internal constructor(
             return PaykitPayResult.Pending
         }
         val code = refusalCode(error) ?: PaykitWalletService.describe(error)
-        Logger.warn("Refused a Paykit payment with code '$code'", context = TAG)
+        logRefused(code)
         if (PaykitWalletService.isPaused(error)) onPaused(wallet)
         return refusal(error) ?: PaykitPayResult.Refused(code)
     }
+
+    private fun logRefused(code: String) = Logger.warn("Refused a Paykit payment with code '$code'", context = TAG)
 
     private fun failure(error: WalletException) = when (error) {
         is WalletException.NeedsUser -> error.failure
@@ -4106,6 +4120,9 @@ private class UnconfirmedCredit(
 fun interface PaykitPaymentScreen {
     /** Whether it still shows how the payment ends; the app tells the user otherwise. */
     fun isShown(): Boolean
+
+    /** Paykit is told to make the payment now. */
+    fun onTold() = Unit
 
     /** Paykit begins the payment as [attemptId]. */
     fun onBegan(attemptId: String) = Unit

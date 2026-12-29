@@ -26,6 +26,7 @@ internal suspend fun stopDispatchWaits(
         if (!isShown()) return
         waited = if (isPaying()) 0 else waited + 1
         if (waited < PATIENCE_SECONDS) continue
+        Logger.info("Stopping what waits for Dispatch after '$waited' seconds", context = TAG)
         runCatching(stop).onFailure {
             Logger.warn("Failed to stop waiting for Dispatch: '${PaykitWalletService.describe(it)}'", context = TAG)
             return
