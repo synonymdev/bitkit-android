@@ -767,19 +767,27 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `of two listed spark sends with one payment hash the later expiry is kept`() = test {
-        val store = CacheStore(InMemoryDataStore(AppCacheData(sparkHistoryUnseededSince = now.epochSeconds)), clock)
+    fun `of several listed spark sends with one payment hash the latest expiry is kept`() = test {
+        val expiries = listOf(60, 120, 3_600)
+        for (expiry in expiries) {
+            whenever { sparkService.invoiceExpiresAt("expires$expiry") }
+                .thenReturn((now.epochSeconds + expiry).toULong())
+        }
         whenever(sparkService.isConnected).thenReturn(true)
-        val send = sentPayment(fees = 2).withHash("paid0")
-        whenever { sparkService.listPayments() }
-            .thenReturn(listOf(send.copy(id = "older", timestamp = 1uL), send.copy(id = "newer", timestamp = 2uL)))
-        // The older one's invoice expires later.
-        whenever { sparkService.invoiceExpiresAt(any()) }
-            .thenReturn(now.epochSeconds.toULong() + 3_600uL, now.epochSeconds.toULong() + 60uL)
+        // The latest one listed last and first.
+        for (listed in listOf(expiries, expiries.reversed())) {
+            val cache = AppCacheData(sparkHistoryUnseededSince = now.epochSeconds)
+            val store = CacheStore(InMemoryDataStore(cache), clock)
+            val sends = listed.mapIndexed { i, expiry ->
+                sentPayment(fees = 2).copy(id = "send$i", timestamp = i.toULong())
+                    .withHash(if (i == 1) "PAID0" else "paid0", invoice = "expires$expiry")
+            }
+            whenever { sparkService.listPayments() }.thenReturn(sends)
 
-        createSut(store).start(0).getOrThrow()
+            createSut(store).start(0).getOrThrow()
 
-        assertEquals(mapOf("paid0" to now.epochSeconds + 3_600), store.data.first().sparkSendExpiries)
+            assertEquals(mapOf("paid0" to now.epochSeconds + 3_600), store.data.first().sparkSendExpiries)
+        }
     }
 
     @Test
@@ -6030,9 +6038,13 @@ class SparkRepoTest : BaseUnitTest() {
         details = PaymentDetails.Deposit(txId = "txid", vout = 0u),
     )
 
-    private fun Payment.withHash(hash: String): Payment {
+    private fun Payment.withHash(
+        hash: String,
+        invoice: String = (details as PaymentDetails.Lightning).invoice,
+    ): Payment {
         val lightning = details as PaymentDetails.Lightning
-        return copy(details = lightning.copy(htlcDetails = lightning.htlcDetails.copy(paymentHash = hash)))
+        val htlcDetails = lightning.htlcDetails.copy(paymentHash = hash)
+        return copy(details = lightning.copy(invoice = invoice, htlcDetails = htlcDetails))
     }
 
     @Test

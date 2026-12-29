@@ -2804,7 +2804,8 @@ class SparkRepo @Inject constructor(
         val expiries = sends.mapNotNull { send ->
             val invoice = (send.details as PaymentDetails.Lightning).invoice
             val expiresAt = runSuspendCatching { sparkService.invoiceExpiresAt(invoice) }.getOrNull()
-            expiresAt?.let { requireNotNull(send.sendHash()) to it.coerceAtMost(Long.MAX_VALUE.toULong()).toLong() }
+            val hash = requireNotNull(send.sendHash()).lowercase()
+            expiresAt?.let { hash to it.coerceAtMost(Long.MAX_VALUE.toULong()).toLong() }
         }.sortedBy { (_, expiresAt) -> expiresAt }.toMap()
         cacheStore.seedSparkSendHashes(sends.mapNotNull { it.sendHash() }, expiries) {
             connectionRecovery.isCurrentGeneration(walletGeneration)
