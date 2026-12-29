@@ -2227,7 +2227,7 @@ class PubkyRepo @Inject constructor(
             requireNotNull(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)) {
                 "No session available"
             }
-            // Asked before anything goes: Ring's profile stays, so one that can't tell whose it is refuses.
+            // Asked once, before anything goes.
             val isRings = whileSignedIn(signIn) { readsRingAdoptedIdentity() }
             // Opening the wallet here can restore an enrollment the screen never saw.
             val hasWallet = whileSignedIn(signIn) {

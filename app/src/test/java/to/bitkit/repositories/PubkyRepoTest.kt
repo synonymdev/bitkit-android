@@ -7810,7 +7810,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile deletion that can't tell whether ring has the profile deletes nothing`() = test {
+    fun `a profile deletion stops before anything goes where it can't tell whose the profile is`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(paykitWalletService.canOpen()).thenReturn(false)
         whenever { keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
