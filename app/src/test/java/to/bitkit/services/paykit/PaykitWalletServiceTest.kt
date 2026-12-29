@@ -186,6 +186,8 @@ import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
@@ -12091,7 +12093,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         inOrder(contactLists, wallet) {
             verify(contactLists).takeAllBack(eq(wallet), eq(listOf(ALICE, BOB)), any())
-            verify(wallet).flush()
+            verify(wallet, atLeastOnce()).flush()
             verify(wallet).removeKeptPeer(ALICE_BYTES)
             verify(wallet).removeKeptPeer(BOB_BYTES)
         }
@@ -12100,21 +12102,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `no contact is deleted while the lists can't be taken back or sent`() = test {
         val list = allowList(listOf(ALICE_BYTES, BOB_BYTES).map { AllowedPeer(it, kept = true, reply = null) })
-        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
         val unanswered = WalletException.RetryLater(failure("transport"))
         val begun = mutableSetOf<String>()
+        val takingBack = AtomicReference<WalletException?>(unanswered)
+        val sending = AtomicReference<WalletException?>(null)
+        // Set up before the wallet runs: the service calls it on other threads from then on.
+        whenever(contactLists.takeAllBack(any(), any(), any())).thenAnswer { takingBack.get()?.let { throw it } }
+        val wallet = runningWallet {
+            whenever(it.allowList()).thenReturn(list)
+            whenever(it.flush()).thenAnswer { sending.get()?.let { error -> throw error } }
+        }
 
-        var fails = true
-        whenever(contactLists.takeAllBack(any(), any(), any())).thenAnswer { if (fails) throw unanswered }
         assertEquals(unanswered, assertFails { sut.deleteAllContacts { begun += it } })
-        fails = false
-        val failures = listOf(unanswered, WalletException.RuntimeUnavailable())
-        // The same for each send: the service makes others beside the one the deletion waits for.
-        var answer: WalletException = unanswered
-        whenever(wallet.flush()).thenAnswer { throw answer }
+        takingBack.set(null)
         // By its kind, as an error without a message is copied on its way up.
-        for (failure in failures) {
-            answer = failure
+        for (failure in listOf(unanswered, WalletException.RuntimeUnavailable())) {
+            sending.set(failure)
             assertEquals(failure::class, assertFails { sut.deleteAllContacts { begun += it } }::class)
         }
 
@@ -12125,10 +12128,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `no contact is deleted once another phone took over while the withdrawals were sent`() = test {
         val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
-        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
-        var pause: WalletPause? = null
-        whenever(wallet.paused()).thenAnswer { pause }
-        whenever(wallet.flush()).thenAnswer { pause = WalletPause(1uL, 2uL) }
+        val pause = AtomicReference<WalletPause?>(null)
+        val deleting = AtomicBoolean(false)
+        whenever(contactLists.takeAllBack(any(), any(), any())).thenAnswer { deleting.set(true) }
+        val wallet = runningWallet {
+            whenever(it.allowList()).thenReturn(list)
+            whenever(it.paused()).thenAnswer { pause.get() }
+            whenever(it.flush()).thenAnswer { if (deleting.get()) pause.set(WalletPause(1uL, 2uL)) }
+        }
         val begun = mutableSetOf<String>()
 
         assertIs<PaykitRequestsError.WalletPaused>(assertFails { sut.deleteAllContacts { begun += it } })
@@ -12155,13 +12162,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a send of the withdrawals paykit refuses for good keeps no contact from being deleted`() = test {
         val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
-        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
-        whenever(wallet.flush()).thenAnswer { throw WalletException.Permanent(failure("refused")) }
+        val wallet = runningWallet {
+            whenever(it.allowList()).thenReturn(list)
+            whenever(it.flush()).thenAnswer { throw WalletException.Permanent(failure("refused")) }
+        }
 
         sut.deleteAllContacts()
 
         inOrder(wallet) {
-            verify(wallet).flush()
+            verify(wallet, atLeastOnce()).flush()
             verify(wallet).removeKeptPeer(ALICE_BYTES)
         }
     }
