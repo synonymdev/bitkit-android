@@ -2327,8 +2327,9 @@ class LightningRepo @Inject constructor(
             var isChecked = false
             val authorizeSend: suspend () -> Boolean = authorize@{
                 // Spark's check right before it sends, and its retry of a send whose leaves it couldn't select, keep
-                // the send's admission and recheck only the caller's check at submission, which has no side effects:
-                // the whole check for a caller that rechecks it, else its check at submission.
+                // the send's admission and recheck only the node's kept sends and the caller's check at submission,
+                // which has no side effects: the whole check for a caller that rechecks it, else its check at
+                // submission.
                 if (isChecked) {
                     if (rechecksBeforeSend) return@authorize onBeforeSend(LightningRail.Spark)
                     return@authorize isAuthorizedAtSubmission?.invoke() ?: true
@@ -2449,7 +2450,7 @@ class LightningRepo @Inject constructor(
                 Logger.warn("Refused a Spark send of '$key' until the node lists its earlier send", context = TAG)
                 throw ServiceError.NodeNotStarted()
             }
-            recheck.isNeeded = !waitsForNode
+            recheck.needsAll = !waitsForNode
             return null
         }
         val send = payments.firstOrNull {
@@ -2500,11 +2501,12 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * Asks the kept node sends again for a Spark send of [bolt11] that went by them alone: until Spark sends, the
-     * node it didn't wait for can list one of the invoice.
+     * Asks the kept node sends again right before Spark sends [bolt11], and before it tries that again: until then the
+     * node can list one of the invoice.
      */
     private inner class NodeRecheck(private val bolt11: String, private val paymentHash: String?) {
-        var isNeeded = false
+        /** Whether the send went by the kept sends alone, without a node that listed its own, so they must be all. */
+        var needsAll = false
 
         /** Why the last check refused the send, null when it didn't. */
         var refusal: Throwable? = null
@@ -2514,10 +2516,14 @@ class LightningRepo @Inject constructor(
         fun before(authorize: suspend () -> Boolean): suspend () -> Boolean = { !isRefused() && authorize() }
 
         private suspend fun isRefused(): Boolean {
-            if (!isNeeded) return false
             val key = ldkSendKey(bolt11, paymentHash)
             refusal = runSuspendCatching {
-                if (isKeptNodeSend(bolt11, key, needsAll = true)) throw PaymentPendingException(paymentHash ?: key)
+                val isKept = if (needsAll) {
+                    isKeptNodeSend(bolt11, key, needsAll = true)
+                } else {
+                    key in cacheStore.data.first().ldkSendHashes
+                }
+                if (isKept) throw PaymentPendingException(paymentHash ?: key)
             }.onFailure {
                 Logger.warn("Refused a Spark send of '$key' by what the node listed meanwhile", it, context = TAG)
             }.exceptionOrNull()

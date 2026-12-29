@@ -3746,6 +3746,27 @@ class LightningRepoTest : BaseUnitTest() {
         assertFalse(sut.isSparkSend("bolt11"))
         store.update { knownNode }
 
+    @Test
+    fun `an ordinary spark send isn't tried again once the node listed a send of its invoice`() = test {
+        val stores = listOf(false, true).associateWith { CacheStore(InMemoryDataStore(knownNode)) }
+        for ((isListed, store) in stores) {
+            sut = repoWith(store)
+            startNodeForTesting()
+            whenever(lightningService.listPayments()).thenReturn(emptyList())
+            whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+            var sends = 0
+            stubSparkSend(
+                betweenChecks = { if (isListed) store.addLdkSendHash("bolt11") },
+                onSent = { sends++ },
+            )
+
+            val payment = sut.payInvoice("bolt11", 1_000uL)
+
+            assertEquals(if (isListed) 0 else 1, sends)
+            if (isListed) assertIs<PaymentPendingException>(payment.exceptionOrNull()) else payment.getOrThrow()
+        }
+    }
+
         val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) { true }
 
         assertEquals("hash", payment.getOrThrow())
