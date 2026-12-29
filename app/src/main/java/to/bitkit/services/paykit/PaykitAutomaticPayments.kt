@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.retry
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -152,10 +153,10 @@ class PaykitAutomaticPayments internal constructor(
                         .distinctUntilChanged()
                         .filter { (isRunning) -> isRunning }
                         .map { },
-                    // Asked for the least, as each payment is weighed by its own amount.
-                    lightningRepo.get().sparkAloneChanges.map { lightningRepo.get().canPayWithSparkAlone(1uL) }
-                        .distinctUntilChanged()
-                        .filter { it }
+                    // Only more than before, as a payment leaves less and mustn't start the next pass.
+                    lightningRepo.get().sparkAloneSats
+                        .runningFold(0uL to 0uL) { (_, before), now -> before to now }
+                        .filter { (before, now) -> now > before }
                         .map { },
                 ),
             )
@@ -790,6 +791,7 @@ class PaykitAutomaticPayments internal constructor(
                 isSessionRefused() -> Unit
                 // Off screen the node may stop, or the process end, in the middle of it.
                 !isAppOnScreen.first() -> Unit
+                !canPayNext(sats) -> Unit
                 pay(request, sats, fitting, paying) -> hasStarted = true
             }
             // However it ended: while a payment runs, a contact can be gone and back before the next review.
@@ -799,6 +801,13 @@ class PaykitAutomaticPayments internal constructor(
         // The Allowances show what they paid.
         requests().awaitPaymentsByHand()
         allowances.refresh()
+    }
+
+    // The user can have begun to pay by hand during the checks. That goes first, and what it left is looked at anew.
+    // The rest is asked again right before a payment goes out, see [stillPays].
+    private suspend fun canPayNext(sats: ULong): Boolean {
+        requests().awaitPaymentsByHand()
+        return canPay(sats) && wallet()?.let(isReconciled) == true
     }
 
     // The code of a refused one is logged where Paykit refuses it.
@@ -829,9 +838,11 @@ class PaykitAutomaticPayments internal constructor(
         if (heldAfter[request.key]?.let { it >= endedReads.get() } == true) return false
         val result = payUnderFirst(request, sats, fitting)
         Logger.info("Decided '$result' for a request an allowance covers", context = TAG)
+        // Also when it stopped before the answer.
+        val wasNodeOff = !isNodeRunning || !lightning.isNodeRunning()
         when (result) {
-            PaykitAutomaticPayResult.HELD if !isNodeRunning -> awaitNode(request)
-            PaykitAutomaticPayResult.NOT_SUBMITTED if !isNodeRunning -> awaitNode(request)
+            PaykitAutomaticPayResult.HELD if wasNodeOff -> awaitNode(request)
+            PaykitAutomaticPayResult.NOT_SUBMITTED if wasNodeOff -> awaitNode(request)
             PaykitAutomaticPayResult.WAITING -> startWait(request)
             PaykitAutomaticPayResult.LIMIT_REACHED ->
                 if (isStillUnanswered(request, paying)) onLimitReached(request, sats, tried = fitting.ids)

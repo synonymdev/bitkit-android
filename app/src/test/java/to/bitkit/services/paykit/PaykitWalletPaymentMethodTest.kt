@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -26,6 +27,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -70,6 +72,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlin.time.TimeSource
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletPaymentMethodTest {
@@ -126,6 +129,9 @@ class PaykitWalletPaymentMethodTest {
         onUsdtReceived: (String?, MethodProof, PaykitUsdtReceived) -> Unit = { _, _, _ -> },
         onVerified: (String, List<String>, PaykitUsdtReceived?) -> Unit = { _, _, _ -> },
         isWalletOpen: () -> Boolean = { true },
+        lightningWait: Duration = 50.milliseconds,
+        lightningPoll: Duration = 10.milliseconds,
+        timeSource: TimeSource = TimeSource.Monotonic,
         isUsdtEnabled: () -> Boolean = { true },
     ) = PaykitWalletPaymentMethod(
         rails = rails,
@@ -133,8 +139,9 @@ class PaykitWalletPaymentMethodTest {
         journal = journal,
         scope = scope,
         clock = clock,
-        lightningWait = 50.milliseconds,
-        lightningPoll = 10.milliseconds,
+        lightningWait = lightningWait,
+        lightningPoll = lightningPoll,
+        timeSource = timeSource,
         isUsdtEnabled = { isUsdtEnabled() },
         onUsdtReceived = onUsdtReceived,
         onVerified = onVerified,
@@ -665,6 +672,136 @@ class PaykitWalletPaymentMethodTest {
             assertIs<MethodOutcome.Paid>(sut.payment(attemptId))
             assertTrue(journal.open.value.isEmpty())
         }
+    }
+
+    @Test
+    fun `news of its end ends the wait for a lightning payment at once`() = runTest {
+        val cases = listOf(
+            PaykitRailPayment.Status.SUCCEEDED to MethodOutcome.Paid::class,
+            PaykitRailPayment.Status.FAILED to MethodOutcome.Failed::class,
+        )
+        for ((status, outcome) in cases) {
+            val looks = lightningLooks()
+            rails.hash = if (status == PaykitRailPayment.Status.FAILED) LATER_HASH else HASH
+            val began = testScheduler.currentTime
+            val paying = async { payWaiting(attemptId = status.name) }
+            runCurrent()
+            assertEquals(listOf(began), looks)
+
+            rails.lightning = PaykitRailPayment(status, PREIMAGE, 5L, rail = rails.lightningRail)
+            rails.paymentChanges.emit(Unit)
+            runCurrent()
+
+            assertEquals(listOf(began, began), looks, "$status")
+            assertEquals(outcome, paying.await()::class)
+        }
+    }
+
+    @Test
+    fun `news that came before the first look at a lightning payment isn't lost`() = runTest {
+        val looks = lightningLooks()
+        rails.onPay = { rails.paymentChanges.emit(Unit) }
+        // The rail has its record only once the first look was made.
+        val record = rails.onRead
+        rails.onRead = {
+            record()
+            if (looks.size == 2) rails.lightning = succeeded()
+        }
+
+        val paying = async { payWaiting() }
+        runCurrent()
+
+        assertEquals(listOf(0L, 0L), looks)
+        assertIs<MethodOutcome.Paid>(paying.await())
+    }
+
+    @Test
+    fun `without news a lightning payment is looked at again after a second`() = runTest {
+        val looks = lightningLooks()
+        val paying = async { payWaiting() }
+
+        advanceTimeBy(2.seconds)
+        runCurrent()
+        assertEquals(listOf(0L, 1_000L, 2_000L), looks)
+
+        rails.lightning = succeeded()
+        advanceTimeBy(1.seconds)
+        runCurrent()
+        assertIs<MethodOutcome.Paid>(paying.await())
+    }
+
+    @Test
+    fun `the last pause ends with the wait for a lightning payment`() = runTest {
+        val sut = method(
+            scope = appScope(StandardTestDispatcher(testScheduler), "PaykitWalletPaymentMethodTest"),
+            lightningWait = 10.seconds,
+            lightningPoll = 3.seconds,
+            timeSource = testScheduler.timeSource,
+        )
+        val looks = lightningLooks()
+
+        assertEquals(MethodOutcome.Pending, sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)))
+
+        assertEquals(listOf(0L, 3_000L, 6_000L, 9_000L), looks)
+        assertEquals(10_000L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `news of another payment brings only another look`() = runTest {
+        val looks = lightningLooks()
+        val paying = async { payWaiting() }
+        runCurrent()
+
+        rails.paymentChanges.emit(Unit)
+        runCurrent()
+
+        assertEquals(listOf(0L, 0L), looks)
+        assertTrue(paying.isActive)
+        // And the second starts anew.
+        advanceTimeBy(999.milliseconds)
+        runCurrent()
+        assertEquals(2, looks.size)
+        rails.lightning = succeeded()
+        advanceTimeBy(1.milliseconds)
+        runCurrent()
+        assertIs<MethodOutcome.Paid>(paying.await())
+    }
+
+    @Test
+    fun `a lightning payment cancelled between two looks stops listening for news`() = runTest {
+        val app = appScope(StandardTestDispatcher(testScheduler), "PaykitWalletPaymentMethodTest")
+        val sut = method(scope = app, lightningWait = 1.minutes, lightningPoll = 1.seconds)
+        val looks = lightningLooks()
+        val paying = async { runCatching { sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)) } }
+        runCurrent()
+        assertEquals(1, rails.paymentChanges.subscriptionCount.value)
+
+        app.cancel()
+        runCurrent()
+
+        assertEquals(0, rails.paymentChanges.subscriptionCount.value)
+        assertTrue(paying.await().isFailure)
+        assertEquals(listOf(0L), looks)
+    }
+
+    // When each look at a payment that is still under way was made.
+    private fun TestScope.lightningLooks(): List<Long> {
+        val looks = mutableListOf<Long>()
+        rails.lightning = PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null)
+        rails.onRead = { looks += testScheduler.currentTime }
+        return looks
+    }
+
+    private fun succeeded() = PaykitRailPayment(PaykitRailPayment.Status.SUCCEEDED, PREIMAGE, 5L)
+
+    // Pays over Lightning as the app does, waiting by the test's time.
+    private suspend fun TestScope.payWaiting(attemptId: String = "attempt"): MethodOutcome {
+        val sut = method(
+            scope = appScope(StandardTestDispatcher(testScheduler), "PaykitWalletPaymentMethodTest"),
+            lightningWait = 1.minutes,
+            lightningPoll = 1.seconds,
+        )
+        return sut.pay(payment(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, attemptId = attemptId))
     }
 
     @Test

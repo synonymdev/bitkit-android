@@ -16,6 +16,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceTimeBy
@@ -28,6 +29,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -952,19 +954,51 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a paykit payment recorded already is linked to its contact and nothing is kept`() = test {
+    fun `a paykit payment recorded already is linked to its contact, which is kept as well`() = test {
         setupSyncActivitiesMocks(AppCacheData())
         val activity = createOnchainActivity(id = "ldk-payment-id", txId = "txid")
         whenever(coreService.activity.getActivity("txid", WalletScope.default)).thenReturn(null)
         whenever(coreService.activity.getOnchainActivityByTxId("txid", WalletScope.default)).thenReturn(activity.v1)
         val contact = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        whenever(coreService.activity.setStoredContactIfNone("ldk-payment-id", WalletScope.default, contact))
+            .thenReturn(true)
 
         sut.setPaymentContact(contact, "txid").getOrThrow()
 
-        val updated = argumentCaptor<Activity>()
-        verify(coreService.activity).update(eq("ldk-payment-id"), updated.capture())
-        assertEquals(contact, (updated.firstValue as Activity.Onchain).v1.contact)
-        verify(cacheStore, never()).addPaykitPaymentContact(any(), any())
+        verify(cacheStore).addPaykitPaymentContact("txid", contact)
+        verify(coreService.activity).setStoredContactIfNone("ldk-payment-id", WalletScope.default, contact)
+        verify(cacheStore).setActivityContact("ldk-payment-id", WalletScope.default, contact)
+        assertTrue(sut.activitiesChanged.value > 0L)
+    }
+
+    @Test
+    fun `a paykit payment spark settles as its contact is set keeps what spark wrote`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting)))
+        val pending = LightningActivity.create(
+            id = "hash",
+            txType = PaymentType.SENT,
+            status = PaymentState.PENDING,
+            value = 1_000uL,
+            invoice = "invoice",
+            timestamp = 1uL,
+        )
+        val paid = pending.copy(status = PaymentState.SUCCEEDED, fee = 3uL, preimage = "preimage")
+        var row = pending
+        whenever(coreService.activity.getActivity("hash", WalletScope.default)).thenAnswer { Activity.Lightning(row) }
+        // Spark settles the row after it was read for the contact and before the contact is written.
+        whenever(coreService.activity.setStoredContactIfNone("hash", WalletScope.default, PAYEE)).thenAnswer {
+            row = paid.copy(contact = PAYEE)
+            true
+        }
+        whenever(coreService.activity.update(eq("hash"), any())).thenAnswer {
+            row = it.getArgument<Activity.Lightning>(1).v1
+        }
+
+        sut.setPaymentContact(PAYEE, "hash").getOrThrow()
+
+        assertEquals(paid.copy(contact = PAYEE), row)
     }
 
     @Test
@@ -984,7 +1018,7 @@ class ActivityRepoTest : BaseUnitTest() {
         sut.setPaymentContact("contact", "txid").getOrThrow()
 
         verify(coreService.activity, never()).update(any(), any())
-        verify(cacheStore, never()).addPaykitPaymentContact(any(), any())
+        verify(coreService.activity, never()).setStoredContactIfNone(any(), any(), any())
     }
 
     @Test
@@ -998,19 +1032,66 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the contact of a paykit payment made before the node runs is set or kept without waiting for that`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting)))
+        whenever(lightningRepo.getPayments()).doSuspendableAnswer { awaitCancellation() }
+        val sparkRow = LightningActivity.create(
+            id = "recorded",
+            txType = PaymentType.SENT,
+            status = PaymentState.SUCCEEDED,
+            value = 1_000uL,
+            invoice = "invoice",
+            timestamp = 1uL,
+        )
+        whenever(coreService.activity.getActivity(any(), any())).thenReturn(null)
+        whenever(coreService.activity.getActivity("recorded", WalletScope.default))
+            .thenReturn(Activity.Lightning(sparkRow))
+        whenever(coreService.activity.setStoredContactIfNone("recorded", WalletScope.default, PAYEE)).thenReturn(true)
+
+        for (paymentHash in listOf("recorded", "unrecorded")) {
+            val recording = async { sut.setPaymentContact(PAYEE, paymentHash) }
+            runCurrent()
+            val hasEnded = recording.isCompleted
+            recording.cancel()
+
+            assertTrue(hasEnded, "It waited for the node, '$paymentHash'")
+            assertTrue(recording.await().isSuccess)
+        }
+
+        verify(coreService.activity).setStoredContactIfNone("recorded", WalletScope.default, PAYEE)
+        verify(cacheStore).addPaykitPaymentContact("recorded", PAYEE)
+        verify(cacheStore).addPaykitPaymentContact("unrecorded", PAYEE)
+    }
+
+    @Test
+    fun `a paykit payment is linked by the node's payments while that runs`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        whenever(coreService.activity.getActivity("hash", WalletScope.default)).thenReturn(null)
+
+        sut.setPaymentContact(PAYEE, "hash").getOrThrow()
+
+        verify(lightningRepo, atLeastOnce()).getPayments()
+        verify(cacheStore).addPaykitPaymentContact("hash", PAYEE)
+    }
+
+    @Test
     fun `a paykit payment from a hardware wallet is linked to its contact`() = test {
         setupSyncActivitiesMocks(AppCacheData())
         whenever(coreService.activity.getWalletIds()).thenReturn(setOf(WalletScope.default, HARDWARE_WALLET_ID))
         whenever(coreService.activity.getActivity(any(), any())).thenReturn(null)
         val activity = baseOnchainActivity.copy(id = "row", txId = "txid", walletId = HARDWARE_WALLET_ID)
         whenever(coreService.activity.getOnchainActivityByTxId("txid", HARDWARE_WALLET_ID)).thenReturn(activity)
+        whenever(coreService.activity.setStoredContactIfNone("row", HARDWARE_WALLET_ID, PAYEE)).thenReturn(true)
 
         sut.setPaymentContact(PAYEE, "txid").getOrThrow()
 
-        val updated = argumentCaptor<Activity>()
-        verify(coreService.activity).update(eq("row"), updated.capture())
-        assertEquals(PAYEE, (updated.firstValue as Activity.Onchain).v1.contact)
-        verify(cacheStore, never()).addPaykitPaymentContact(any(), any())
+        verify(coreService.activity).setStoredContactIfNone("row", HARDWARE_WALLET_ID, PAYEE)
+        verify(cacheStore).setActivityContact("row", HARDWARE_WALLET_ID, PAYEE)
+        assertTrue(sut.activityTagsChanged.value > 0L, "The metadata backup carries it")
     }
 
     @Test

@@ -3783,6 +3783,44 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a paykit send reported while spark records it gets its contact, unless that was removed`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 1)))
+        // Paykit reports the payment once Spark has read what it writes the row from.
+        whenever { activityRepo.upsertActivity(any()) }.thenAnswer {
+            cacheData.update { it.copy(paykitPaymentContacts = mapOf("hash" to "pubky-contact")) }
+            Result.success(Unit)
+        }
+        val detached = setOf(scopedActivityId(WalletScope.default, "hash"))
+        for ((removed, links) in listOf(emptySet<String>() to 1, detached to 0)) {
+            clearInvocations(activityRepo)
+            cacheData.value = AppCacheData(detachedActivityContacts = removed)
+
+            createSut().start(0).getOrThrow()
+
+            val activity = argumentCaptor<Activity>()
+            verify(activityRepo).upsertActivity(activity.capture())
+            assertNull((activity.firstValue as Activity.Lightning).v1.contact)
+            verify(activityRepo, times(links)).setContactIfNone("pubky-contact", "hash")
+        }
+    }
+
+    @Test
+    fun `a paykit withdrawal reported while spark records it gets its contact`() = test {
+        whenever { sparkService.listPayments() }.thenReturn(listOf(contactWithdrawal()))
+        cacheData.value =
+            AppCacheData(pendingSparkWithdrawal = PendingSparkWithdrawal("bcrt1qcontact", 20_000uL, null))
+        whenever { activityRepo.upsertActivity(any()) }.thenAnswer {
+            cacheData.update { it.copy(paykitPaymentContacts = mapOf("withdrawal" to "pubky-contact")) }
+            Result.success(Unit)
+        }
+
+        journaledSpark()
+
+        verify(activityRepo).setContactIfNone("pubky-contact", "withdrawal")
+    }
+
+    @Test
     fun `a paykit send keeps the contact the user set, or none once detached`() = test {
         cacheData.value = AppCacheData(paykitPaymentContacts = mapOf("hash" to "pubky-contact"))
         val stored = storedSend(PaymentState.SUCCEEDED).copy(contact = "other-contact")
@@ -5783,6 +5821,42 @@ class SparkRepoTest : BaseUnitTest() {
             val settled = assertIs<SparkLightningSend.Found>(sut.lightningSend("hash", checksActivity = true))
             assertEquals(PaymentStatus.COMPLETED, settled.status)
         }
+    }
+
+    @Test
+    fun `a send spark told as paid never reads as failed, also when its row can't be saved`() = test {
+        val pending = SparkLightningSend.Found(PaymentStatus.PENDING, null)
+        val earlier = sentPayment(fees = 0).copy(id = "earlier", status = PaymentStatus.FAILED)
+        val (sut, events) = startUncertainSend()
+        whenever { activityRepo.getActivity(eq("hash"), any()) }
+            .thenReturn(Result.success(Activity.Lightning(storedSend(PaymentState.FAILED))))
+        whenever { activityRepo.upsertActivity(any()) }.thenReturn(Result.failure(AppError("disk full")))
+        whenever { sparkService.listPayments() }.thenReturn(listOf(earlier))
+
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 0).copy(id = sentKey())))
+        advanceUntilIdle()
+
+        assertIs<Event.PaymentSuccessful>(events.single())
+        assertEquals(pending, sut.lightningSend("hash", checksActivity = true))
+    }
+
+    @Test
+    fun `a send spark answered as paid never reads as failed while only an earlier try is listed`() = test {
+        val pending = SparkLightningSend.Found(PaymentStatus.PENDING, null)
+        val earlier = sentPayment(fees = 0).copy(id = "earlier", status = PaymentStatus.FAILED)
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = unexpiredPrepared()
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 0))
+        whenever { sparkService.listPayments() }.thenReturn(listOf(earlier))
+        val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+        sut.start(0).getOrThrow()
+        stubSyncedAt(now + 1.seconds)
+
+        sut.payInvoice("lnbc1", 100uL).getOrThrow()
+
+        // No event of it was told yet.
+        assertEquals(pending, sut.lightningSend("hash", checksActivity = true))
     }
 
     /** Sends an invoice that expires in an hour, of which Spark never tells the outcome, though it synced since. */
