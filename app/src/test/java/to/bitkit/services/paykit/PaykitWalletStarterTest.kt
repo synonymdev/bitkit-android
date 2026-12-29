@@ -873,6 +873,8 @@ class PaykitWalletStarterTest : BaseUnitTest() {
         started()
         sut.onForeground()
         advanceUntilIdle()
+        // The return to the app itself asks for what is due.
+        clearInvocations(appsRepo)
 
         online.value = ConnectivityState.DISCONNECTED
         advanceUntilIdle()
