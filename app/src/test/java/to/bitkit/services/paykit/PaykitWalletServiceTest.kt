@@ -8593,16 +8593,101 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         service.runIfCurrent(wallet, isCurrent = true)
 
-        advanceTimeBy(10.seconds)
+        advanceTimeBy(1_500.milliseconds)
+        verify(requests).onRead(eq(wallet), any())
+        verifyBlocking(wallet, never()) { finishReconciliation() }
+        verifyBlocking(requests, never()) { showRead(any(), any()) }
+        verifyBlocking(requests, never()) { afterReceive(any()) }
 
-        verifyBlocking(requests, times(1)) { showRead(wallet, hasEvents = true) }
-        verifyBlocking(requests, times(1)) { afterReceive(wallet) }
+        advanceTimeBy(8.seconds)
+        inOrder(wallet, requests) {
+            verifyBlocking(wallet) { finishReconciliation() }
+            verifyBlocking(requests) { showRead(wallet, hasEvents = true) }
+            verifyBlocking(requests) { afterReceive(wallet) }
+        }
+        verifyBlocking(wallet, times(1)) { finishReconciliation() }
+        verifyBlocking(requests, times(1)) { showRead(any(), any()) }
+        verifyBlocking(requests, times(1)) { afterReceive(any()) }
         verifyBlocking(automaticPayments) { onReceived(isAtEnd = false, mayStart = false) }
         verifyBlocking(wallet) { flush() }
         verify(requests, never()).onSynced()
 
         advanceTimeBy(30.seconds)
+        verifyBlocking(wallet, times(2)) { finishReconciliation() }
         verifyBlocking(requests, times(1)) { showRead(wallet, hasEvents = false) }
+        verifyBlocking(requests, times(2)) { afterReceive(wallet) }
+        verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = true) }
+    }
+
+    @Test
+    fun `the parts before a failed one aren't reconciled for a lost account or a removed app`() = feedTest {
+        val offline = WalletException.RetryLater(failure("transport"))
+        val failures = listOf<Pair<String, suspend (NativeWallet) -> Nothing>>(
+            "started again" to {
+                accountLoss.reset()
+                throw offline
+            },
+            "removed" to { throw removal() },
+            "lost" to {
+                whenever(it.accountLoss()).thenReturn(ACCOUNT_LOSS)
+                throw offline
+            },
+        )
+        for ((name, fail) in failures) {
+            clearInvocations(requests)
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = mock<NativeWallet>()
+            var reads = 0
+            stubReads(wallet) { if (++reads == 1) report(more = true) else fail(wallet) }
+            service.runIfCurrent(wallet, isCurrent = true)
+
+            advanceTimeBy(10.seconds)
+
+            assertEquals(2, reads, name)
+            verifyBlocking(wallet, never()) { finishReconciliation() }
+            verifyBlocking(requests, times(1)) { showRead(wallet, hasEvents = false) }
+            verifyBlocking(requests, times(1)) { afterReceive(wallet) }
+            service.shutdown()
+        }
+    }
+
+    @Test
+    fun `a wallet found closed as the parts before a failed one are reconciled ends the feed`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        var reads = 0
+        stubReads(wallet) {
+            if (++reads == 1) report(more = true) else throw WalletException.RetryLater(failure("transport"))
+        }
+        whenever(wallet.finishReconciliation()).thenAnswer { throw WalletException.Closed() }
+        service.runIfCurrent(wallet, isCurrent = true)
+
+        advanceTimeBy(2.minutes)
+
+        assertEquals(2, reads)
+        verifyBlocking(wallet, times(1)) { finishReconciliation() }
+        verifyBlocking(requests, never()) { showRead(any(), any()) }
+        verifyBlocking(requests, never()) { afterReceive(any()) }
+    }
+
+    @Test
+    fun `the parts of a feed are followed once also when the last one fails after the screens were told`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        val wallet = mock<NativeWallet>()
+        whenever(requests.onRead(any(), any())).thenAnswer { PaykitFeedReadEnd.of(it.getArgument(1)) }
+        stubReads(wallet, ArrayDeque(listOf(report(more = true, events = listOf(newsEvent())), report(), report())))
+        var failures = 1
+        whenever(contactLists.afterReceive()).thenAnswer { if (failures-- > 0) error("full") }
+        service.runIfCurrent(wallet, isCurrent = true)
+
+        advanceTimeBy(10.seconds)
+        verifyBlocking(requests, times(1)) { showRead(wallet, hasEvents = true) }
+        verifyBlocking(requests, times(1)) { afterReceive(wallet) }
+        verifyBlocking(automaticPayments, times(1)) { onReceived(any(), any()) }
+        verifyBlocking(automaticPayments) { onReceived(isAtEnd = false, mayStart = false) }
+
+        advanceTimeBy(30.seconds)
+        verifyBlocking(requests, times(1)) { showRead(wallet, hasEvents = true) }
         verifyBlocking(requests, times(2)) { afterReceive(wallet) }
         verifyBlocking(automaticPayments) { onReceived(isAtEnd = true, mayStart = true) }
     }
@@ -8744,6 +8829,39 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         runCurrent()
         verifyBlocking(publicEndpoints, times(2)) { syncIfOwed(wallet) }
     }
+
+    @Test
+    fun `a node that starts while the last part of a feed is shown leaves the public endpoints to that part`() =
+        feedTest {
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+            val wallet = mock<NativeWallet>()
+            val reports = Channel<WalletReceiveReport>(Channel.UNLIMITED)
+            stubReads(wallet) { reports.receive() }
+            service.runIfCurrent(wallet, isCurrent = true)
+            reports.send(report())
+            reports.send(report(more = true))
+            runCurrent()
+            val shown = CompletableDeferred<Unit>()
+            whenever(requests.showRead(any(), any())).doSuspendableAnswer { shown.await() }
+            reports.send(report())
+            runCurrent()
+            verifyBlocking(requests, times(2)) { showRead(any(), any()) }
+
+            nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+            runCurrent()
+            verifyBlocking(publicEndpoints, times(1)) { syncIfOwed(wallet) }
+
+            shown.complete(Unit)
+            runCurrent()
+            verifyBlocking(publicEndpoints, times(2)) { syncIfOwed(wallet) }
+
+            nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+            runCurrent()
+            nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+            runCurrent()
+            verifyBlocking(publicEndpoints, times(3)) { syncIfOwed(wallet) }
+        }
 
     private fun newsEvent() = WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Other)
 

@@ -3574,7 +3574,7 @@ class PaykitWalletService @Inject constructor(
             }
             // An offer made without the node lacks what only the node knows, and the next read can be a while off.
             launch {
-                nodeReceives().filter { reads.value?.isRead == true && parts.last == null }.collect {
+                nodeReceives().filter { parts.isHandedOver(reads.value) }.collect {
                     besideFeed(wallet, "publish endpoints for the node") { publicEndpoints.get().syncIfOwed(wallet) }
                 }
             }
@@ -3928,9 +3928,16 @@ class PaykitWalletService @Inject constructor(
                     val last = parts.last
                     // A wallet that stands still has its lists read again, and the other phone follows the parts.
                     if (last != null && !isPaused.value) {
-                        requests.get().showRead(wallet, hasEvents = parts.end())
+                        // One of them can have brought the key that a payment record waited for.
+                        val isCurrent = accountLoss.version == last.lossVersion && !isRemoved(it)
+                        val isClosed = runSuspendCatching {
+                            if (isCurrent) finishReconciliation(wallet, last.generation)
+                        }.isFailure
+                        if (isClosed) return
+                        requests.get().showRead(wallet, hasEvents = parts.show())
                         passes.ask()
                         wasRead(last)
+                        parts.end()
                     } else {
                         endRead()
                     }
@@ -4197,6 +4204,8 @@ class PaykitWalletService @Inject constructor(
         val generation: ULong,
         /** The contacts noted as gone as it began, see [PaykitWalletAllowances.onReading]. */
         val gone: PaykitGoneContacts,
+        /** The version of the account's loss as it began, see [PaykitAccountLoss.version]. */
+        val lossVersion: Int,
     )
 
     /**
@@ -4208,10 +4217,13 @@ class PaykitWalletService @Inject constructor(
         private var hasEvents = false
         private var unshownSince: TimeMark? = null
 
-        /** Null while no part waits. */
+        /** Null while no part waits to be shown and followed. */
         @Volatile
         var last: FeedRead? = null
             private set
+
+        /** Whether [read] is the last one of its feed, and no part of a later one was read since. */
+        fun isHandedOver(read: FeedRead?): Boolean = read?.isRead == true && read.number > (last?.number ?: 0)
 
         fun firstPartOr(number: Long): Long = firstPart ?: number
 
@@ -4230,11 +4242,10 @@ class PaykitWalletService @Inject constructor(
             return hasEvents.also { hasEvents = false }
         }
 
-        /** The parts are shown and followed now. Returns what [show] does. */
-        fun end(): Boolean {
+        /** The read that ended the parts was handed over, so the next one begins anew. */
+        fun end() {
             firstPart = null
             last = null
-            return show()
         }
     }
 
@@ -4297,6 +4308,7 @@ class PaykitWalletService @Inject constructor(
             wholeRead = wholeRead,
             generation = report.generation,
             gone = gone,
+            lossVersion = lossVersion,
         )
         // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
         if (report.more && !report.stopped) {
@@ -4312,7 +4324,7 @@ class PaykitWalletService @Inject constructor(
         val reconciliation = if (isCurrent) finishReconciliation(wallet, report.generation) else null
         // What it reconciled can leave messages to send, also when it isn't done or failed.
         val mayHaveSettled = !wasReconciled || isCurrent && reconciliation?.hadNothing != true
-        val hasEvents = parts.end() || report.events.isNotEmpty()
+        val hasEvents = parts.show() || report.events.isNotEmpty()
         requests.get().showRead(wallet, hasEvents)
         if (isAtEnd) {
             requests.get().onSynced()
@@ -4321,6 +4333,7 @@ class PaykitWalletService @Inject constructor(
         // The screens ask for what this brought right now, and the next read would take the wallet before them.
         if (hasEvents) withTimeoutOrNull(LISTS_FIRST) { readLists(wallet) }
         wasRead(read)
+        parts.end()
         passes.onRead(report, mayHaveSettled)
         if (report.stopped) {
             Logger.warn("Stopped Paykit feed at an event it needs handled", context = TAG)
