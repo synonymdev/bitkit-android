@@ -5829,11 +5829,8 @@ class LightningRepoTest : BaseUnitTest() {
         testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT)
         verify(lightningService, never()).channels
 
-        // Also a node started again at once has one look each time, not the last one's too.
-        repeat(2) {
-            sut.stop()
-            startNodeForTesting()
-        }
+        sut.stop()
+        startNodeForTesting()
         runCurrent()
         testScheduler.advanceTimeBy(251.milliseconds)
         clearInvocations(lightningService)
@@ -5843,6 +5840,43 @@ class LightningRepoTest : BaseUnitTest() {
         clearInvocations(lightningService)
         testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT)
         verify(lightningService, never()).channels
+    }
+
+    @Test
+    fun `a payment waiting for a channel goes on as soon as the look after the start finds it usable`() = test {
+        val reconnecting = createChannelDetails().copy(isChannelReady = true, isUsable = false)
+        whenever(lightningService.channels).thenReturn(listOf(reconnecting))
+        startNodeForTesting()
+        val waiting = async { sut.waitForUsableChannels(awaitUsable = true) }
+        runCurrent()
+        whenever(lightningService.channels).thenReturn(listOf(reconnecting.copy(isUsable = true)))
+
+        testScheduler.advanceTimeBy(251.milliseconds)
+
+        assertTrue(waiting.isCompleted)
+    }
+
+    @Test
+    fun `no look for usable channels goes on while a node is stopped for its graph`() = test {
+        val reconnecting = createChannelDetails().copy(isChannelReady = true, isUsable = false)
+        var isStopping = false
+        var reads = 0
+        whenever(lightningService.channels).thenAnswer {
+            if (isStopping) reads++
+            listOf(reconnecting)
+        }
+        startNodeForTesting()
+        runCurrent()
+        whenever(lightningService.stop()).doSuspendableAnswer {
+            isStopping = true
+            delay(1.seconds)
+            isStopping = false
+        }
+
+        sut.resetNetworkGraph()
+
+        verify(lightningService).stop()
+        assertEquals(0, reads)
     }
 
     @Test

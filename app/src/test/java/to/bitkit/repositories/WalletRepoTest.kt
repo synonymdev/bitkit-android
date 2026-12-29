@@ -2373,62 +2373,6 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the spending limit follows the published channels, also when the balances were read before them`() = test {
-        fun channelWith(sats: ULong) = mock<ChannelDetails> {
-            on { isChannelReady } doReturn true
-            on { isUsable } doReturn true
-            on { nextOutboundHtlcLimitMsat } doReturn sats * 1_000uL
-        }
-        val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
-        whenever(lightningRepo.lightningState).thenReturn(node)
-        sut = createSut()
-        testScheduler.runCurrent()
-
-        node.update { it.copy(channels = listOf(channelWith(9_000uL)).toImmutableList()) }
-        testScheduler.runCurrent()
-        assertEquals(9_000uL, sut.balanceState.value.maxSendLightningSats)
-
-        // The channels change while the balances are read: what the node has last counts, whether more or less.
-        whenever(lightningRepo.getChannels()).thenAnswer { node.value.channels }
-        listOf(20_000uL, 2_000uL).forEach { published ->
-            whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).doSuspendableAnswer {
-                node.update { it.copy(channels = listOf(channelWith(published)).toImmutableList()) }
-                Result.success(BalanceState(maxSendLightningSats = 9_000uL))
-            }
-            sut.syncBalances()
-            assertEquals(published, sut.balanceState.value.maxSendLightningSats)
-
-            sut.loadFromCache()
-            testScheduler.runCurrent()
-            assertEquals(published, sut.balanceState.value.maxSendLightningSats)
-        }
-    }
-
-    @Test
-    fun `the spending limit is the node's own when channels published during a read are older`() = test {
-        fun channelWith(sats: ULong) = mock<ChannelDetails> {
-            on { isChannelReady } doReturn true
-            on { isUsable } doReturn true
-            on { nextOutboundHtlcLimitMsat } doReturn sats * 1_000uL
-        }
-        val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
-        whenever(lightningRepo.lightningState).thenReturn(node)
-        sut = createSut()
-        testScheduler.runCurrent()
-
-        val paidMeanwhile = listOf(channelWith(2_000uL))
-        whenever(lightningRepo.getChannels()).thenReturn(paidMeanwhile)
-        whenever(deriveBalanceStateUseCase.invoke(anyOrNull())).doSuspendableAnswer {
-            node.update { it.copy(channels = listOf(channelWith(9_000uL)).toImmutableList()) }
-            Result.success(BalanceState(maxSendLightningSats = 9_000uL))
-        }
-
-        sut.syncBalances()
-
-        assertEquals(2_000uL, sut.balanceState.value.maxSendLightningSats)
-    }
-
-    @Test
     fun `refreshMaxSendLightning should derive the spending limit from the published channels`() = test {
         val syncedState = BalanceState(totalOnchainSats = 100_000u, maxSendLightningSats = 0u)
         whenever(deriveBalanceStateUseCase.invoke()).thenReturn(Result.success(syncedState))

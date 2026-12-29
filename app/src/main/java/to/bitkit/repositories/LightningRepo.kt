@@ -22,6 +22,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -1088,7 +1089,7 @@ class LightningRepo @Inject constructor(
                 // Its native handle cancels the unsent transaction through the wallet of the node about to stop,
                 // so it is dropped before the state change that ends its review.
                 reviewedPreparedSend.getAndSet(null)?.release()
-                startedChannels.getAndSet(null)?.cancel()
+                stopFollowingStartedChannels()
                 _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopping) }
                 lightningService.stop()
                 clearProbeOutcomes()
@@ -1128,6 +1129,7 @@ class LightningRepo @Inject constructor(
             Logger.warn("Resetting network graph (manual)", context = TAG)
             runSuspendCatching {
                 if (lightningService.node != null) {
+                    stopFollowingStartedChannels()
                     lightningService.stop()
                 }
                 // Propagate VSS failures: a manual reset that leaves the graph in VSS is ineffective.
@@ -2853,8 +2855,9 @@ class LightningRepo @Inject constructor(
         pollDelay: Duration = CHANNELS_USABLE_POLL_DELAY,
     ): LightningState? = withTimeoutOrNull(CHANNELS_USABLE_TIMEOUT) {
         while (!_lightningState.value.shouldStopWaitingForUsableChannels()) {
-            delay(pollDelay)
-            refreshChannelsAndPeers()
+            // Another look can find a usable one meanwhile, so this one doesn't sleep past that.
+            withTimeoutOrNull(pollDelay) { _lightningState.first { it.shouldStopWaitingForUsableChannels() } }
+                ?: refreshChannelsAndPeers()
         }
         _lightningState.value
     }
@@ -2865,6 +2868,11 @@ class LightningRepo @Inject constructor(
      */
     private fun followStartedChannels() {
         startedChannels.getAndSet(scope.launch { awaitUsableChannels(STARTED_CHANNELS_POLL_DELAY) })?.cancel()
+    }
+
+    // Before the node goes, also a read under way: it would publish what is left of the node meanwhile.
+    private suspend fun stopFollowingStartedChannels() {
+        startedChannels.getAndSet(null)?.cancelAndJoin()
     }
 
     private suspend fun waitForChannelsToLoadIfNeeded(state: LightningState): LightningState? {

@@ -176,11 +176,6 @@ class WalletRepo @Inject constructor(
                 .collect { coroutineScope { launch { syncBalances(isAfterPayment = true) } } }
         }
         repoScope.launch {
-            lightningRepo.lightningState.map { it.channels }
-                .distinctUntilChanged()
-                .collect { refreshMaxSendLightning() }
-        }
-        repoScope.launch {
             hwWalletRepo.wallets.collect { wallets ->
                 _balanceState.update { state -> state.copy(hardwareWallets = wallets.map { it.toBalance() }) }
             }
@@ -592,15 +587,6 @@ class WalletRepo @Inject constructor(
         it.copy(maxSendLightningSats = maxSendSats)
     }
 
-    // Reading the balances can take seconds, and the channels change meanwhile, as when a peer is back after a start.
-    private fun withLatestChannels(balance: BalanceState): BalanceState {
-        val channels = lightningRepo.getChannels()?.ifEmpty { null } ?: return balance
-        val spark = sparkRepo.state.value
-        return balance.copy(
-            maxSendLightningSats = maxOf(channels.totalNextOutboundHtlcLimitSats(), spark.sendableSats),
-        )
-    }
-
     /**
      * [isAfterPayment] keeps the shown savings limits, see [DeriveBalanceStateUseCase.invoke], and reads nothing
      * before there is a live balance: the start reads it, and a full read here could hold up the payment's handling.
@@ -611,7 +597,6 @@ class WalletRepo @Inject constructor(
                 // Both under the lock: a payment during the first read is read after it, from what that read showed.
                 if (isAfterPayment && !hasLiveBalance) return@withLock
                 val result = deriveBalanceStateUseCase(_balanceState.value.takeIf { isAfterPayment })
-                    .map(::withLatestChannels)
                 val channels = lightningRepo.lightningState.value.channels
                 balanceMutex.withLock publish@{
                     val balance = result.getOrElse {
