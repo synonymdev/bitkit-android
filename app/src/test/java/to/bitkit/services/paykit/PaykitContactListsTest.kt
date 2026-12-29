@@ -1447,7 +1447,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `a save that fails sends nothing and leaves its list for the next`() = test {
         val wallet = wallet()
-        open(wallet = wallet)
+        val following = open(wallet = wallet)
         seen()
         keptPeer = { KeptPeer.NOT_KEPT }
 
@@ -1456,12 +1456,40 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.contactsSaved()
         read()
         assertEquals(emptyList(), seen())
+
+        // Also when the wallet closes before the save ends.
+        sut.contactsSaving(wallet, listOf(BOB))
+        runCurrent()
+        close(following)
+        sut.contactsSaved()
+        open(wallet = wallet)
+        assertEquals(emptyList(), seen())
         assertFalse("withdraw" in steps, "Bob got none")
 
         sut.contactsSaving(wallet, listOf(BOB))
         save(wallet, BOB_BYTES)
         assertEquals(listOf(BOB to list(2)), seen())
         assertEquals(2, addresses)
+    }
+
+    @Test
+    fun `a contact removed in another app keeps no list from before a save that failed`() = test {
+        canReceive = false
+        val wallet = wallet()
+        open(wallet = wallet)
+        assertEquals(1, seen().size)
+        peers.clear()
+        keptPeer = { KeptPeer.NOT_KEPT }
+
+        canReceive = true
+        sut.contactsSaving(wallet, listOf(ALICE))
+        runCurrent()
+        assertEquals(2, addresses, "Lightning makes another list")
+        sut.contactsSaved()
+        runCurrent()
+
+        assertEquals(1, steps.count { it == "withdraw" })
+        assertEquals(emptyList(), seen())
     }
 
     @Test

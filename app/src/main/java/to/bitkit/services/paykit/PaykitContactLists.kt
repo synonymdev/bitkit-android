@@ -216,9 +216,6 @@ class PaykitContactLists internal constructor(
     // Until a pass sent their list, for which it needn't read the contacts.
     private val added = ConcurrentHashMap<String, AddedContact>()
 
-    // Whose save failed since the app started: the list made for it stays for the next save.
-    private val unsaved = ConcurrentHashMap.newKeySet<String>()
-
     // The contacts whose list the open wallet couldn't send, so one nobody can reach isn't tried at each pass.
     private val sendPauses = ConcurrentHashMap<String, SendPause>()
 
@@ -293,13 +290,11 @@ class PaykitContactLists internal constructor(
     /** One of the contacts of a save that goes on was saved. */
     fun contactSaved(wallet: NativeWallet, contact: String) {
         removedLater.remove(contact)
-        unsaved.remove(contact)
         added[contact] = AddedContact(wallet, isSaved = true)
     }
 
     /** A save of contacts ended, also when it failed. Those it saved hold no list yet. */
     fun contactsSaved() {
-        unsaved += added.filterValues { !it.isSaved }.keys
         added.values.removeIf { !it.isSaved }
         contactsVersion.incrementAndGet()
         passes.update { it?.plus(1) }
@@ -581,6 +576,7 @@ class PaykitContactLists internal constructor(
             .onFailure {
                 if (it is WalletException.Closed) throw it
                 warn("Failed to send a contact their payment list", it)
+                change { record -> record.copy(lists = record.lists + (contact to list.copy(isGiven = true))) }
                 pauseSending(contact)
                 if (isEndpointReused(it)) forget(contact)
             }
@@ -802,8 +798,9 @@ class PaykitContactLists internal constructor(
 
     private fun give(contact: String, list: PaykitContactList) = change {
         val hashes = it.paymentHashes[contact].orEmpty() + listOfNotNull(list.invoice?.paymentHash)
+        val isGiven = list.isGiven || it.lists[contact]?.run { isSent || isGiven } == true
         it.copy(
-            lists = it.lists + (contact to list),
+            lists = it.lists + (contact to list.copy(isGiven = isGiven)),
             paymentHashes = it.paymentHashes + (contact to hashes.takeLast(MAX_PAYMENT_HASHES)),
         )
     }
@@ -853,7 +850,8 @@ class PaykitContactLists internal constructor(
     // Paykit goes on renewing the list of a contact another app of the user removed or blocked. What was read can lack
     // one who still is a contact, so the wallet has to say it too. Whether Paykit took any withdrawal.
     private suspend fun takeBackFromRemoved(open: OpenWallet, contacts: List<String>): Boolean {
-        val others = record().lists.filter { (contact, list) -> list.isSent || contact !in unsaved } - contacts.toSet()
+        // The list made for a save that failed stays for the next one.
+        val others = record().lists.filterValues { it.isSent || it.isGiven } - contacts.toSet()
         return others.keys.count { contact ->
             mutex.withLock {
                 !isHalted() && contact in record().lists && !added.containsKey(contact) &&
@@ -951,6 +949,8 @@ data class PaykitContactList(
     val isHeld: Boolean = false,
     /** Whether Paykit took it, and so brings it to the contact. */
     val isSent: Boolean = false,
+    /** Whether the contact may hold one all the same: the one before it, or this one after a try that failed. */
+    val isGiven: Boolean = false,
 )
 
 @Serializable
