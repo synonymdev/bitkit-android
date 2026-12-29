@@ -2289,9 +2289,8 @@ class LightningRepo @Inject constructor(
             // Read before the checks, so a send of either rail recorded after them refuses this one at submission.
             val ldkRecordsBefore = ldkSendRecords.get()
             val sparkRecordsBefore = sparkRepo.sendRecordMark()
-            val waitsForNode = !sparkOnly
-            var isListAwaited = false
-            runSuspendCatching { earlierNodeSend(bolt11, paymentHash, waitsForNode) { isListAwaited = !waitsForNode } }
+            val nodeRecheck = NodeRecheck(bolt11, paymentHash)
+            runSuspendCatching { earlierNodeSend(bolt11, paymentHash, waitsForNode = !sparkOnly, nodeRecheck) }
                 .getOrElse {
                     // Nothing is authorized or admitted yet, so the payment starts over once the node can list its
                     // sends: the rail is picked again, and an earlier node send of the invoice is found.
@@ -2317,33 +2316,16 @@ class LightningRepo @Inject constructor(
             var isRefused = false
             var railBefore: LightningRail? = null
             var isChecked = false
-            // The node a Spark-only send didn't wait for can list a send of the invoice until Spark sends.
-            var nodeRefusal: Throwable? = null
-            val isFreeOnNode: suspend () -> Boolean = {
-                nodeRefusal = runSuspendCatching {
-                    if (isListAwaited && isKeptNodeSend(bolt11, key, needsAll = true)) {
-                        Logger.warn("Refused a Spark send of '$key', the node listed one meanwhile", context = TAG)
-                        throw PaymentPendingException(paymentHash ?: key)
-                    }
-                }.exceptionOrNull()
-                nodeRefusal == null
-            }
             val authorizeSend: suspend () -> Boolean = authorize@{
                 // Spark's check right before it sends, and its retry of a send whose leaves it couldn't select, keep
                 // the send's admission and recheck only the caller's check at submission, which has no side effects:
-                // the whole check for a caller that rechecks it, else its check at submission. What the node listed
-                // meanwhile is checked each time.
+                // the whole check for a caller that rechecks it, else its check at submission.
                 if (isChecked) {
-                    val isStillAuthorized = if (rechecksBeforeSend) {
-                        onBeforeSend(LightningRail.Spark)
-                    } else {
-                        isAuthorizedAtSubmission?.invoke() ?: true
-                    }
-                    return@authorize isStillAuthorized && isFreeOnNode()
+                    if (rechecksBeforeSend) return@authorize onBeforeSend(LightningRail.Spark)
+                    return@authorize isAuthorizedAtSubmission?.invoke() ?: true
                 }
                 isChecked = true
-                val isAuthorized = onBeforeSend(LightningRail.Spark).also { if (it) requireWalletRestoreComplete() } &&
-                    isFreeOnNode()
+                val isAuthorized = onBeforeSend(LightningRail.Spark).also { if (it) requireWalletRestoreComplete() }
                 if (isAuthorized) {
                     isAdmitted = admitSend(key, LightningRail.Spark) {
                         (ldkSendRecordedAt[key] ?: 0L) > ldkRecordsBefore ||
@@ -2363,7 +2345,8 @@ class LightningRepo @Inject constructor(
                     DEFAULT_ROUTING_FEE_BASE_MSAT.safe()
             }
             return try {
-                sparkRepo.payInvoice(bolt11, sats, paymentDeadlineAt, maxTotalFeeMsat, authorizeSend)
+                sparkRepo
+                    .payInvoice(bolt11, sats, paymentDeadlineAt, maxTotalFeeMsat, nodeRecheck.before(authorizeSend))
                     .onSuccess { recordSendRail(it, LightningRail.Spark) }
                     .onFailure {
                         if (it is PaymentPendingException && !isRefused) {
@@ -2374,15 +2357,12 @@ class LightningRepo @Inject constructor(
                         }
                     }
                     .let {
-                        // Spark sent nothing then. Only a repeat refused after a try that may have gone out is pending
-                        // on Spark, and stays so.
-                        val refusal = nodeRefusal.takeIf { _ -> it.exceptionOrNull() !is PaymentPendingException }
-                        if (refusal != null) return@let Result.failure(refusal)
                         // Refused for a Spark send recorded since the checks, whose completion its caller may miss.
                         val isOverlapped = isRefused && sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash)
                         if (!isOverlapped) return@let it
                         settledSparkSendOutcome(paymentHash ?: key, key, ldkRecordsBefore) ?: it
                     }
+                    .orRefusalOf(nodeRecheck)
             } finally {
                 if (isAdmitted) releaseSend(key)
             }
@@ -2440,13 +2420,13 @@ class LightningRepo @Inject constructor(
      * is thrown rather than a Pending nothing resolves. Before the node first listed its payments, the sends it made
      * earlier are unknown, so the same is thrown, as it is after a restore, until the node lists them, for an invoice
      * created before the restore. A starting node answers only once it runs, so without [waitsForNode] it isn't asked,
-     * and the kept sends have to be complete. [onUnlisted] is called when only the kept sends show none.
+     * and the kept sends have to be complete. When only those show none, [recheck] asks them again before the send.
      */
     private suspend fun earlierNodeSend(
         bolt11: String,
         paymentHash: String?,
         waitsForNode: Boolean,
-        onUnlisted: () -> Unit,
+        recheck: NodeRecheck,
     ): EarlierSend? {
         val key = ldkSendKey(bolt11, paymentHash)
         val recordsBefore = ldkSendRecords.get()
@@ -2460,7 +2440,7 @@ class LightningRepo @Inject constructor(
                 Logger.warn("Refused a Spark send of '$key' until the node lists its earlier send", context = TAG)
                 throw ServiceError.NodeNotStarted()
             }
-            onUnlisted()
+            recheck.isNeeded = !waitsForNode
             return null
         }
         val send = payments.firstOrNull {
@@ -2509,6 +2489,39 @@ class LightningRepo @Inject constructor(
         }
         return false
     }
+
+    /**
+     * Asks the kept node sends again for a Spark send of [bolt11] that went by them alone: until Spark sends, the
+     * node it didn't wait for can list one of the invoice.
+     */
+    private inner class NodeRecheck(private val bolt11: String, private val paymentHash: String?) {
+        var isNeeded = false
+
+        /** Why the last check refused the send, null when it didn't. */
+        var refusal: Throwable? = null
+            private set
+
+        /** [authorize] once the node's sends allow it, so that the caller's own check stays the last one. */
+        fun before(authorize: suspend () -> Boolean): suspend () -> Boolean = { !isRefused() && authorize() }
+
+        private suspend fun isRefused(): Boolean {
+            if (!isNeeded) return false
+            val key = ldkSendKey(bolt11, paymentHash)
+            refusal = runSuspendCatching {
+                if (isKeptNodeSend(bolt11, key, needsAll = true)) throw PaymentPendingException(paymentHash ?: key)
+            }.onFailure {
+                Logger.warn("Refused a Spark send of '$key' by what the node listed meanwhile", it, context = TAG)
+            }.exceptionOrNull()
+            return refusal != null
+        }
+    }
+
+    /**
+     * The refusal of [recheck] in place of Spark's answer that it was told not to send. A pending answer stays, as
+     * then a repeat was refused, and the try before it may have gone out.
+     */
+    private fun Result<PaymentId>.orRefusalOf(recheck: NodeRecheck): Result<PaymentId> =
+        recheck.refusal?.takeIf { exceptionOrNull() !is PaymentPendingException }?.let { Result.failure(it) } ?: this
 
     private suspend fun settledSparkSendOutcome(
         paymentHash: String,
