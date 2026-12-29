@@ -3431,13 +3431,13 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `what spark alone can pay follows its funds until the node runs`() = test {
+    fun `what spark can pay follows its funds, alone and once the node runs`() = test {
         launchWhileNodeStarts()
         val spark = MutableStateFlow(SparkState())
         whenever(sparkRepo.state).thenReturn(spark)
         whenever(sparkRepo.canSend(1uL)).thenAnswer { spark.value.canSend(1uL) }
         val sats = mutableListOf<ULong>()
-        val watching = launch { sut.sparkAloneSats.toList(sats) }
+        val watching = launch { sut.sparkAloneChanges.map { sut.sparkPayableSats() }.toList(sats) }
         runCurrent()
 
         for (balance in listOf(1_000uL, 5_000uL, 0uL, 2_000uL)) {
@@ -3445,11 +3445,28 @@ class LightningRepoTest : BaseUnitTest() {
             runCurrent()
         }
         startNodeForTesting()
+        spark.value = SparkState(isReady = true, balanceSats = 5_000uL)
+        runCurrent()
+        spark.value = SparkState(isReady = false, balanceSats = 5_000uL)
         runCurrent()
         watching.cancel()
 
-        assertEquals(listOf(0uL, 997uL, 4_987uL, 0uL, 1_995uL, 0uL), sats)
+        assertEquals(listOf(0uL, 997uL, 4_987uL, 0uL, 1_995uL, 4_987uL, 0uL), sats.withoutRepeats())
     }
+
+    @Test
+    fun `spark can pay nothing before the node runs while a channel is known`() = test {
+        launchWhileNodeStarts(knownNode.copy(knownChannelCount = 1))
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true, balanceSats = 1_000uL)))
+        whenever(sparkRepo.canSend(1uL)).thenReturn(true)
+        assertEquals(0uL, sut.sparkPayableSats())
+
+        startNodeForTesting()
+
+        assertEquals(997uL, sut.sparkPayableSats())
+    }
+
+    private fun List<ULong>.withoutRepeats() = filterIndexed { i, sats -> i == 0 || this[i - 1] != sats }
 
     @Test
     fun `a node that can't list its channels leaves their number as it was known`() = test {
@@ -3730,23 +3747,6 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a spark only send is refused once a send of the node can be missing, and goes out when none can`() = test {
-        holdNodeListing()
-        val store = launchWhileNodeStarts()
-        var sends = 0
-        stubSparkSend { sends++ }
-
-        val refused = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) {
-            store.update { it.copy(ldkSendHashesCompleteAt = null) }
-            true
-        }
-
-        assertIs<ServiceError.NodeNotStarted>(refused.exceptionOrNull())
-        assertEquals(0, sends)
-        assertFalse(sut.isSparkSend("bolt11"))
-        store.update { knownNode }
-
-    @Test
     fun `an ordinary spark send isn't tried again once the node listed a send of its invoice`() = test {
         val stores = listOf(false, true).associateWith { CacheStore(InMemoryDataStore(knownNode)) }
         for ((isListed, store) in stores) {
@@ -3766,6 +3766,23 @@ class LightningRepoTest : BaseUnitTest() {
             if (isListed) assertIs<PaymentPendingException>(payment.exceptionOrNull()) else payment.getOrThrow()
         }
     }
+
+    @Test
+    fun `a spark only send is refused once a send of the node can be missing, and goes out when none can`() = test {
+        holdNodeListing()
+        val store = launchWhileNodeStarts()
+        var sends = 0
+        stubSparkSend { sends++ }
+
+        val refused = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) {
+            store.update { it.copy(ldkSendHashesCompleteAt = null) }
+            true
+        }
+
+        assertIs<ServiceError.NodeNotStarted>(refused.exceptionOrNull())
+        assertEquals(0, sends)
+        assertFalse(sut.isSparkSend("bolt11"))
+        store.update { knownNode }
 
         val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) { true }
 

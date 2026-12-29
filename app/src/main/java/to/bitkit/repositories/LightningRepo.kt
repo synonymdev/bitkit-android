@@ -2089,7 +2089,7 @@ class LightningRepo @Inject constructor(
         return key !in cache.ldkSendHashes && !ldkSendsInFlight.containsKey(key)
     }
 
-    /** Emits at first, and whenever [canPayWithSparkAlone] may answer something else. */
+    /** Emits at first, and whenever [canPayWithSparkAlone] or [sparkPayableSats] may answer something else. */
     val sparkAloneChanges: Flow<Unit>
         get() = combine(
             _lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged(),
@@ -2097,11 +2097,15 @@ class LightningRepo @Inject constructor(
             cached,
         ) { _, _, _ -> }
 
-    /** How much Spark alone can pay now, see [canPayWithSparkAlone]: 0 while it can't. */
-    val sparkAloneSats: Flow<ULong>
-        get() = sparkAloneChanges
-            .map { if (canPayWithSparkAlone(1uL)) sparkRepo.state.value.sendableSats else 0uL }
-            .distinctUntilChanged()
+    /**
+     * How much Spark can pay now: while the node runs all it can send, else what it can pay alone, see
+     * [canPayWithSparkAlone]. 0 while it can't pay.
+     */
+    fun sparkPayableSats(): ULong {
+        val isNodeRunning = _lightningState.value.nodeLifecycleState.isRunning()
+        val canPay = if (isNodeRunning) sparkRepo.canSend(1uL) else canPayWithSparkAlone(1uL)
+        return if (canPay) sparkRepo.state.value.sendableSats else 0uL
+    }
 
     private fun paymentHash(bolt11: String): String? =
         runCatching { Bolt11Invoice.fromStr(bolt11).paymentHash() }.getOrNull()
