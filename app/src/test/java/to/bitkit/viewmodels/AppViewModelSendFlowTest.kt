@@ -8963,11 +8963,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             )
 
             sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceTimeBy(TRANSITION_SCREEN_MS - 1)
             runCurrent()
             val atOnce = if (name == "plain") 1 else 0
             verify(lightningRepo, times(atOnce)).payInvoice(eq(bolt11), anyOrNull(), anyOrNull(), any())
 
-            advanceTimeBy(TRANSITION_SCREEN_MS)
+            advanceTimeBy(1)
             runCurrent()
             verify(lightningRepo, times(1)).payInvoice(eq(bolt11), anyOrNull(), anyOrNull(), any())
             advanceUntilIdle()
