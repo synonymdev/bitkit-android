@@ -36,21 +36,21 @@ class AppCacheDataTest : BaseUnitTest() {
 
     @Test
     fun `a backup has no trace of what is known of the node on this phone`() {
-        val backedUp = AppCacheData(knownChannelCount = 0, ldkSendHashesComplete = true).withoutDeviceOnlyFields()
+        val backedUp = AppCacheData(knownChannelCount = 0, ldkSendHashesCompleteAt = 1L).withoutDeviceOnlyFields()
 
         assertNull(backedUp.knownChannelCount)
-        assertFalse(backedUp.ldkSendHashesComplete)
+        assertNull(backedUp.ldkSendHashesCompleteAt)
         val stored = json.encodeToString(backedUp)
         assertFalse("knownChannelCount" in stored)
-        assertFalse("ldkSendHashesComplete" in stored)
+        assertFalse("ldkSendHashesCompleteAt" in stored)
     }
 
     @Test
-    fun `whether the node's sends are complete is kept on this phone`() {
-        val stored = json.encodeToString(AppCacheData(ldkSendHashesComplete = true))
+    fun `when the node's sends were complete is kept on this phone`() {
+        val stored = json.encodeToString(AppCacheData(ldkSendHashesCompleteAt = 1L))
 
-        assertTrue(json.decodeFromString<AppCacheData>(stored).ldkSendHashesComplete)
-        assertFalse(json.decodeFromString<AppCacheData>("{}").ldkSendHashesComplete)
+        assertEquals(1L, json.decodeFromString<AppCacheData>(stored).ldkSendHashesCompleteAt)
+        assertNull(json.decodeFromString<AppCacheData>("{}").ldkSendHashesCompleteAt)
     }
 
     @Test

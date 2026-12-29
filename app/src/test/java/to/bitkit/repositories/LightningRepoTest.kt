@@ -2601,7 +2601,7 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Test
     fun `a payment request's node send stopped at submission leaves no record of a send`() = test {
-        val store = CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true)))
+        val store = CacheStore(InMemoryDataStore(knownNode))
         sut = repoWith(store)
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
@@ -2612,12 +2612,47 @@ class LightningRepoTest : BaseUnitTest() {
 
         // A retry on Spark while the node can't list its payments isn't refused as a possible node send.
         assertEquals(emptyList(), store.data.first().ldkSendHashes)
+        assertEquals(completeAt, store.data.first().ldkSendHashesCompleteAt, "The node's other sends are still known")
+    }
+
+    @Test
+    fun `an earlier send listed while a node send of its invoice is stopped is kept by the next listing`() = test {
+        // The node paid the invoice before its sends were kept, and hasn't listed them yet.
+        val store = CacheStore(InMemoryDataStore(AppCacheData()))
+        sut = repoWith(store)
+        whenever(lightningService.listPayments()).thenReturn(null)
+        startNodeForTesting()
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        stubQueuedNodeSend()
+        val refusal = CompletableDeferred<Unit>()
+        var checks = 0
+        val refused = async {
+            sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null) {
+                if (++checks == 2) refusal.await()
+                checks < 2
+            }
+        }
+        runCurrent()
+        // Another payment has the node list its sends while this one waits to be stopped.
+        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("bolt11", PaymentStatus.SUCCEEDED)))
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        stubSparkSend()
+        sut.payInvoice("other", 1_000uL)
+        assertNotNull(store.data.first().ldkSendHashesCompleteAt)
+
+        refusal.complete(Unit)
+
+        assertIs<ServiceError.PaymentStoppedAtSubmission>(refused.await().exceptionOrNull())
+        assertNull(store.data.first().ldkSendHashesCompleteAt, "The earlier send's hash went with the stopped one's")
+        sut.payInvoice("other", 1_000uL)
+        assertEquals(listOf("bolt11"), store.data.first().ldkSendHashes)
+        assertNotNull(store.data.first().ldkSendHashesCompleteAt)
     }
 
     @Test
     fun `a payment request's node send stopped at submission stays refused when dropping its record fails`() = test {
         val store = spy(CacheStore(InMemoryDataStore(AppCacheData(ldkSendHashesSeeded = true))))
-        doSuspendableAnswer { throw IOException("disk full") }.whenever(store).removeLdkSendHash(any(), any())
+        doSuspendableAnswer { throw IOException("disk full") }.whenever(store).removeLdkSendHash(any(), any(), any())
         sut = repoWith(store)
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
@@ -3337,9 +3372,11 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(0, store.data.first().knownChannelCount)
     }
 
+    private val completeAt = 1_700_000_000L
+
     /** What an install knows whose node ran before and listed no channel and no send. */
     private val knownNode =
-        AppCacheData(ldkSendHashesSeeded = true, ldkSendHashesComplete = true, knownChannelCount = 0)
+        AppCacheData(ldkSendHashesSeeded = true, ldkSendHashesCompleteAt = completeAt, knownChannelCount = 0)
 
     /** The app right after its launch: the node starts, and Spark is ready with 1,000 sats to send. */
     private suspend fun launchWhileNodeStarts(cache: AppCacheData = knownNode) {
@@ -3392,7 +3429,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertFalse(sut.canPayWithSparkAlone(1_000uL, "BOLT11"), "the node sent it")
         assertTrue(sut.canPayWithSparkAlone(1_000uL, "another"))
 
-        launchWhileNodeStarts(knownNode.copy(ldkSendHashesComplete = false))
+        launchWhileNodeStarts(knownNode.copy(ldkSendHashesCompleteAt = null))
         assertFalse(sut.canPayWithSparkAlone(1_000uL, "bolt11"), "a send of the node can be missing")
 
         launchWhileNodeStarts(knownNode.copy(ldkHistoryUnseededSince = restoredAt))
@@ -3418,6 +3455,69 @@ class LightningRepoTest : BaseUnitTest() {
 
             assertFalse(sut.canPayWithSparkAlone(1_000uL, "paid0"), "the node paid it, of $count")
             assertEquals(count <= MAX_SPARK_SEND_HASHES, sut.canPayWithSparkAlone(1_000uL, "another"), "$count sends")
+        }
+    }
+
+    @Test
+    fun `a listing keeps what another phone sent since the last one but reads no older invoice again`() = test {
+        val store = CacheStore(InMemoryDataStore(knownNode))
+        sut = repoWith(store)
+        val oneDay = 24L * 60 * 60
+        whenever(lightningService.listPayments()).thenReturn(
+            listOf(
+                nodeSend("later", PaymentStatus.SUCCEEDED, updatedAt = completeAt + 1),
+                nodeSend("dayBefore", PaymentStatus.PENDING, updatedAt = completeAt - oneDay),
+                nodeSend("older", PaymentStatus.SUCCEEDED, updatedAt = completeAt - oneDay - 1),
+            )
+        )
+        val startedAt = System.currentTimeMillis() / 1_000
+
+        startNodeForTesting()
+
+        // A listing keeps every send whose invoice it reads, so the older one's wasn't.
+        assertEquals(listOf("dayBefore", "later"), store.data.first().ldkSendHashes)
+        val listedAt = assertNotNull(store.data.first().ldkSendHashesCompleteAt)
+        assertTrue(listedAt >= startedAt, "The next listing would start from $listedAt")
+        sut = repoWith(store)
+        sut.setInitNodeLifecycleState()
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        assertFalse(sut.canPayWithSparkAlone(1_000uL, "later"), "another phone paid it")
+        assertTrue(sut.canPayWithSparkAlone(1_000uL, "another"))
+    }
+
+    @Test
+    fun `a listing that ends after a wipe keeps nothing for the next wallet`() = test {
+        whenever(lightningService.stop()).thenReturn(Unit)
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        stubSparkSend()
+        for (beginsDuringWipe in listOf(false, true)) {
+            val store = CacheStore(InMemoryDataStore(AppCacheData()))
+            sut = repoWith(store)
+            whenever(lightningService.listPayments()).thenReturn(null)
+            startNodeForTesting()
+            val listing = CompletableDeferred<List<PaymentDetails>>()
+            whenever(lightningService.listPayments()).doSuspendableAnswer { listing.await() }
+
+            // A payment has the node list its sends, right before the wipe or before its cache is cleared.
+            var payment: Job? = null
+            if (!beginsDuringWipe) payment = launch { sut.payInvoice("bolt11", 1_000uL) }
+            sut.setWiping(true)
+            assertTrue(sut.wipeStorage(0).isSuccess)
+            if (beginsDuringWipe) payment = launch { sut.payInvoice("bolt11", 1_000uL) }
+            runCurrent()
+            store.reset()
+            sut.setWiping(false)
+            // The next wallet is a restored one, whose own node has yet to list its sends.
+            store.update { it.copy(ldkHistoryUnseededSince = restoredAt) }
+            listing.complete(listOf(nodeSend("paid", PaymentStatus.SUCCEEDED)))
+            payment?.join()
+
+            val data = store.data.first()
+            val case = "begun during the wipe: $beginsDuringWipe"
+            assertFalse(data.ldkSendHashesSeeded, case)
+            assertEquals(restoredAt, data.ldkHistoryUnseededSince, case)
+            assertEquals(emptyList(), data.ldkSendHashes, case)
+            assertNull(data.ldkSendHashesCompleteAt, case)
         }
     }
 
@@ -3454,7 +3554,7 @@ class LightningRepoTest : BaseUnitTest() {
     fun `a spark only send of an invoice the node may have sent is refused at once`() = test {
         holdNodeListing()
         val unclear =
-            listOf(knownNode.copy(ldkSendHashes = listOf("bolt11")), knownNode.copy(ldkSendHashesComplete = false))
+            listOf(knownNode.copy(ldkSendHashes = listOf("bolt11")), knownNode.copy(ldkSendHashesCompleteAt = null))
         for (cache in unclear) {
             launchWhileNodeStarts(cache)
 
@@ -3575,7 +3675,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         sut.payInvoice("bolt11", 1_000uL)
 
-        verifyBlocking(cacheStore) { seedLdkSendHashes(listOf("PENDING", "paid")) }
+        verifyBlocking(cacheStore) { seedLdkSendHashes(eq(listOf("PENDING", "paid")), any()) }
     }
 
     @Test
@@ -4165,14 +4265,14 @@ class LightningRepoTest : BaseUnitTest() {
             }
     }
 
-    private fun nodeSend(hash: String, status: PaymentStatus) = PaymentDetails(
+    private fun nodeSend(hash: String, status: PaymentStatus, updatedAt: Long = 0) = PaymentDetails(
         id = hash,
         kind = PaymentKind.Bolt11(hash = hash, preimage = null, secret = null, description = null, bolt11 = hash),
         amountMsat = 1_000_000uL,
         feePaidMsat = null,
         direction = PaymentDirection.OUTBOUND,
         status = status,
-        latestUpdateTimestamp = 0uL,
+        latestUpdateTimestamp = updatedAt.toULong(),
     )
 
     private fun repoWith(store: CacheStore) = LightningRepo(
@@ -4236,7 +4336,8 @@ class LightningRepoTest : BaseUnitTest() {
                 failed = eq(setOf("failed")),
                 listed = eq(setOf("pending", "paid", "failed")),
                 live = eq(setOf("pending")),
-                sends = eq(mapOf("pending" to null, "paid" to null)),
+                sends = argThat { isWhole && expiries == mapOf<String, Long?>("pending" to null, "paid" to null) },
+                isWalletCurrent = any(),
                 isLive = any(),
             )
         }

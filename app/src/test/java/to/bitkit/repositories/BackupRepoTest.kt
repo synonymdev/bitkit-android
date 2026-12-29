@@ -2409,14 +2409,14 @@ class BackupRepoTest : BaseUnitTest() {
     @Test
     fun `a metadata backup has no trace of what is known of the node on this phone`() = test {
         stubMetadataBackupReads()
-        cacheData.update { it.copy(knownChannelCount = 0, ldkSendHashesComplete = true) }
+        cacheData.update { it.copy(knownChannelCount = 0, ldkSendHashesCompleteAt = 1L) }
         val dataCaptor = argumentCaptor<ByteArray>()
 
         sut.triggerBackup(BackupCategory.METADATA)
 
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), dataCaptor.capture()) }
         assertFalse("knownChannelCount" in dataCaptor.firstValue.decodeToString())
-        assertFalse("ldkSendHashesComplete" in dataCaptor.firstValue.decodeToString())
+        assertFalse("ldkSendHashesCompleteAt" in dataCaptor.firstValue.decodeToString())
     }
 
     @Test
@@ -2466,7 +2466,7 @@ class BackupRepoTest : BaseUnitTest() {
             cacheData.update(it.getArgument<(AppCacheData) -> AppCacheData>(0))
         }
 
-        cacheData.update { it.copy(knownChannelCount = 0, ldkSendHashesComplete = true) }
+        cacheData.update { it.copy(knownChannelCount = 0, ldkSendHashesCompleteAt = 1L) }
 
         sut.performFullRestoreFromLatestBackup().getOrThrow()
 
@@ -2474,7 +2474,7 @@ class BackupRepoTest : BaseUnitTest() {
         assertNotNull(cacheData.value.ldkHistoryUnseededSince)
         assertNotNull(cacheData.value.sparkRestoredAt)
         assertNull(cacheData.value.knownChannelCount)
-        assertFalse(cacheData.value.ldkSendHashesComplete)
+        assertNull(cacheData.value.ldkSendHashesCompleteAt)
     }
 
     @Test
@@ -8909,18 +8909,19 @@ class BackupRepoTest : BaseUnitTest() {
                 metadata = listOf(preActivityMetadata()),
                 cache = AppCacheData(
                     onchainAddress = publicAddress,
+                    ldkSendHashes = listOf("hash"),
                     knownChannelCount = 0,
-                    ldkSendHashesComplete = true,
+                    ldkSendHashesCompleteAt = 1L,
                 ),
             ),
         )
-        cacheData.update { it.copy(knownChannelCount = 1, ldkSendHashesComplete = true) }
+        cacheData.update { it.copy(knownChannelCount = 1, ldkSendHashesCompleteAt = 1L) }
 
         sut.performFullRestoreFromLatestBackup().getOrThrow()
 
-        assertNotNull(cacheData.value.sparkRestoredAt, "the metadata restore ran")
+        assertEquals(listOf("hash"), cacheData.value.ldkSendHashes, "the metadata was restored")
         assertNull(cacheData.value.knownChannelCount)
-        assertFalse(cacheData.value.ldkSendHashesComplete)
+        assertNull(cacheData.value.ldkSendHashesCompleteAt)
     }
 
     @Test
