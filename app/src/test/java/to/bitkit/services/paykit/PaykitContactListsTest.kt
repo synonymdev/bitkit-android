@@ -1496,10 +1496,13 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         refusals += "endpoint_reused"
         read()
         assertEquals(0, refusals.size)
+        peers.clear()
+        sut.allowList(wallet)
+        read()
         assertFalse("withdraw" in steps, "Still a contact")
 
-        peers.clear()
-        now += 15.minutes
+        // Also while the next try to send her one waits.
+        keptPeer = { KeptPeer.NOT_KEPT }
         read()
 
         assertEquals(1, steps.count { it == "withdraw" })

@@ -546,7 +546,7 @@ class PaykitContactLists internal constructor(
         var list = withFreshInvoice(open, contact, kept)
         if (!isStillTheirs(contact, list)) {
             Logger.info("Dropped a contact's payment list, as another phone took its address", context = TAG)
-            forget(contact)
+            dropRefused(contact)
             passes.update { it?.plus(1) }
             return false
         }
@@ -582,7 +582,7 @@ class PaykitContactLists internal constructor(
                 if (it is WalletException.Closed) throw it
                 warn("Failed to send a contact their payment list", it)
                 pauseSending(contact)
-                if (isEndpointReused(it)) forget(contact)
+                if (isEndpointReused(it)) dropRefused(contact)
             }
         return result.isSuccess
     }
@@ -640,7 +640,7 @@ class PaykitContactLists internal constructor(
         return contacts.mapNotNull { contact ->
             val list = lists[contact]
             val reason = when {
-                list == null -> "no_list"
+                list == null || list.isRefused -> "no_list"
                 contact in paid -> paid.getValue(contact)
                 list.invoice?.let { it.expiresAtMs <= clock.nowMs() } == true -> "invoice_expired"
                 list.invoice?.let { isPayable(it) } == false -> "invoice_unpayable"
@@ -893,13 +893,10 @@ class PaykitContactLists internal constructor(
         return true
     }
 
-    // They can still hold the one before it, which the next one replaces, or a withdrawal once they are no contact.
-    private fun forget(contact: String) = change {
-        val mayHoldOne = it.lists[contact]?.run { isSent || isGiven } == true
-        it.copy(
-            lists = it.lists - contact,
-            withdrawing = if (mayHoldOne) it.withdrawing + contact else it.withdrawing,
-        )
+    // The next pass makes another. That they may hold the one before it stays noted, for when they are no contact.
+    private fun dropRefused(contact: String) = change {
+        val refused = it.lists[contact]?.takeIf { list -> list.isGiven }?.copy(isRefused = true)
+        it.copy(lists = if (refused == null) it.lists - contact else it.lists + (contact to refused))
     }
 
     private fun peer(contact: String): ByteArray = checkNotNull(PubkyPublicKeyFormat.toBytes(contact))
@@ -962,6 +959,8 @@ data class PaykitContactList(
     val isSent: Boolean = false,
     /** Whether the contact may hold one all the same: the one before it, or this one since the first try to send it. */
     val isGiven: Boolean = false,
+    /** Whether it can't go out any more, so it is replaced. */
+    val isRefused: Boolean = false,
 )
 
 @Serializable
