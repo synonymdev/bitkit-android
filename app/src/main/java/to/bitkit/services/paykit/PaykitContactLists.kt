@@ -849,7 +849,6 @@ class PaykitContactLists internal constructor(
     // one who still is a contact, so the wallet has to say it too. Whether Paykit took any withdrawal.
     private suspend fun takeBackFromRemoved(open: OpenWallet, contacts: List<String>): Boolean {
         val others = record().lists.keys - contacts.toSet()
-        if (others.isEmpty() || !requests.get().wasLastReadToEnd(open.native)) return false
         return others.count { contact ->
             mutex.withLock {
                 !isHalted() && contact in record().lists && !added.containsKey(contact) &&
@@ -858,13 +857,17 @@ class PaykitContactLists internal constructor(
         } > 0
     }
 
-    private suspend fun isRemoved(wallet: NativeWallet, contact: String): Boolean =
-        runSuspendCatching { wallet.keptPeer(peer(contact)) }
+    // Before the feed is read to its end, the wallet doesn't know of a contact added in another app.
+    private suspend fun isRemoved(wallet: NativeWallet, contact: String): Boolean {
+        if (!requests.get().wasLastReadToEnd(wallet)) return false
+        val kept = runSuspendCatching { wallet.keptPeer(peer(contact)) }
             .onFailure {
                 if (it is WalletException.Closed) throw it
                 warn("Failed to look up who holds a payment list", it)
             }
-            .getOrNull().let { it == KeptPeer.NOT_KEPT || it == KeptPeer.BLOCKED }
+            .getOrNull()
+        return kept == KeptPeer.NOT_KEPT || kept == KeptPeer.BLOCKED
+    }
 
     // Forgotten first, so a contact whose removal is cut short gets a new list. A failure stops no removal: the passes
     // that follow try again, until Paykit kept the withdrawal and delivers it by itself. Whether it did now.

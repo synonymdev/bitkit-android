@@ -131,6 +131,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private var isMadeBySpark = false
     private var appId = byteArrayOf(1)
     private var isReadToEnd = true
+
+    /** What the wallet says of a contact, and what it says instead of its allow list. */
+    private var keptPeer: () -> KeptPeer = { KeptPeer.KEPT }
+    private var onAllowList: () -> Unit = {}
     private var enrolledAppId: () -> String? = { appId.toHex() }
     private var channels: List<String>? = listOf("channel")
 
@@ -270,7 +274,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     private suspend fun wallet(): NativeWallet {
         val wallet = mock<NativeWallet>()
         whenever(wallet.appId()).thenReturn(appId)
+        whenever(wallet.keptPeer(any())).thenAnswer { keptPeer() }
         whenever(wallet.allowList()).thenAnswer {
+            onAllowList()
             AllowList(peers = peers.toList(), deny = denied.toList(), flagged = emptyList(), inviteCodes = emptyList())
         }
         whenever(wallet.publishListTo(any(), any())).thenAnswer {
@@ -1943,7 +1949,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             val wallet = wallet()
             val following = open(wallet = wallet)
             assertEquals(1, seen().size)
-            whenever(wallet.keptPeer(ALICE_BYTES)).thenReturn(answer)
+            keptPeer = { answer }
             read()
             assertFalse("withdraw" in steps, "Still a contact as last read")
 
@@ -1970,22 +1976,20 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `a list stays while the wallet doesn't say that who holds it is no contact`() = test {
         val wallet = wallet()
         open(wallet = wallet)
-        seen()
         peers.clear()
         val answers = listOf<() -> KeptPeer>({ KeptPeer.KEPT }, { KeptPeer.UNKNOWN }, { refuse("transport") })
         for (answer in answers) {
-            whenever(wallet.keptPeer(ALICE_BYTES)).doSuspendableAnswer { answer() }
+            keptPeer = answer
             now += 15.minutes
             read()
         }
         verify(wallet, times(answers.size)).keptPeer(any())
 
-        // It can't know before it read the feed to its end.
-        whenever(wallet.keptPeer(ALICE_BYTES)).doSuspendableAnswer { KeptPeer.NOT_KEPT }
+        keptPeer = { KeptPeer.NOT_KEPT }
         isReadToEnd = false
         now += 15.minutes
         read()
-        assertFalse("withdraw" in steps)
+        assertFalse("withdraw" in steps, "It can't know before it read the feed to its end")
 
         isReadToEnd = true
         read()
@@ -1996,20 +2000,23 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `no list is taken back after a failed read of the contacts, nor from one being saved again`() = test {
         val wallet = wallet()
         open(wallet = wallet)
-        seen()
-        whenever(wallet.keptPeer(ALICE_BYTES)).doSuspendableAnswer { KeptPeer.NOT_KEPT }
-        whenever(wallet.allowList()).thenAnswer { refuse("transport") }
+        keptPeer = { KeptPeer.NOT_KEPT }
+        peers.clear()
+        onAllowList = { refuse("transport") }
         now += 15.minutes
         read()
         verify(wallet, never()).keptPeer(any())
 
-        whenever(wallet.allowList()).thenAnswer {
-            sut.contactsSaving(wallet, listOf(ALICE))
-            AllowList(peers = emptyList(), deny = emptyList(), flagged = emptyList(), inviteCodes = emptyList())
-        }
+        // The save begins while the contacts are read.
+        onAllowList = { sut.contactsSaving(wallet, listOf(ALICE)) }
         read()
         verify(wallet, never()).keptPeer(any())
         assertFalse("withdraw" in steps)
+
+        onAllowList = {}
+        sut.contactsSaved()
+        runCurrent()
+        assertEquals(1, steps.count { it == "withdraw" }, "The save failed")
     }
 
     @Test
