@@ -593,6 +593,27 @@ class ActivityRepo @Inject constructor(
         forPaymentId: String,
         syncLdkPayments: Boolean = true,
         walletId: String = WalletScope.default,
+    ): Result<Unit> = writeContact(contactPublicKey, forPaymentId, syncLdkPayments, walletId, isOnlyIfNone = false)
+
+    /** Like [setContact] for a payment of this wallet that is recorded, unless it has a contact by then. */
+    suspend fun setContactIfNone(contactPublicKey: String, forPaymentId: String): Result<Unit> = writeContact(
+        contactPublicKey,
+        forPaymentId,
+        syncLdkPayments = false,
+        walletId = WalletScope.default,
+        isOnlyIfNone = true,
+    )
+
+    /**
+     * Sets the contact as [setContact] says. With [isOnlyIfNone] it goes onto the row as that is then, as Spark or the
+     * node can settle the payment since it was read, and only where it has none.
+     */
+    private suspend fun writeContact(
+        contactPublicKey: String,
+        forPaymentId: String,
+        syncLdkPayments: Boolean,
+        walletId: String,
+        isOnlyIfNone: Boolean,
     ): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
             if (syncLdkPayments) {
@@ -609,10 +630,16 @@ class ActivityRepo @Inject constructor(
                 return@runCatching
             }
             val updatedAt = nowTimestamp().epochSecond.toULong()
-            val updatedActivity = if (PubkyPublicKeyFormat.matches(activity.contact(), normalizedKey)) {
-                activity
-            } else {
-                activity.withContact(normalizedKey, updatedAt).also {
+            val updatedActivity = when {
+                PubkyPublicKeyFormat.matches(activity.contact(), normalizedKey) -> activity
+                isOnlyIfNone -> {
+                    val id = activity.rawId()
+                    if (!coreService.activity.setStoredContactIfNone(id, walletId, normalizedKey)) return@runCatching
+                    notifyActivitiesChanged()
+                    activity.withContact(normalizedKey, updatedAt)
+                }
+
+                else -> activity.withContact(normalizedKey, updatedAt).also {
                     updateActivity(it.rawId(), it).getOrThrow()
                 }
             }
@@ -737,25 +764,26 @@ class ActivityRepo @Inject constructor(
 
     /**
      * Shows [publicKey] on the activity of [paymentId], a payment made through Paykit. Spark can record its row only
-     * after Paykit reports the payment, so the contact of a payment without a row yet is kept for it. A contact the
-     * user set or removed stays as it is. A node that isn't running is never waited for, as what Paykit tells next
-     * waits for this: its payments take the kept contact once it runs.
+     * after Paykit reports the payment, or write it from what it read before, so the contact is always kept for it
+     * too. A contact the user set or removed stays as it is. A node that isn't running is never waited for, as what
+     * Paykit tells next waits for this: its payments take the kept contact once it runs.
      */
     suspend fun setPaymentContact(publicKey: String, paymentId: String): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
-            // Kept before the link, so a row recorded between the two has its contact either way.
+            // Kept before the row is read, so one written from then on has its contact either way.
+            cacheStore.addPaykitPaymentContact(paymentId, publicKey)
             val activity = getActivityByPaymentId(paymentId) ?: getHardwareActivityByPaymentId(paymentId)
-            when (activity) {
-                null -> cacheStore.addPaykitPaymentContact(paymentId, publicKey)
-                else -> if (activity.contact() != null || isContactDetached(activity)) return@runSuspendCatching
+            if (activity != null && (activity.contact() != null || isContactDetached(activity))) {
+                return@runSuspendCatching
             }
             val walletId = activity?.walletId() ?: WalletScope.default
             val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
-            setContact(
+            writeContact(
                 publicKey,
                 forPaymentId = paymentId,
                 syncLdkPayments = walletId == WalletScope.default && isNodeRunning,
                 walletId = walletId,
+                isOnlyIfNone = true,
             ).getOrThrow()
         }
     }
