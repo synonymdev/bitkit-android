@@ -4773,7 +4773,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
 
         // A keychain that fails while the session is extended refuses nothing.
-        for (error in listOf(KeychainError.FailedToLoad("key"), PubkyException.Transport("offline"))) {
+        val keychainErrors = listOf(KeychainError.FailedToLoad("key"), AppError(KeychainError.FailedToSave("key")))
+        for (error in keychainErrors + PubkyException.Transport("offline")) {
             whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.failure(error))
             sut.start(DISPATCH_ORIGIN)
             assertTrue(sut.mayOpenLater.value, "$error")

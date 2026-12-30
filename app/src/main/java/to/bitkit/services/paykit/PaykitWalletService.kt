@@ -292,8 +292,8 @@ class PaykitWalletService @Inject constructor(
          * because this phone's keychain failed, which tells nothing about the wallet.
          */
         fun couldNotReach(error: Throwable): Boolean = error is WalletException.RetryLater || hadNoAnswer(error) ||
-            error is RingApprovalUnanswered || error is PaykitStartTooEarly || error is KeychainError ||
-            error.isTemporaryBackupFailure()
+            error is RingApprovalUnanswered || error is PaykitStartTooEarly ||
+            generateSequence(error) { it.cause }.any { it is KeychainError } || error.isTemporaryBackupFailure()
 
         /** Whether the call ended because its server gave no answer in time, so it may have done what it was to do. */
         fun hadNoAnswer(error: Throwable): Boolean =
