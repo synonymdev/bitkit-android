@@ -30,6 +30,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyContactError
+import to.bitkit.repositories.PubkyProfileChangedError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PublicPaykitRepo
@@ -393,6 +394,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         sut = createPage()
         advanceUntilIdle()
 
+        verify(pubkyRepo).prepareSignUp("pubkyalice")
         verify(pubkyRepo).fetchRemoteProfile("pubkyalice")
         assertTrue(sut.uiState.value.isRestoring)
         assertEquals("Alice", sut.uiState.value.name)
@@ -407,6 +409,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         sut = createPage()
         advanceUntilIdle()
 
+        verify(pubkyRepo).prepareSignUp("pubkyalice")
         verify(pubkyRepo).fetchRemoteProfile("pubkyalice")
     }
 
@@ -441,6 +444,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         sut.onNameChange("Alic")
         advanceUntilIdle()
         verify(pubkyRepo, times(2)).prepareSignUp(any())
+        verify(pubkyRepo).forgetRestoreBase()
     }
 
     @Test
@@ -483,6 +487,27 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         assertEquals("Error", toasts.last().title)
 
         toastJob.cancel()
+    }
+
+    @Test
+    fun `a profile that turned up at save is read again without a look`() = test {
+        clearInvocations(pubkyRepo)
+        // A second look would miss the record.
+        whenever(pubkyRepo.prepareSignUp(any())).thenReturn(Result.success(false), Result.success(true))
+        whenever(pubkyRepo.fetchRemoteProfile(any()))
+            .thenReturn(Result.success(null), Result.failure(CreateProfileTestAppError("timeout")))
+        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull()))
+            .thenReturn(Result.failure(PubkyProfileChangedError(CreateProfileTestAppError("conflict"))))
+        sut = createPage()
+        sut.onNameChange("Alice")
+        advanceUntilIdle()
+
+        sut.save()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).prepareSignUp(any())
+        verify(pubkyRepo, times(2)).fetchRemoteProfile("pubkyalice")
+        assertTrue(sut.uiState.value.remoteLookupFailed)
     }
 
     @Test

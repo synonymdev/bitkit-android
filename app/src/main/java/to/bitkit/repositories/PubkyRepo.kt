@@ -1846,13 +1846,18 @@ class PubkyRepo @Inject constructor(
 
     /**
      * For a new pubky as its profile form opens. True when it has no homeserver record: there is no profile to read
-     * then, so no earlier read is left to save against, and a sign-up within the next minute looks less.
+     * then, and a sign-up within the next minute looks less.
      */
     suspend fun prepareSignUp(publicKey: String): Result<Boolean> = runSuspendCatching {
         withContext(ioDispatcher) {
-            pubkyService.prepareSignUp(publicKey.ensurePubkyPrefix()).also { if (it) restoreBase = null }
+            pubkyService.prepareSignUp(publicKey.ensurePubkyPrefix())
         }
     }.onFailure { Logger.warn("Failed to look up the new pubky's record", it, context = TAG) }
+
+    /** Drops what an earlier read of a profile left to save against, for a form that reads none. */
+    fun forgetRestoreBase() {
+        restoreBase = null
+    }
 
     fun discardPreparedSignUp() {
         runCatching { pubkyService.discardPreparedSignUp() }

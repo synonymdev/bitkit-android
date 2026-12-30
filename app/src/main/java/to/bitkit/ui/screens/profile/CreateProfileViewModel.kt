@@ -154,8 +154,12 @@ class CreateProfileViewModel @Inject constructor(
     private suspend fun lookForNoRecord(publicKey: String): Boolean? {
         foundNoRecordAt = null
         val hasNone = lookAhead(publicKey).getOrNull()
-        // The minute the sign-up takes the answer for begins with the answer.
-        if (hasNone == true) foundNoRecordAt = clock.now()
+        if (hasNone == true) {
+            // No profile is read, so none of an earlier visit is left to save against. A renewal keeps it.
+            pubkyRepo.forgetRestoreBase()
+            // The minute the sign-up takes the answer for begins with the answer.
+            foundNoRecordAt = clock.now()
+        }
         return hasNone
     }
 
@@ -304,7 +308,11 @@ class CreateProfileViewModel @Inject constructor(
                 title = context.getString(R.string.profile__create_error),
                 description = it.profileSaveErrorText(context),
             )
-            if (it is PubkyProfileChangedError) deriveAndCheckRemote()
+            if (it is PubkyProfileChangedError) {
+                // The pubky has a profile now, so only a read of it ends the hold.
+                _uiState.update { state -> state.copy(remoteLookupFailed = true) }
+                deriveAndCheckRemote()
+            }
         }
     }
 
