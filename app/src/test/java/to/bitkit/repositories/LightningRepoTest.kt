@@ -6949,6 +6949,34 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment is asked for a last time right before its broadcast, once its receipt is kept`() = test {
+        for (isKept in listOf(true, false)) {
+            val (repo, _) = feeReviewRepo()
+            val steps = mutableListOf<String>()
+            whenever(lightningService.prepareOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), anyOrNull()))
+                .thenReturn(feeReviewPrepared { steps += "broadcast" })
+
+            val result = repo.sendOnChain(
+                "address",
+                1_000uL,
+                recheckBeforeSubmission = { steps += "recheck" },
+                onPrepared = {
+                    steps += "prepared"
+                    if (!isKept) {
+                        doSuspendableAnswer { throw AppError("disk") }
+                            .whenever(keychain).upsertString(any(), any(), any())
+                    }
+                },
+            )
+
+            assertEquals(isKept, result.isSuccess)
+            if (!isKept) assertIs<OnchainSendNotDispatchedError>(result.exceptionOrNull())
+            val sent = listOf("recheck", "broadcast").takeIf { isKept }.orEmpty()
+            assertEquals(listOf("recheck", "prepared") + sent, steps)
+        }
+    }
+
+    @Test
     fun `an approved review keeps the prepared send for its broadcast`() = test {
         val (repo, _) = feeReviewRepo()
         var releases = 0
