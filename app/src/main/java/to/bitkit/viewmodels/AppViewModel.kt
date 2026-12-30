@@ -1060,6 +1060,7 @@ class AppViewModel @Inject constructor(
                 toast(it)
             }
         }
+        viewModelScope.launch { isAuthenticated.collect { toastManager.setLocked(!it) } }
         viewModelScope.launch {
             // They would tell the next identity.
             paykitAppsRepo.signInEnds.collect {
@@ -1072,7 +1073,7 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            // Behind the lock they aren't drawn and would hold up others. A sign-out can still wait for a last backup.
+            // One told before the lock doesn't come again after it. A sign-out can still wait for a last backup.
             merge(
                 isAuthenticated.drop(1).filterNot { it },
                 paykitWalletService.signedIn.filter { it == null },

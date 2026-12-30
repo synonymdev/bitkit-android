@@ -10561,6 +10561,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a message that waits for the unlock behind another one isn't lost as the app locks`() = test {
+        // The start says once more whether the app is locked.
+        advanceTimeBy(2.seconds)
+        val toasts = showToasts()
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        val first = Toast(type = Toast.ToastType.INFO, title = "First", autoHide = true, interruptible = false)
+        val waiting = Toast(type = Toast.ToastType.INFO, title = "Paired", autoHide = true, waitsForUnlock = true)
+        sut.toast(first)
+        sut.toast(waiting)
+
+        sut.setIsAuthenticated(false)
+        advanceTimeBy(1.minutes)
+        assertNull(toasts.currentToast.value)
+
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        assertEquals(waiting, toasts.currentToast.value)
+    }
+
+    @Test
     fun `notices about allowances go as a sign-out begins, before its last backup`() = test {
         stubAllowanceToasts()
         bringToFront()
@@ -10740,6 +10761,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(toastManager.currentToast).thenReturn(toasts.currentToast)
         whenever(toastManager.enqueue(any())).thenAnswer { toasts.enqueue(it.getArgument(0)) }
         whenever(toastManager.dismiss(any())).thenAnswer { toasts.dismiss(it.getArgument(0)) }
+        whenever(toastManager.setLocked(any())).thenAnswer { toasts.setLocked(it.getArgument(0)) }
         whenever(toastManager.dismissTagged(anyVararg())).thenAnswer { call ->
             toasts.dismissTagged(*call.arguments.map { it as String }.toTypedArray())
         }

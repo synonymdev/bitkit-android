@@ -16,7 +16,7 @@ data class Toast(
     val replaceKey: String? = null,
     /**
      * Whether it waits for the unlock while the app is locked, as behind the lock it would come and go unseen. One that
-     * shows as the app locks isn't drawn any more.
+     * shows as the app locks isn't drawn any more, and comes again after the unlock.
      */
     val waitsForUnlock: Boolean = false,
     val earlierPayment: EarlierPayment? = null,
