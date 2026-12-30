@@ -81,7 +81,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -454,12 +455,16 @@ class AppViewModel @Inject constructor(
         .map { it > 0 }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** The transfers under way, null when they can't be read. */
+    /** The transfers under way, null while they can't be read, which is tried again. */
     private val knownTransfers: Flow<List<TransferEntity>?>
-        get() = transferRepo.activeTransfers.catch<List<TransferEntity>?> {
-            Logger.warn("Failed to read the transfers under way", it, context = TAG)
-            emit(null)
-        }
+        get() = transferRepo.activeTransfers
+            .map<List<TransferEntity>, List<TransferEntity>?> { it }
+            .retryWhen { error, attempt ->
+                Logger.warn("Failed to read the transfers under way", error, context = TAG)
+                emit(null)
+                delay(TRANSFERS_RETRY_DELAY * (attempt + 1).toInt())
+                true
+            }
 
     /**
      * Whether nothing of the request under review waits for the node, as Spark alone pays it. It stays so once the node
@@ -3539,8 +3544,9 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Runs a [wait] for the node, which ends once Spark alone can pay the invoice of a request, or nothing can. A
-     * payment without a request waits for the node.
+     * Runs a [wait] for the node, which ends once Spark alone can pay the invoice of a request, or nothing can. An
+     * LNURL has no invoice yet, so for that one it ends only once nothing can. A payment without a request waits for
+     * the node.
      */
     private suspend fun untilSparkAlonePays(
         payment: ContactPaymentContext,
@@ -3548,14 +3554,17 @@ class AppViewModel @Inject constructor(
         walletGeneration: Long?,
         wait: suspend () -> Unit,
     ) {
-        val sats = route.lightningSats
+        val sats = route.lightningSats?.takeIf { route.isLightningInLimits }
         val bolt11 = route.invoice?.bolt11
-        if (payment.request == null || sats == null || bolt11 == null) return wait()
+        if (payment.request == null || sats == null) return wait()
         val paysAlone = coroutineScope {
             val waiting = async { wait() }
             val paying = launch {
-                merge(lightningRepo.sparkAloneChanges, knownTransfers).first {
-                    lightningRepo.canPayWithSparkAlone(sats, bolt11) || isShortWithoutNode(route)
+                // Spark alone can pay before the transfers are read.
+                val transfers = knownTransfers.onStart { emit(null) }
+                combine(lightningRepo.sparkAloneChanges, transfers) { _, known -> known }.first { known ->
+                    bolt11 != null && lightningRepo.canPayWithSparkAlone(sats, bolt11) ||
+                        isShortWithoutNode(route, known)
                 }
             }
             select {
@@ -3574,14 +3583,14 @@ class AppViewModel @Inject constructor(
 
     /**
      * Whether Spending doesn't cover a request that only it can pay on [route], and a running node wouldn't change
-     * that. False whenever that isn't certain, as while a transfer may run. With an address the node's sync may tell of
-     * a deposit to Savings.
+     * that. False whenever that isn't certain, as while one of [transfers] runs or, with null, while they aren't known.
+     * With an address the node's sync may tell of a deposit to Savings.
      */
-    private suspend fun isShortWithoutNode(route: PaykitRouteUi): Boolean {
+    private fun isShortWithoutNode(route: PaykitRouteUi, transfers: List<TransferEntity>?): Boolean {
         val sats = route.lightningSats ?: return false
-        val bolt11 = route.invoice?.bolt11 ?: return false
-        if (!isPaidFromSpendingOnly(route)) return false
-        return lightningRepo.isShortWithSparkAlone(sats, bolt11) && knownTransfers.first()?.isEmpty() == true
+        if (!isPaidFromSpendingOnly(route) || transfers?.isEmpty() != true) return false
+        // Asked last, as Spark can change while the transfers are read.
+        return lightningRepo.isShortWithSparkAlone(sats, route.invoice?.bolt11)
     }
 
     private fun isPaidFromSpendingOnly(route: PaykitRouteUi): Boolean =
@@ -9447,6 +9456,9 @@ class AppViewModel @Inject constructor(
 
         /** How long the review waits for the limits of an LNURL. */
         private val LNURL_LIMITS_WAIT = 9.seconds
+
+        /** After how long the transfers under way are read again when that failed, longer each time. */
+        private val TRANSFERS_RETRY_DELAY = 1.seconds
 
         /** Why Spending may have to pay another way, or at another fee, than the user reviewed. */
         private val SPENDING_CHANGES = setOf(
