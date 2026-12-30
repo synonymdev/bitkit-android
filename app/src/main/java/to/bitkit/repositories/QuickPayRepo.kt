@@ -507,13 +507,15 @@ class QuickPayRepo @Inject constructor(
                 emitPendingLocked(op)
                 return@withLock
             }
-            val match = rows?.let { pickLedgerMatch(record, it) }
+            val match = settlingRow(record, rows)
+            val feePaidMsat = match?.feePaidMsat
             when (match?.status) {
                 QuickPayReconcileRow.Status.SUCCEEDED -> {
                     signalCompletionLocked(
                         paymentId = record.paymentId,
                         paymentHash = invoiceHash,
                         success = true,
+                        feePaidMsat = feePaidMsat,
                     )
                 }
                 QuickPayReconcileRow.Status.FAILED -> {
@@ -804,8 +806,9 @@ class QuickPayRepo @Inject constructor(
             return true
         }
         val record = spend.matching(invoiceHash)
-        val applied = if (record != null && rows != null) {
-            applyAmbiguousLookupLocked(record, rows, duplicate)
+        val match = record?.let { settlingRow(it, rows) }
+        val applied = if (record != null && match != null) {
+            applyAmbiguousLookupLocked(record, match, duplicate)
         } else {
             AmbiguousApply.UNCHANGED
         }
@@ -817,7 +820,7 @@ class QuickPayRepo @Inject constructor(
         }
         if (op == null) return false
         when (applied) {
-            AmbiguousApply.SUCCEEDED -> emitSuccessLocked(op, feePaidMsat = null)
+            AmbiguousApply.SUCCEEDED -> emitSuccessLocked(op, feePaidMsat = match?.feePaidMsat)
             AmbiguousApply.ALREADY_PAID -> emitErrorLocked(op, QuickPayAlreadyPaidError(), paymentRequest)
             AmbiguousApply.FAILED,
             AmbiguousApply.UNCHANGED,
@@ -881,7 +884,7 @@ class QuickPayRepo @Inject constructor(
         val record = ledger.records[index]
         if (unsentRefunds[record.invoicePaymentHash]?.reservation == record) return QuickPayCompletionOutcome.None
         val op = opsByKey[record.invoicePaymentHash] ?: record.paymentId?.let { opsByKey[it] }
-        if (!success && isFailureContradictedByLdk(record, rows)) {
+        if (!success && isFailureContradicted(record, rows)) {
             return QuickPayCompletionOutcome.None
         }
         if (!success && !isAttributedFailure(record, op, paymentId, paymentHash)) {
@@ -927,14 +930,30 @@ class QuickPayRepo @Inject constructor(
         )
     }
 
-    private fun isFailureContradictedByLdk(
+    /**
+     * The payment that settles [record], as paid once Spark told so and else as [rows] have it. Asked after [rows] were
+     * read, as they can still show only an earlier try that failed.
+     */
+    private fun settlingRow(record: QuickPayLedgerRecord, rows: List<QuickPayReconcileRow>?): QuickPayReconcileRow? {
+        val paid = lightningRepo.toldSparkSuccess(record.invoicePaymentHash)
+            ?: return rows?.let { pickLedgerMatch(record, it) }
+        return QuickPayReconcileRow(
+            paymentId = record.invoicePaymentHash,
+            invoicePaymentHash = record.invoicePaymentHash,
+            isOutboundBolt11 = true,
+            status = QuickPayReconcileRow.Status.SUCCEEDED,
+            feePaidMsat = paid.feePaidMsat,
+        )
+    }
+
+    private fun isFailureContradicted(
         record: QuickPayLedgerRecord,
         rows: List<QuickPayReconcileRow>?,
     ): Boolean {
         // ldk-node keys outbound bolt11 payments by invoice hash, so a delayed failure event from an
         // older same-hash attempt is indistinguishable by payload. Trust the current LDK row instead:
         // if it is pending or succeeded, this failure signal is stale and must not settle the record.
-        val match = rows?.let { pickLedgerMatch(record, it) } ?: return false
+        val match = settlingRow(record, rows) ?: return false
         return match.status != QuickPayReconcileRow.Status.FAILED
     }
 
@@ -962,10 +981,9 @@ class QuickPayRepo @Inject constructor(
 
     private suspend fun applyAmbiguousLookupLocked(
         record: QuickPayLedgerRecord,
-        rows: List<QuickPayReconcileRow>,
+        match: QuickPayReconcileRow,
         duplicate: Boolean,
     ): AmbiguousApply {
-        val match = pickLedgerMatch(record, rows) ?: return AmbiguousApply.UNCHANGED
         return when (match.status) {
             QuickPayReconcileRow.Status.PENDING -> AmbiguousApply.UNCHANGED
             QuickPayReconcileRow.Status.SUCCEEDED -> {
@@ -1003,7 +1021,13 @@ class QuickPayRepo @Inject constructor(
         val live = opsByKey.values.map { it.invoiceHash }.toSet()
         val unsent = unsentRefunds.values.map { it.reservation }.toSet()
         spend.applyReconcile(rows, live, unsent) { record, match ->
-            isAttributedFailure(record, opsByKey[record.invoicePaymentHash], match.paymentId, match.invoicePaymentHash)
+            !isFailureContradicted(record, rows) &&
+                isAttributedFailure(
+                    record,
+                    opsByKey[record.invoicePaymentHash],
+                    match.paymentId,
+                    match.invoicePaymentHash,
+                )
         }
     }
 
@@ -1351,6 +1375,8 @@ data class QuickPayReconcileRow(
     val invoicePaymentHash: String,
     val isOutboundBolt11: Boolean,
     val status: Status,
+    /** What it cost, where the one that tells of it knows. */
+    val feePaidMsat: ULong? = null,
 ) {
     enum class Status { SUCCEEDED, FAILED, PENDING }
 

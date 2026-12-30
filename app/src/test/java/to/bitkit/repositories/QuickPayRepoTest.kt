@@ -2086,6 +2086,67 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice opened again shows its payment as sent with its fee once spark told it as paid`() = test {
+        val (bolt11, hash) = testInvoice()
+        val listings = listOf(null, listOf(pendingRow(hash)), listOf(failedRow(hash)), listOf(succeededRow(hash)))
+
+        val shown = listings.map { rows ->
+            sut.reserveBound(hash, 500u).getOrThrow()
+            shownWhenToldPaidDuringLookup(bolt11, hash, rows)
+        }
+
+        assertEquals(List(listings.size) { QuickPaySessionEvent.Success(hash, amountWithFee = 503L) }, shown)
+        assertEquals(1_000L, spentCents(), "Each counts against the daily limit")
+        assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
+        verify(lightningRepo, never()).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `a send that ended with an error is shown as sent with its fee once spark told it as paid`() = test {
+        val (bolt11, hash) = testInvoice()
+        stubPayInvoiceFailure(NodeException.PaymentSendingFailed("send"))
+        val listings = listOf(null, listOf(pendingRow(hash)), listOf(failedRow(hash)), listOf(succeededRow(hash)))
+
+        val shown = listings.map { rows -> shownWhenToldPaidDuringLookup(bolt11, hash, rows) }
+
+        assertEquals(List(listings.size) { QuickPaySessionEvent.Success(hash, amountWithFee = 503L) }, shown)
+        assertEquals(1_000L, spentCents(), "Each counts against the daily limit")
+        assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
+    }
+
+    @Test
+    fun `an earlier try's failure doesn't end a payment that spark told as paid`() = test {
+        val (_, hash) = testInvoice()
+        assertNotNull(sut.reserveBound(hash, 500u).getOrThrow())
+        markSubmitted(hash, paymentId = "pid")
+        paymentRows = listOf(failedRow(hash))
+        stubToldPaid(hash)
+
+        val failed = sut.signalCompletion(paymentId = "pid", paymentHash = hash, success = false)
+
+        assertEquals(QuickPayCompletionKind.NONE, failed.kind)
+        assertEquals(250L, spentCents())
+        val paid = sut.signalCompletion(paymentId = "pid", paymentHash = hash, success = true)
+        assertEquals(QuickPayCompletionKind.SETTLED_SUCCESS, paid.kind)
+        assertEquals(250L, spentCents())
+    }
+
+    @Test
+    fun `an earlier try listed as failed doesn't free the daily limit of a payment that spark told as paid`() = test {
+        val (_, hash) = testInvoice()
+        assertNotNull(sut.reserveBound(hash, 500u).getOrThrow())
+        markSubmitted(hash, paymentId = "pid")
+        paymentRows = listOf(failedRow(hash))
+        stubToldPaid(hash)
+
+        sut.reconcileAgainstLdk()
+
+        assertEquals(250L, spentCents())
+        val paid = sut.signalCompletion(paymentId = "pid", paymentHash = hash, success = true)
+        assertEquals(QuickPayCompletionKind.SETTLED_SUCCESS, paid.kind)
+    }
+
+    @Test
     fun `a replay whose payment already ended falls back to confirm without waiting for the node`() = test {
         val (bolt11, _) = testInvoice()
         stubPayInvoiceFailure(NodeException.InvalidInvoice("node not running"))
@@ -2871,6 +2932,32 @@ class QuickPayRepoTest : BaseUnitTest() {
             val next = ledger.copy(records = ledger.records.toMutableList().also { it[index] = record })
             data.copy(quickPayLedger = next)
         }
+    }
+
+    private fun stubToldPaid(hash: String) {
+        whenever(lightningRepo.toldSparkSuccess(hash)).thenReturn(Event.PaymentSuccessful(hash, hash, null, 3_000uL))
+    }
+
+    /** What a new screen of the invoice shows when Spark tells it as paid while [rows] are read. */
+    private suspend fun shownWhenToldPaidDuringLookup(
+        bolt11: String,
+        hash: String,
+        rows: List<QuickPayReconcileRow>?,
+    ): QuickPaySessionEvent {
+        whenever(lightningRepo.toldSparkSuccess(hash)).thenReturn(null)
+        val sut = repo(
+            paymentLookup = QuickPayPaymentLookup {
+                stubToldPaid(hash)
+                rows
+            },
+        )
+        val session = QuickPaySession()
+        val shown = CompletableDeferred<QuickPaySessionEvent>()
+        sut.attach(session).test {
+            sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            shown.complete(awaitItem())
+        }
+        return shown.await()
     }
 
     private suspend fun stubPayInvoiceFailure(error: NodeException) {
