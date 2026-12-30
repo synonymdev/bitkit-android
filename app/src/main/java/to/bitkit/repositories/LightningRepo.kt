@@ -1949,10 +1949,15 @@ class LightningRepo @Inject constructor(
 
     /**
      * Takes the address types without a balance away that a restore added. False when it could not look: while a type
-     * is being changed, the history of the wallet is not complete, or the node is still starting. The caller asks
-     * again later then.
+     * is being changed, the history of the wallet is not complete, or the node has a channel or does not tell. The
+     * caller asks again later then.
+     *
+     * The node pays a closed channel to the address type that was selected when the channel was opened, and savings
+     * would not show that money without the type.
      */
     suspend fun pruneEmptyAddressTypesAfterRestore(): Boolean = withContext(bgDispatcher) {
+        // Before the list is taken: it can stay so for months, and the user can change the types meanwhile
+        if (getChannels()?.isEmpty() != true) return@withContext false
         // A change by the user has the list for itself, and so has this
         if (!isChangingAddressType.compareAndSet(false, true)) return@withContext false
         val isSameWallet = notWipedSinceNow()

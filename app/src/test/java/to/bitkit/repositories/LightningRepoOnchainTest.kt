@@ -20,6 +20,7 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
+import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
@@ -705,6 +706,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             { sut.pruneEmptyAddressTypesAfterRestore() },
         )
         for (call in calls) {
+            startNode()
             monitor("nativeSegwit", "taproot")
             loaded.clear()
             loaded += listOf(SEGWIT, TAPROOT)
@@ -897,7 +899,33 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
+    fun `no type is pruned while the node has a channel or does not tell, and the user can change them`() = test {
+        monitor("nativeSegwit", "taproot", "legacy")
+        loaded += listOf(TAPROOT, LEGACY)
+        val types = settings.value.addressTypesToMonitor
+
+        // The node does not run
+        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
+
+        startNode()
+        for (channels in listOf(listOf<ChannelDetails>(mock()), null)) {
+            whenever(lightningService.channels).thenReturn(channels)
+            assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
+        }
+        assertEquals(types, settings.value.addressTypesToMonitor)
+        assertEquals(emptyList(), steps)
+        assertTrue(sut.setMonitoring(LEGACY, enabled = false).isSuccess)
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+
+        // The last channel is gone
+        whenever(lightningService.channels).thenReturn(emptyList())
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
     fun `no type is pruned before the history is complete, and the caller asks again`() = test {
+        startNode()
         monitor("nativeSegwit", "taproot")
         whenever(starter.isHistoryComplete()).thenReturn(false)
         assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
@@ -911,6 +939,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `pruning keeps what the settings gained meanwhile, and nothing changes the types beside it`() = test {
+        startNode()
         monitor("nativeSegwit", "taproot", "legacy")
         loaded += listOf(TAPROOT, LEGACY)
         var change: Result<Unit>? = null
