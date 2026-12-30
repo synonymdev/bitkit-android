@@ -7487,6 +7487,7 @@ class PaykitWalletRequestsTest {
         receipts.add("another transfer", listOf("0xef:1"))
         receipts.add("first", listOf(credited.transfer))
         receipts.add("second", listOf(credited.transfer))
+        receipts.add("other", listOf(other.transfer))
         fun copy(
             id: String,
             holding: PaykitUsdtReceived? = null,
@@ -7511,6 +7512,9 @@ class PaykitWalletRequestsTest {
                 copy("6", receipt = "first"),
                 copy("4", receipt = "second"),
             ) to mapOf("7" to credited, "5" to other),
+            // What would replace it goes elsewhere.
+            listOf(copy("7", holding = other, isPaid = true), copy("6", receipt = "other")) to
+                mapOf("7" to credited, "6" to other),
         )
 
         cases.forEachIndexed { case, (backup, holds) ->

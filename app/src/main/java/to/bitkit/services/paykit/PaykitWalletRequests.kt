@@ -3416,6 +3416,8 @@ class PaykitWalletRequests internal constructor(
                 id in namedBy(receipted)
             if (mayTake) give(copy.usdtReceived, index)
         }
+        // One that was to be replaced stays after all, when the one replacing it went to another request.
+        orders.forEachIndexed { index, order -> give(order.usdtReceived, index) }
         return result
     }
 
