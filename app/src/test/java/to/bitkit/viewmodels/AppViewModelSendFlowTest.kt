@@ -18868,6 +18868,201 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    /** Has the USDT balance read take until the returned job ends, which then finds [balance]. */
+    private fun stubSlowUsdtBalance(balance: ULong): CompletableDeferred<Unit> {
+        val read = CompletableDeferred<Unit>()
+        whenever(usdtRepo.shouldRefresh(any())).thenReturn(true)
+        whenever { usdtRepo.refresh(any(), any()) }.doSuspendableAnswer {
+            read.await()
+            usdtState.value = UsdtWalletState(balance = balance)
+            Result.success(Unit)
+        }
+        return read
+    }
+
+    @Test
+    fun `a payment without a usdt way opens without reading the usdt balance`() = test {
+        val bolt11 = "lnbcrt1nousdtway"
+        stubSlowUsdtBalance(balance = 50_000_000u)
+        stubLightningScan(bolt11, 2_000u)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u, maxSendOnchainSats = 100_000u)
+
+        openRequest(incomingRequest(), lightningDestination(bolt11), onchainDestination(2_000u))
+
+        val request = assertIs<Sheet.Send>(sut.currentSheet.value)
+        assertEquals(SendRoute.Confirm to false, request.route to request.isPreparing)
+        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+        sut.hideSheet()
+        advanceUntilIdle()
+
+        openContact(private = { listOf(onchainDestination(1u)) })
+
+        assertEquals(SendRoute.Amount, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        verify(usdtRepo, never()).refresh(any(), any())
+    }
+
+    @Test
+    fun `a payment in sats that bitcoin covers opens before the usdt balance, which then changes nothing`() = test {
+        val bolt11 = "lnbcrt1coveredbybitcoin"
+        stubLightningScan(bolt11, 2_000u)
+        val fromSpending = BalanceState(maxSendLightningSats = 100_000u)
+        val fromSavings = BalanceState(maxSendOnchainSats = 100_000u)
+        for ((balance, source) in listOf(
+            fromSpending to SendMethod.LIGHTNING,
+            fromSavings to SendMethod.ONCHAIN,
+        )) {
+            for (isRequest in listOf(true, false)) {
+                val read = stubSlowUsdtBalance(balance = 50_000_000u)
+                usdtState.value = UsdtWalletState()
+                balanceState.value = balance
+                val bitcoin = if (source == SendMethod.LIGHTNING) {
+                    lightningDestination(bolt11)
+                } else {
+                    onchainDestination(2_000u)
+                }
+                if (isRequest) {
+                    openRequest(incomingRequest(), bitcoin, usdtDestination(2_000_000u))
+                } else {
+                    openContact(private = { listOf(bitcoin, usdtDestination(1u)) })
+                }
+
+                val case = "$source, request $isRequest"
+                val sheet = assertIs<Sheet.Send>(sut.currentSheet.value, case)
+                assertEquals(if (isRequest) SendRoute.Confirm else SendRoute.Amount, sheet.route, case)
+                assertFalse(sheet.isPreparing, case)
+                val shown = sut.sendUiState.value
+                assertEquals(false to source, shown.paykitUsesUsdt to shown.payMethod, case)
+
+                read.complete(Unit)
+                advanceUntilIdle()
+
+                assertEquals(shown, sut.sendUiState.value, case)
+                assertEquals(sheet, sut.currentSheet.value, case)
+                sut.hideSheet()
+                advanceUntilIdle()
+            }
+        }
+    }
+
+    @Test
+    fun `a request the usdt balance decides on waits for it and goes by the current one`() = test {
+        val dollars = incomingRequest(Amount("usd", "2.50"))
+        for ((request, savings) in listOf(dollars to 100_000uL, incomingRequest() to 0uL)) {
+            for ((before, after) in listOf(0uL to 2_500_000uL, 2_500_000uL to 0uL)) {
+                val case = "${request.amount.asset}, $before to $after"
+                val read = stubSlowUsdtBalance(balance = after)
+                usdtState.value = UsdtWalletState(balance = before)
+                balanceState.value = BalanceState(maxSendOnchainSats = savings)
+
+                openRequest(request, onchainDestination(2_000u), usdtDestination(2_500_000u))
+                assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing, case)
+
+                read.complete(Unit)
+                advanceUntilIdle()
+
+                assertEquals(after > 0uL, sut.sendUiState.value.paykitUsesUsdt, case)
+                val route = if (after > 0uL) SendRoute.UsdtReview else SendRoute.Confirm
+                assertEquals(route, assertIs<Sheet.Send>(sut.currentSheet.value).route, case)
+                sut.hideSheet()
+                advanceUntilIdle()
+            }
+        }
+    }
+
+    @Test
+    fun `a request only usdt pays opens on amount or its review by the current balance`() = test {
+        for ((before, after) in listOf(0uL to 2_500_000uL, 2_500_000uL to 0uL)) {
+            val read = stubSlowUsdtBalance(balance = after)
+            usdtState.value = UsdtWalletState(balance = before)
+
+            openRequest(incomingRequest(PaykitUsdtProfile.amount(2_500_000u)), usdtDestination(2_500_000u))
+            assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+            read.complete(Unit)
+            advanceUntilIdle()
+
+            val route = if (after > 0uL) SendRoute.UsdtReview else SendRoute.Amount
+            assertEquals(route, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `switching to usdt waits for its balance on the source shown`() = test {
+        val read = stubSlowUsdtBalance(balance = 50_000_000u)
+        usdtState.value = UsdtWalletState()
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        openRequest(incomingRequest(), onchainDestination(2_000u), usdtDestination(2_000_000u))
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Usdt))
+            advanceUntilIdle()
+
+            val waiting = sut.sendUiState.value
+            assertTrue(waiting.isFundingSourceLoading)
+            assertFalse(waiting.paykitUsesUsdt)
+            assertFalse(sut.onSendSwipeRelease(waiting))
+            expectNoEvents()
+
+            read.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.ShowPaykitConfirmation(SendRoute.UsdtReview), awaitItem())
+        }
+        val switched = sut.sendUiState.value
+        assertTrue(switched.paykitUsesUsdt)
+        assertTrue(switched.isAmountInputValid)
+        assertFalse(switched.isFundingSourceLoading)
+    }
+
+    @Test
+    fun `leaving a contact's amount ends a switch to usdt that waits for its balance`() = test {
+        val read = stubSlowUsdtBalance(balance = 50_000_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        openContact(private = { listOf(onchainDestination(1u), usdtDestination(1u)) })
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Usdt))
+        advanceUntilIdle()
+
+        sut.onAmountLeft()
+        read.complete(Unit)
+        advanceUntilIdle()
+
+        assertFalse(sut.sendUiState.value.paykitUsesUsdt)
+        assertFalse(sut.sendUiState.value.isFundingSourceLoading)
+    }
+
+    @Test
+    fun `closing a payment ends its usdt balance read and the switch that waits for it`() = test {
+        val bolt11 = "lnbcrt1afterusdtread"
+        stubLightningScan(bolt11, 2_000u)
+        var isEnded = false
+        whenever(usdtRepo.shouldRefresh(any())).thenReturn(true)
+        whenever { usdtRepo.refresh(any(), any()) }.doSuspendableAnswer {
+            try {
+                awaitCancellation()
+            } finally {
+                isEnded = true
+            }
+        }
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u, maxSendOnchainSats = 100_000u)
+        openRequest(incomingRequest(), onchainDestination(2_000u), usdtDestination(2_000_000u))
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Usdt))
+        advanceUntilIdle()
+        assertFalse(isEnded)
+
+        sut.hideSheet()
+        advanceUntilIdle()
+        assertTrue(isEnded)
+
+        // The next payment takes its own switch at once.
+        openRequest(incomingRequest(id = 2), lightningDestination(bolt11), onchainDestination(2_000u))
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertFalse(sut.sendUiState.value.paykitUsesUsdt)
+    }
+
     @Test
     fun `fixed dollar request opens confirmation whether or not USDT is enabled`() = test {
         for (enabled in listOf(false, true)) {

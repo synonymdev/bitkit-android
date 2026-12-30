@@ -562,6 +562,10 @@ class AppViewModel @Inject constructor(
     private var contactQuoteJob: Job? = null
     private var onchainSendRefreshJob: Job? = null
 
+    /** Reads the USDT balance beside a payment that offers USDT; see [awaitUsdtBalance]. */
+    @Volatile
+    private var usdtRefreshJob: Job? = null
+
     @Volatile
     private var sendStateGeneration = 0L
     private var paykitAmountConversion = PaykitAmountConversion()
@@ -3126,8 +3130,7 @@ class AppViewModel @Inject constructor(
         if (currentSheet.value !== sheet) return
         activeContactPayment = payment
         requireCurrentPaymentPreparation(walletGeneration)
-        if (usdtRepo.shouldRefresh(isUsdtEnabled.value)) usdtRepo.refresh(history = false)
-        requireCurrentPaymentPreparation(walletGeneration)
+        refreshUsdtBalance(route)
         applyPaykitRoute(payment, route)
         if (currentSheet.value !== sheet || activeContactPayment !== payment) return
         if (sheet is Sheet.Send) {
@@ -3407,7 +3410,7 @@ class AppViewModel @Inject constructor(
         }
         untilSparkAlonePays(payment, route, walletGeneration) { awaitRouteBalances(route, walletGeneration) }
         if (currentSheet.value !== sheet || activeContactPayment !== payment) return
-        if (usdtRepo.shouldRefresh(isUsdtEnabled.value)) usdtRepo.refresh(history = false)
+        refreshUsdtBalance(route)
         requireCurrentPaymentPreparation(walletGeneration)
         untilSparkAlonePays(payment, route, walletGeneration) { awaitRunningNode(payment, route, walletGeneration) }
         if (currentSheet.value !== sheet || activeContactPayment !== payment) return
@@ -3617,6 +3620,24 @@ class AppViewModel @Inject constructor(
     private fun isPaidFromSpendingOnly(route: PaykitRouteUi): Boolean =
         route.onchainSats == null && (route.usdtUnits == null || !isUsdtEnabled.value)
 
+    private fun refreshUsdtBalance(route: PaykitRouteUi) {
+        if (!usdtRepo.shouldRefresh(isUsdtEnabled.value) || route.usdtUnits == null) return
+        usdtRefreshJob = viewModelScope.launch { usdtRepo.refresh(history = false) }
+    }
+
+    /** Waits for the current USDT balance. Only what that decides waits: the review of bitcoin opens without it. */
+    private suspend fun awaitUsdtBalance() = awaitInSend(usdtRefreshJob)
+
+    /** Waits for a [job] of this send, and ends the caller when another send or wallet took over meanwhile. */
+    private suspend fun awaitInSend(job: Job?) {
+        if (job?.isActive != true) return
+        val session = sendSession
+        val walletGeneration = connectionRecovery.currentGeneration()
+        job.join()
+        requireCurrentPaymentPreparation(walletGeneration)
+        if (session != sendSession) throw CancellationException("Send state changed")
+    }
+
     private fun applyPaykitEndpoints(payment: ContactPaymentContext, route: PaykitRouteUi) {
         val address = payment.destinations.firstOrNull { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }?.payload
         val recipient = payment.destinations.firstOrNull { it.rail == PaykitMethodAttempt.Rail.USDT }
@@ -3639,10 +3660,11 @@ class AppViewModel @Inject constructor(
      * unless its invoice names one.
      */
     private suspend fun applyPaykitRoute(payment: ContactPaymentContext, route: PaykitRouteUi) {
-        applyPaykitEndpoints(payment, route)
         val isRequest = payment.request != null
         val asked = if (isRequest) payment.request.amount.toPaykitAmount()?.asset else PaykitAsset.BTC
+        // It can wait for the USDT balance, so nothing of the payment changes before.
         val usesUsdt = prefersUsdt(route, asked)
+        applyPaykitEndpoints(payment, route)
         // Its own Send pays from the hardware wallet it was opened on.
         val isHardware = _sendUiState.value.hardwareWalletId != null
         val payMethod = if (isHardware) SendMethod.ONCHAIN else preferredPayMethod(route)
@@ -3665,19 +3687,25 @@ class AppViewModel @Inject constructor(
     /** USDT pays first what is asked in dollars or USDT, else only when no bitcoin balance can pay. */
     private suspend fun prefersUsdt(route: PaykitRouteUi, asked: PaykitAsset?): Boolean {
         if (route.usdtUnits == null || !isUsdtEnabled.value) return false
-        if (route.lightningSats == null && route.onchainSats == null) return true
+        if (route.lightningSats == null && route.onchainSats == null) {
+            // The balance tells whether it can be paid at all.
+            awaitUsdtBalance()
+            return true
+        }
         if (asked != PaykitAsset.BTC) return paysUsdtFirst(route, asked)
         val canUseSavings = route.onchainSats != null &&
             walletRepo.balanceState.value.maxSendOnchainSats > Defaults.dustLimit.toULong()
-        return coversUsdt(route) && !canUseSavings && !canPayLightning(route)
+        // The balance is asked last, as it can take a while and counts only then.
+        return !canUseSavings && !canPayLightning(route) && coversUsdt(route)
     }
 
     /** Whether USDT pays whatever the bitcoin balances are. */
-    private fun paysUsdtFirst(route: PaykitRouteUi, asked: PaykitAsset?): Boolean =
+    private suspend fun paysUsdtFirst(route: PaykitRouteUi, asked: PaykitAsset?): Boolean =
         asked != PaykitAsset.BTC && coversUsdt(route)
 
-    private fun coversUsdt(route: PaykitRouteUi): Boolean {
+    private suspend fun coversUsdt(route: PaykitRouteUi): Boolean {
         val units = route.usdtUnits?.takeIf { isUsdtEnabled.value } ?: return false
+        awaitUsdtBalance()
         return (usdtRepo.state.value.balance ?: 0uL) >= units
     }
 
@@ -4935,6 +4963,14 @@ class AppViewModel @Inject constructor(
 
     private suspend fun onPaymentMethodSwitch(requested: SendFundingSource? = null) {
         val resets = amountResets
+        if (usdtRefreshJob?.isActive == true &&
+            nextFundingSource(_sendUiState.value, requested) == SendFundingSource.Usdt
+        ) {
+            _sendUiState.update { it.copy(isFundingSourceLoading = true) }
+            awaitUsdtBalance()
+            // The user went back or on to another amount meanwhile.
+            if (resets != amountResets) return
+        }
         val current = _sendUiState.value
         if (current.isRetainedHardwarePayment || isSendApprovalPending.value) return
         val nextSource = nextFundingSource(current, requested) ?: return
@@ -8182,6 +8218,7 @@ class AppViewModel @Inject constructor(
     private fun endSendSession() {
         sendSession++
         contactQuoteJob?.cancel()
+        usdtRefreshJob?.cancel()
         refreshSendSwipeRunning()
         usdtPayment?.let { (attemptId, _) ->
             // Its screen showed what the transfer says, which can end before Paykit asks for it.
