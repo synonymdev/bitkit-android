@@ -562,13 +562,21 @@ class PaymentRequestPresenter internal constructor(
 
     // The tapped one that the lists lacked is gone, unless Paykit can open it by now, whatever else it can't open. Null
     // while that can't be told.
-    private suspend fun missingPayment(key: String): PaykitNextToOpen? = runSuspendCatching {
-        val kept = requests.listedKeys()
-        if (kept != null && key !in kept) return@runSuspendCatching PaykitNextToOpen.Gone(null)
-        val recurring = recurring().getOrThrow()
-        val (incoming, unpaid, listed) = readIncoming(recurring?.requests.orEmpty())
-        tappedPayment(key, incoming, unpaid, listed, recurring)
-    }.getOrNull()
+    private suspend fun missingPayment(key: String): PaykitNextToOpen? {
+        // They need every list, so without them the one of its own kind still tells.
+        val kept = runSuspendCatching { requests.listedKeys() }.getOrNull()
+        if (kept != null && key !in kept) return PaykitNextToOpen.Gone(null)
+        return runSuspendCatching {
+            if (PaykitIncomingRequest.isPeriod(key)) {
+                val recurring = recurring().getOrThrow()
+                val due = recurring?.requests.orEmpty().allDuePayments()
+                tappedPayment(key, due, withoutWarned(due), listed = emptySet(), recurring)
+            } else {
+                val (incoming, unpaid, listed) = readIncoming(recurring = emptyList())
+                tappedPayment(key, incoming, unpaid, listed, recurring = null)
+            }
+        }.getOrNull()
+    }
 
     /**
      * Marks [request] shown once its sheet is visible, opened by itself or from the list, so it never opens by itself
