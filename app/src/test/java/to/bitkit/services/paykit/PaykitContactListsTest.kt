@@ -1709,6 +1709,20 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a server that doesn't answer is asked about each new address once, also when another was paid`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val syncedAt = now
+        lastSync = { syncedAt }
+        answerTime = 61.seconds
+        usedAddresses += "bcrt1qaddress1"
+
+        open()
+
+        assertEquals(listOf(2, 3).map { "bcrt1qaddress$it" }, askedAddresses)
+        assertEquals(setOf(ALICE to listOf(list(1).first(), onchain(3)), BOB to list(2)), seen().toSet())
+    }
+
+    @Test
     fun `a new address that holds money goes to nobody, however long ago the last sync was`() = test {
         val syncedAt = now
         lastSync = { syncedAt }

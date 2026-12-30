@@ -613,6 +613,8 @@ class PaykitContactLists internal constructor(
     ): Renewal {
         // A list that can't be used any more doesn't go out, nor does one that may be paid already.
         val held = mutableSetOf<String>()
+        // The server is asked about each address once, as every question waits long for one that doesn't answer.
+        val asked = mutableSetOf<String>()
         var isChecked = true
         var activities: Long
         var reasons = due
@@ -623,7 +625,9 @@ class PaykitContactLists internal constructor(
             activities = activitiesVersion()
             val lists = record().lists.filterKeys { it in contacts && it !in held }.filterValues { !it.isSent }
             val paid = paidLists(lists)
-            val funded = fundedLists(lists - paid.reasons.keys - paid.unchecked, areNew = true)
+            val unasked = (lists - paid.reasons.keys - paid.unchecked).filterValues { it.address !in asked }
+            asked += unasked.values.map { it.address }
+            val funded = fundedLists(unasked, areNew = true)
             held += paid.unchecked
             isChecked = isChecked && left.isEmpty() && paid.unchecked.isEmpty() && funded.unchecked.isEmpty()
             reasons = paid.reasons + funded.reasons
