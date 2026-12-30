@@ -9373,6 +9373,18 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `getFeeRateForSpeed should take a custom rate without asking for fee rates`() = test {
+        val blocktank = mock<BlocktankService>()
+        whenever(blocktank.getFees()).thenReturn(Result.failure(AppError("no fee service")))
+        whenever(coreService.blocktank).thenReturn(blocktank)
+
+        val result = sut.getFeeRateForSpeed(TransactionSpeed.Custom(3u))
+
+        assertEquals(3uL, result.getOrNull())
+        verify(blocktank, never()).getFees()
+    }
+
+    @Test
     fun `cached Blocktank rates preserve each selected speed after a gateway failure`() = test {
         useCachedFeesAfterGatewayFailure()
 

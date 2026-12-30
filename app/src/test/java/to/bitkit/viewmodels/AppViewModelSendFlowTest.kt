@@ -15822,6 +15822,21 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `fee warnings of a send use the fee rates it goes out at`() = test {
+        val feeRates = FeeRates(fast = 5u, mid = 2u, slow = 1u)
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), eq(feeRates), any()) }
+            .thenReturn(Result.success(600uL))
+        sut.setIsAuthenticated(true)
+        openOnchainConfirm(reviewedFeeSats = 600)
+        setSendState(sut.sendUiState.value.copy(feeRates = feeRates))
+
+        swipeToPay()
+        advanceUntilIdle()
+
+        assertEquals(SanityWarning.FEE_OVER_HALF_VALUE, sut.sendUiState.value.showSanityWarningDialog)
+    }
+
+    @Test
     fun `a max send shows the fee of the drain it is prepared as`() = test {
         val feeRates = FeeRates(fast = 5u, mid = 2u, slow = 1u)
         whenever {

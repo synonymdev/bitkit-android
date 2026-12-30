@@ -6755,6 +6755,7 @@ class AppViewModel @Inject constructor(
                     address = _sendUiState.value.address,
                     speed = _sendUiState.value.speed,
                     utxosToSpend = _sendUiState.value.selectedUtxos,
+                    feeRates = _sendUiState.value.feeRates,
                 ).getOrNull() ?: return
         }
 

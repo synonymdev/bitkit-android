@@ -2,6 +2,7 @@ package to.bitkit.repositories
 
 import app.cash.turbine.test
 import com.synonym.bitkitcore.AddressType
+import com.synonym.bitkitcore.FeeRates
 import com.synonym.bitkitcore.GetAddressResponse
 import com.synonym.bitkitcore.GetAddressesResponse
 import com.synonym.bitkitcore.LightningInvoice
@@ -81,6 +82,7 @@ import to.bitkit.models.WalletScope
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
+import to.bitkit.services.FetchedFeeRates
 import to.bitkit.services.OnchainService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
@@ -259,6 +261,8 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
         whenever { lightningRepo.getChannelFundableBalance() }.thenReturn(90_000uL)
+        val rates = FetchedFeeRates(FeeRates(fast = 3u, mid = 2u, slow = 1u), isFresh = true)
+        whenever { lightningRepo.fetchFeeRates() }.thenReturn(Result.success(rates))
         whenever { lightningRepo.estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull()) }
             .doSuspendableAnswer { Result.success(fee().await()) }
     }
@@ -484,6 +488,7 @@ class WalletRepoTest : BaseUnitTest() {
             testScheduler.runCurrent()
             assertEquals(before.copy(totalLightningSats = lightningSats), sut.balanceState.value)
         }
+        verify(lightningRepo, never()).fetchFeeRates()
         verify(lightningRepo, never()).estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull())
         verify(lightningRepo, never()).getChannelFundableBalance()
 
