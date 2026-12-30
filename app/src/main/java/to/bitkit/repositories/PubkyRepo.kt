@@ -1906,6 +1906,8 @@ class PubkyRepo @Inject constructor(
                     profileWrites(signIn.publicKey).run { copyOrder.withLock { pendingCopy } }?.join()
                     // An edit made meanwhile has a copy of its own.
                     copyWithoutPhoto?.let { launchProfileCopy(it, signIn, onlyIfMissing = true) }?.join()
+                    // From here on a load or an edit reads the stored copy, also while the removal goes on.
+                    profileWrites(signIn.publicKey).missingCopy?.isTried = true
                     // A later restore finds the identity signed in and loads nothing, so the removal runs here. It
                     // stays owed until it succeeds, and no public address goes out before.
                     removeLegacyPaymentEndpointsIfPending(signIn)
@@ -2858,8 +2860,11 @@ class PubkyRepo @Inject constructor(
     }
 
     // Whether the copy of a profile just created is still to be written.
-    private fun isCopyToCome(publicKey: String): Boolean =
-        profileWrites[publicKey]?.pendingCopy?.isActive == true || unfinishedCreation.value?.publicKey == publicKey
+    private fun isCopyToCome(publicKey: String): Boolean {
+        val writes = profileWrites[publicKey]
+        if (writes?.pendingCopy?.isActive == true) return true
+        return unfinishedCreation.value?.publicKey == publicKey && writes?.missingCopy?.isTried != true
+    }
 
     // Where a new profile's copy was [missing] as it was read: unless it was written since, or is still to come.
     private fun isCopyOutdated(
@@ -3034,6 +3039,10 @@ class PubkyRepo @Inject constructor(
 
     /** A new [profile] as it was saved, until a copy of it was written, and the copy it was [restored] from, if any. */
     private class MissingCopy(val profile: PubkyProfileData, val restored: PubkyProfileData?) {
+        /** Whether the creation is done with writing it, so it only comes with a later load or save. */
+        @Volatile
+        var isTried = false
+
         fun isMissingIn(stored: PubkyProfileData?) = stored == null || stored == restored
     }
 
