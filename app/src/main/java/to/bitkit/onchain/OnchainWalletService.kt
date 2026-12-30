@@ -341,6 +341,10 @@ class OnchainWalletService @Inject constructor(
     @Volatile
     private var onSyncOwed: () -> Unit = {}
 
+    // See [setSyncHandler]
+    @Volatile
+    private var syncForCancel: suspend () -> Unit = { sync() }
+
     // Told when an account stops handing out addresses for now, see [setFactsHandler]
     @Volatile
     private var onFactsChanged: () -> Unit = {}
@@ -484,6 +488,14 @@ class OnchainWalletService @Inject constructor(
     }
 
     /**
+     * [handler] is the sync this wallet asks for itself before a cancel. It syncs or joins the sync that runs, throws
+     * what [sync] throws, and tells the rest of the app of the round. Without one the wallet syncs by itself.
+     */
+    fun setSyncHandler(handler: suspend () -> Unit) {
+        syncForCancel = handler
+    }
+
+    /**
      * [handler] runs when [facts] changed in between: an account handed out the last address it may before its scan,
      * or a sync has to be repeated before the next address. It is called in the store turn: it returns at once and
      * calls nothing here.
@@ -580,15 +592,17 @@ class OnchainWalletService @Inject constructor(
     // before the scan of a restored wallet it is repeated until it finds nothing new. When that does not end, the
     // addresses wait for the scan. The syncs are over when this returns; one that fails leaves the account owing one.
     private suspend fun syncUntilStill(open: OpenedWallet): Result<OnchainSyncResult> {
-        val first = syncCore(open)
+        var last = syncCore(open)
+        val first = last.result
         repeat(MAX_FOLLOW_UP_SYNCS) {
-            if (open.moved.isEmpty()) return first
-            syncCore(open).onFailure { error ->
+            if (last.moved.isEmpty()) return first
+            last = syncCore(open)
+            last.result.onFailure { error ->
                 Logger.warn("Failed to look behind the payments found: ${redacted(error)}", context = TAG)
                 return first
             }
         }
-        val moved = open.moved
+        val moved = last.moved
         if (moved.isEmpty()) return first
         Logger.warn("Left the addresses of '${moved.size}' accounts to the scan", context = TAG)
         withContext(NonCancellable) {
@@ -620,8 +634,7 @@ class OnchainWalletService @Inject constructor(
 
     // One sync of bitkit-core, and what it says about the wallet: written before the drain, so that a death in the
     // drain does not take it back.
-    private suspend fun syncCore(open: OpenedWallet): Result<OnchainSyncResult> {
-        open.moved = emptySet()
+    private suspend fun syncCore(open: OpenedWallet): CoreSync {
         val before = storeTurn.withLock {
             // An account whose reveal failed is tried again first, so that this sync can count for it
             open.belowFloor.toList().forEach { revealToFloor(open, it) }
@@ -639,9 +652,10 @@ class OnchainWalletService @Inject constructor(
         val synced = runSuspendCatching { open.wallet.sync() }
         val result = synced.getOrElse {
             open.listedBeforeSync = null
-            return synced
+            return CoreSync(synced)
         }
-        val moved = movedBy(open, result, before.early, listed)
+        var moved = emptySet<OnchainAccount>()
+        val movedNow = movedBy(open, result, before.early, listed)
         withContext(NonCancellable) {
             storeTurn.withLock {
                 open.listedBeforeSync = null
@@ -649,7 +663,7 @@ class OnchainWalletService @Inject constructor(
                 val isComplete = before.looksComplete && open.floorRaises == before.floorRaises
                 val asked = open.stillAtFloor(before.atFloor)
                 val floors = record(open)
-                open.moved = moved
+                moved = movedNow
                 val known = floors.synced(asked).moved(moved).reached(result.tipHeight)
                     .copy(syncedOnce = true, completeOnce = floors.completeOnce || isComplete)
                 // Most syncs learn nothing new and write nothing
@@ -663,7 +677,7 @@ class OnchainWalletService @Inject constructor(
                 if (moved.isNotEmpty()) onFactsChanged()
             }
         }
-        return synced
+        return CoreSync(synced, moved)
     }
 
     /**
@@ -685,7 +699,9 @@ class OnchainWalletService @Inject constructor(
             // at after it, where the server can be set back
             withContext(NonCancellable) { wallet.setElectrumServer(url) }
             currentCoroutineContext().ensureActive()
-            val synced = syncCore(open)
+            var synced = syncCore(open).result
+            // An address type or an account that was loaded meanwhile ends the sync, and says nothing about the server
+            if (synced.exceptionOrNull() is OnchainWalletException.SyncSuperseded) synced = syncCore(open).result
             drain(open)
             synced.getOrThrow()
             isSynced = true
@@ -1097,7 +1113,7 @@ class OnchainWalletService @Inject constructor(
      */
     override suspend fun candidatesNeverReachedNetwork(attempt: OnchainSendAttempt): Boolean {
         val open = readyToSend(attempt.walletIndex)
-        runSuspendCatching { sync() }.onFailure {
+        runSuspendCatching { syncForCancel() }.onFailure {
             throw it as? OnchainScanRunning ?: OnchainSendAbandonSyncError()
         }
         if (!open.isOpen()) throw OnchainWalletNotOpen()
@@ -1675,17 +1691,14 @@ class OnchainWalletService @Inject constructor(
     }
 
     private suspend fun scan(open: OpenedWallet, stopGap: UInt) {
-        var wasRestoreScanOwed = false
         val scanned = try {
-            wasRestoreScanOwed = storeTurn.withLock { restoreFacts(open).isScanOwed }
             scanAndRecord(open, stopGap)
         } finally {
             // From here on syncs are not refused any more: the drain is no part of the scan
             open.calls.endScan()
         }
-        // Also after a scan that failed: it may have stored events before it did. Events that an earlier drain left are
-        // from before the scan, so they are read as such.
-        drain(open, wasRestoreScanOwed)
+        // Also after a scan that failed: it may have stored events before it did
+        drain(open)
         scanned.getOrThrow()
     }
 
@@ -1713,8 +1726,11 @@ class OnchainWalletService @Inject constructor(
                 val loaded = open.wallet.loadedAccounts()
                 val asked = open.stillAtFloor(before.atFloor)
                 updateRecord(open) {
+                    val isUnread = it.scanEventsUnread || it.isRestoreScanOwed(loaded)
                     it.scanned(stopGap, covered).synced(asked).completeWhenScanned(loaded).reached(result.tipHeight)
+                        .copy(scanEventsUnread = isUnread)
                 }
+                open.scansRecorded++
                 Logger.info("Ran full scan with stop gap '$stopGap' of '${covered.size}' accounts", context = TAG)
             }
         }
@@ -1726,19 +1742,17 @@ class OnchainWalletService @Inject constructor(
     // The wallet's turn is taken for one read of events at a time, never for the drain: a new address, an open, a
     // stop and a wipe wait for one read at most, and a drain of a wallet that was stopped meanwhile ends there.
     // Not to be called with storeTurn held.
-    private suspend fun drain(
-        open: OpenedWallet,
-        wasRestoreScanOwed: Boolean = false,
-    ): Result<OnchainEventDrainResult> {
+    private suspend fun drain(open: OpenedWallet): Result<OnchainEventDrainResult> {
         val inTurn = OnchainEventTurn { read ->
             storeTurn.withLock {
                 if (opened !== open) throw OnchainWalletNotOpen()
-                val restore = restoreFacts(open)
-                read(if (wasRestoreScanOwed) restore.copy(isScanOwed = true) else restore)
+                read(record(open).restoreFacts(open.wallet.loadedAccounts()))
             }
         }
+        val scansBefore = open.scansRecorded
         return runSuspendCatching { pump.drain(open.wallet, open.walletIndex, inTurn) }
             .onSuccess {
+                scanEventsRead(open, scansBefore)
                 repairCpfpLinks(open)
                 if (it.skippedTxids.isEmpty()) return@onSuccess
                 Logger.error("Gave up '${it.skippedTxids.size}' on-chain events", context = TAG)
@@ -1746,9 +1760,16 @@ class OnchainWalletService @Inject constructor(
             .onFailure { Logger.warn("Failed to apply on-chain events: ${redacted(it)}", context = TAG) }
     }
 
-    // Guarded by storeTurn.
-    private suspend fun restoreFacts(open: OpenedWallet) =
-        record(open).restoreFacts(open.wallet.loadedAccounts())
+    // A drain read every event there was when it began. A scan that was recorded since can have left more, and its own
+    // drain ends the mark. One that cannot be written stays, and the next drain ends it.
+    private suspend fun scanEventsRead(open: OpenedWallet, scansBefore: Int) = withContext(NonCancellable) {
+        runSuspendCatching {
+            storeTurn.withLock {
+                if (opened !== open || open.scansRecorded != scansBefore) return@withLock
+                if (record(open).scanEventsUnread) updateRecord(open) { it.copy(scanEventsUnread = false) }
+            }
+        }.onFailure { Logger.warn("Failed to record that the scan was read: ${redacted(it)}", context = TAG) }
+    }
 
     // Runs at the end of every sync and of every owed scan. Takes storeTurn, so it must not be called with it held.
     private suspend fun hideUnlistedOnce(open: OpenedWallet) {
@@ -1763,7 +1784,7 @@ class OnchainWalletService @Inject constructor(
     }
 
     // The one look for unconfirmed activities the store does not list that a store of a seed used before owes, taken
-    // once no loaded account owes a scan, an import or a sync, and every watch-only account on record and every address
+    // once no loaded account owes a scan or a sync, and every watch-only account on record and every address
     // type that was used is loaded: until then the store may not list everything the wallet has.
     // A failure is logged and changes nothing else: the scan and its mark stand, addresses are handed out, and the
     // look is tried again after a later sync. It never starts a scan. Guarded by storeTurn.
@@ -1773,7 +1794,7 @@ class OnchainWalletService @Inject constructor(
             val floors = record(open)
             if (!floors.isUnlistedOwed()) return@runSuspendCatching
             val loaded = open.wallet.loadedAccounts()
-            val isOwed = loaded.any { floors.isScanOwed(it) || floors.isImportOwed(it) || floors.isSyncOwed(it) }
+            val isOwed = loaded.any { floors.isScanOwed(it) || floors.isSyncOwed(it) }
             // A watch-only account that did not load is not in the wallet's list, and its payments are activities of
             // this wallet: they must not be taken for unlisted. Accounts that cannot be read are not known to be in.
             val isComplete = loaded.containsAll(trackedAccounts(watchOnlyAccountStore.load(), open.walletIndex))
@@ -1932,13 +1953,13 @@ private class OpenedWallet(
     /** How often the import or a reservation raised a floor or began to. Guarded by the service's store turn. */
     var floorRaises = 0
 
+    /** Counts the scans on record, for a drain that has to know of one that ended meanwhile. */
+    @Volatile
+    var scansRecorded = 0
+
     /** What was listed when the running sync began, for a restored wallet before its scan. */
     @Volatile
     var listedBeforeSync: Set<String>? = null
-
-    /** The accounts behind whose new payments the last sync did not look. One sync at a time asks for it. */
-    @Volatile
-    var moved = emptySet<OnchainAccount>()
 
     /** Accounts with a floor the store was not revealed to. Guarded by the service's store turn. */
     val belowFloor = mutableSetOf<OnchainAccount>()
@@ -2010,6 +2031,12 @@ private class OnchainNetworkCalls {
         scan?.cancel()
     }
 }
+
+/** How a sync of bitkit-core ended, and the accounts behind whose new payments it did not look. */
+private class CoreSync(
+    val result: Result<OnchainSyncResult>,
+    val moved: Set<OnchainAccount> = emptySet(),
+)
 
 /** What was so when a sync began, and what it can say afterwards rests on. */
 private class ViewBeforeSync(

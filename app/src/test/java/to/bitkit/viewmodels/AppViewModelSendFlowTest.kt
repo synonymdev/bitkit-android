@@ -11537,12 +11537,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         onchainReadiness.update { it.copy(scanOwed = true) }
         settingsData.value = SettingsData(pendingRestoreAddressTypePrune = true)
         advanceUntilIdle()
-        onchainReadiness.update { it.copy(scanOwed = false, importOwed = true) }
+        onchainReadiness.update { it.copy(importOwed = true) }
         advanceUntilIdle()
         verify(lightningRepo, never()).pruneEmptyAddressTypesAfterRestore()
         assertTrue(settingsData.value.pendingRestoreAddressTypePrune)
 
-        onchainReadiness.update { it.copy(importOwed = false) }
+        // The scan covers what the import would tell, so one that is still owed holds nothing back
+        onchainReadiness.update { it.copy(scanOwed = false) }
         advanceUntilIdle()
         verify(lightningRepo, times(2)).pruneEmptyAddressTypesAfterRestore()
         assertFalse(settingsData.value.pendingRestoreAddressTypePrune)

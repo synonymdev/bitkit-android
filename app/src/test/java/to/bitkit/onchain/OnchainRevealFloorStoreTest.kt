@@ -210,6 +210,19 @@ class OnchainRevealFloorStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the mark of unread scan events is in a record only while it is set`() = test {
+        suspend fun bytesOf(floors: OnchainWalletFloors) = ByteArrayOutputStream()
+            .also { OnchainRevealFloorSerializer.writeTo(OnchainRevealFloorData(mapOf("0" to floors)), it) }
+            .toByteArray()
+        val marked = OnchainWalletFloors(scanEventsUnread = true)
+
+        assertFalse("scanEventsUnread" in bytesOf(OnchainWalletFloors()).decodeToString())
+        val read = OnchainRevealFloorSerializer.readFrom(ByteArrayInputStream(bytesOf(marked)))
+        assertEquals(marked, read.wallets["0"])
+        assertFalse(marked.withLostStore().scanEventsUnread)
+    }
+
+    @Test
     fun `a file whose content cannot be read is reported as corrupt and not read as empty`() = test {
         listOf("", "{", "[]", "null").forEach { content ->
             assertFailsWith<CorruptionException>(content) {

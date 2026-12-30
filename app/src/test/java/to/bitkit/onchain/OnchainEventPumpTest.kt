@@ -1444,6 +1444,18 @@ class OnchainEventPumpTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment to a shown address that left the mempool untold is announced when it returns`() = pumpTest {
+        shown.value = OnchainShown(savedAddress = "address-of-$SATS")
+        drainOwingScan(received(), evicted())
+        assertEquals(emptyList(), receivedNotices())
+        assertNull(stored().seenAt)
+
+        drainOwingScan(received())
+
+        assertEquals(listOf(TX), receivedNotices().map { it.txid })
+    }
+
+    @Test
     fun `a silent payment is not marked while the shown addresses cannot be read, and its block decides`() = pumpTest {
         shown.value = OnchainShown(savedAddress = "address-of-$SATS")
         shown.readError = IllegalStateException("unreadable")

@@ -353,7 +353,7 @@ private fun RecoveryAuthorization(
         }
     }
     content {
-        feeInput = uiState.recoveryAttempt?.feeRateSatsPerVByte?.toString().orEmpty()
+        feeInput = uiState.retryFeeRate?.toString().orEmpty()
         showFeeApproval = true
     }
 }

@@ -8,6 +8,8 @@ import androidx.datastore.core.Serializer
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.booleanOrNull
@@ -156,7 +158,11 @@ const val ONCHAIN_EARLY_ADDRESSES = 20u
  * and the next 25. A lost store keeps it.
  * @property refusedIndex The accounts for which ldk-node stored an index no wallet reaches. The answer stays in VSS and
  * comes with every read, and the scan it takes back is owed once and not after each of them. A good answer ends it.
+ * @property scanEventsUnread A scan that a [restored] wallet owed is recorded, and what it found was not read to its
+ * end yet: it is from before the scan, also when the app died in between. Not written while it is false. A lost store
+ * ends it.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class OnchainWalletFloors(
     val floors: Map<String, UInt> = emptyMap(),
@@ -178,6 +184,8 @@ data class OnchainWalletFloors(
     val earlyAddresses: Map<String, UInt> = emptyMap(),
     val syncOwed: Set<String> = emptySet(),
     val refusedIndex: Set<String> = emptySet(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val scanEventsUnread: Boolean = false,
 ) {
     fun floorOf(account: OnchainAccount): UInt? = floors[account.floorKey()]
 
@@ -194,6 +202,7 @@ data class OnchainWalletFloors(
         completeOnce = false,
         indexed = emptySet(),
         earlyAddresses = emptyMap(),
+        scanEventsUnread = false,
     ).requireGap(ONCHAIN_RECOVERY_STOP_GAP)
 
     /** bitkit-core refuses a stop gap outside 1 to 1000, so a record with one could never be paid. */
@@ -335,7 +344,10 @@ data class OnchainWalletFloors(
 
     /** What a read of events has to know of the restore. */
     fun restoreFacts(loaded: Collection<OnchainAccount>) =
-        OnchainRestoreFacts(historyUpTo = historyUpTo(), isScanOwed = isRestoreScanOwed(loaded))
+        OnchainRestoreFacts(
+            historyUpTo = historyUpTo(),
+            isScanOwed = scanEventsUnread || isRestoreScanOwed(loaded),
+        )
 
     /** An index that is read from here on says nothing about what a restored wallet handed out before. */
     fun withNodeStarted(): OnchainWalletFloors = if (restored) copy(nodeStarted = true) else this

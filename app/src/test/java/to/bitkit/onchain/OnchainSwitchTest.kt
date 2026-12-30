@@ -242,6 +242,7 @@ class OnchainSwitchTest : BaseUnitTest() {
         appForeground = AppForeground(),
         nodeServiceFgState = NodeServiceFgState(),
         keychain = keychain,
+        profileRemovalStore = ProfileRemovalStore.inMemoryForTesting(),
         settingsStore = settingsStore,
         watchOnlyAccountStore = mock(),
         watchOnlyAccountRepo = { mock() },

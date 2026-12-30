@@ -2486,6 +2486,26 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a server change repeats a sync that something else ended, once`() = test {
+        val wallet = wallet()
+        whenever(wallet.sync()).thenAnswer { throw OnchainWalletException.SyncSuperseded() }
+            .thenReturn(fullScanResult())
+        stubOpen(wallet)
+        sut.open(0)
+
+        sut.setElectrumServer(OTHER_URL)
+
+        verify(wallet, times(2)).sync()
+        verify(wallet, never()).setElectrumServer(ELECTRUM_URL)
+
+        clearInvocations(wallet)
+        whenever(wallet.sync()).thenAnswer { throw OnchainWalletException.SyncSuperseded() }
+        assertFailsWith<OnchainWalletException.SyncSuperseded> { sut.setElectrumServer(OTHER_URL) }
+        verify(wallet, times(2)).sync()
+        verify(wallet).setElectrumServer(ELECTRUM_URL)
+    }
+
+    @Test
     fun `a server change cancelled while the wallet takes the new server goes back`() = test {
         val wallet = wallet()
         val setting = CompletableDeferred<Unit>()
@@ -2707,6 +2727,32 @@ class OnchainWalletServiceTest : BaseUnitTest() {
 
         whenever(wallet.sync()).thenAnswer { throw OnchainWalletException.Connection("refused") }
         assertFailsWith<OnchainSendAbandonSyncError> { sut.candidatesNeverReachedNetwork(sendAttempt()) }
+    }
+
+    @Test
+    fun `the sync before a cancel is the one of the app once it has one`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        openImported()
+        syncAndScan()
+        clearInvocations(wallet)
+        whenever(wallet.listPendingBroadcasts()).thenReturn(emptyList())
+        whenever(wallet.listTransactions()).thenReturn(emptyList())
+        var syncs = 0
+        var error: Throwable? = null
+        sut.setSyncHandler {
+            syncs++
+            error?.let { throw it }
+        }
+
+        sut.candidatesNeverReachedNetwork(sendAttempt())
+        error = OnchainScanRunning()
+        assertFailsWith<OnchainScanRunning> { sut.candidatesNeverReachedNetwork(sendAttempt()) }
+        error = OnchainWalletException.Connection("refused")
+        assertFailsWith<OnchainSendAbandonSyncError> { sut.candidatesNeverReachedNetwork(sendAttempt()) }
+
+        assertEquals(3, syncs)
+        verify(wallet, never()).sync()
     }
 
     @Test
@@ -3153,6 +3199,105 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertEquals(mapOf("old" to true, "new" to false), applied)
     }
 
+    @Test(timeout = 30_000)
+    fun `events of the scan of a restored wallet are from before it, whichever drain reads them`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        val facts = mutableListOf<OnchainRestoreFacts>()
+        val scanDrain = Hold()
+        var isHeld = false
+        whenever(pump.drain(any(), any(), any())).doSuspendableAnswer { call ->
+            if (isHeld) {
+                isHeld = false
+                scanDrain.pass()
+            }
+            call.getArgument<OnchainEventTurn>(2).take { facts.add(it) }
+            OnchainEventDrainResult()
+        }
+        sut.wipeForSeed(0, isRestored = true)
+        sut.open(0)
+        isHeld = true
+        facts.clear()
+        val scan = async { sut.runOwedScan() }
+        scanDrain.reached.await()
+        assertFalse(sut.facts().scanOwed)
+
+        sut.drainEvents()
+        assertEquals(listOf(true), facts.map { it.isScanOwed })
+
+        scanDrain.release()
+        assertTrue(scan.await())
+        facts.clear()
+        sut.drainEvents()
+        assertEquals(listOf(false), facts.map { it.isScanOwed })
+    }
+
+    @Test
+    fun `events of a restore scan are from before it after a death or a failed drain, until one read them`() = test {
+        val first = wallet()
+        val second = wallet()
+        stubOpen(first, second)
+        val facts = mutableListOf<OnchainRestoreFacts>()
+        var isFailing = false
+        whenever(pump.drain(any(), any(), any())).doSuspendableAnswer { call ->
+            call.getArgument<OnchainEventTurn>(2).take { facts.add(it) }
+            if (isFailing) throw IOException("database")
+            OnchainEventDrainResult()
+        }
+        sut.wipeForSeed(0, isRestored = true)
+        sut.open(0)
+        assertEquals(false, floors()?.scanEventsUnread)
+        isFailing = true
+        assertTrue(sut.runOwedScan())
+        assertFalse(sut.facts().scanOwed)
+        assertEquals(true, floors()?.scanEventsUnread)
+
+        // The app died: the same files, nothing in memory
+        sut = service()
+        sut.open(0)
+        facts.clear()
+        assertFailsWith<IOException> { sut.drainEvents() }
+        assertEquals(listOf(true), facts.map { it.isScanOwed })
+        assertEquals(true, floors()?.scanEventsUnread)
+
+        isFailing = false
+        sut.drainEvents()
+        assertEquals(false, floors()?.scanEventsUnread)
+        facts.clear()
+        sut.drainEvents()
+        assertEquals(listOf(false), facts.map { it.isScanOwed })
+    }
+
+    @Test
+    fun `a drain that began before a restore scan was recorded does not end the mark of the scan`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        val early = Hold()
+        var isHeld = false
+        var isFailing = false
+        whenever(pump.drain(any(), any(), any())).doSuspendableAnswer {
+            if (isHeld) {
+                isHeld = false
+                early.pass()
+            } else if (isFailing) {
+                throw IOException("database")
+            }
+            OnchainEventDrainResult()
+        }
+        sut.wipeForSeed(0, isRestored = true)
+        sut.open(0)
+        isHeld = true
+        isFailing = true
+        val draining = async { sut.drainEvents() }
+        early.reached.await()
+        assertTrue(sut.runOwedScan())
+
+        early.release()
+        draining.await()
+
+        assertEquals(true, floors()?.scanEventsUnread)
+    }
+
     @Test
     fun `a drain of a wallet that was opened again goes on with no other wallet`() = test {
         val first = wallet()
@@ -3357,28 +3502,23 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the look waits while the import is owed`() = test {
+    fun `the look waits for the scan and not for an import whose server never answers`() = test {
         val wallet = wallet()
         stubOpen(wallet)
-        var isServerDown = true
-        whenever { reader.read(any(), any(), any(), anyOrNull()) }.thenAnswer {
-            if (isServerDown) throw IOException("server")
-            it.getArgument<List<String>>(1).map { suffix -> OnchainLdkRevealIndex(suffix, null) }
-        }
+        whenever { reader.read(any(), any(), any(), anyOrNull()) }.thenAnswer { throw IOException("server") }
         createdMark.delete(0)
         sut.open(0)
 
-        syncAndScan()
-
-        verify(wallet).fullScan(WIDEST_STOP_GAP)
+        sut.sync()
         verify(pump, never()).hideUnlisted(any())
 
-        isServerDown = false
-        sut.importLdkIndexes()
-        syncAndScan()
+        sut.runOwedScan()
 
+        verify(wallet).fullScan(WIDEST_STOP_GAP)
         verify(pump).hideUnlisted(wallet)
-        verify(wallet, times(1)).fullScan(anyOrNull())
+        // It is tried again all the same
+        assertTrue(sut.facts().importOwed)
+        assertTrue(sut.facts().completeOnce)
     }
 
     @Test
