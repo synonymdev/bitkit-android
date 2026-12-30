@@ -99,7 +99,7 @@ class RingSignInRepo @Inject constructor(
                 if (pubkyRepo.isSeedPubky(pubky)) {
                     if (!ringSignIn.isOpenFor(pubky)) ringSignIn.cancel()
                     // What an earlier sign-in left to decide could sign this one out.
-                    settingsStore.setRingSignInUndecided(false)
+                    startUndecided(false)
                     return@inTurn pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow().also {
                         pubkyRepo.completeRingAdoption()
                         isOwn = true
@@ -109,7 +109,7 @@ class RingSignInRepo @Inject constructor(
                 if (!ringSignIn.isOpenFor(pubky) && !paykitWalletService.needsApproval(pubky)) {
                     ringSignIn.cancel()
                     // Before the session is saved, so a restart goes on with it, see [decideInterrupted].
-                    settingsStore.setRingSignInUndecided(true)
+                    startUndecided(true)
                     val (hasProfile, isLeftToRing) = try {
                         pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow() to leaveToRing()
                     } finally {
@@ -364,6 +364,13 @@ class RingSignInRepo @Inject constructor(
             else -> pubkyRepo.completeRingAdoption()
         }
         endUndecided()
+    }
+
+    // Not over an identity that is there, as one whose session is still being restored: adopting another one fails, and
+    // what is left to decide is about the one that is there.
+    private suspend fun startUndecided(isUndecided: Boolean) {
+        check(!pubkyRepo.hasIdentity()) { "Sign out before signing in with another pubky" }
+        settingsStore.setRingSignInUndecided(isUndecided)
     }
 
     private suspend fun endUndecided() = withContext(NonCancellable) {

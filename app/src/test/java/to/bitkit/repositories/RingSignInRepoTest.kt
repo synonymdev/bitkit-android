@@ -92,6 +92,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.isRefused).thenReturn(isRefused)
         whenever(pubkyRepo.ringReturns).thenReturn(ringReturns)
         whenever(pubkyRepo.currentSignIn()).thenReturn(adopted)
+        whenever(pubkyRepo.hasIdentity()).thenReturn(false)
         whenever(pubkyRepo.isSeedPubky(PUBKY)).thenReturn(false)
         whenever(pubkyRepo.adoptRingIdentity(eq(PUBKY), any())).thenReturn(Result.success(true))
         whenever(pubkyRepo.abandonRingIdentity(adopted)).thenReturn(Result.success(true))
@@ -372,6 +373,20 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         assertFalse(isUndecided.value)
         verify(pubkyRepo).abandonRingIdentity(adopted)
+    }
+
+    @Test
+    fun `choosing a pubky while another is still being restored leaves that one's sign-in to be decided`() = test {
+        whenever(pubkyRepo.hasIdentity()).thenReturn(true)
+        isUndecided.value = true
+        for (isOwn in listOf(true, false)) {
+            whenever(pubkyRepo.isSeedPubky(PUBKY)).thenReturn(isOwn)
+
+            assertTrue(sut.signIn(PUBKY).isFailure)
+
+            assertTrue(isUndecided.value, "The wallet's own: $isOwn")
+        }
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
     }
 
     /** As when Android ended the app while [RingSignInRepo.signIn] asked who manages the identity. */
