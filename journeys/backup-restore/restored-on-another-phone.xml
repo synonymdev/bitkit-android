@@ -2,8 +2,8 @@
   <description>
     A wallet restored on a second phone pauses requests, subscriptions and automatic payments on the first one, which
     keeps its lists readable, pays nothing and doesn't delete the profile until the user taps Use This Phone. That pauses
-    the second phone in its turn. Ordinary Bitcoin payments go on. Needs three instances built with
-    `PaykitFeatureFlags.arePaymentsAvailable` set to true: "first" with a Pubky profile, a contact and savings above
+    the second phone in its turn. Ordinary Bitcoin payments go on. Needs three instances off
+    mainnet: "first" with a Pubky profile, a contact and savings above
     50,000 sats, "contact", which is that contact and has "first" saved, and "second", a fresh install. Use a disposable
     regtest wallet without Lightning channels, as "first" and "second" share one recovery phrase.
   </description>

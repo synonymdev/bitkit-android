@@ -1,6 +1,7 @@
 package to.bitkit.flags
 
 import to.bitkit.BuildConfig
+import to.bitkit.env.Env
 
 object PaykitFeatureFlags {
     /** Allowances follow this unless dev mode is on and the Dev Settings switch set them on a device. */
@@ -20,8 +21,12 @@ object PaykitFeatureFlags {
         return isUiAvailable && localFlagEnabled
     }
 
-    /** Paykit payments (contacts, requests, allowances, receipts, public endpoints) stay off until v0.2 brings them. */
-    const val arePaymentsAvailable = false
+    /** Whether this build has Paykit payments: contacts, requests, allowances, receipts and public endpoints. */
+    val arePaymentsAvailable: Boolean = arePaymentsAvailable(isUiAvailable, Env.paykitDispatchOrigin)
+
+    /** The Paykit wallet they all need opens only with a Dispatch, which mainnet has none of. */
+    internal fun arePaymentsAvailable(isUiAvailable: Boolean, dispatchOrigin: String?): Boolean =
+        isUiAvailable && dispatchOrigin != null
 
     /**
      * Paying a contact without a request (Send's contact picker, a contact's Pay action), which stays off until its

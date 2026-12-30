@@ -225,6 +225,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever { pubkyService.publicKeyFromSecret("seed_secret") }.thenReturn("seed_pubky")
         whenever(paykitWalletService.openToken).thenReturn(walletOpenToken)
         whenever(paykitWalletService.launchStart()).thenAnswer { walletStart() }
+        whenever(paykitWalletService.canOpenInThisBuild).thenReturn(true)
         whenever(paykitWalletService.canOpen()).thenReturn(false)
         whenever(paykitWalletService.mayHoldWallet(any())).thenReturn(false)
         whenever(paykitWalletService.isSessionRefused()).thenReturn(false)
@@ -2180,6 +2181,8 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `a sign-out the user asks for removes the paykit v0_1 endpoints before it revokes the session`() =
         test {
             authenticateForTesting(publicKey = VALID_SELF_KEY)
+            // Also from a build that can't open a wallet.
+            whenever(paykitWalletService.canOpenInThisBuild).thenReturn(false)
             clearInvocations(pubkyService)
 
             sut.signOut()
@@ -3226,6 +3229,30 @@ class PubkyRepoTest : BaseUnitTest() {
 
         sut.initialize()
         sut.restoreSessionIfNeeded()
+
+        verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+        assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
+    }
+
+    @Test
+    fun `a build that can't open a wallet leaves the paykit v0_1 endpoints, and a later one removes them`() = test {
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+            Unit
+        }
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
+        whenever(paykitWalletService.canOpenInThisBuild).thenReturn(false)
+
+        createSut().initialize()
+
+        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
+        assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
+
+        whenever(paykitWalletService.canOpenInThisBuild).thenReturn(true)
+        repeat(2) { createSut().initialize() }
 
         verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
         assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)

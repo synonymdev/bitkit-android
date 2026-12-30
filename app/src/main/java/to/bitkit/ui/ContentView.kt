@@ -1645,7 +1645,7 @@ private fun PaykitRouteGuard(
 internal fun Routes.opensWithoutPaykitPayments(): Boolean =
     this is Routes.ContactImportOverview || this is Routes.ContactImportSelect
 
-/** Contacts live on the Paykit wallet's allow list, so they open with Paykit payments; until then: Coming soon. */
+/** Contacts live on the Paykit wallet's allow list, so they open with Paykit payments; without: Coming soon. */
 @Composable
 private fun ContactsRouteGuard(
     settingsViewModel: SettingsViewModel,

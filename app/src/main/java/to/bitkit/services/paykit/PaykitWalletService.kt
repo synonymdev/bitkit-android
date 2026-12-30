@@ -880,6 +880,9 @@ class PaykitWalletService @Inject constructor(
     internal fun mayRestoreSigner(isCurrent: () -> Boolean): Boolean =
         isCurrent() && isSignerRestoreAllowed.compareAndSet(true, false)
 
+    /** Whether this build can open a wallet at all, whoever is signed in. */
+    val canOpenInThisBuild: Boolean get() = PaykitFeatureFlags.arePaymentsAvailable
+
     /**
      * Whether a wallet can open for the signed-in identity: payments on, a Dispatch set and Bitkit's own key, or for a
      * Ring identity, which Ring may have to approve first, an app installed here.

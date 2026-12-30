@@ -987,6 +987,8 @@ class PubkyRepo @Inject constructor(
     }
 
     private suspend fun removeLegacyPaymentEndpointsIfPendingOrThrow(signIn: PubkySignIn) {
+        // Without a wallet nothing takes their place, and contacts on Paykit v0.1 pay to them. They stay owed.
+        if (!paykitWalletService.canOpenInThisBuild) return
         val publicKey = signIn.publicKey
         if (pubkyStore.data.first().hasRemovedLegacyPaykitEndpoints(publicKey)) return
         // An ended sign-in, or a Ring adoption that may still roll back, leaves them for the next launch.

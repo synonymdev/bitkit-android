@@ -1,6 +1,6 @@
 <journey name="Payment Review Refresh Deferral">
   <description>
-    Verifies that a Bitcoin Payment Request remains usable while reviewing and authorizing it, and that closing or backgrounding review does not prevent later requests from arriving. Requires two disposable regtest wallets saved as each other's contacts, built with PaykitFeatureFlags.arePaymentsAvailable set to true, an existing PIN with payment-PIN enabled and biometric authorization disabled, and at least 10,000 sats in Savings. Use only authorized regtest payments.
+    Verifies that a Bitcoin Payment Request remains usable while reviewing and authorizing it, and that closing or backgrounding review does not prevent later requests from arriving. Requires two disposable regtest wallets saved as each other's contacts, an existing PIN with payment-PIN enabled and biometric authorization disabled, and at least 10,000 sats in Savings. Use only authorized regtest payments.
   </description>
   <actions>
     <action>On the requester, send the payer an on-chain-only Bitcoin Payment Request for 1,000 sats</action>

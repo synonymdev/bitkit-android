@@ -84,7 +84,7 @@ only where the platform forces it; see [Android vs iOS](#android-vs-ios).
    pubky keeps who manages it, so a second run needs a fresh one for the last steps.
 6. **Contacts list loading:** a Pubky identity created in Bitkit with at least five saved contacts,
    at least one with a published profile name and bio and one with no published profile, added one
-   by one, and a build with `PaykitFeatureFlags.arePaymentsAvailable` set to true.
+   by one.
 
 ## Gotchas
 

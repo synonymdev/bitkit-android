@@ -7,7 +7,7 @@
     Payment Request.
   </description>
   <actions>
-    <action>Launch Bitkit built with PaykitFeatureFlags.arePaymentsAvailable set to true, with one incoming Payment Request payable and one outgoing Payment Request awaiting the recipient</action>
+    <action>Launch Bitkit with one incoming Payment Request payable and one outgoing Payment Request awaiting the recipient</action>
     <action>Open the drawer menu and tap Subscriptions (testTag "DrawerSubscriptions")</action>
     <action>Verify the Payments tab (testTag "Tab-payments") follows Overview and Allowances and shows a badge with the payable incoming count, rendered immediately after the label with a 6.dp gap, the label still centred in the tab, and its indicator level with the other tabs</action>
     <action>Tap the Payments tab</action>

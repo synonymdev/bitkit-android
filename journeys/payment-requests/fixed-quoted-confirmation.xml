@@ -1,5 +1,5 @@
 <journey name="fixed quoted request confirmation">
-  <description>Two test wallets saved as each other's contacts, built with PaykitFeatureFlags.arePaymentsAvailable set to true. The payer has existing Bitcoin regtest funds; no mainnet payment is needed. Use a dollar request, which carries the BTC/USD rate it was sent at. Reuse the existing confirmation layout and close before paying; only the last step pays.</description>
+  <description>Two test wallets saved as each other's contacts. The payer has existing Bitcoin regtest funds; no mainnet payment is needed. Use a dollar request, which carries the BTC/USD rate it was sent at. Reuse the existing confirmation layout and close before paying; only the last step pays.</description>
   <actions>
     <action>Disable USDT on the payer. Create a fixed 2.50 USD request accepting Bitcoin, then open it on the payer.</action>
     <action>Verify Preparing changes directly to Confirm without showing a disabled Amount keypad. Verify the exact BTC amount follows the request quote, the fiat equivalent uses the payer wallet rate, and the fee is shown before payment is enabled.</action>

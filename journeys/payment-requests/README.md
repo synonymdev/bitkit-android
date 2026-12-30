@@ -6,8 +6,8 @@ the payer's confirmation in Send, the Payment Requests list, and what follows a 
 ## Setup
 
 Run Bitkit against regtest on two instances with separate Pubky identities created in Bitkit, saved
-as each other's contacts. Build both with `PaykitFeatureFlags.arePaymentsAvailable` set to true;
-with it off, Contacts and Payment Requests show Coming Soon. Give the payer enough balance for the
+as each other's contacts. On mainnet, which has no Dispatch, Contacts shows Coming Soon and there are
+no Payment Requests. Give the payer enough balance for the
 journey's request. Requests reach the payer through the Paykit feed, so keep both apps unlocked and
 in the foreground unless a step says otherwise.
 

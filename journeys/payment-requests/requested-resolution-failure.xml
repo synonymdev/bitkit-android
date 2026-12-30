@@ -4,8 +4,8 @@
     feedback after resolution retries exhaust, while the request remains available for another
     attempt.
 
-    Precondition: onboarded dev wallet built with PaykitFeatureFlags.arePaymentsAvailable set to true, a
-    profile, and one saved contact. Seed exactly one incoming Payment Request from that contact, while
+    Precondition: onboarded dev wallet with a profile and one saved contact. Seed exactly one
+    incoming Payment Request from that contact, while
     the controlled Paykit v0.2 peer keeps its payment list for this wallet back for at least 35
     seconds. Start on Payment Requests (testTag "PaymentRequestsScreen").
   </description>

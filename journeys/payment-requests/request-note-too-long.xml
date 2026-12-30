@@ -1,6 +1,6 @@
 <journey name="Payment Request Note Too Long">
   <description>
-    Verifies that a Payment Request note longer than the 256-character limit is cut at the limit while typing or pasting, that going back from editing the amount keeps it, and that the request then sends with the cut note. Requires two Bitkit instances saved as each other's contacts, built with PaykitFeatureFlags.arePaymentsAvailable set to true. See README.md. Paste the long note from the device clipboard rather than typing it, since adb input cannot type emoji; an emoji counts as two characters, so 256 "💜" become 128.
+    Verifies that a Payment Request note longer than the 256-character limit is cut at the limit while typing or pasting, that going back from editing the amount keeps it, and that the request then sends with the cut note. Requires two Bitkit instances saved as each other's contacts. See README.md. Paste the long note from the device clipboard rather than typing it, since adb input cannot type emoji; an emoji counts as two characters, so 256 "💜" become 128.
   </description>
   <actions>
     <action>Copy a note of 256 "💜" characters to the requester's clipboard</action>
