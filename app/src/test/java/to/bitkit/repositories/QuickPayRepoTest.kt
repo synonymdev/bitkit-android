@@ -302,6 +302,23 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wiped wallet's cancelSettingsChange leaves the next wallet's check open`() = test {
+        stubSettingsUpdate()
+        val sessions = WalletSessions()
+        val sut = repo(walletSessions = sessions)
+        val wiped = sessions.current
+        sessions.end()
+        sessions.open()
+        settingsData.value = pinSettings(quickPayAmount = 1)
+        sut.requestSettingsChange(QuickPayChange.Amount(50)).await().getOrThrow()
+
+        withContext(wiped) { sut.cancelSettingsChange() }
+        runCurrent()
+
+        assertNotNull(sut.pendingSettingsChange.value)
+    }
+
+    @Test
     fun `cancelSettingsChange leaves no check from a change requested before it`() = test {
         val release = holdSettingsUpdates()
         val gated = pinSettings(isQuickPayEnabled = false)
@@ -2510,6 +2527,7 @@ class QuickPayRepoTest : BaseUnitTest() {
         paymentLookup: QuickPayPaymentLookup = QuickPayPaymentLookup {
             paymentRows ?: lightningRepo.listPaymentsOrNull()?.map { QuickPayReconcileRow(it) }
         },
+        walletSessions: WalletSessions = WalletSessions(),
     ): QuickPayRepo {
         return QuickPayRepo(
             cacheStore = cacheStore,
@@ -2524,7 +2542,7 @@ class QuickPayRepoTest : BaseUnitTest() {
             ioDispatcher = testDispatcher,
             clock = clock,
             watchGuards = watchGuards,
-            walletSessions = WalletSessions(),
+            walletSessions = walletSessions,
         )
     }
 

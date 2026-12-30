@@ -1,5 +1,6 @@
 package to.bitkit.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -12,6 +13,7 @@ import to.bitkit.test.InMemoryDataStore
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -61,6 +63,18 @@ class WalletSessionsTest : BaseUnitTest() {
         work.await()
 
         assertFalse(hasFollowUpRun)
+    }
+
+    @Test
+    fun `launched work that meets the wipe ends as cancelled`() = test {
+        val wiped = sut.current
+        sut.end()
+        sut.open()
+        var cause: Throwable? = null
+
+        sut.launchIn(this) { sut.within(wiped) { } }.invokeOnCompletion { cause = it }
+
+        assertIs<CancellationException>(cause)
     }
 
     @Test

@@ -501,6 +501,17 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wipe stops a running pull to refresh`() = test {
+        whenever { walletRepo.syncNodeAndWallet(SyncSource.MANUAL) }.doSuspendableAnswer { awaitCancellation() }
+        sut.onPullToRefresh()
+        assertTrue(sut.isRefreshing.value)
+
+        walletSessions.end()
+
+        assertFalse(sut.isRefreshing.value)
+    }
+
+    @Test
     fun `disconnectPeer should call lightningRepo disconnectPeer`() = test {
         val testPeer = PeerDetails.of("nodeId", "host", "9735")
         val testError = Exception("Test error")

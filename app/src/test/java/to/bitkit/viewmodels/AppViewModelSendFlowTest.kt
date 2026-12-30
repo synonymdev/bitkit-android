@@ -1207,6 +1207,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    private val walletSessions = WalletSessions()
+
     private fun createViewModel(
         timedSheetManagerProvider: (CoroutineScope) -> TimedSheetManager = { timedSheetManager },
         usdtSheet: UsdtTimedSheet = UsdtTimedSheet(settingsStore),
@@ -1222,7 +1224,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         bgDispatcher = testDispatcher,
         keychain = keychain,
         connectionRecovery = connectionRecovery,
-        walletSessions = WalletSessions(),
+        walletSessions = walletSessions,
         pinVerifier = pinVerifier,
         wipeCoordinator = wipeCoordinator,
         lightningRepo = lightningRepo,
@@ -26745,6 +26747,21 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         // The unified scan's own Lightning check waits once; QuickPay, off here, must not wait a second time.
         verify(lightningRepo, times(1)).waitForUsableChannels()
         assertEquals(bolt11, sut.sendUiState.value.decodedInvoice?.bolt11)
+    }
+
+    @Test
+    fun `a wipe stops a running LNURL auth without a notice`() = test {
+        whenever(lightningRepo.requestLnurlAuth(any(), any(), any())).doSuspendableAnswer {
+            walletSessions.boundResult { awaitCancellation() }
+        }
+        sut.requestLnurlAuth(callback = "https://example.com", k1 = "k1", domain = "example.com")
+        clearInvocations(toastManager)
+
+        walletSessions.end()
+        advanceUntilIdle()
+
+        verify(lightningRepo).requestLnurlAuth(any(), any(), any())
+        verify(toastManager, never()).enqueue(any())
     }
 
     @Test
