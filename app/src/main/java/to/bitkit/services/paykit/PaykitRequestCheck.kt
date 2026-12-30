@@ -55,7 +55,9 @@ data class PaykitWakeRead(
     companion object {
         /** How long a wallet may take to read the message a wake is for. */
         val TIMEOUT = 20.seconds
-        private val OFFERS_TIMEOUT = 5.seconds
+
+        /** How long what the requests can be told without may take. */
+        val REST_TIMEOUT = 5.seconds
 
         /** Reads both in time, null without the [requests]. The [offers] never cost those: they get a short while. */
         suspend fun inTime(
@@ -66,7 +68,7 @@ data class PaykitWakeRead(
             withTimeoutOrNull(TIMEOUT) {
                 val found = requests() ?: return@withTimeoutOrNull
                 read = found
-                read = found.copy(offers = withTimeoutOrNull(OFFERS_TIMEOUT) { offers() })
+                read = found.copy(offers = withTimeoutOrNull(REST_TIMEOUT) { offers() })
             }
             return read
         }
@@ -163,7 +165,7 @@ class PaykitRequestCheck @Inject constructor(
         // The reminders go by the subscriptions instead.
         val posted = notifications.posted().filterNot(PaykitIncomingRequest::isPeriod).toSet()
         val postedOffers = notifications.postedOffers()
-        val read = read(mayForget = notified.any { PaykitOffer.kindOf(it) == null } || posted.isNotEmpty())
+        val read = read()
         val incoming = read.requests
         val reviewed = reviewedOffers(identity)
         val offers = read.offers.takeIf { reviewed != null }
@@ -216,21 +218,22 @@ class PaykitRequestCheck @Inject constructor(
 
     // An open wallet, as while the node runs in the background, reads its feed again for this. A closed one opens for
     // this alone.
-    private suspend fun read(mayForget: Boolean): PaykitWakeRead {
+    private suspend fun read(): PaykitWakeRead {
         val opened = walletService.nativeWallet
             ?: return checkNotNull(walletService.openForWake()) { "Paykit couldn't be opened" }
         val read = PaykitWakeRead.inTime(
             requests = {
                 // The store can still list requests that were paid or withdrawn since.
                 walletService.awaitWakeRead()
-                val received = requests.receivedRequests()
-                walletService.unpaidOnWake(opened, received, requests.triedRequests())
-                    .copy(listed = received.mapTo(mutableSetOf()) { it.key })
+                walletService.unpaidOnWake(opened, requests.receivedRequests(), requests.triedRequests())
             },
             offers = { walletService.offersOnWake(opened) },
         )
         checkNotNull(read) { "Paykit's feed wasn't read in time" }
-        val listed = if (mayForget) runSuspendCatching { requests.listedKeys() }.getOrNull() else read.listed
+        // As with the offers: what was read is told also without them.
+        val listed = withTimeoutOrNull(PaykitWakeRead.REST_TIMEOUT) {
+            runSuspendCatching { requests.listedKeys() }.getOrNull()
+        }
         check(opened === walletService.nativeWallet) { "The wallet changed during the read" }
         return read.copy(listed = listed)
     }

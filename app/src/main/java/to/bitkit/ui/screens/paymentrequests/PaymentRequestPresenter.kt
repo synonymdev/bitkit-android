@@ -205,8 +205,8 @@ class PaymentRequestPresenter internal constructor(
      * Opens the offer whose notification the user tapped, shown before or not, or tells that it waits no more, and
      * answers whether it did either. It holds the others back until the feed was read and nothing else is on screen.
      * Then it goes by a read that began after the tap. One that says neither is made again for [TAP_TIMEOUT] at most,
-     * without holding up a wipe. After that the tap is over, and the others open. [onUnread] hears its kind when a read
-     * was still under way.
+     * without holding up a wipe. After that the tap is over, and the others open. [onUnread] hears its kind when the
+     * last read failed or was still under way.
      */
     private suspend fun presentTappedOffer(
         areAllowancesOn: suspend () -> Boolean,
@@ -219,12 +219,13 @@ class PaymentRequestPresenter internal constructor(
         requests.awaitNothingToPay()
         fun isWaiting() = requests.isSynced && synchronized(lock) { requested == key && generation == started }
         if (!isWaiting() || !canPresent()) return false
-        var isReading = false
+        var isRead = true
         val next = withTimeoutOrNull(TAP_TIMEOUT) {
             while (isWaiting()) {
-                isReading = true
-                tappedOffer(key, kind, areAllowancesOn)?.let { return@withTimeoutOrNull it }
-                isReading = false
+                isRead = false
+                val read = tappedOffer(key, kind, areAllowancesOn)
+                read.getOrNull()?.let { return@withTimeoutOrNull it }
+                isRead = read.isSuccess
                 delay(TAP_RETRY_PAUSE)
             }
             null
@@ -234,7 +235,7 @@ class PaymentRequestPresenter internal constructor(
         fun answer() = synchronized(lock) { isWaiting().also { if (it) requested = null } }
         if (next == null) {
             if (answer()) Logger.warn("Gave up on a tapped offer Paykit can't list", context = TAG)
-            if (isReading) onUnread(kind)
+            if (!isRead) onUnread(kind)
             return false
         }
         return checkMutex.withLock {
@@ -251,7 +252,7 @@ class PaymentRequestPresenter internal constructor(
         key: String,
         kind: PaykitOffer.Kind,
         areAllowancesOn: suspend () -> Boolean,
-    ): PaykitNextToOpen? = runSuspendCatching {
+    ): Result<PaykitNextToOpen?> = runSuspendCatching {
         val (found, isWhole) = when (kind) {
             PaykitOffer.Kind.SUBSCRIPTION -> requests.listedProposals().run {
                 entries.firstOrNull { it.toOffer().key == key }?.let(PaykitNextToOpen::Subscription) to isWhole
@@ -263,9 +264,8 @@ class PaymentRequestPresenter internal constructor(
             }
         }
         found ?: PaykitNextToOpen.GoneOffer(kind).takeIf { isWhole }
-    }.getOrElse {
+    }.onFailure {
         if (it !is PaykitWalletClosedError) Logger.warn("Failed to read a tapped offer", it, context = TAG)
-        null
     }
 
     private suspend fun listedAllowances(areOn: suspend () -> Boolean): PaykitListedAllowances? =

@@ -1057,6 +1057,22 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `one-time requests open after the tap on a subscription whose list fails each time`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.listedProposals()).thenAnswer { throw PaykitRequestsError.RecordsNotListed() }
+        whenever(requests.recurringRequests()).thenAnswer { throw PaykitRequestsError.RecordsNotListed() }
+        val request = payable()
+        whenever(requests.incomingRequests()).thenReturn(listOf(request))
+        val opened = mutableListOf<PaykitNextToOpen>()
+        val sut = presenter().apply { open("subscription:${proposal().key}") }
+
+        sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
+
+        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Request(request, emptyList())), opened)
+        assertEquals(10_000, testScheduler.currentTime)
+    }
+
+    @Test
     fun `no allowance opens once they are switched off while it is read, and its notification goes`() = test {
         whenever(requests.isSynced).thenReturn(true)
         listedAsks = listOf(allowance("4"))
