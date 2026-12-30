@@ -49,6 +49,7 @@ import to.bitkit.ext.isDefiniteHardwarePreBroadcastFailure
 import to.bitkit.ext.isHardwareBroadcastNotSubmitted
 import to.bitkit.ext.isProvenHardwareRefusal
 import to.bitkit.ext.isSameAddress
+import to.bitkit.ext.limitComment
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.TransactionSpeed
@@ -136,7 +137,7 @@ class PaykitLivePaymentRails @Inject constructor(
 
         /** As much of [comment] as an LNURL-pay endpoint takes, null when it takes none. */
         fun acceptedComment(data: LnurlPayData, comment: String?): String? =
-            comment?.take(data.commentAllowed?.toInt() ?: 0)?.takeIf { it.isNotBlank() }
+            comment?.let(data::limitComment)?.takeIf { it.isNotBlank() }
 
         /**
          * Where the savings [send] in doubt stands, of which [candidateTxid] or a later try may have gone out. While
@@ -563,9 +564,20 @@ class PaykitLivePaymentRails @Inject constructor(
 
     override suspend fun lightningPayment(paymentHash: String, rail: LightningRail?): PaykitRailPayment? {
         val repo = lightningRepo.get()
+        // One that Spark sent and has as paid needs nothing from the node, whose list can wait for a wallet sync.
+        if (rail == LightningRail.Spark) {
+            sparkPayment(paymentHash)
+                ?.takeIf { it.status == PaykitRailPayment.Status.SUCCEEDED && it.preimage != null }
+                ?.let { return it }
+        }
         // A node that can't list its payments may hold this one, so it can't tell yet. A starting one answers only once
         // it runs, which a payment that left on Spark needn't wait for.
-        val payments = if (rail == LightningRail.Spark && !isNodeRunning()) null else repo.listPaymentsOrNull()
+        val payments = if (rail == LightningRail.Spark && !isNodeRunning()) {
+            null
+        } else {
+            // One that went through is asked for alone first: the list of all payments waits for a wallet sync.
+            repo.paidNodeSend(paymentHash)?.let(::listOf) ?: repo.listPaymentsOrNull()
+        }
         val node = if (payments == null) {
             PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null)
         } else {
@@ -593,7 +605,11 @@ class PaykitLivePaymentRails @Inject constructor(
                 )
             }
         }
-        val spark = when (val send = repo.sparkLightningSend(paymentHash)) {
+        return combined(node, sparkPayment(paymentHash), rail)
+    }
+
+    private suspend fun sparkPayment(paymentHash: String): PaykitRailPayment? =
+        when (val send = lightningRepo.get().sparkLightningSend(paymentHash)) {
             is SparkLightningSend.Found -> PaykitRailPayment(
                 status = when (send.status) {
                     SparkPaymentStatus.COMPLETED -> PaykitRailPayment.Status.SUCCEEDED
@@ -608,8 +624,6 @@ class PaykitLivePaymentRails @Inject constructor(
             SparkLightningSend.NotFound -> null
             SparkLightningSend.Unavailable -> PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null)
         }
-        return combined(node, spark, rail)
-    }
 
     override suspend fun listsSparkPayments(sinceMs: Long): Boolean =
         !sparkRepo.get().mayLackPayments(madeAt = sinceMs / MS_PER_SECOND)

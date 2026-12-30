@@ -127,8 +127,8 @@ class PaykitWalletAllowances internal constructor(
     private val onAnswered: suspend (String) -> Unit = {},
     /**
      * Counts what Paykit writes to its store. Without a count each ask is new. The list can also change without a
-     * write, but only in what Bitkit doesn't go by: `blocked`, `resumeNeeded` for a payment method whose history
-     * survives a restore, and whether an Allowance with an end date still has to be confirmed.
+     * write, but only in what Bitkit doesn't go by in a shared one: `blocked`, `resumeNeeded` for a payment method
+     * whose history survives a restore, and whether an Allowance with an end date still has to be confirmed.
      */
     private val storeWrites: () -> Long = AtomicLong()::incrementAndGet,
 ) {
@@ -318,6 +318,9 @@ class PaykitWalletAllowances internal constructor(
             isWhole = list.leftOut == 0uL,
         )
     }
+
+    /** The Allowances the open wallet has right now, also for a look that shows nothing. */
+    suspend fun listed(): PaykitListedAllowances = withContext(ioDispatcher) { listed(openWallet()) }
 
     /** The ID of this wallet's app, null while no app pays under one of [views]. */
     private suspend fun ownAppId(views: List<AllowanceView>, wallet: NativeWallet): ByteArray? =

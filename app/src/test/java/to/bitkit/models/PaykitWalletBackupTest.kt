@@ -194,6 +194,49 @@ class PaykitWalletBackupTest {
     }
 
     @Test
+    fun `one phone knowing a receipt as sent is enough, whichever it is`() {
+        fun backup(receipt: String) = Json.decodeFromString<PaykitWalletBackup>(
+            """{"sentRequests":{"me":{"request":{"status":"paid","receipt":$receipt}}}}""",
+        )
+        val sent = """{"msgId":"m","payments":["a"]}"""
+        val unknown = """{"msgId":"m","payments":["a"],"deliveryUnknown":true}"""
+        val other = """{"msgId":"other","payments":["b"],"deliveryUnknown":true}"""
+        val explicit = """{"msgId":"m","payments":["a"],"deliveryUnknown":false}"""
+
+        assertEquals(backup(sent), backup(unknown) + backup(sent))
+        assertEquals(backup(sent), backup(sent) + backup(unknown))
+        assertEquals(backup(unknown), backup(unknown) + backup(unknown))
+        assertEquals(backup(sent), backup(sent) + backup(other))
+        assertEquals(backup(sent), backup(unknown) + backup(explicit))
+    }
+
+    @Test
+    fun `of two usdt transfers the one that the receipt names stays, whichever copy has it`() {
+        fun backup(transfer: String) = Json.decodeFromString<PaykitWalletBackup>(
+            """{"sentRequests":{"me":{"request":{"status":"paid",""" +
+                """"receipt":{"msgId":"m","payments":["named"]},"usdtReceived":{"transfer":"$transfer"}}}}}""",
+        )
+
+        assertEquals(backup("named"), backup("other") + backup("named"))
+        assertEquals(backup("named"), backup("named") + backup("other"))
+    }
+
+    @Test
+    fun `a transfer that a receipt names is not replaced by one it doesn't name, whichever copy comes first`() {
+        fun backup(request: String) =
+            Json.decodeFromString<PaykitWalletBackup>("""{"sentRequests":{"me":{"request":$request}}}""")
+        val receipt = """"receipt":{"msgId":"m","payments":["named"]}"""
+        val merged = backup("""{"status":"paid",$receipt,"usdtReceived":{"transfer":"named"}}""")
+        for (status in listOf("paid", "proofReceived")) {
+            val named = backup("""{"status":"$status","usdtReceived":{"transfer":"named"}}""")
+            val other = backup("""{"status":"paid",$receipt,"usdtReceived":{"transfer":"other"}}""")
+
+            assertEquals(merged, named + other, status)
+            assertEquals(merged, other + named, status)
+        }
+    }
+
+    @Test
     fun `whom the user added since is no contact of 3_2, whichever phone says so`() {
         val named = PaykitWalletBackup().withLegacyNames(identity, mapOf("a" to "Alice"), blocked = emptySet())
         val added = named.withLegacyAdded(identity, setOf("a", "b"))

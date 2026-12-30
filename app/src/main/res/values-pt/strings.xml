@@ -469,6 +469,8 @@
     <string name="migration__nav_title">Migração da Carteira</string>
     <string name="migration__status_error">O estado da migração da carteira está indisponível. Tenta novamente antes de continuar.</string>
     <string name="migration__title">MIGRANDO\n&lt;accent&gt;CARTEIRA&lt;/accent&gt;</string>
+    <string name="notification__allowance_offer__body">%1$s pede uma mesada. Abra a Bitkit para a rever.</string>
+    <string name="notification__allowance_offer__title">Novo pedido de mesada</string>
     <string name="notification__channel_node__body">Canal de notificação para o serviço em primeiro plano do nó Lightning</string>
     <string name="notification__channel_node__name">Notificação do nó Lightning</string>
     <string name="notification__payment_request__body">%1$s pede um pagamento. Abra a Bitkit para pagar.</string>
@@ -477,6 +479,8 @@
     <string name="notification__received__title">Pagamento Recebido</string>
     <string name="notification__service__body">A Bitkit está a ser executada em segundo plano para poder receber pagamentos e pedidos</string>
     <string name="notification__service__stop">Parar App</string>
+    <string name="notification__subscription_offer__body">%1$s propõe uma subscrição. Abra a Bitkit para a rever.</string>
+    <string name="notification__subscription_offer__title">Novo pedido de subscrição</string>
     <string name="onboarding__connection_saved">Guardado. Tente novamente para continuar o restauro.</string>
     <string name="onboarding__connection_settings">Definições de ligação</string>
     <string name="onboarding__restore_incomplete_text">A sua carteira e o seu saldo estão de volta, mas a Bitkit não conseguiu restaurar: %1$s.</string>

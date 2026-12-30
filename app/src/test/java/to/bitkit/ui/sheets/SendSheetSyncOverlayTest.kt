@@ -10,11 +10,13 @@ import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.SparkState
 import to.bitkit.utils.AppError
 import to.bitkit.viewmodels.LnurlParams
+import to.bitkit.viewmodels.PaykitRouteUi
 import to.bitkit.viewmodels.QuickPayData
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.awaitsSavingsSync
+import to.bitkit.viewmodels.needsNoChannel
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -95,6 +97,26 @@ class SendSheetSyncOverlayTest {
 
         assertTrue(waits(isNodeRunning = false))
         assertFalse(waits(isNodeRunning = true))
+    }
+
+    @Test
+    fun `a contact's payment from savings to an address alone waits for the node, but for no channel`() {
+        val onchain = SendUiState(payMethod = SendMethod.ONCHAIN, paykitRoute = PaykitRouteUi(onchainSats = 2_000uL))
+        val withLightning = onchain.copy(paykitRoute = PaykitRouteUi(lightningSats = 2_000uL, onchainSats = 2_000uL))
+        fun waits(state: SendUiState, isNodeRunning: Boolean = true) = waitsForNode(
+            isNodeRunning = isNodeRunning,
+            hasAnyChannels = true,
+            hasUsableChannels = false,
+            sparkCanPay = false,
+            isPaykitPayment = state.paykitRoute != null,
+            needsNoChannel = state.needsNoChannel,
+        )
+
+        assertFalse(waits(onchain))
+        assertTrue(waits(onchain, isNodeRunning = false))
+        assertTrue(waits(onchain.copy(payMethod = SendMethod.LIGHTNING)))
+        assertTrue(waits(withLightning))
+        assertTrue(waits(SendUiState(payMethod = SendMethod.ONCHAIN)))
     }
 
     @Test

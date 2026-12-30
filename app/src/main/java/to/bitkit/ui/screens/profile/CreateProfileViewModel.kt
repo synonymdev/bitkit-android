@@ -3,6 +3,7 @@ package to.bitkit.ui.screens.profile
 import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.Stable
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -37,9 +38,19 @@ class CreateProfileViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
     private val publicPaykitRepo: PublicPaykitRepo,
+    savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     companion object {
         private const val TAG = "CreateProfileViewModel"
+        private const val OPENED_FOR_KEY = "openedFor"
+    }
+
+    // The pubky that was signed in when the page opened, or null for the wallet's own one when none was. The page looks
+    // up and creates a profile for no other one, also once Android restored it.
+    private val openedFor: String? = if (OPENED_FOR_KEY in savedStateHandle) {
+        savedStateHandle[OPENED_FOR_KEY]
+    } else {
+        pubkyRepo.publicKey.value.also { savedStateHandle[OPENED_FOR_KEY] = it }
     }
 
     private val _uiState = MutableStateFlow(CreateProfileUiState())
@@ -55,7 +66,7 @@ class CreateProfileViewModel @Inject constructor(
     private fun deriveAndCheckRemote() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            pubkyRepo.publicKey.value?.let { publicKey ->
+            openedFor?.let { publicKey ->
                 _uiState.update { it.copy(derivedPublicKey = publicKey) }
                 checkForExistingProfile(publicKey, isSignedUp = true)
                 return@launch
@@ -211,6 +222,7 @@ class CreateProfileViewModel @Inject constructor(
             links = state.links.map { PubkyProfileLink(label = it.label, url = it.url) },
             tags = state.tags,
             avatarBytes = state.avatarBytes,
+            onlyFor = openedFor,
         ).onSuccess {
             completeCreate()
         }.onFailure {
@@ -227,17 +239,12 @@ class CreateProfileViewModel @Inject constructor(
                 return@onFailure
             }
             Logger.error("Failed to create identity", it, context = TAG)
-            val changed = it is PubkyProfileChangedError
             ToastEventBus.send(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(R.string.profile__create_error),
-                description = if (changed) {
-                    context.getString(R.string.profile__edit_changed_error)
-                } else {
-                    it.toastDescription(context)
-                },
+                description = it.profileSaveErrorText(context),
             )
-            if (changed) deriveAndCheckRemote()
+            if (it is PubkyProfileChangedError) deriveAndCheckRemote()
         }
     }
 

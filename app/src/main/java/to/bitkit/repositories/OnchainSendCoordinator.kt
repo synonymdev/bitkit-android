@@ -163,12 +163,14 @@ class OnchainSendCoordinator(
         }
     }
 
+    /** Tells [onAccepted] of an accepted send, with its txid, before this returns. */
     suspend fun retryOriginal(
         attemptId: String,
         walletId: String,
         feeRateSatsPerVByte: ULong,
         recheckBeforeSubmission: suspend () -> Unit = {},
         approvePrepared: suspend (OnchainPreparedReceipt) -> Unit = {},
+        onAccepted: (String, OnchainSendAttempt) -> Unit = { _, _ -> },
         authorizeOriginal: suspend (OnchainSendAttempt) -> Unit,
     ): Result<OnchainSendOutcome> = withContext(ioDispatcher) {
         val result = runSuspendCatching {
@@ -179,6 +181,7 @@ class OnchainSendCoordinator(
                 }
                 if (attempt.hasPositiveEvidence) {
                     return@withLock OnchainSendOutcome.Accepted(requireNotNull(attempt.txid))
+                        .also { onAccepted(it.txid, attempt) }
                 }
                 if (!attempt.isUnresolved || attempt.originalInputs.isNullOrEmpty() ||
                     attempt.candidateTxids.isEmpty()
@@ -203,7 +206,12 @@ class OnchainSendCoordinator(
                         }
                     }
                 }
-                submit(retained, prepared, attempt, recheckBeforeSubmission)
+                // What comes of its broadcast is saved and told though the caller leaves meanwhile.
+                withContext(NonCancellable) {
+                    submit(retained, prepared, attempt, recheckBeforeSubmission).also {
+                        if (it is OnchainSendOutcome.Accepted) onAccepted(it.txid, retained)
+                    }
+                }
             }
         }
         if (result.isFailure) {
@@ -215,7 +223,9 @@ class OnchainSendCoordinator(
                 }
             }.getOrNull()
             if (winner?.attemptId == attemptId && winner.walletId == walletId && winner.hasPositiveEvidence) {
-                return@withContext Result.success(OnchainSendOutcome.Accepted(requireNotNull(winner.txid)))
+                val accepted = OnchainSendOutcome.Accepted(requireNotNull(winner.txid))
+                onAccepted(accepted.txid, winner)
+                return@withContext Result.success(accepted)
             }
         }
         result

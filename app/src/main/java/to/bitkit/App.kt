@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import org.lightningdevkit.ldknode.Network
@@ -36,6 +37,7 @@ import to.bitkit.services.BluetoothInit
 import to.bitkit.services.PubkyAuthHandlerRegistrar
 import to.bitkit.services.RustlsInit
 import to.bitkit.services.paykit.PaykitWalletStarter
+import to.bitkit.ui.MainActivity
 import to.bitkit.utils.Crypto
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -164,13 +166,27 @@ class CurrentActivity(
     /** Follows [hasStartedActivity]. */
     val isOnScreen: Flow<Boolean> = startedCount.map { it > 0 }.distinctUntilChanged()
 
+    private val resumedMainCount = MutableStateFlow(0)
+
+    /**
+     * Follows whether [MainActivity] is in front. No other activity shows the toasts, as the configuration of a widget,
+     * and another window can cover a paused one.
+     */
+    val showsToasts: Flow<Boolean> = resumedMainCount.map { it > 0 }.distinctUntilChanged()
+
     override fun onActivityCreated(activity: Activity, bundle: Bundle?) = Unit
     override fun onActivityStarted(activity: Activity) = run {
         this.value = activity
         if (startedCount.updateAndGet { it + 1 } == 1) onForeground()
     }
-    override fun onActivityResumed(activity: Activity) = run { this.value = activity }
-    override fun onActivityPaused(activity: Activity) = clearIfCurrent(activity)
+    override fun onActivityResumed(activity: Activity) = run {
+        this.value = activity
+        if (activity is MainActivity) resumedMainCount.update { it + 1 }
+    }
+    override fun onActivityPaused(activity: Activity) = run {
+        if (activity is MainActivity) resumedMainCount.update { maxOf(0, it - 1) }
+        clearIfCurrent(activity)
+    }
     override fun onActivityStopped(activity: Activity) = run {
         val started = startedCount.updateAndGet { maxOf(0, it - 1) }
         clearIfCurrent(activity)

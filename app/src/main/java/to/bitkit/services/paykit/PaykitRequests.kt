@@ -731,8 +731,33 @@ enum class PaykitFeedReadEnd {
 /** The sent [requests] as read from [atMs] on: only what expired before then can count as expired. */
 class PaykitSentRead(val requests: List<PaykitSentRequest>, val atMs: Long)
 
-/** Recurring [requests] as read at [atMs], which says the proposals that count as expired. */
-class PaykitRecurringRead(val requests: List<PaykitIncomingRequest>, val atMs: Long)
+/**
+ * One-time [requests] as one read told them. With [hasAll] it left out none that Paykit couldn't open then. [listed]
+ * are the keys of all it could, also of those left out of the [requests], as of a blocked contact.
+ */
+class PaykitReceivedRead(
+    val requests: List<PaykitIncomingRequest>,
+    val hasAll: Boolean,
+    val listed: Set<String> = requests.readKeys(),
+)
+
+/**
+ * Recurring [requests] as read at [atMs], which says the proposals that count as expired. With [hasAll] none is
+ * missing because Paykit couldn't open it then. [listed] is as in [PaykitReceivedRead].
+ */
+class PaykitRecurringRead(
+    val requests: List<PaykitIncomingRequest>,
+    val atMs: Long,
+    val hasAll: Boolean = false,
+    val listed: Set<String> = requests.readKeys(),
+) {
+    /** Whether the subscription whose payment [key] names was read, see [listed]. */
+    fun hasRead(key: String): Boolean = listed.any { PaykitIncomingRequest.isOf(key, it) }
+}
+
+// Without what only an earlier read brought, which says nothing of now.
+private fun List<PaykitIncomingRequest>.readKeys(): Set<String> =
+    filterNot { it.isUnread }.map { PaykitIncomingRequest.key(it.id) }.toSet()
 
 /** A request this identity sent: the host's own order, kept before Paykit sends it. */
 @Serializable
@@ -934,8 +959,6 @@ data class PaykitSentRequest(
             paidWith = if (isPaidUnknown) other.paidWith else paidWith,
             paidAtMs = if (isPaidUnknown) other.paidAtMs else paidAtMs,
             receiptMsgId = paid.receiptMsgId,
-            usdtReceived = paid.usdtReceived
-                ?: (usdtReceived ?: other.usdtReceived).takeIf { receiptMsgId == other.receiptMsgId },
         )
     }
 

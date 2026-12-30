@@ -111,6 +111,7 @@ import to.bitkit.models.toSettingsString
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
 import to.bitkit.services.ElectrumProbeService
+import to.bitkit.services.FetchedFeeRates
 import to.bitkit.services.LightningService
 import to.bitkit.services.LnurlChannelResponse
 import to.bitkit.services.LnurlService
@@ -198,7 +199,7 @@ class LightningRepo @Inject constructor(
     /** How many channels the running node listed last, null until it did and after a wipe. */
     private val listedChannelCount = MutableStateFlow<ListedChannelCount?>(null)
 
-    /** The cache as read last, null until the first read, for [canPayWithSparkAlone], which can't wait for one. */
+    /** The cache as read last, null until the first read, for what can't wait for one, as [canPayWithSparkAlone]. */
     private val cached = MutableStateFlow<AppCacheData?>(null)
 
     @Volatile
@@ -220,15 +221,17 @@ class LightningRepo @Inject constructor(
     /** The rail holding each invoice's admitted sends and their count, by send key, guarded by itself. */
     private val admittedSends = HashMap<String, Pair<LightningRail, Int>>()
 
-    @Volatile
-    private var lastKnownNodeId: String? = null
+    private val lastKnownNodeId = MutableStateFlow<String?>(null)
 
     private val channelCache = ConcurrentHashMap<String, ChannelDetails>()
     private val probeOutcomeCache = ConcurrentHashMap<PaymentId, ProbeOutcome>()
     private val probeOutcomeSignal = MutableSharedFlow<ProbeOutcome>(extraBufferCapacity = 64)
 
     private val syncMutex = Mutex()
-    private val successfulSyncs = AtomicLong(0)
+    private val _syncRuns = MutableStateFlow(SyncRuns())
+
+    /** Tells whether a sync that began after something succeeded since, whoever asked for it. */
+    val syncRuns = _syncRuns.asStateFlow()
     private val syncPending = AtomicBoolean(false)
     private val syncRetryJob = AtomicReference<Job?>(null)
     private val ordinaryFollowupRetryJob = AtomicReference<Job?>(null)
@@ -277,12 +280,19 @@ class LightningRepo @Inject constructor(
         observeConnectivityForSyncRetry()
         scope.launch { sparkRepo.nodeEvents.collect { onSparkEvent(it) } }
         scope.launch { listedChannelCount.filterNotNull().collect { keepChannelCount(it) } }
+        scope.launch { lastKnownNodeId.filterNotNull().collect { keepNodeId(it) } }
         scope.launch { cacheStore.data.collect { data -> cached.update { data } } }
     }
 
     private suspend fun keepChannelCount(listed: ListedChannelCount) {
         runSuspendCatching { cacheStore.setKnownChannelCount(listed.count) { listedChannelCount.value === listed } }
             .onFailure { Logger.warn("Failed to keep the number of channels '${listed.count}'", it, context = TAG) }
+    }
+
+    /** Keeps [nodeId] for later launches, unless the wallet is wiped before it is written. */
+    private suspend fun keepNodeId(nodeId: String) {
+        runSuspendCatching { cacheStore.setNodeId(nodeId) { lastKnownNodeId.value == nodeId } }
+            .onFailure { Logger.warn("Failed to keep the node id", it, context = TAG) }
     }
 
     /** The number of channels in one listing. No two are equal, so a count that failed to be kept comes again. */
@@ -340,7 +350,7 @@ class LightningRepo @Inject constructor(
                 delay(SYNC_RETRY_DELAY_MS)
                 if (restartStoppedNode()) return@launch
                 Logger.info("Retrying sync after failure", context = TAG)
-                runSync().onSuccess {
+                sync().onSuccess {
                     when (it) {
                         SyncRun.Synced -> Logger.info("Sync retry succeeded", context = TAG)
                         // The sync in progress runs once more for it unless it fails; the next check sees its outcome
@@ -887,9 +897,8 @@ class LightningRepo @Inject constructor(
     }
 
     private suspend fun onEvent(event: Event) {
-        // An earlier channel attempt's failure never fails a retry Spark is paying.
-        if (event is Event.PaymentFailed && event.paymentHash?.let { isSparkSend(it) } == true) {
-            Logger.info("Skipped node failure of '${event.paymentHash}', its retry went over Spark", context = TAG)
+        if (event is Event.PaymentFailed && isOfEarlierAttempt(event)) {
+            Logger.info("Skipped node failure of '${event.paymentHash}', it was tried again", context = TAG)
             return
         }
         val observedTxid = when (event) {
@@ -959,9 +968,22 @@ class LightningRepo @Inject constructor(
         )
     }
 
+    /**
+     * Whether a failure that the node, or with [isOfSpark] Spark, tells of is surely an earlier attempt's, which never
+     * fails a retry. One read later than it was told can have become that meanwhile.
+     */
+    suspend fun isOfEarlierAttempt(event: Event.PaymentFailed, isOfSpark: Boolean = false): Boolean {
+        val paymentHash = event.paymentHash ?: return false
+        if (isOfSpark) return isLdkSend(paymentHash)
+        if (isSparkSend(paymentHash)) return true
+        // The node records a failure before it tells of it, so a payment it has as pending or paid was tried again.
+        val status = lightningService.sentPayment(paymentHash)?.status
+        // Spark can send the retry while the node is asked.
+        return status != null && status != PaymentStatus.FAILED || isSparkSend(paymentHash)
+    }
+
     private suspend fun onSparkEvent(event: Event) {
-        // An earlier Spark attempt's failure never fails a retry the node is paying.
-        if (event is Event.PaymentFailed && event.paymentHash?.let { isLdkSend(it) } == true) {
+        if (event is Event.PaymentFailed && isOfEarlierAttempt(event, isOfSpark = true)) {
             Logger.info("Skipped Spark failure of '${event.paymentHash}', its retry went over a channel", context = TAG)
             return
         }
@@ -969,7 +991,9 @@ class LightningRepo @Inject constructor(
         _eventHandlers.toList().forEach {
             runCatching { it.invoke(event) }
         }
-        _nodeEventUpdates.emit(NodeEventUpdate(event = event, settledReceiveInvoice = settledReceiveInvoice))
+        _nodeEventUpdates.emit(
+            NodeEventUpdate(event = event, settledReceiveInvoice = settledReceiveInvoice, isOfSpark = true),
+        )
     }
 
     private suspend fun invalidateSettledReceiveInvoice(event: Event.PaymentReceived): SettledReceiveInvoice? {
@@ -1290,14 +1314,18 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    suspend fun sync(): Result<Unit> = runSync().map { }
+    /** How a [sync] that didn't fail went: it ran, or was left to one in progress, which can have begun long before. */
+    enum class SyncRun { Synced, Deferred }
 
-    private enum class SyncRun { Synced, Deferred }
+    /** How many runs of [sync] [began], one at a time, and which of them was the last that succeeded, 0 for none. */
+    data class SyncRuns(val began: Long = 0, val lastSucceeded: Long = 0)
 
-    private suspend fun runSync(): Result<SyncRun> = executeWhenNodeRunning("sync") {
+    suspend fun sync(): Result<SyncRun> = executeWhenNodeRunning("sync") {
         // If sync is in progress, mark pending and skip
-        if (!syncMutex.tryLock()) {
+        while (!syncMutex.tryLock()) {
             syncPending.set(true)
+            // It can have ended before the mark, which nobody would look for then
+            if (!syncMutex.isLocked) continue
             Logger.verbose("Sync in progress, pending sync marked", context = TAG)
             return@executeWhenNodeRunning Result.success(SyncRun.Deferred)
         }
@@ -1306,6 +1334,7 @@ class LightningRepo @Inject constructor(
             do {
                 syncPending.set(false)
                 _lightningState.update { it.copy(isSyncingWallet = true) }
+                val run = _syncRuns.updateAndGet { it.copy(began = it.began + 1) }.began
                 lightningService.sync()
                 refreshChannelCache()
                 syncState()
@@ -1315,7 +1344,7 @@ class LightningRepo @Inject constructor(
                         lastSuccessfulSyncAt = System.currentTimeMillis(),
                     )
                 }
-                successfulSyncs.incrementAndGet()
+                _syncRuns.update { it.copy(lastSucceeded = run) }
                 if (syncPending.get()) delay(MS_SYNC_LOOP_DEBOUNCE)
             } while (syncPending.getAndSet(false))
             SyncRun.Synced
@@ -1326,14 +1355,17 @@ class LightningRepo @Inject constructor(
                 state.copy(isSyncingWallet = false, lastSyncError = error ?: state.lastSyncError)
             }
             syncMutex.unlock()
+            // A sync requested until here must still run, also after a cancellation. One that failed is retried anyway.
+            if (error == null && syncPending.get()) syncIfPending()
         }.onFailure {
-            if (it is CancellationException) {
-                // A cancellation is not a sync failure, but a sync requested meanwhile must still run
-                if (syncPending.getAndSet(false)) syncAsync()
-                throw it
-            }
+            if (it is CancellationException) throw it
             startSyncRetryLoopIfNeeded()
         }
+    }
+
+    /** Runs the requested sync, unless one that began meanwhile, as a send's own, already is it. */
+    private fun syncIfPending() = scope.launch {
+        if (syncPending.getAndSet(false)) sync().onFailure { Logger.warn("Sync failed", it, context = TAG) }
     }
 
     fun syncAsync() = scope.launch {
@@ -1344,19 +1376,19 @@ class LightningRepo @Inject constructor(
 
     private suspend fun ensureSyncedBeforeSend(): Result<Unit> {
         Logger.debug("Ensuring wallet is synced before send", context = TAG)
-        val syncsBefore = successfulSyncs.get()
+        val syncedBefore = syncRuns.value.lastSucceeded
         while (true) {
             // The send's node calls do not queue behind a sync, so the send waits here for the one in progress, without
             // asking for another, and goes ahead once a sync that ended after its request succeeded, else syncs itself.
             if (syncMutex.isLocked) {
                 syncMutex.withLock { }
             } else {
-                val run = runSync().getOrElse { return Result.failure(SyncUnhealthyError()) }
+                val run = sync().getOrElse { return Result.failure(SyncUnhealthyError()) }
                 if (run == SyncRun.Synced) return Result.success(Unit)
                 syncMutex.withLock { }
             }
             val state = _lightningState.value
-            val syncedSinceRequest = state.lastSyncError == null && successfulSyncs.get() > syncsBefore
+            val syncedSinceRequest = state.lastSyncError == null && syncRuns.value.lastSucceeded > syncedBefore
             if (state.nodeLifecycleState.isRunning() && syncedSinceRequest) {
                 // A sync requested while this send held the lock still runs
                 if (syncPending.getAndSet(false)) syncAsync()
@@ -1460,7 +1492,10 @@ class LightningRepo @Inject constructor(
         lifecycleMutex.withLock {
             stopLocked().mapCatching {
                 Logger.debug("node stopped, calling wipeStorage", context = TAG)
-                lastKnownNodeId = null
+                // First here, so one still being kept isn't written after the kept one is gone.
+                lastKnownNodeId.update { null }
+                cacheStore.setNodeId(null)
+                cached.update { it?.copy(nodeId = null) }
                 _lastKnownChannels.update { persistentListOf() }
                 listedChannelCount.update { null }
                 lightningService.wipeStorage(walletIndex)
@@ -2357,8 +2392,8 @@ class LightningRepo @Inject constructor(
                     )
                 }
                 ?.let {
-                    // The node paid it, so its caller settles from the node's payment, as its event already fired.
-                    if (it is EarlierSend.Paid) recordSendRail(it.paymentHash, LightningRail.Ldk)
+                    // The node has it, also from before a restart, so its caller settles from the node's payment.
+                    recordSendRail(it.paymentHash, LightningRail.Ldk)
                     return it.toResult()
                 }
             var isAdmitted = false
@@ -2575,8 +2610,12 @@ class LightningRepo @Inject constructor(
      * The refusal of [recheck] in place of Spark's answer that it was told not to send. A pending answer stays, as
      * then a repeat was refused, and the try before it may have gone out.
      */
-    private fun Result<PaymentId>.orRefusalOf(recheck: NodeRecheck): Result<PaymentId> =
-        recheck.refusal?.takeIf { exceptionOrNull() !is PaymentPendingException }?.let { Result.failure(it) } ?: this
+    private fun Result<PaymentId>.orRefusalOf(recheck: NodeRecheck): Result<PaymentId> {
+        val refusal = recheck.refusal?.takeIf { exceptionOrNull() !is PaymentPendingException } ?: return this
+        // The node has a send of it, so its caller settles from the node's payment.
+        if (refusal is PaymentPendingException) recordSendRail(refusal.paymentHash, LightningRail.Ldk)
+        return Result.failure(refusal)
+    }
 
     private suspend fun settledSparkSendOutcome(
         paymentHash: String,
@@ -2834,6 +2873,18 @@ class LightningRepo @Inject constructor(
     /** The node's record of paying [paymentHash], for the last check before a send, on the node's queue. */
     fun nodePayment(paymentHash: String): PaymentDetails? = lightningService.payment(paymentHash)
 
+    /** The node's payment of [paymentHash] if it went through, see [LightningService.paidSend]. */
+    suspend fun paidNodeSend(paymentHash: String): PaymentDetails? = lightningService.paidSend(paymentHash)
+
+    /**
+     * Whether the last attempt to pay [paymentHash] can still go through, or did, so that a failure that the node, or
+     * with [isOfSpark] Spark, told of is an earlier attempt's. Also true when the node can't say.
+     */
+    suspend fun canStillPay(paymentHash: String, isOfSpark: Boolean = false): Boolean =
+        isLdkSend(paymentHash) && lightningService.sentPayment(paymentHash)?.status != PaymentStatus.FAILED ||
+            // Asked last, as Spark can take the payment over while the node is asked.
+            !isOfSpark && isSparkSend(paymentHash)
+
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
     }
@@ -3081,6 +3132,45 @@ class LightningRepo @Inject constructor(
             runSuspendCatching { onchainSendAttemptStore.releaseBeforeDispatch(attempt.attemptId, attempt.walletIndex) }
             return@executeWhenNodeRunning Result.failure(OnchainSendNotDispatchedError(it))
         }
+        val submitted = submitPreparedSend(attempt, prepared, recheckBeforeSubmission).getOrElse {
+            return@executeWhenNodeRunning Result.failure(it)
+        }
+        val winningOutcome = submitted.outcome
+        if (winningOutcome !is OnchainSendOutcome.Accepted) return@executeWhenNodeRunning Result.success(winningOutcome)
+        val recorded = submitted.recorded
+        val txId = winningOutcome.txid
+        runSuspendCatching { onBroadcast(txId) }
+            .onFailure { Logger.warn("Failed to continue accepted on-chain send", it, context = TAG) }
+
+        runSuspendCatching { finishOnchainSendLocally(recorded) }
+            .onFailure { Logger.warn("Failed to finish accepted on-chain send locally", it, context = TAG) }
+        if (!submitted.isPersisted) {
+            runSuspendCatching {
+                val durable = requireNotNull(onchainSendAttemptStore.currentDurable())
+                check(
+                    durable.attemptId == recorded.attemptId && durable.walletId == recorded.walletId &&
+                        durable.hasPositiveEvidence && durable.txid.equals(txId, true)
+                ) {
+                    "Accepted on-chain outcome repair is not durable"
+                }
+            }.getOrElse {
+                return@executeWhenNodeRunning Result.failure(OnchainSendPendingError(it, txId))
+            }
+        }
+        runSuspendCatching { syncState() }
+            .onFailure { Logger.warn("Failed to sync after accepted on-chain send", it, context = TAG) }
+        Result.success(winningOutcome.copy(amountSats = recorded.amountSats.takeIf { recorded.isMaxAmount }))
+    }
+
+    /**
+     * Submits [prepared], saves what came of it and lists the deposit of an accepted send that funds Spark. A caller
+     * that leaves meanwhile doesn't end this, as a total read after that would miss what left Savings.
+     */
+    private suspend fun submitPreparedSend(
+        attempt: OnchainSendAttempt,
+        prepared: PreparedOnchainSend,
+        recheckBeforeSubmission: suspend () -> Unit,
+    ): Result<SubmittedOnchainSend> = withContext(NonCancellable) {
         var outcomePersisted = true
         var dispatchStarted = false
         val outcome = runSuspendCatching {
@@ -3105,7 +3195,7 @@ class LightningRepo @Inject constructor(
                 runSuspendCatching {
                     onchainSendAttemptStore.releaseBeforeDispatch(attempt.attemptId, attempt.walletIndex)
                 }.onFailure { Logger.warn("Failed to clear unsubmitted preparation", it, context = TAG) }
-                return@executeWhenNodeRunning Result.failure(error)
+                return@withContext Result.failure(error)
             }
             val winnerResult = runSuspendCatching { onchainSendAttemptStore.current() }
             val winner = winnerResult.getOrNull()
@@ -3119,9 +3209,9 @@ class LightningRepo @Inject constructor(
                 lightningService.currentWalletIndex == attempt.walletIndex
             ) {
                 // current() released the exact local preparation whose dispatch marker was never written.
-                return@executeWhenNodeRunning Result.failure(OnchainSendNotDispatchedError(error))
+                return@withContext Result.failure(OnchainSendNotDispatchedError(error))
             } else {
-                return@executeWhenNodeRunning Result.failure(OnchainSendPendingError(error, prepared.receipt.txid))
+                return@withContext Result.failure(OnchainSendPendingError(error, prepared.receipt.txid))
             }
         }
         val recorded = runSuspendCatching {
@@ -3136,7 +3226,7 @@ class LightningRepo @Inject constructor(
             } else {
                 // Native acceptance is not durable local completion. Preserve the signed receipt
                 // and Pending until the exact winner can be persisted or independently observed.
-                return@executeWhenNodeRunning Result.failure(OnchainSendPendingError(error, prepared.receipt.txid))
+                return@withContext Result.failure(OnchainSendPendingError(error, prepared.receipt.txid))
             }
         }
         val winningOutcome = if (recorded.hasPositiveEvidence) {
@@ -3144,29 +3234,13 @@ class LightningRepo @Inject constructor(
         } else {
             outcome
         }
-        if (winningOutcome !is OnchainSendOutcome.Accepted) return@executeWhenNodeRunning Result.success(winningOutcome)
-        val txId = winningOutcome.txid
-        runSuspendCatching { onBroadcast(txId) }
-            .onFailure { Logger.warn("Failed to continue accepted on-chain send", it, context = TAG) }
+        if (winningOutcome is OnchainSendOutcome.Accepted) listSparkDeposit(winningOutcome.txid, recorded)
+        Result.success(SubmittedOnchainSend(winningOutcome, recorded, outcomePersisted))
+    }
 
-        runSuspendCatching { finishOnchainSendLocally(recorded) }
-            .onFailure { Logger.warn("Failed to finish accepted on-chain send locally", it, context = TAG) }
-        if (!outcomePersisted) {
-            runSuspendCatching {
-                val durable = requireNotNull(onchainSendAttemptStore.currentDurable())
-                check(
-                    durable.attemptId == recorded.attemptId && durable.walletId == recorded.walletId &&
-                        durable.hasPositiveEvidence && durable.txid.equals(txId, true)
-                ) {
-                    "Accepted on-chain outcome repair is not durable"
-                }
-            }.getOrElse {
-                return@executeWhenNodeRunning Result.failure(OnchainSendPendingError(it, txId))
-            }
-        }
-        runSuspendCatching { syncState() }
-            .onFailure { Logger.warn("Failed to sync after accepted on-chain send", it, context = TAG) }
-        Result.success(winningOutcome.copy(amountSats = recorded.amountSats.takeIf { recorded.isMaxAmount }))
+    /** Lists the deposit of [send], accepted in [txid], if it funds Spark. */
+    private fun listSparkDeposit(txid: Txid, send: OnchainSendAttempt) {
+        if (send.isSparkFunding) sparkRepo.onDepositBroadcast(txid, send.amountSats)
     }
 
     private suspend fun maxSendOnchainAt(address: Address, satsPerVByte: ULong): ULong? = runSuspendCatching {
@@ -3291,6 +3365,7 @@ class LightningRepo @Inject constructor(
             feeRateSatsPerVByte,
             recheckBeforeSubmission,
             approvePrepared,
+            onAccepted = ::listSparkDeposit,
             authorizeOriginal,
         )
         val accepted = result.getOrNull() as? OnchainSendOutcome.Accepted
@@ -3738,11 +3813,19 @@ class LightningRepo @Inject constructor(
         coreService.blocktank.getFees()
     }
 
+    /** The fee rates, and whether the fee service just gave them. */
+    suspend fun fetchFeeRates(): Result<FetchedFeeRates> = withContext(bgDispatcher) {
+        runSuspendCatching { coreService.blocktank.fetchFees().getOrThrow() }
+            .onFailure { Logger.error("Failed to fetch fee rates", it, context = TAG) }
+    }
+
     suspend fun getFeeRateForSpeed(
         speed: TransactionSpeed,
         feeRates: FeeRates? = null,
     ): Result<ULong> = withContext(bgDispatcher) {
         runCatching {
+            // A custom speed has its rate already, so none are asked for.
+            if (speed is TransactionSpeed.Custom) return@runCatching speed.satsPerVByte.toULong()
             val fees = feeRates ?: coreService.blocktank.getFees().getOrThrow()
             val satsPerVByte = fees.getSatsPerVByteFor(speed)
             satsPerVByte.toULong()
@@ -3895,6 +3978,12 @@ class LightningRepo @Inject constructor(
     /** Whether Spark alone can pay [amountSats], which it does whenever the node cannot. */
     fun canSendWithSpark(amountSats: ULong): Boolean = sparkRepo.canSend(amountSats)
 
+    /** Waits while the balance that a completed Spark send left is still being read. */
+    suspend fun awaitSparkBalanceAfterSend() = sparkRepo.awaitBalanceAfterSend()
+
+    /** Whether [awaitSparkBalanceAfterSend] would wait now. */
+    fun isReadingSparkBalanceAfterSend(): Boolean = sparkRepo.isReadingBalanceAfterSend()
+
     /** Whether Spark can receive, which it does without the node. */
     fun canReceiveWithSpark(): Boolean = sparkRepo.canReceive()
 
@@ -3935,22 +4024,40 @@ class LightningRepo @Inject constructor(
 
     fun getNodeId(): String? =
         if (_lightningState.value.nodeLifecycleState.isRunning()) {
-            lightningService.nodeId?.also { lastKnownNodeId = it }
+            lightningService.nodeId?.also { id -> lastKnownNodeId.update { id } }
         } else {
             null
         }
 
     /**
-     * Node id of the current node, falling back to the one observed while it last ran.
+     * Node id of the current node, falling back to the one observed while it last ran, also on an earlier launch.
      * The id is derived from the wallet mnemonic and only cleared on storage wipe, which is the
      * single path to another mnemonic, so it always belongs to the active wallet.
      */
-    fun getLastKnownNodeId(): String? = getNodeId() ?: lastKnownNodeId
+    fun getLastKnownNodeId(): String? = getNodeId() ?: lastKnownNodeId.value ?: cached.value?.nodeId
 
-    suspend fun awaitNodeId(): String? = lastKnownNodeId
-        ?: executeWhenNodeRunning("awaitNodeId", NODE_ID_WAIT_TIMEOUT) {
-            runCatching { requireNotNull(lightningService.nodeId) { "Node id not available" } }
-        }.getOrNull()?.also { lastKnownNodeId = it }
+    /** Like [getLastKnownNodeId], waiting for the node to run when no launch has seen the id yet. */
+    suspend fun awaitNodeId(): String? {
+        if (cached.value == null) {
+            // Asked right after launch, before the cache was read.
+            runSuspendCatching { cacheStore.data.first() }.onSuccess { data -> cached.update { it ?: data } }
+        }
+        return getLastKnownNodeId() ?: executeWhenNodeRunning("awaitNodeId", NODE_ID_WAIT_TIMEOUT) {
+            runCatching { requireNotNull(getNodeId()) { "Node id not available" } }
+        }.getOrNull()
+    }
+
+    /**
+     * Whether the node has yet to run since launch while its id is known from an earlier one. What its channels can
+     * send isn't known before it runs.
+     */
+    fun isBeforeFirstNodeRun(): Boolean =
+        getNodeId() == null && lastKnownNodeId.value == null && cached.value?.nodeId != null
+
+    /** Waits, up to [NODE_ID_WAIT_TIMEOUT], until the node runs. Returns at once when it can't. */
+    suspend fun awaitFirstNodeRun() {
+        executeWhenNodeRunning("awaitFirstNodeRun", NODE_ID_WAIT_TIMEOUT) { Result.success(Unit) }
+    }
 
     fun getBalances(): BalanceDetails? =
         if (_lightningState.value.nodeLifecycleState.isRunning()) lightningService.balances else null
@@ -4007,6 +4114,8 @@ class LightningRepo @Inject constructor(
         val ldkRecordsBefore = ldkSendRecordedAt[key] ?: 0L
         val sparkRecordsBefore = sparkRepo.sendRecordMark()
         val wasLive = isSendLive(paymentHash, key, ldkRecordsBefore)
+        // Asked alone first: the list of all payments waits for a wallet sync.
+        lightningService.paidSend(paymentHash)?.let { return it.toPaidEvent(it.kind as PaymentKind.Bolt11) }
         val payments = runSuspendCatching { lightningService.listPayments() }
             .onFailure { Logger.warn("Failed to list node payments", it, context = TAG) }
             .getOrNull()
@@ -4016,21 +4125,19 @@ class LightningRepo @Inject constructor(
         } ?: return null
         val kind = payment.kind as PaymentKind.Bolt11
         return when (payment.status) {
-            PaymentStatus.SUCCEEDED -> Event.PaymentSuccessful(
-                payment.id,
-                kind.hash,
-                kind.preimage,
-                payment.feePaidMsat,
-            )
+            PaymentStatus.SUCCEEDED -> payment.toPaidEvent(kind)
             PaymentStatus.FAILED -> {
                 // A failed row can be an earlier attempt's while a retry of it on either rail can still pay it.
                 val isLive = wasLive || isSendLive(paymentHash, key, ldkRecordsBefore) ||
-                    sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash)
+                    sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash) || !isLdkSend(paymentHash)
                 Event.PaymentFailed(payment.id, kind.hash, null).takeIf { includeFailure && !isLive }
             }
             PaymentStatus.PENDING -> null
         }
     }
+
+    private fun PaymentDetails.toPaidEvent(kind: PaymentKind.Bolt11) =
+        Event.PaymentSuccessful(id, kind.hash, kind.preimage, feePaidMsat)
 
     /**
      * Spark's record of the Lightning send with [paymentHash], for recovery after its completion event was missed. One
@@ -4599,6 +4706,13 @@ private fun LightningState.paymentRoutingRefreshStatus(
     )
 }
 
+/** What came of a submitted on-chain send, the attempt it's kept in and whether that is saved. */
+private class SubmittedOnchainSend(
+    val outcome: OnchainSendOutcome,
+    val recorded: OnchainSendAttempt,
+    val isPersisted: Boolean,
+)
+
 private data class PaymentRoutingRefreshStatus(
     val nodeRunning: Boolean,
     val graphFresh: Boolean,
@@ -4646,6 +4760,8 @@ data class NodeEventUpdate(
     val event: Event,
     val settledReceiveInvoice: SettledReceiveInvoice? = null,
     val settledReceiveAddress: SettledReceiveAddress? = null,
+    /** Whether Spark tells it, not the node. */
+    val isOfSpark: Boolean = false,
 )
 
 data class SettledReceiveInvoice(

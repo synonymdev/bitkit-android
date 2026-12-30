@@ -7,6 +7,11 @@ import to.bitkit.models.msatCeilOf
 import to.bitkit.models.msatFloorOf
 
 fun LnurlPayData.commentAllowed(): Boolean = commentAllowed?.let { it > 0u } == true
+
+/** [comment], cut at a whole character to the length the LNURL-pay endpoint takes. */
+fun LnurlPayData.limitComment(comment: String): String =
+    comment.takeWhole((commentAllowed ?: 0u).coerceAtMost(Int.MAX_VALUE.toUInt()).toInt())
+
 fun LnurlPayData.maxSendableSat(): ULong = msatFloorOf(maxSendable)
 fun LnurlPayData.minSendableSat(): ULong = msatCeilOf(minSendable)
 

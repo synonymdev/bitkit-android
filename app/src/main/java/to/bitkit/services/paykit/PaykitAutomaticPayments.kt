@@ -7,7 +7,6 @@ import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -30,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import to.bitkit.App
 import to.bitkit.async.appScope
@@ -61,6 +61,12 @@ sealed interface PaykitAllowanceEvent {
     /** The request is above what the Allowance still pays, so it asks. */
     data class LimitReached(val counterparty: String, val amountSats: ULong) : PaykitAllowanceEvent
 }
+
+/** An [event] with the number of the sign-in it is of, the only one that may hear of it. */
+data class PaykitAllowanceNotice(val signIn: Long, val event: PaykitAllowanceEvent)
+
+/** The keys of a wake's requests that an Allowance [covers], and of those that one Paykit can't read now [mayCover]. */
+data class PaykitCoveredOnWake(val covers: Set<String> = emptySet(), val mayCover: Set<String> = emptySet())
 
 /** The keys of the requests an Allowance covers that nothing has paid yet. */
 data class PaykitCoveredRequests(
@@ -115,8 +121,8 @@ class PaykitAutomaticPayments internal constructor(
      * is open for a push message or a withdrawal alone.
      */
     private val isOpenHere: (NativeWallet) -> Boolean = { it === wallet() },
-    /** Whether the sign-in ended, though its wallet can still be open. */
-    private val hasSignedOut: () -> Boolean = { false },
+    /** The number of the sign-in, null once it ended, though its wallet can still be open. */
+    private val signIn: () -> Long? = { 0 },
     private val clock: Clock = Clock.System,
 ) {
     companion object {
@@ -151,6 +157,12 @@ class PaykitAutomaticPayments internal constructor(
         /** Whether a payment sent now can go out: a node that just started reconnects its channels first. */
         fun isReady(sats: ULong): Boolean
         fun canSend(sats: ULong): Boolean
+
+        /** Whether what the last payment left is still being read, so that [canSend] doesn't go by it yet. */
+        fun isReadingBalance(): Boolean
+
+        /** Returns once [isReadingBalance] is over, however long that takes. */
+        suspend fun awaitBalance()
     }
 
     internal class LightningPayingWallet(private val lightningRepo: Lazy<LightningRepo>) : PayingWallet {
@@ -198,6 +210,10 @@ class PaykitAutomaticPayments internal constructor(
 
         override fun canSend(sats: ULong): Boolean = lightningRepo.get().canSend(sats)
 
+        override fun isReadingBalance(): Boolean = lightningRepo.get().isReadingSparkBalanceAfterSend()
+
+        override suspend fun awaitBalance() = lightningRepo.get().awaitSparkBalanceAfterSend()
+
         private fun canNodePay(state: LightningState): Boolean = state.nodeLifecycleState.isRunning() &&
             (state.channels.isEmpty() || state.channels.any { it.isUsable })
     }
@@ -233,7 +249,7 @@ class PaykitAutomaticPayments internal constructor(
         checks = { walletService.get().warnedPayments() },
         contactsNow = { contactLists.get().allowList(it).contacts() },
         isOpenHere = { walletService.get().isOpenHere(it) },
-        hasSignedOut = { walletService.get().hasSignedOut },
+        signIn = { walletService.get().currentSignIn },
     )
 
     private val openRequest = MutableStateFlow<String?>(null)
@@ -244,11 +260,12 @@ class PaykitAutomaticPayments internal constructor(
      */
     fun setOpenRequest(key: String?) = openRequest.update { key }
 
-    // Kept until told: a payment can end while no screen is left to hear of it, and the app still runs.
-    private val _events = Channel<PaykitAllowanceEvent>(EVENTS_KEPT, BufferOverflow.DROP_OLDEST)
+    // Kept until told: a payment can end while no screen is left to hear of it, and the app still runs. One comes back
+    // that a listener was given just as it left.
+    private val _events: Channel<PaykitAllowanceNotice> = Channel(EVENTS_KEPT, onUndeliveredElement = ::tellLater)
 
-    /** What the user is told, once and by one listener. From the end of the sign-in on nobody is told any of it. */
-    val events: Flow<PaykitAllowanceEvent> = _events.receiveAsFlow().filter { !hasSignedOut() }
+    /** What the user is told, once and by one listener, each with the sign-in it is of still there. */
+    val events: Flow<PaykitAllowanceNotice> = _events.receiveAsFlow().filter { it.signIn == signIn() }
 
     private val scope = appScope(ioDispatcher, TAG)
 
@@ -431,23 +448,35 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * A wake cannot promise the user needs to pay while an existing Allowance could cover the request. [tried] are the
-     * ones a payment was already begun for.
+     * ones a payment was already begun for. Allowances that take too long count as not read.
      */
     suspend fun coveredOnWake(
         wallet: NativeWallet,
         incoming: List<PaykitIncomingRequest>,
         tried: Set<String> = emptySet(),
-    ): Set<String> {
-        if (!isEnabled.first()) return emptySet()
+    ): PaykitCoveredOnWake {
+        if (!isEnabled.first()) return PaykitCoveredOnWake()
         val kept = journal.read()
-        val listed = allowances.listed(wallet)
-        check(listed.hasAll) { "Incomplete Allowance list" }
-        // Also a new one, which pays from its acceptance on once the app opens.
-        val covering = activeWhileEnabled(wallet, listed.entries).orEmpty().filter { kept.startOf(it) != null }
+        val listed = runSuspendCatching {
+            withTimeoutOrNull(PaykitWakeRead.REST_TIMEOUT) { allowances.listed(wallet) }
+        }.getOrElse {
+            if (PaykitWalletService.isFromPause(it)) throw it
+            Logger.warn("Failed to read Allowances for a wake: '${PaykitWalletService.describe(it)}'", context = TAG)
+            null
+        } ?: PaykitListedAllowances(emptyList(), hasAll = false)
+        // Also a new one, which pays from its acceptance on once the app opens, unless a look missed something: it
+        // starts anew then and leaves what is there to the user, see [onReading].
+        val hasMissed = missedLook.get() != null || kept.hasMissedLook
+        val covering = activeWhileEnabled(wallet, listed.entries).orEmpty()
+            .filter { kept.startOf(it) != null && !(hasMissed && kept.isNew(it)) }
         val since = enabledAtMs.first()
-        return incoming.filter {
+        val (covered, others) = incoming.partition {
             isUnanswered(it, tried, kept, covering, since, emptyList()) && covering.anyCovers(it, kept)
-        }.keys
+        }
+        val open = others.filter {
+            !listed.hasAll && isLeftOpen(it, tried, kept, since) && kept.mayStillCover(it, listed.entries)
+        }
+        return PaykitCoveredOnWake(covered.keys, mayCover = open.keys)
     }
 
     /**
@@ -829,6 +858,18 @@ class PaykitAutomaticPayments internal constructor(
     private fun List<PaykitAllowance>.anyCovers(request: PaykitIncomingRequest, kept: PaykitAllowanceState): Boolean =
         request.sats?.let { sats -> any { kept.covers(it, request) && it.fits(sats) } } == true
 
+    // Whether one that isn't [listed] may pay [request], or one that is, now or once it goes on. Of a request noted
+    // before only those that covered it by then pay it.
+    private fun PaykitAllowanceState.mayStillCover(
+        request: PaykitIncomingRequest,
+        listed: List<PaykitAllowance>,
+    ): Boolean {
+        val sats = request.sats ?: return false
+        val payers = coveredBefore[request.key] ?: return true
+        val known = listed.associateBy { it.id }
+        return payers.any { id -> known[id]?.let { asLeft(it).mayPay && it.fits(sats) } != false }
+    }
+
     /** Which of the [incoming] requests an Allowance pays. [tried] are the ones a payment was already begun for. */
     suspend fun covered(incoming: List<PaykitIncomingRequest>, tried: Set<String>): PaykitCoveredRequests {
         val kept = journal.read()
@@ -867,11 +908,19 @@ class PaykitAutomaticPayments internal constructor(
         paying: List<PaykitAllowance>,
         sinceMs: Long,
         warned: List<PaykitPaymentCheck>?,
-    ): Boolean = request.status == PaykitIncomingRequest.Status.PAYABLE && !request.manualOnly &&
-        request.createdAtMs >= sinceMs &&
-        request.key !in tried && request.key !in kept.manualRequests && request.key !in settled &&
+    ): Boolean = isLeftOpen(request, tried, kept, sinceMs) &&
         refusedUnder[request.key] != paying.ids && kept.isCovered(request, paying) &&
         warned?.none { it.isFor(request) } == true
+
+    // Whether an Allowance may pay [request] as far as that says, whichever there are.
+    private fun isLeftOpen(
+        request: PaykitIncomingRequest,
+        tried: Set<String>,
+        kept: PaykitAllowanceState,
+        sinceMs: Long,
+    ): Boolean = request.status == PaykitIncomingRequest.Status.PAYABLE && !request.manualOnly &&
+        request.createdAtMs >= sinceMs &&
+        request.key !in tried && request.key !in kept.manualRequests && request.key !in settled
 
     // The payments the user is told may have gone out, also what an earlier app of the identity left. Null while they
     // can't be read: an Allowance pays nothing then.
@@ -939,7 +988,7 @@ class PaykitAutomaticPayments internal constructor(
                 isSessionRefused() -> Unit
                 // Off screen the node may stop, or the process end, in the middle of it.
                 !isAppOnScreen.first() -> Unit
-                !canPayNext(sats) -> Unit
+                !canPayNext(request, sats) -> Unit
                 pay(request, sats, fitting, paying) -> hasStarted = true
             }
             // However it ended: while a payment runs, a contact can be gone and back before the next review.
@@ -963,9 +1012,16 @@ class PaykitAutomaticPayments internal constructor(
 
     // The user can have begun to pay by hand during the checks. That goes first, and what it left is looked at anew.
     // All of that is asked again right before a payment goes out, see [stillPays].
-    private suspend fun canPayNext(sats: ULong): Boolean {
+    private suspend fun canPayNext(request: PaykitIncomingRequest, sats: ULong): Boolean {
         requests().awaitPaymentsByHand()
+        awaitBalance(request)
         return canPay(sats) && wallet()?.let(isReconciled) == true
+    }
+
+    // The [request] whose turn it is gets shown when that takes long.
+    private suspend fun awaitBalance(request: PaykitIncomingRequest) {
+        if (lightning.isReadingBalance()) startWait(request)
+        lightning.awaitBalance()
     }
 
     // The code of a refused one is logged where Paykit refuses it.
@@ -1119,8 +1175,16 @@ class PaykitAutomaticPayments internal constructor(
         }
         val (ready, notReady) = fitting.partition { it.isReadyToPay }
         for (allowance in ready) {
-            val result = requests().payUnderAllowance(request, allowance.id, sats, isAppOnScreen) {
-                stillPays(allowance, request, sats, it)
+            var isBalanceOld = false
+            val result = requests().payUnderAllowance(request, allowance.id, sats, isAppOnScreen) { payer ->
+                val isStillPaid = stillPays(allowance, request, sats, payer)
+                isBalanceOld = isStillPaid == null
+                isStillPaid == true
+            }
+            if (isBalanceOld) {
+                // Only now that it gave up its turn, for which every other payment and preview waits.
+                awaitBalance(request)
+                return payUnderFirst(request, sats, fitting)
             }
             if (result != PaykitAutomaticPayResult.LIMIT_REACHED) return result
         }
@@ -1131,18 +1195,21 @@ class PaykitAutomaticPayments internal constructor(
     // rest has waited for the wallet, as a read can bring its removal meanwhile, and then the sign-in and the screen,
     // as Pubky Ring can end the one, and the user leave the other, while that takes. What doesn't wait comes last:
     // whether they were removed, or the user began to delete them or signed out, by the time of the answers, and what
-    // a payment by hand left, as one can have ended since.
+    // a payment by hand left, as one can have ended since. Null while that is still being read, which isn't waited for
+    // here: whatever else pays or previews waits for this answer.
     private suspend fun stillPays(
         allowance: PaykitAllowance,
         request: PaykitIncomingRequest,
         sats: ULong,
         wallet: NativeWallet,
-    ): Boolean {
+    ): Boolean? {
         val paying = payingAllowances()
-        return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
-            wallet.isContactNow(allowance.counterparty) == true && !isSessionRefused() && isAppOnScreen.first() &&
-            journal.read().covers(allowance, request) && !isLeaving(allowance.counterparty) && wallet === wallet() &&
-            canPay(sats) && isReconciled(wallet)
+        val isStillCovered = paying.any { it.id == allowance.id && it.isReadyToPay } &&
+            isStillUnanswered(request, paying) && wallet.isContactNow(allowance.counterparty) == true &&
+            !isSessionRefused() && isAppOnScreen.first() && journal.read().covers(allowance, request) &&
+            !isLeaving(allowance.counterparty) && wallet === wallet()
+        if (isStillCovered && lightning.isReadingBalance()) return null
+        return isStillCovered && canPay(sats) && isReconciled(wallet)
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.
@@ -1163,7 +1230,7 @@ class PaykitAutomaticPayments internal constructor(
         // Allowances can be turned off meanwhile too: the user hears nothing more of them then.
         val isTold = isEnabled.first()
         settle(request)
-        if (isTold) _events.trySend(PaykitAllowanceEvent.LimitReached(request.payee, sats))
+        if (isTold) tell(PaykitAllowanceEvent.LimitReached(request.payee, sats))
     }
 
     // Whether an Allowance that isn't one of [tried] pays [request], now, once it starts or once it was checked again.
@@ -1206,12 +1273,22 @@ class PaykitAutomaticPayments internal constructor(
     /** The automatic payment [attemptId] of [sats] to [counterparty] went through. Only the first call counts. */
     fun onPaid(attemptId: String, counterparty: String, sats: ULong) {
         if (!paidAttempts.add(attemptId)) return
-        _events.trySend(PaykitAllowanceEvent.PaidAutomatically(attemptId, counterparty, sats))
+        tell(PaykitAllowanceEvent.PaidAutomatically(attemptId, counterparty, sats))
+    }
+
+    private fun tell(event: PaykitAllowanceEvent) {
+        tellLater(PaykitAllowanceNotice(signIn() ?: return, event))
+    }
+
+    /** Keeps [notice] for the next listener of its sign-in, as this one left before the user could read it. */
+    fun tellLater(notice: PaykitAllowanceNotice) {
+        // The oldest makes way once too many wait.
+        while (_events.trySend(notice).isFailure) _events.tryReceive()
     }
 
     /**
      * Saves that the user was told of [attemptId], so nobody tells it after a restart. Only once they were: when the
-     * app closes before that, Paykit's outcome still tells it.
+     * app closes before that, Paykit's outcome still tells it, unless it came already.
      */
     suspend fun onPaidTold(attemptId: String) = withContext(ioDispatcher) {
         runSuspendCatching { requests().journal.noteToldPaid(attemptId) }

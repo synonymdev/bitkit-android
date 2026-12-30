@@ -21,6 +21,11 @@ class PaykitSavingsRetry @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val clock: Clock,
 ) {
+    companion object {
+        /** How many times a last check reads the request: no other send can start, nor the user cancel, meanwhile. */
+        private const val MAX_READS = 3
+    }
+
     fun isPaykitSend(attempt: OnchainSendAttempt): Boolean = attempt.paykitAttemptId != null
 
     /** The key of the request or period that [attempt] pays, null for another send or one that can't be read. */
@@ -47,20 +52,22 @@ class PaykitSavingsRetry @Inject constructor(
 
     /**
      * The last check of a retry of [attempt], which runs right before the broadcast as the first send's does: the
-     * request can end, or the wallet be paused or closed, while the transaction waits for the node. Throws when the
-     * request can't be read.
+     * request can end, or the wallet be paused or closed, while the transaction waits for the node. It reads the
+     * request anew, as a feed read still under way ends the reviewed one only later. Throws when it can't be read.
      */
     suspend fun submissionCheck(attempt: OnchainSendAttempt): suspend () -> Unit {
         val attemptId = attempt.paykitAttemptId ?: return {}
+        // First, so a wallet that closes while the payment and its request are read counts too.
+        val isWalletOpen = requests.walletCheck()
         val payment = requests.journal.attempt(attemptId) ?: throw OnchainSendBlockedError(attempt)
-        val store = requests.storeVersion.value
         val reviewed = payment.paysFor?.let {
             requests.review(request(it, isLastCheck = true) ?: throw OnchainSendBlockedError(attempt))
         }
         return {
-            // Nothing tells of the end of a request once its wallet closed.
-            val hasEnded = reviewed != null && (reviewed.refusal != null || requests.storeVersion.value != store)
-            if (requests.isWalletPaused || hasEnded) throw OnchainSendBlockedError(attempt)
+            val isOpen = isOpen(attempt, isLastCheck = true)
+            // Last, as the wallet can close or pause, or the request end, during that read.
+            val hasEnded = reviewed != null && (reviewed.refusal != null || !isWalletOpen())
+            if (!isOpen || requests.isWalletPaused || hasEnded) throw OnchainSendBlockedError(attempt)
         }
     }
 
@@ -76,25 +83,39 @@ class PaykitSavingsRetry @Inject constructor(
      */
     private suspend fun isOpen(attempt: OnchainSendAttempt, isLastCheck: Boolean): Boolean {
         if (attempt.releaseApproved || requests.isWalletPaused) return false
-        val payment = attempt.paykitAttemptId?.let { runCatching { requests.journal.attempt(it) }.getOrNull() }
-        if (payment?.state != PaykitMethodAttempt.State.SUBMITTING) return false
+        val payment = undecided(attempt) ?: return false
         val paysFor = payment.paysFor ?: return true
-        val request = request(paysFor, isLastCheck)
-        return request != null && request.expiresAtMs?.let { it <= nowMillis(clock) } != true
+        val request = request(paysFor, isLastCheck) ?: return false
+        // Again, as it can be decided during that read.
+        return request.expiresAtMs?.let { it <= nowMillis(clock) } != true && undecided(attempt) != null
     }
+
+    private fun undecided(attempt: OnchainSendAttempt): PaykitMethodAttempt? =
+        attempt.paykitAttemptId?.let { runCatching { requests.journal.attempt(it) }.getOrNull() }
+            ?.takeIf { it.state == PaykitMethodAttempt.State.SUBMITTING }
 
     /**
      * The request, or the due Billing Period of one, that [paysFor] names, unless Paykit pays nothing of it: it is
      * over, its record contradicts itself or can't be read now, or its payee is blocked. The lists keep those a payment
      * may have gone out for. They are read anew for the [isLastCheck] before it goes out: a read of the feed still
-     * under way can have brought its end since the last time. The offer, checked again and again, goes by what was read
-     * last.
+     * under way can have brought its end since the last time, and brings it between two calls of this read as well. One
+     * that is out of date each time counts as not read. The offer, checked again and again, goes by what was read last.
      */
     private suspend fun request(paysFor: String, isLastCheck: Boolean): PaykitIncomingRequest? = runSuspendCatching {
-        if (isLastCheck) requests.expireReads()
+        if (!isLastCheck) return@runSuspendCatching listed(paysFor)
+        repeat(MAX_READS) {
+            requests.expireReads()
+            val asked = requests.timesExpired
+            val request = listed(paysFor)
+            if (requests.timesExpired == asked) return@runSuspendCatching request
+        }
+        null
+    }.getOrNull()
+
+    private suspend fun listed(paysFor: String): PaykitIncomingRequest? {
         val isPeriod = PaykitIncomingRequest.isPeriod(paysFor)
         val listed = if (isPeriod) requests.duePayments() else requests.incomingRequests()
-        listed.firstOrNull { it.key == paysFor && !it.isOver && !it.isContradictory && !it.isUnread }
+        return listed.firstOrNull { it.key == paysFor && !it.isOver && !it.isContradictory && !it.isUnread }
             ?.takeUnless { requests.isPayeeBlocked(it) }
-    }.getOrNull()
+    }
 }

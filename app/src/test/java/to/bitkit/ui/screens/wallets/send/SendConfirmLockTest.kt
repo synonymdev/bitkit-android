@@ -6,12 +6,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import com.synonym.bitkitcore.LightningInvoice
+import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.NetworkType
+import kotlinx.collections.immutable.persistentListOf
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,7 +26,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.theme.AppThemeSurface
+import to.bitkit.viewmodels.LnurlParams
 import to.bitkit.viewmodels.SanityWarning
+import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import kotlin.test.assertEquals
@@ -121,6 +129,53 @@ class SendConfirmLockTest {
 
     @Config(sdk = [34], qualifiers = "w411dp-h891dp")
     @Test
+    fun `a payment that loads takes no tags, from Spending or Savings`() {
+        var state by mutableStateOf(review(0L, 50_000u).copy(selectedTags = persistentListOf("Lunch")))
+        renderConfirm(isLocked = false, isLoading = { true }) { state }
+
+        for (method in SendMethod.entries) {
+            composeRule.runOnIdle { state = state.copy(payMethod = method) }
+
+            composeRule.onNodeWithTag("TagsAddSend").assertHasNoClickAction()
+            composeRule.onNodeWithTag("Tag-Lunch").assertHasNoClickAction()
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp")
+    @Test
+    fun `the comment field shows the comment that is sent`() {
+        val lnurl = LnurlPayData("lnurl", "https://example.com", 1_000u, 100_000_000u, "[]", 5u, false, null)
+        var state by mutableStateOf(review(1L, 1_000u).copy(lnurl = LnurlParams.LnurlPay(lnurl), comment = "Thank"))
+        var isLoading by mutableStateOf(false)
+        val typed = mutableListOf<SendEvent>()
+        renderConfirm(isLocked = false, isLoading = { isLoading }, onEvent = { typed += it }) { state }
+        val field = composeRule.onNodeWithTag("CommentInput")
+
+        // More than the LNURL takes
+        field.performTextInput("s")
+        field.assertTextEquals("Thank")
+        assertEquals<List<SendEvent>>(listOf(SendEvent.CommentChange("Thank", session = 1L)), typed)
+
+        // An emoji that doesn't fit whole
+        field.performTextReplacement("abcd😀")
+        field.assertTextEquals("abcd")
+        assertEquals<SendEvent>(SendEvent.CommentChange("abcd", session = 1L), typed.last())
+
+        // Typed once the swipe was released
+        field.performTextReplacement("Hi")
+        field.assertTextEquals("Hi")
+        composeRule.runOnIdle { isLoading = true }
+        field.assertTextEquals("Thank")
+
+        // Typed as another send with the same comment opened
+        composeRule.runOnIdle { isLoading = false }
+        field.performTextReplacement("Hi")
+        composeRule.runOnIdle { state = state.copy(session = 2L) }
+        field.assertTextEquals("Thank")
+    }
+
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp")
+    @Test
     fun `a replacing link waits for its own amount before showing the review`() {
         var state by mutableStateOf(review(1L, 1_000u))
         renderConfirm(isLocked = false) { state }
@@ -145,6 +200,9 @@ class SendConfirmLockTest {
 
     private fun renderConfirm(
         isLocked: Boolean,
+        // Off, so only the lock gates the rows that loading also disables
+        isLoading: () -> Boolean = { false },
+        onEvent: (SendEvent) -> Unit = {},
         state: () -> SendUiState = { review(0L, 50_000u) },
     ): Pair<List<Unit>, List<Unit>> {
         val backs = mutableListOf<Unit>()
@@ -155,10 +213,10 @@ class SendConfirmLockTest {
                     SendConfirmContent(
                         uiState = state(),
                         isNodeRunning = true,
-                        // Off, so only the lock gates the rows that loading also disables
-                        isLoading = false,
+                        isLoading = isLoading(),
                         showBiometrics = false,
                         isLocked = isLocked,
+                        onEvent = onEvent,
                         onBack = { backs += Unit },
                         onClickAddTag = { addTags += Unit },
                         initialShowDetails = true,

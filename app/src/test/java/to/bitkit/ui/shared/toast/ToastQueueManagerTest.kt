@@ -1,12 +1,16 @@
 package to.bitkit.ui.shared.toast
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import org.junit.Test
 import to.bitkit.models.Toast
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.time.Duration.Companion.minutes
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ToastQueueManagerTest : BaseUnitTest() {
@@ -53,6 +57,21 @@ class ToastQueueManagerTest : BaseUnitTest() {
         assertEquals(updateToast, sut.currentToast.value)
         sut.dismissCurrentToast()
         assertEquals(errorToast, sut.currentToast.value)
+    }
+
+    @Test
+    fun `dismissing several test tags shows none of their queued toasts meanwhile`() = test {
+        val sut = ToastQueueManager(backgroundScope)
+        val toasts = listOf("first", "second").map {
+            Toast(type = Toast.ToastType.INFO, title = it, autoHide = false, testTag = it, interruptible = false)
+        }
+        toasts.forEach(sut::enqueue)
+        val shown = mutableListOf<Toast?>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.currentToast.toList(shown) }
+
+        sut.dismissTagged("first", "second")
+
+        assertEquals(listOf(toasts.first(), null), shown)
     }
 
     @Test
@@ -293,5 +312,33 @@ class ToastQueueManagerTest : BaseUnitTest() {
         advanceTimeBy(Toast.VISIBILITY_TIME_DEFAULT + 1)
 
         assertEquals(waitToast, sut.currentToast.value)
+    }
+
+    @Test
+    fun `a toast that waits for the unlock keeps its time while locked, and others go ahead of it`() = test {
+        val sut = ToastQueueManager(backgroundScope)
+        val shownToast = Toast(type = Toast.ToastType.INFO, title = "Shown", autoHide = true, waitsForUnlock = true)
+        val queuedToast = shownToast.copy(title = "Queued")
+        val lockToast = Toast(type = Toast.ToastType.ERROR, title = "Reset failed", autoHide = true)
+        sut.enqueue(shownToast.copy(interruptible = false))
+        sut.enqueue(queuedToast)
+        advanceTimeBy(Toast.VISIBILITY_TIME_DEFAULT / 2)
+
+        sut.setLocked(true)
+        assertNull(sut.currentToast.value)
+        advanceTimeBy(1.minutes)
+        sut.enqueue(lockToast)
+        assertEquals(lockToast, sut.currentToast.value)
+        advanceTimeBy(1.minutes)
+        assertNull(sut.currentToast.value)
+
+        sut.setLocked(false)
+        for (expected in listOf(shownToast.copy(interruptible = false), queuedToast)) {
+            assertEquals(expected, sut.currentToast.value)
+            advanceTimeBy(Toast.VISIBILITY_TIME_DEFAULT - 1)
+            assertEquals(expected, sut.currentToast.value)
+            advanceTimeBy(2)
+        }
+        assertNull(sut.currentToast.value)
     }
 }

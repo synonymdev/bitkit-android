@@ -15,16 +15,19 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.synonym.paykit.Amount
+import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -49,12 +52,15 @@ import to.bitkit.App
 import to.bitkit.CurrentActivity
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.ext.nowMillis
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.PubkyIdentityReadiness
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.memoryKeychain
 import to.bitkit.ui.EXTRA_PAYKIT_PAYMENT
 import to.bitkit.ui.pushNotification
 import to.bitkit.ui.screens.paymentrequests.PaykitNotifiedRequests
@@ -64,7 +70,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -82,7 +90,11 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     private val notifications = shadowOf(notificationManager)
 
     private val settings = MutableStateFlow(SettingsData(notificationsGranted = true))
-    private val settingsStore = mock<SettingsStore> { on { data } doReturn settings }
+    private val areAllowancesOn = MutableStateFlow(true)
+    private val settingsStore = mock<SettingsStore> {
+        on { data } doReturn settings
+        on { areAllowancesEnabled } doReturn areAllowancesOn
+    }
 
     private val publicKey = MutableStateFlow<String?>(ALICE)
     private val contacts = MutableStateFlow(emptyList<PubkyProfile>())
@@ -94,16 +106,29 @@ class PaykitRequestCheckTest : BaseUnitTest() {
 
     private var openWallet: NativeWallet? = null
     private var listed = listOf(request(1))
+    private var hasAllRequests = true
+
+    // Which of [listed] an Allowance that can't be read may pay.
+    private var unsure = emptySet<String>()
+    private var offers: List<PaykitOffer>? = emptyList()
+    private var hasAllOffers = true
+    private var isWhole = true
+
+    // The offers of a blocked contact, and those that are listed as over.
+    private var heldBack = emptyList<PaykitOffer>()
+    private var over = emptyList<PaykitOffer>()
     private val walletService = mock<PaykitWalletService> {
         on { nativeWallet } doAnswer { openWallet }
         on { canOpen() } doReturn true
-        on { openForWake() } doAnswer { listed }
-        on { unpaidOnWake(any(), any(), any()) } doAnswer { it.getArgument(1) }
+        on { openForWake() } doAnswer { found() }
+        on { unpaidOnWake(any(), any(), any()) } doAnswer { unpaid(it.getArgument(1)) }
+        on { offersOnWake(any()) } doAnswer { foundOffers() }
     }
 
     private val requests = mock<PaykitWalletRequests> {
-        on { receivedRequests(any()) } doAnswer { listed }
+        on { receivedRead(any()) } doAnswer { PaykitReceivedRead(listed, hasAllRequests) }
         on { triedRequests() } doReturn emptySet()
+        on { listedKeys() } doAnswer { allKeys() }
     }
 
     private val stored = mutableMapOf<String, String>()
@@ -113,6 +138,8 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
     private val shownRequests = PaykitShownRequests(keychain, testDispatcher)
     private val notifiedRequests = PaykitNotifiedRequests(keychain, testDispatcher)
+    private val backup = mutableMapOf<String, String>()
+    private val walletBackup = PaykitWalletBackupStore(memoryKeychain(backup), Json)
 
     private val alerts = PaykitRequestNotifications(context, isEnabled = true)
     private val sut = check()
@@ -127,6 +154,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         requests = requests,
         shownRequests = shownRequests,
         notifiedRequests = notifiedRequests,
+        walletBackup = walletBackup,
         notifications = if (enabled) alerts else PaykitRequestNotifications(context, isEnabled = false),
     )
 
@@ -215,6 +243,8 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         listed = (1..5).map { request(it) }
         sut(WAKE)
         context.pushNotification(title = "Payment Received", text = "", id = requestNotificationId("another"))
+        val duePayment = PaykitIncomingRequest.key(request(2).id, BillingPeriod(1uL, 2uL))
+        alerts.postReminder(duePayment)
         listed = listOf(
             request(1),
             request(2).copy(status = PaykitIncomingRequest.Status.PAID),
@@ -225,7 +255,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         assertTrue(check()(WAKE).isSuccess)
 
         assertEquals(
-            setOf(request(1).key, request(4).key, null),
+            setOf(request(1).key, request(4).key, duePayment, null),
             notifications.allNotifications.map {
                 shadowOf(it.contentIntent).savedIntent.getStringExtra(EXTRA_PAYKIT_PAYMENT)
             }.toSet(),
@@ -233,8 +263,161 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request listed as settled loses its notification though another record can't be read`() = test {
+        for ((seeds, wallet) in listOf(1..4 to null, 5..8 to mock<NativeWallet>())) {
+            openWallet = wallet
+            hasAllRequests = true
+            val asked = seeds.map { request(it) }
+            listed = asked
+            assertTrue(sut(WAKE).isSuccess)
+
+            // The last one is missing, and the one before it is only left from an earlier read.
+            hasAllRequests = false
+            val paid = asked[1]
+            listed = listOf(
+                asked[0],
+                paid.copy(status = PaykitIncomingRequest.Status.PAID),
+                asked[2].copy(isUnread = true),
+            )
+            assertTrue(sut(WAKE).isFailure)
+
+            val left = notifications.allNotifications.map(::tapped).toSet()
+            assertEquals((asked - paid).map { it.key }.toSet(), left)
+            assertEquals(asked.map { it.key }.toSet(), notifiedRequests.load(ALICE))
+        }
+    }
+
+    @Test
+    fun `each new offer notifies once by the contact's name, and its tap names it`() = test {
+        contacts.value = listOf(PubkyProfile.forDisplay(publicKey = BOB, name = "Bob", imageUrl = null))
+        listed = emptyList()
+        for ((id, wallet) in mapOf("closed" to null, "open" to mock<NativeWallet>())) {
+            openWallet = wallet
+            offers = listOf(subscription(id), allowance(id))
+
+            assertTrue(check()(WAKE).isSuccess)
+
+            assertEquals(
+                mapOf(
+                    "subscription:$id" to
+                        ("New Subscription Request" to "Bob proposes a subscription. Open Bitkit to review it."),
+                    "allowance:$id" to
+                        ("New Allowance Request" to "Bob asks for an allowance. Open Bitkit to review it."),
+                ),
+                notifications.allNotifications.associate { tapped(it) to (it.title to it.text) },
+            )
+            val timeouts = notifications.allNotifications.associate { tapped(it) to it.timeoutAfter }
+            assertTrue(timeouts.getValue("subscription:$id") in 1..1.hours.inWholeMilliseconds)
+            assertEquals(0L, timeouts["allowance:$id"])
+
+            notificationManager.cancelAll()
+            assertTrue(check()(WAKE).isSuccess)
+            assertTrue(notifications.allNotifications.isEmpty())
+        }
+    }
+
+    @Test
+    fun `two offers whose ids come out the same keep a notification and a tap each`() = test {
+        listed = emptyList()
+        offers = listOf(allowance("Aa"), allowance("BB"))
+        assertEquals(1, offers.orEmpty().map { requestNotificationId(it.key) }.toSet().size)
+
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals(offers.orEmpty().map { it.key }.toSet(), notifications.allNotifications.map(::tapped).toSet())
+
+        offers = listOf(allowance("BB"))
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals("allowance:BB", tapped(notifications.allNotifications.single()))
+    }
+
+    @Test
+    fun `an offer whose review opened before notifies nothing, also after a restore`() = test {
+        listed = emptyList()
+        offers = listOf(subscription("a"), allowance("a"), subscription("b"), allowance("b"))
+        val identity = checkNotNull(PubkyPublicKeyFormat.toBytes(ALICE))
+        walletBackup.update { it.withSubscriptionPresented(identity, "a").withAllowancePresented(identity, "b") }
+
+        assertTrue(sut(WAKE).isSuccess)
+
+        assertEquals(setOf("allowance:a", "subscription:b"), notifications.allNotifications.map(::tapped).toSet())
+        assertEquals(setOf("allowance:a", "subscription:b"), notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `while it can't be told which reviews opened no offer is told, and a settled one loses its alert`() = test {
+        listed = emptyList()
+        val left = allowance("a")
+        offers = listOf(subscription("a"), left)
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals(2, notifications.size())
+
+        backup[Keychain.Key.PAYKIT_WALLET_BACKUP.name] = "unreadable"
+        offers = listOf(left, allowance("b"))
+        assertTrue(sut(WAKE).isFailure)
+
+        assertEquals(left.key, tapped(notifications.allNotifications.single()))
+        assertEquals(setOf(left.key), notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `the next check takes away the notification of an offer that waits no more, and of no other`() = test {
+        offers = listOf(subscription("a"), allowance("a"))
+        sut(WAKE)
+        assertEquals(3, notifications.size())
+
+        offers = listOf(allowance("a"))
+        assertTrue(check()(WAKE).isSuccess)
+
+        val left = setOf(request(1).key, "allowance:a")
+        assertEquals(left, notifications.allNotifications.map(::tapped).toSet())
+        assertEquals(left, notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `what a contact may have withdrawn keeps its notification, and gets no new one`() = test {
+        offers = listOf(subscription("a"))
+        sut(WAKE)
+
+        listed = listOf(1, 2).map { request(it).copy(status = PaykitIncomingRequest.Status.HELD) }
+        offers = listOf("a", "b").map { subscription(it).copy(isHeld = true) }
+        assertTrue(check()(WAKE).isSuccess)
+
+        val told = setOf(request(1).key, "subscription:a")
+        assertEquals(told, notifications.allNotifications.map(::tapped).toSet())
+        assertEquals(told, notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `offers that can't be read hold up no request, keep what they had and are looked for again`() = test {
+        listed = emptyList()
+        offers = listOf(subscription("a"))
+        sut(WAKE)
+
+        listed = listOf(request(1))
+        offers = null
+        repeat(2) { assertTrue(check()(WAKE).isFailure) }
+        val told = setOf(request(1).key, "subscription:a")
+        assertEquals(told, notifications.allNotifications.map(::tapped).toSet())
+        assertEquals(told, notifiedRequests.load(ALICE))
+
+        notificationManager.cancelAll()
+        offers = listOf(subscription("a"), allowance("b"))
+        assertTrue(check()(WAKE).isSuccess)
+        assertEquals("allowance:b", tapped(notifications.allNotifications.single()))
+    }
+
+    private fun tapped(notification: Notification): String =
+        checkNotNull(shadowOf(notification.contentIntent).savedIntent.getStringExtra(EXTRA_PAYKIT_PAYMENT))
+
+    private fun subscription(id: String) =
+        PaykitOffer(PaykitOffer.Kind.SUBSCRIPTION, id, BOB, expiresAt = Clock.System.now() + 1.hours)
+
+    private fun allowance(id: String) = PaykitOffer(PaykitOffer.Kind.ALLOWANCE, id, BOB)
+
+    @Test
     fun `leaving takes away every notification of the identity, and no other`() = test {
         listed = listOf(request(1), request(2))
+        offers = listOf(subscription("a"), allowance("a"))
         sut(WAKE)
         context.pushNotification("Payment Sent", "", tag = PaykitRequestNotifications.IDENTITY_TAG)
         context.pushNotification(title = "Payment Received", text = "", id = requestNotificationId("another"))
@@ -252,16 +435,149 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an unreadable record keeps both the alert and the key that prevents a repeat`() = test {
-        assertTrue(sut(WAKE).isSuccess)
+    fun `a first request is told though another record can't be read, which the next try looks for`() = test {
         openWallet = mock()
-        listed = emptyList()
-        whenever(requests.listedKeys()).thenReturn(null)
+        hasAllRequests = false
+        assertTrue(sut(WAKE).isFailure)
+        assertEquals(setOf(request(1).key), notifiedRequests.load(ALICE))
 
+        // The record can be read by the time the keys are asked for, but these requests lack it.
+        whenever(requests.listedKeys()).thenReturn(setOf(request(1).key, request(3).key))
+        listed = listOf(request(1).copy(isUnread = true))
+        assertTrue(sut(WAKE).isFailure)
+        assertEquals(1, notifications.size())
+
+        hasAllRequests = true
+        listed = listOf(request(1), request(2))
+        whenever(requests.listedKeys()).doSuspendableAnswer { awaitCancellation() }
+        assertTrue(sut(WAKE).isFailure)
+        assertEquals(PaykitWakeRead.REST_TIMEOUT, testScheduler.currentTime.milliseconds)
+        assertEquals(listed.map { it.key }.toSet(), notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `a request an unreadable allowance may pay waits for the next try, and nothing else does`() = test {
+        for ((index, wallet) in listOf(null, mock<NativeWallet>()).withIndex()) {
+            openWallet = wallet
+            val (told, waiting) = listOf(index * 2 + 1, index * 2 + 2).map(::request)
+            listed = listOf(told, waiting)
+            offers = listOf(subscription("$index"))
+            unsure = setOf(waiting.key)
+
+            assertTrue(sut(WAKE).isFailure)
+            val first = setOf(told.key, "subscription:$index")
+            assertEquals(first, notifications.allNotifications.map(::tapped).toSet())
+            assertEquals(first, notifiedRequests.load(ALICE))
+
+            notificationManager.cancelAll()
+            unsure = emptySet()
+            assertTrue(sut(WAKE).isSuccess)
+            assertEquals(waiting.key, tapped(notifications.allNotifications.single()))
+        }
+    }
+
+    @Test
+    fun `an unreadable record keeps the alerts and the keys that prevent a repeat, and holds up nothing new`() = test {
+        var told = emptySet<String>()
+        for ((index, wallet) in listOf(null, mock<NativeWallet>()).withIndex()) {
+            openWallet = wallet
+            hasAllRequests = false
+            hasAllOffers = false
+            isWhole = false
+            // Each time without those before.
+            repeat(2) {
+                val name = "$index$it"
+                listed = listOf(request(index * 2 + it + 1))
+                offers = listOf(subscription(name), allowance(name))
+                told += listOf(listed.single().key, "subscription:$name", "allowance:$name")
+
+                assertTrue(sut(WAKE).isFailure)
+
+                assertEquals(told, notifications.allNotifications.map(::tapped).toSet())
+                assertEquals(told, notifiedRequests.load(ALICE))
+            }
+        }
+
+        // An allowance that can't be used until its record is written again is no reason to read again.
+        hasAllRequests = true
+        hasAllOffers = true
+        assertTrue(sut(WAKE).isSuccess)
+        val left = told.filter { PaykitOffer.kindOf(it) == PaykitOffer.Kind.ALLOWANCE }.toSet() +
+            listOf(listed.single().key, offers.orEmpty().first().key)
+        assertEquals(left, notifications.allNotifications.map(::tapped).toSet())
+        assertEquals(left, notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `an allowance isn't told once they are switched off after the read, and is once they are on again`() = test {
+        listed = emptyList()
+        offers = listOf(allowance("a"))
+        assertTrue(sut(WAKE).isSuccess)
+        offers = listOf(allowance("a"), allowance("b"), subscription("a"))
+        // The check asks for the notification permission again after the read.
+        var asks = 0
+        whenever(settingsStore.data).thenAnswer {
+            if (++asks == 2) areAllowancesOn.value = false
+            settings
+        }
+
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals("subscription:a", tapped(notifications.allNotifications.single()))
+        assertEquals(setOf("allowance:a", "subscription:a"), notifiedRequests.load(ALICE))
+
+        areAllowancesOn.value = true
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals(
+            setOf("subscription:a", "allowance:b"),
+            notifications.allNotifications.map(::tapped).toSet(),
+        )
+    }
+
+    @Test
+    fun `an offer listed as over loses its alert though others can't be read`() = test {
+        val ended = listOf(subscription("a"), allowance("a"))
+        val waiting = listOf(subscription("b"), allowance("b"))
+        offers = ended + waiting
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals(5, notifications.size())
+
+        hasAllOffers = false
+        isWhole = false
+        offers = listOf(subscription("b"))
+        over = ended
         assertTrue(sut(WAKE).isFailure)
 
-        assertEquals(1, notifications.size())
-        assertEquals(setOf(request(1).key), notifiedRequests.load(ALICE))
+        val left = setOf(request(1).key, "subscription:b", "allowance:b")
+        assertEquals(left, notifications.allNotifications.map(::tapped).toSet())
+        assertEquals(left, notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `what doesn't wait for a while loses its alert, but isn't told again as new`() = test {
+        val all = listOf(subscription("a"), allowance("a"), allowance("b"))
+        offers = all
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals(4, notifications.size())
+
+        // Its contact is blocked.
+        listed = listOf(request(1).copy(payee = ALICE))
+        offers = listOf(allowance("b"))
+        heldBack = all - offers.orEmpty().toSet()
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals("allowance:b", tapped(notifications.allNotifications.single()))
+        areAllowancesOn.value = false
+        offers = emptyList()
+        heldBack = listOf(subscription("a"))
+        assertTrue(sut(WAKE).isSuccess)
+        assertTrue(notifications.allNotifications.isEmpty())
+
+        areAllowancesOn.value = true
+        listed = listOf(request(1))
+        offers = all
+        heldBack = emptyList()
+        assertTrue(sut(WAKE).isSuccess)
+        assertTrue(notifications.allNotifications.isEmpty())
+        assertEquals(all.map { it.key }.toSet() + request(1).key, notifiedRequests.load(ALICE))
     }
 
     @Test
@@ -296,7 +612,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
 
         publicKey.value = ALICE
         whenever(pubkyRepo.awaitIdentityReady()).thenReturn(PubkyIdentityReadiness.Ready)
-        whenever(walletService.openForWake()).thenAnswer { listed }
+        whenever(walletService.openForWake()).thenAnswer { found() }
         assertTrue(sut(0).isSuccess)
         assertEquals(1, notifications.size())
     }
@@ -305,9 +621,9 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     fun `a wallet replaced under the same identity cannot post what the previous wallet read`() = test {
         openWallet = mock()
         val replacement = mock<NativeWallet>()
-        whenever(requests.receivedRequests(any())).thenAnswer {
+        whenever(requests.receivedRead(any())).thenAnswer {
             openWallet = replacement
-            listed
+            PaykitReceivedRead(listed, hasAll = true)
         }
 
         assertTrue(sut(WAKE).isFailure)
@@ -345,8 +661,9 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         listed = listOf(request(1), request(2))
         val tried = setOf(request(2).key)
         whenever(requests.triedRequests()).thenReturn(tried)
-        whenever(walletService.unpaidOnWake(wallet, listed, tried))
-            .thenReturn(listOf(request(1).copy(awaitsAutomaticPayment = true), request(2)))
+        val read = PaykitWakeRead(listed, listed.map { it.key }.toSet(), hasAll = true)
+        whenever(walletService.unpaidOnWake(wallet, read, tried))
+            .thenReturn(read.copy(requests = listOf(request(1).copy(awaitsAutomaticPayment = true), request(2))))
 
         assertTrue(sut(WAKE).isSuccess)
 
@@ -360,13 +677,47 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         listed = emptyList()
         whenever(walletService.awaitWakeRead()).doSuspendableAnswer { awaitCancellation() }
         val result = async { sut(WAKE) }
-        advanceTimeBy(PaykitRequestCheck.READ_TIMEOUT - 1.seconds)
+        advanceTimeBy(PaykitWakeRead.TIMEOUT - 1.seconds)
         assertFalse(result.isCompleted)
         advanceTimeBy(2.seconds)
 
         assertTrue(result.await().isFailure)
         assertEquals(1, notifications.size())
         assertEquals(setOf(request(1).key), notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `offers that take too long cost no request its notification`() = test {
+        openWallet = mock()
+        whenever(walletService.offersOnWake(any())).doSuspendableAnswer { awaitCancellation() }
+        for ((seed, readTakes) in listOf(1 to 0.seconds, 2 to PaykitWakeRead.TIMEOUT - 1.seconds)) {
+            whenever(walletService.awaitWakeRead()).doSuspendableAnswer { delay(readTakes) }
+            listed = listOf(request(seed))
+            val startedAtMs = testScheduler.currentTime
+
+            assertTrue(sut(WAKE).isFailure)
+
+            // They have a time of their own.
+            val takes = readTakes + PaykitWakeRead.REST_TIMEOUT * 3
+            assertEquals(takes, (testScheduler.currentTime - startedAtMs).milliseconds)
+            assertTrue(request(seed).key in notifications.allNotifications.map(::tapped))
+            assertTrue(request(seed).key in notifiedRequests.load(ALICE))
+        }
+    }
+
+    @Test
+    fun `allowances that take too long after a slow read cost no request or offer its notification`() = test {
+        openWallet = mock()
+        offers = listOf(subscription("a"))
+        whenever(walletService.awaitWakeRead()).doSuspendableAnswer { delay(PaykitWakeRead.TIMEOUT - 4.seconds) }
+        whenever(walletService.unpaidOnWake(any(), any(), any())).doSuspendableAnswer {
+            delay(PaykitWakeRead.REST_TIMEOUT)
+            it.getArgument<PaykitWakeRead>(1)
+        }
+
+        assertTrue(sut(WAKE).isSuccess)
+
+        assertEquals(setOf(request(1).key, subscription("a").key), notifiedRequests.load(ALICE))
     }
 
     @Test
@@ -386,6 +737,27 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wake that finds another phone going on with the wallet isn't tried again`() = test {
+        var isPaused = false
+        whenever(requests.isWalletPaused).thenAnswer { isPaused }
+        whenever(walletService.openForWake()).thenAnswer {
+            isPaused = true
+            null
+        }
+        whenever(walletService.awaitWakeRead()).doSuspendableAnswer {
+            isPaused = true
+            awaitCancellation()
+        }
+        for (wallet in listOf(null, mock<NativeWallet>())) {
+            isPaused = false
+            openWallet = wallet
+
+            assertTrue(sut(WAKE).isSuccess)
+            assertTrue(notifications.allNotifications.isEmpty())
+        }
+    }
+
+    @Test
     fun `the notification of a request goes by itself once the request expires`() = test {
         val leftMs = 1.hours.inWholeMilliseconds
         listed = listOf(request(1).copy(expiresAtMs = nowMillis() + leftMs), request(2))
@@ -395,6 +767,16 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         val timeouts = notifications.allNotifications.map { it.timeoutAfter }.sorted()
         assertEquals(0L, timeouts.first())
         assertTrue(timeouts.last() in 1..leftMs)
+    }
+
+    @Test
+    fun `what expires while the rest is read notifies nothing`() = test {
+        listed = listOf(request(1).copy(expiresAtMs = nowMillis()))
+        offers = listOf(subscription("a").copy(expiresAt = Clock.System.now()))
+
+        assertTrue(sut(WAKE).isSuccess)
+
+        assertTrue(notifications.allNotifications.isEmpty())
     }
 
     @Test
@@ -409,7 +791,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         screen.onActivityStopped(activity)
         whenever(walletService.openForWake()).thenAnswer {
             screen.onActivityStarted(activity)
-            listed
+            found()
         }
         assertTrue(sut(WAKE).isSuccess)
         assertTrue(notifications.allNotifications.isEmpty())
@@ -420,7 +802,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     fun `an identity that left during the check notifies nothing`() = test {
         whenever(walletService.openForWake()).thenAnswer {
             publicKey.value = BOB
-            listed
+            found()
         }
 
         assertTrue(sut(WAKE).isSuccess)
@@ -433,7 +815,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     fun `a sign-out during a closed read drops its alerts even after signing in with the same key`() = test {
         whenever(walletService.openForWake()).thenAnswer {
             alerts.clear()
-            listed
+            found()
         }
 
         assertTrue(sut(WAKE).isSuccess)
@@ -446,7 +828,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         val read = CompletableDeferred<Unit>()
         whenever(walletService.openForWake()).doSuspendableAnswer {
             read.await()
-            listed
+            found()
         }
         val result = async { sut(WAKE) }
         runCurrent()
@@ -559,6 +941,37 @@ class PaykitRequestCheckTest : BaseUnitTest() {
 
     private val Notification.title get() = extras.getString(Notification.EXTRA_TITLE)
     private val Notification.text get() = extras.getString(Notification.EXTRA_TEXT)
+
+    private fun found() = unpaid(
+        PaykitWakeRead(
+            requests = listed.filter { it.payee == BOB },
+            listed = listed.filterNot { it.isUnread }.map { it.key }.toSet(),
+            hasAll = hasAllRequests,
+            offers = foundOffers(),
+        ),
+    )
+
+    private fun allKeys(): Set<String>? = listed.map { it.key }.toSet().takeIf { hasAllRequests }
+
+    private fun unpaid(read: PaykitWakeRead) = read.copy(
+        requests = read.requests.map { if (it.key in unsure) it.copy(awaitsAutomaticPayment = true) else it },
+        isSure = read.requests.none { it.key in unsure },
+    )
+
+    private fun foundOffers() = offers?.let { waiting ->
+        fun list(kind: PaykitOffer.Kind, isWhole: Boolean) = PaykitOfferList(
+            kind = kind,
+            waiting = waiting.filter { it.kind == kind },
+            listed = (waiting + heldBack + over).map { it.key }.toSet(),
+            isWhole = isWhole,
+        )
+        PaykitWakeOffers(
+            subscriptions = list(PaykitOffer.Kind.SUBSCRIPTION, isWhole = hasAllOffers),
+            allowances = list(PaykitOffer.Kind.ALLOWANCE, isWhole).takeIf { areAllowancesOn.value },
+            open = (waiting + heldBack).map { it.key }.toSet(),
+            hasAll = hasAllOffers,
+        )
+    }
 
     private fun request(seed: Int) = PaykitIncomingRequest(
         id = RequestId(ByteArray(32), ByteArray(32) { seed.toByte() }),

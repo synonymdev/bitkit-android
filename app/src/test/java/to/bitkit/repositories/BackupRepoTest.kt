@@ -4678,6 +4678,7 @@ class BackupRepoTest : BaseUnitTest() {
             cacheStore = cache,
             hwWalletStore = hwWalletStore,
             transferRepo = mock(),
+            connectionRecovery = connectionRecoveryFixture(settingsStore, keychain, vssClients),
             clock = clock,
         )
         // Nothing is backed up while the node is off.
@@ -7174,6 +7175,7 @@ class BackupRepoTest : BaseUnitTest() {
         val reservations = reservationRepo()
         assertEquals("address12", reservations.newContactAddress(bob, isForList = true).getOrThrow())
         assertEquals("address13", reservations.newContactAddress(bob, isForList = true).getOrThrow())
+        reservations.confirmUnpaid(listOf("address12", "address13"))
         val theirs = PaykitGivenAddress("nativeSegwit", 12, "address12")
         val stored = """{"createdAt": 1, "transfers": [],
             "paykitGivenAddresses": {"$alice": [${json.encodeToString(theirs)}]}}""".toByteArray()
@@ -9078,11 +9080,12 @@ class BackupRepoTest : BaseUnitTest() {
                 ),
             ),
         )
-        cacheData.update { it.copy(knownChannelCount = 1, ldkSendHashesCompleteAt = 1L) }
+        cacheData.update { it.copy(knownChannelCount = 1, ldkSendHashesCompleteAt = 1L, nodeId = "node") }
 
         sut.performFullRestoreFromLatestBackup().getOrThrow()
 
         assertEquals(listOf("hash"), cacheData.value.ldkSendHashes, "the metadata was restored")
+        assertEquals("node", cacheData.value.nodeId, "the recovery phrase alone sets the node id")
         assertNull(cacheData.value.knownChannelCount)
         assertNull(cacheData.value.ldkSendHashesCompleteAt)
     }

@@ -337,16 +337,16 @@ internal fun LightningActivity.withPaymentUpdate(
 /**
  * Applies a pending LNURL-pay comment as the stored Lightning activity message.
  *
- * The comment replaces only an empty message or the [description] LDK reported, which for a
- * description-hash invoice is the hash itself. A comment is stored only for invoices without a
- * direct description, so an invoice's own description is never replaced.
+ * The comment replaces only an empty message, the [description] LDK or Spark reported, or a description hash, which
+ * is what LDK reports for a description-hash invoice and leaves on the row when Spark pays it on a later try. A
+ * comment is stored only for invoices without a direct description, so an invoice's own description is never replaced.
  */
 internal fun LightningActivity.withPendingMessage(
     pendingMessage: String?,
     description: String?,
 ): LightningActivity {
     if (pendingMessage.isNullOrBlank()) return this
-    if (message.isNotEmpty() && message != description) return this
+    if (message.isNotEmpty() && message != description && !message.isDescriptionHash()) return this
     return copy(message = pendingMessage)
 }
 
@@ -499,7 +499,9 @@ class ActivityService(
         insertActivity(activity)
     }
 
-    suspend fun upsert(activity: Activity) = ServiceQueue.CORE.background {
+    /** Writes [activity] if [isCurrent] still holds right before that, on the queue where a wipe clears the rows. */
+    suspend fun upsert(activity: Activity, isCurrent: () -> Boolean = { true }) = ServiceQueue.CORE.background {
+        check(isCurrent()) { "The wallet of the activity was wiped" }
         invalidatePaykitContactBackfill()
         upsertActivity(activity)
     }
@@ -1032,7 +1034,9 @@ class ActivityService(
     suspend fun handlePaymentEvent(paymentHash: String) = withReceiptOperation { receipt ->
         ServiceQueue.CORE.background {
             receipt.requireCurrent()
-            val payments = lightningService.listPayments() ?: run {
+            // A send that went through is asked for alone first: the list of all payments waits for a wallet sync.
+            val paid = lightningService.paidSend(paymentHash)
+            val payments = paid?.let(::listOf) ?: lightningService.listPayments() ?: run {
                 Logger.warn("No payments available for hash $paymentHash", context = TAG)
                 return@background
             }
@@ -1197,17 +1201,17 @@ class ActivityService(
     /**
      * Applies a pending LNURL-pay comment to the Lightning activity for [paymentHash] if the row exists.
      *
+     * A comment is stored only for invoices without a direct description, so a message that isn't the hash LDK reports
+     * for such a one is a saved note, which stays. The node isn't asked for the description, as it can be in a sync.
+     *
      * The row is read and written with no suspension point in between, so on the single-threaded Core
      * queue no payment sync can write the same row from a stale snapshot. The pending comment is kept
      * when the row does not exist yet, so the payment sync applies it later.
      */
     suspend fun setLightningMessageIfEmpty(paymentHash: String, message: String) = ServiceQueue.CORE.background {
-        val description = lightningService.listPayments()
-            ?.firstOrNull { it.id == paymentHash }
-            ?.let { (it.kind as? PaymentKind.Bolt11)?.description }
         val existing = getActivityById(walletId = defaultWalletId, activityId = paymentHash)
             as? Activity.Lightning ?: return@background
-        val updated = existing.v1.withPendingMessage(pendingMessage = message, description = description)
+        val updated = existing.v1.withPendingMessage(pendingMessage = message, description = null)
         if (updated != existing.v1) {
             update(paymentHash, Activity.Lightning(updated))
         }
@@ -2497,6 +2501,9 @@ class ActivityService(
 
 // region Blocktank
 
+/** Fee [rates], and whether the fee service just gave them. Otherwise they are the ones saved last. */
+data class FetchedFeeRates(val rates: FeeRates, val isFresh: Boolean)
+
 class BlocktankService(
     @Suppress("unused") private val coreService: CoreService, // used to ensure CoreService inits first
 ) {
@@ -2510,7 +2517,10 @@ class BlocktankService(
         return info(refresh)?.onchain?.feeRates
     }
 
-    suspend fun getFees(): Result<FeeRates> {
+    suspend fun getFees(): Result<FeeRates> = fetchFees().map { it.rates }
+
+    /** As [getFees], for a caller that has to know whether the rates are saved ones. */
+    suspend fun fetchFees(): Result<FetchedFeeRates> {
         val fresh = runSuspendCatching { fees(refresh = true) }
         val error = fresh.exceptionOrNull()
         if (error != null && !isInfoUnavailable(error)) throw error
@@ -2525,7 +2535,7 @@ class BlocktankService(
             return Result.failure(error ?: AppError("Fees unavailable from bitkit-core"))
         }
 
-        return Result.success(fees)
+        return Result.success(FetchedFeeRates(fees, isFresh = fresh.getOrNull() != null))
     }
 
     private fun isInfoUnavailable(error: Throwable): Boolean {

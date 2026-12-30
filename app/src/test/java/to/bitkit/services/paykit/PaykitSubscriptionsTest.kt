@@ -467,14 +467,25 @@ class PaykitSubscriptionsTest {
     }
 
     @Test
-    fun `a subscription that ended loses its reminders`() = withDays {
+    fun `a subscription that ended loses its reminders, but not that of a period still due`() = withDays {
         runTest {
             val now = START.toLong()
-            reminders.schedule(listOf(incoming(RecurringRequestStatus.SUBSCRIBED, emptyList(), now)), now)
+            val running = incoming(RecurringRequestStatus.SUBSCRIBED, emptyList(), now)
+            reminders.schedule(listOf(running), now)
 
             reminders.schedule(listOf(incoming(RecurringRequestStatus.CANCELLED, emptyList(), now)), now)
 
             verify(workManager, times(PaykitSubscriptionReminders.MAX_REMINDERS)).cancelUniqueWork(any())
+
+            reminders.schedule(listOf(running), now)
+            clearInvocations(workManager)
+            val later = (START + DAY + 1uL).toLong()
+            val ended = incoming(RecurringRequestStatus.ENDED, emptyList(), later, acceptedAtMs = now)
+            reminders.schedule(listOf(ended), later)
+
+            verify(workManager, times(PaykitSubscriptionReminders.MAX_REMINDERS - 1)).cancelUniqueWork(any())
+            verify(workManager, never())
+                .cancelUniqueWork("paykit-subscription-${running.key}@${day(1uL).startsAt}")
         }
     }
 
@@ -506,14 +517,30 @@ class PaykitSubscriptionsTest {
                 ),
             )
 
-            reminders.removeEnded(listOf(running))
+            // Another subscription can't be read, and it can be this one.
+            reminders.removeEnded(emptyList(), hasAll = false)
+            verify(workManager, never()).cancelUniqueWork(any())
+
+            reminders.removeEnded(listOf(running), hasAll = false)
             verify(workManager).cancelUniqueWork(any())
             verify(workManager).cancelUniqueWork(name(0uL))
 
-            reminders.removeEnded(listOf(incoming(RecurringRequestStatus.CANCELLED, emptyList(), later)))
+            // Its last period stays due after its end.
+            val ended = incoming(RecurringRequestStatus.ENDED, listOf(day(0uL)), later, acceptedAtMs = 0L)
+            reminders.removeEnded(listOf(ended), hasAll = true)
+            verify(workManager).cancelUniqueWork(name(2uL))
+            verify(workManager, never()).cancelUniqueWork(name(1uL))
+
+            val cancelled = incoming(RecurringRequestStatus.CANCELLED, emptyList(), later)
+            reminders.removeEnded(listOf(cancelled), hasAll = false)
             names.forEach { verify(workManager, atLeastOnce()).cancelUniqueWork(it) }
+
             verify(workManager, never()).cancelAllWorkByTag(any())
             verify(workManager, never()).enqueueUniqueWork(any<String>(), any(), any<OneTimeWorkRequest>())
+
+            clearInvocations(workManager)
+            reminders.removeEnded(emptyList(), hasAll = true)
+            names.forEach { verify(workManager).cancelUniqueWork(it) }
         }
     }
 

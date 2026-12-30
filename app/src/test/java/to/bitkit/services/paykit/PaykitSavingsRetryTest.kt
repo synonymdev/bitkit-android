@@ -3,7 +3,6 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.RequestId
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.builtins.ListSerializer
 import org.junit.Before
 import org.junit.Rule
@@ -11,6 +10,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -58,11 +59,15 @@ internal suspend fun PaykitSavingsRetry.answers(send: OnchainSendAttempt): List<
     runCatching { submissionCheck(send).invoke() }.isSuccess,
 )
 
-/** Each check right before [send] goes out again, by itself. */
-internal fun PaykitSavingsRetry.lastChecks(send: OnchainSendAttempt): Map<String, suspend () -> Unit> = mapOf(
-    "authorize" to { authorize(send) },
-    "submissionCheck" to { submissionCheck(send).invoke() },
-)
+/**
+ * Each check before [send] goes out again, made while its request is still open, as the app does: the last one is made
+ * first, then the retry is authorized, and only then its transaction waits for the node.
+ */
+internal fun PaykitSavingsRetry.lastChecks(send: OnchainSendAttempt): Map<String, suspend () -> suspend () -> Unit> =
+    mapOf(
+        "authorize" to { { authorize(send) } },
+        "submissionCheck" to { submissionCheck(send).also { authorize(send) } },
+    )
 
 class PaykitSavingsRetryTest : BaseUnitTest() {
     companion object {
@@ -81,7 +86,7 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
     private var nowMs = NOW_MS
-    private val storeVersion = MutableStateFlow(0L)
+    private var isWalletOpen = true
     private lateinit var journal: PaykitMethodJournal
     private lateinit var requests: PaykitWalletRequests
     private lateinit var sut: PaykitSavingsRetry
@@ -95,7 +100,7 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         )
         requests = mock()
         whenever(requests.journal).thenReturn(journal)
-        whenever(requests.storeVersion).thenReturn(storeVersion)
+        doReturn({ isWalletOpen }).whenever(requests).walletCheck()
         whenever { requests.incomingRequests() }.thenReturn(listOf(request()))
         whenever(requests.review(any())).thenAnswer {
             val request = it.getArgument<PaykitIncomingRequest>(0)
@@ -174,9 +179,153 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
     fun `a request that expires while its transaction waits for the node stops the retry`() = test {
         val recheck = sut.submissionCheck(send(OnchainSendEvidence.Rejected))
 
-        nowMs = NOW_MS + 1
         recheck()
-        nowMs = NOW_MS + 2
+        nowMs = NOW_MS + 1
+        assertFailsWith<OnchainSendBlockedError> { recheck() }
+    }
+
+    @Test
+    fun `a request or period that ends after it was authorized stops the retry, also when it can't be read`() = test {
+        val due = request(PaykitIncomingRequest.Status.BEING_PAID)
+            .copy(isSubscribed = true, period = BillingPeriod(0uL, 1uL))
+        journal.begin(payment(paysFor = due.key).copy(attemptId = "period"))
+        var read = { emptyList<PaykitIncomingRequest>() }
+        whenever { requests.incomingRequests() }.thenAnswer { read() }
+        whenever { requests.duePayments() }.thenAnswer { read() }
+        val ends = mapOf<String, (PaykitIncomingRequest) -> List<PaykitIncomingRequest>>(
+            "canceled" to { listOf(it.copy(status = PaykitIncomingRequest.Status.CANCELLED)) },
+            "paid elsewhere" to { listOf(it.copy(status = PaykitIncomingRequest.Status.PAID)) },
+            "not listed anymore" to { emptyList() },
+            "expired" to { listOf(it.copy(expiresAtMs = NOW_MS)) },
+            "not readable" to { error("no read") },
+        )
+        for ((attemptId, open) in mapOf(ATTEMPT to request(), "period" to due)) {
+            val sent = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = attemptId)
+            for ((name, end) in ends) {
+                // The order the app has: the check is made, then the retry authorized, then it waits for the node.
+                read = { listOf(open) }
+                val recheck = sut.submissionCheck(sent)
+                sut.authorize(sent)
+                recheck()
+
+                read = { end(open) }
+
+                assertFailsWith<OnchainSendBlockedError>("$attemptId $name") { recheck() }
+            }
+        }
+    }
+
+    @Test
+    fun `a payment decided while its transaction waits for the node stops the retry`() = test {
+        val sent = send(OnchainSendEvidence.Rejected)
+        val recheck = sut.submissionCheck(sent)
+        sut.authorize(sent)
+
+        journal.update(ATTEMPT) { it.copy(state = PaykitMethodAttempt.State.PAID) }
+
+        assertFailsWith<OnchainSendBlockedError> { recheck() }
+    }
+
+    @Test
+    fun `a payment decided during the last read of its request stops the retry`() = test {
+        val sent = send(OnchainSendEvidence.Rejected)
+        val recheck = sut.submissionCheck(sent)
+        whenever { requests.isPayeeBlocked(any()) }.thenAnswer {
+            journal.update(ATTEMPT) { it.copy(state = PaykitMethodAttempt.State.PAID) }
+            false
+        }
+
+        assertFailsWith<OnchainSendBlockedError> { recheck() }
+    }
+
+    @Test
+    fun `a request or period that ends between two calls of its last read stops the retry`() = test {
+        val due = request(PaykitIncomingRequest.Status.BEING_PAID)
+            .copy(isSubscribed = true, period = BillingPeriod(0uL, 1uL))
+        journal.begin(payment(paysFor = due.key).copy(attemptId = "period"))
+        var news = 0L
+        var listed = emptyList<PaykitIncomingRequest>()
+        var betweenCalls = {}
+        whenever(requests.timesExpired).thenAnswer { news }
+        doAnswer {
+            news++
+            Unit
+        }.whenever(requests).expireReads()
+        whenever { requests.incomingRequests() }.thenAnswer { listed }
+        whenever { requests.duePayments() }.thenAnswer { listed }
+        whenever { requests.isPayeeBlocked(any()) }.thenAnswer {
+            betweenCalls.also { betweenCalls = {} }()
+            false
+        }
+        for ((attemptId, open) in mapOf(ATTEMPT to request(), "period" to due)) {
+            val sent = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = attemptId)
+            for (checked in sut.lastChecks(sent)) {
+                listed = listOf(open)
+                val check = checked.value()
+
+                // What the feed brings doesn't touch it.
+                betweenCalls = { news++ }
+                check()
+
+                betweenCalls = {
+                    listed = listOf(open.copy(status = PaykitIncomingRequest.Status.CANCELLED))
+                    news++
+                }
+                assertFailsWith<OnchainSendBlockedError>("$attemptId ${checked.key}") { check() }
+            }
+        }
+    }
+
+    @Test
+    fun `a request or period whose last read is out of date three times stops the retry, and not before`() = test {
+        val due = request(PaykitIncomingRequest.Status.BEING_PAID)
+            .copy(isSubscribed = true, period = BillingPeriod(0uL, 1uL))
+        journal.begin(payment(paysFor = due.key).copy(attemptId = "period"))
+        var news = 0L
+        var reads = 0
+        var outdatedReads = 0
+        whenever(requests.timesExpired).thenAnswer { news }
+        doAnswer {
+            news++
+            Unit
+        }.whenever(requests).expireReads()
+        whenever { requests.isPayeeBlocked(any()) }.thenAnswer {
+            if (++reads <= outdatedReads) news++
+            false
+        }
+        whenever { requests.incomingRequests() }.thenReturn(listOf(request()))
+        whenever { requests.duePayments() }.thenReturn(listOf(due))
+        for (attemptId in listOf(ATTEMPT, "period")) {
+            val sent = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = attemptId)
+            for (checked in sut.lastChecks(sent)) {
+                outdatedReads = 0
+                val check = checked.value()
+
+                reads = 0
+                outdatedReads = 2
+                check()
+                assertEquals(3, reads, "$attemptId ${checked.key}")
+
+                // It would settle later, so that a check without a limit ends too, and goes out.
+                reads = 0
+                outdatedReads = 10
+                assertFailsWith<OnchainSendBlockedError>("$attemptId ${checked.key}") { check() }
+                assertEquals(3, reads, "$attemptId ${checked.key}")
+            }
+            // The user can start it again: nothing of the check is left behind.
+            outdatedReads = 0
+            assertEquals(listOf(true, true, true), sut.answers(sent), attemptId)
+        }
+    }
+
+    @Test
+    fun `a wallet that closes during the last read of the request stops the retry`() = test {
+        val recheck = sut.submissionCheck(send(OnchainSendEvidence.Rejected))
+        whenever { requests.incomingRequests() }.thenAnswer {
+            isWalletOpen = false
+            listOf(request())
+        }
+
         assertFailsWith<OnchainSendBlockedError> { recheck() }
     }
 
@@ -231,7 +380,7 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         }
         rechecks.forEach { it() }
 
-        storeVersion.value++
+        isWalletOpen = false
 
         assertEquals(listOf(false, true), rechecks.map { runCatching { it() }.isSuccess })
     }
@@ -266,10 +415,10 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         verify(requests, never()).expireReads()
 
         sut.authorize(sent)
-        sut.submissionCheck(sent)
+        sut.submissionCheck(sent).invoke()
 
         val order = inOrder(requests)
-        repeat(2) {
+        repeat(3) {
             order.verify(requests).expireReads()
             order.verify(requests).incomingRequests()
         }

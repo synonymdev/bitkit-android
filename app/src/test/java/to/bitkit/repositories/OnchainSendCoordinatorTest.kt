@@ -323,14 +323,21 @@ class OnchainSendCoordinatorTest : BaseUnitTest() {
                 }
             }
         }
+        val told = mutableListOf<Pair<String, String>>()
         assertTrue(
             OnchainSendCoordinator(
                 f.store,
                 sender,
                 testDispatcher
-            ).retryOriginal(attempt.attemptId, attempt.walletId, 2uL) {}.getOrThrow() ==
+            ).retryOriginal(
+                attempt.attemptId,
+                attempt.walletId,
+                2uL,
+                onAccepted = { txid, send -> told += txid to send.attemptId },
+            ) {}.getOrThrow() ==
                 OnchainSendOutcome.Accepted(firstTxid)
         )
+        assertEquals(listOf(firstTxid to attempt.attemptId), told)
         assertEquals(0, sends)
         assertEquals(firstTxid, f.store.current()?.txid)
     }

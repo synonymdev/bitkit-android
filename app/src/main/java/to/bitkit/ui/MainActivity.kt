@@ -315,6 +315,8 @@ class MainActivity : FragmentActivity() {
                 val currentToast by appViewModel.currentToast.collectAsStateWithLifecycle()
                 ToastOverlay(
                     toast = currentToast,
+                    canShow = { canShowWallet || !it.waitsForUnlock },
+                    onShown = { appViewModel.onToastShown(it) },
                     paymentLabel = { payment ->
                         payment.label(paymentUnit.takeIf { canShowWallet }) { key ->
                             appViewModel.namedContact(key)?.name
@@ -326,7 +328,8 @@ class MainActivity : FragmentActivity() {
                     onDragEnd = { appViewModel.resumeToast() }
                 )
 
-                SplashScreen(appViewModel.splashVisible)
+                val isSplashVisible by appViewModel.isSplashVisible.collectAsStateWithLifecycle()
+                SplashScreen(isSplashVisible)
             }
         }
     }

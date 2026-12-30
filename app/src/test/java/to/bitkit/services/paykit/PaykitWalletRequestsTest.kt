@@ -49,6 +49,7 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletPause
 import com.synonym.paykit.WalletReceiveReport
+import com.synonym.paykit.WalletRestoreState
 import dagger.Lazy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -198,6 +199,9 @@ class PaykitWalletRequestsTest {
 
     /** How many reads of the feed the wallet answered with its records listed. */
     private var readsAnswered = 0
+
+    /** How often something read the feed, or can have. */
+    private var looks = 0
     private var onListsReceived: (NativeWallet, Set<String>) -> Unit = { _, _ -> }
     private lateinit var sut: PaykitWalletRequests
 
@@ -284,6 +288,7 @@ class PaykitWalletRequestsTest {
         underWay: PaykitActionsUnderWay = PaykitActionsUnderWay(),
         storeWrites: StateFlow<Long> = MutableStateFlow(0L),
         readContacts: suspend () -> List<String> = { savedContacts },
+        openCheck: () -> () -> Boolean = { { true } },
     ) = PaykitWalletRequests(
         wallet = openWallet,
         orders = orders,
@@ -307,6 +312,7 @@ class PaykitWalletRequestsTest {
         isPaused = isPaused,
         onPaused = onPaused,
         isDeletingProfile = isDeletingProfile,
+        onReading = { _, _ -> looks++ },
         onReadAnswered = { readsAnswered++ },
         onStoreRead = { wallet, report -> storeReads += wallet to report },
         savedContacts = { readContacts() },
@@ -317,6 +323,7 @@ class PaykitWalletRequestsTest {
         isReconciledSinceLoss = isReconciledSinceLoss,
         underWay = underWay,
         storeWrites = storeWrites,
+        openCheck = openCheck,
     )
 
     private suspend fun PaykitWalletRequests.pay(id: RequestId, plan: PaykitPaymentPlan): PaykitPayResult =
@@ -1037,7 +1044,7 @@ class PaykitWalletRequestsTest {
         whenever(wallet.payRequest(any(), any())).thenReturn(paid)
         val id = RequestId(PAYER_BYTES, HASH)
         whenever(wallet.sendRequest(any(), any())).thenReturn(SentRequest("msg", MessageDelivery.Accepted(1uL), id))
-        backgroundScope.launch { sut.editingRecord(wallet) { awaitCancellation() } }
+        backgroundScope.launch { sut.callingPush(wallet) { awaitCancellation() } }
         runCurrent()
 
         assertEquals(PaykitPayResult.Outcome(paidOutcome), sut.pay(id, byHand))
@@ -1388,6 +1395,22 @@ class PaykitWalletRequestsTest {
         }
 
     @Test
+    fun `a push call counts as a read of the feed only while Paykit owes its first one, or can't say so`() = runTest {
+        suspend fun countsAsRead(): Boolean {
+            val before = looks
+            assertEquals("registered", sut.callingPush(wallet) { "registered" })
+            return looks > before
+        }
+        for (owesRead in listOf(true, false)) {
+            whenever(wallet.restoreState()).thenReturn(WalletRestoreState(owesRead, cursor = null, alarm = null))
+            assertEquals(owesRead, countsAsRead())
+        }
+
+        whenever(wallet.restoreState()).thenAnswer { throw WalletException.Closed() }
+        assertTrue(countsAsRead())
+    }
+
+    @Test
     fun `no second allowance goes out for one that may be on its way until a read since then is whole`() = runTest {
         val offline = WalletException.RetryLater(failure("transport_no_answer"))
         val unclear = WalletException.OutcomeUnknown(keptFailure())
@@ -1516,7 +1539,7 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a wallet is brought up to date by a new read, within the limits of one before a payment`() = runTest {
+    fun `a wallet is brought up to date by a new read to the end, however many it takes`() = runTest {
         val more = receiveReport(more = true)
         val end = receiveReport()
         var nowMs = 1_000L
@@ -1537,8 +1560,27 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitFeedReadEnd.COMPLETE to 2, reads(more, end, takeMs = 100L))
         assertEquals(PaykitFeedReadEnd.COMPLETE to 1, reads(end, takeMs = 100L), "However fresh the last one is")
         assertEquals(PaykitFeedReadEnd.INCOMPLETE to 1, reads(receiveReport(stopped = true), takeMs = 100L))
-        assertEquals(PaykitFeedReadEnd.MORE to 20, reads(takeMs = 100L))
-        assertEquals(PaykitFeedReadEnd.MORE to 2, reads(takeMs = 15_000L), "The user waits")
+        val many = Array(200) { more } + end
+        assertEquals(PaykitFeedReadEnd.COMPLETE to 201, reads(*many, takeMs = 100L), "A message at a time")
+        assertEquals(PaykitFeedReadEnd.COMPLETE to 3, reads(more, more, end, takeMs = 15_000L))
+    }
+
+    @Test
+    fun `bringing a wallet up to date with a feed that never ends stops at the caller's limit`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val more = receiveReport(more = true)
+        var reads = 0
+        whenever(wallet.receive()).doSuspendableAnswer {
+            reads++
+            delay(1.seconds)
+            more
+        }
+
+        assertNull(withTimeoutOrNull(30.seconds) { sut.bringUpToDate(wallet) })
+
+        assertEquals(30, reads)
+        advanceTimeBy(1.minutes)
+        assertEquals(30, reads, "Nobody waits for it any more")
     }
 
     @Test
@@ -2897,11 +2939,12 @@ class PaykitWalletRequestsTest {
         var listed = { open }
         doAnswer { listed() }.whenever(wallet).requests()
         val failed = { throw WalletException.RetryLater(failure("store_busy")) }
-        for ((name, check) in retry.lastChecks(send)) {
+        for ((name, prepare) in retry.lastChecks(send)) {
             for ((brought, goesOut) in listOf({ canceled } to false, { open } to true, failed to false)) {
                 listed = { open }
                 sut.notifyChanged()
                 assertTrue(retry.isOffered(send))
+                val check = prepare()
 
                 read {
                     listed = brought
@@ -2912,6 +2955,36 @@ class PaykitWalletRequestsTest {
             }
         }
     }
+
+    @Test
+    fun `a payment stays here when a feed read ends its request while the last check still asks for its payee`() =
+        runTest {
+            val retry = PaykitSavingsRetry(sut, mock(), mock(), Clock.System)
+            val send = refusedPaykitSend("attempt")
+            val open = request(1, OneTimeRequestStatus.MAY_BE_PAID)
+            paysInDoubt(open)
+            val report = receiveReport()
+            doReturn(report).whenever(wallet).receive()
+            for ((name, prepare) in retry.lastChecks(send)) {
+                var listed = requestList(open)
+                var isListed = false
+                doAnswer {
+                    isListed = true
+                    listed
+                }.whenever(wallet).requests()
+                val check = prepare()
+                isListed = false
+                doSuspendableAnswer {
+                    if (isListed && listed.entries.single() == open) {
+                        listed = requestList(request(1, OneTimeRequestStatus.CANCELLED))
+                        sut.receive(wallet)
+                    }
+                    emptyList<ByteArray>()
+                }.whenever(wallet).blockedCounterparties()
+
+                assertFailsWith<OnchainSendBlockedError>(name) { check() }
+            }
+        }
 
     @Test
     fun `a payment offered again stays here once its payee is blocked`() = runTest {
@@ -2931,6 +3004,34 @@ class PaykitWalletRequestsTest {
         sut.onRead(wallet, receiveReport())
         sut.afterReceive(wallet)
         assertFailsWith<OnchainSendBlockedError> { checkMadeBefore() }
+    }
+
+    @Test
+    fun `a payment waiting for the node stays here once its wallet closed, also when it kept its store`() = runTest {
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        var closes = 0
+        var listed: NativeWallet? = wallet
+        sut = createSut(
+            listedWallet = { listed },
+            openCheck = { closes.let { before -> { closes == before } } },
+        )
+        val retry = PaykitSavingsRetry(sut, mock(), mock(), Clock.System)
+        paysInDoubt(request(1, OneTimeRequestStatus.MAY_BE_PAID))
+        val ends = mapOf<String, () -> Unit>(
+            "store kept" to { closes++ },
+            "store replaced" to { sut.onStoreReplaced() },
+            "began to close before" to { listed = null },
+            "began to close before, and opened again" to { listed = mock<NativeWallet>() },
+        )
+        for ((name, end) in ends) {
+            listed = wallet
+            val check = retry.submissionCheck(refusedPaykitSend("attempt"))
+            check()
+
+            end()
+
+            assertFailsWith<OnchainSendBlockedError>(name) { check() }
+        }
     }
 
     @Test
@@ -4366,7 +4467,9 @@ class PaykitWalletRequestsTest {
         )
         assertEquals(listOf(refusal, null), incoming.map { it.held })
         assertTrue(incoming.all { it.isPayable })
-        assertEquals(setOf(held, open, blocked).map { PaykitIncomingRequest.key(it.id) }.toSet(), sut.listedKeys())
+        val keys = setOf(held, open, blocked).map { PaykitIncomingRequest.key(it.id) }.toSet()
+        assertEquals(keys, sut.listedKeys())
+        assertEquals(keys, sut.incomingRead().listed)
     }
 
     @Test
@@ -4779,6 +4882,23 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `what is read while another phone goes on with the wallet doesn't say which requests are left`() = runTest {
+        val open = request(1, OneTimeRequestStatus.OPEN)
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        for (isPaused in listOf(false, true)) {
+            val sut = createSut(isPaused = { isPaused })
+
+            val received = sut.receivedRead()
+            val recurring = sut.recurringForLists()
+
+            assertEquals(!isPaused, received.hasAll)
+            assertEquals(!isPaused, received.listed.isNotEmpty())
+            assertEquals(!isPaused, recurring.hasAll)
+            assertEquals(!isPaused, sut.listedKeys() != null)
+        }
+    }
+
+    @Test
     fun `a request read alone tells nothing while records can be missing or its own can't be opened`() = runTest {
         val open = request(1, OneTimeRequestStatus.OPEN)
         bothReads(open)
@@ -4844,7 +4964,14 @@ class PaykitWalletRequestsTest {
         whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
         sut.notifyChanged()
 
-        assertEquals(PaykitIncomingRequest.Status.DECLINED, sut.receivedRequests().single().status)
+        val read = sut.receivedRead()
+        assertEquals(PaykitIncomingRequest.Status.DECLINED, read.requests.single().status)
+        assertFalse(read.hasAll)
+        assertEquals(emptySet(), read.listed)
+
+        whenever(wallet.requests()).thenReturn(requestList(rejected))
+        sut.notifyChanged()
+        assertTrue(sut.receivedRead().hasAll)
     }
 
     @Test
@@ -7386,6 +7513,316 @@ class PaykitWalletRequestsTest {
         assertEquals(listOf(null, PaykitSentRequest.UsdtResult.VERIFIED), orders.load().map { it.usdtResult })
     }
 
+    // A request that was refused a transfer and paid in bitcoin can still hold it, with a receipt that names no payment
+    // of it.
+    @Test
+    fun `the request whose receipt names a usdt transfer takes it from one that doesn't`() = runTest {
+        val credited = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
+        val refused = PaykitSentRequest(
+            id = "refused",
+            payer = PAYER,
+            sats = 1uL,
+            note = "",
+            createdAtMs = 0L,
+            requestHash = OTHER_HASH.toHex(),
+            status = PaykitSentRequest.Status.PAID,
+            usdtUnits = 10uL,
+            usdtReceived = credited,
+            receiptMsgId = "bitcoin",
+        )
+        val restored = refused.copy(
+            id = "id",
+            sats = 0uL,
+            requestHash = HASH.toHex(),
+            usdtUnits = 5uL,
+            receiptMsgId = "receipt",
+        )
+        receipts.add("bitcoin", listOf("txid"))
+        receipts.add("receipt", listOf(credited.transfer))
+        whenever(wallet.payeeActivity())
+            .thenReturn(activityList(payee(PayeeStatus.PROOF_RECEIVED, attemptId = "a1")))
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            sut.onUsdtReceived("a1", credited)
+            null
+        }
+
+        // The transfer comes with the backup, or only with the check of a proof that fails.
+        for (isRestored in listOf(true, false)) {
+            if (isRestored) {
+                orders.save(listOf(refused))
+                sut.restore(listOf(restored), wallet)
+            } else {
+                orders.save(listOf(refused, restored.copy(usdtReceived = null)))
+                sut.followOrders(wallet)
+            }
+
+            assertEquals(listOf(null, credited), orders.load().map { it.usdtReceived }, "restored: $isRestored")
+        }
+    }
+
+    @Test
+    fun `a restored receipt brings its usdt transfer to a request that has it without one`() = runTest {
+        val credited = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
+        val here = PaykitSentRequest(
+            id = "id",
+            payer = PAYER,
+            sats = 0uL,
+            note = "",
+            createdAtMs = 0L,
+            requestHash = HASH.toHex(),
+            status = PaykitSentRequest.Status.PAID,
+            usdtUnits = 5uL,
+            usdtReceived = credited,
+        )
+        orders.save(listOf(here))
+        receipts.add("receipt", listOf(credited.transfer))
+
+        // A backup's transfer that its receipt doesn't name is left out as it is read.
+        sut.restore(listOf(here.copy(usdtReceived = null, receiptMsgId = "receipt")), wallet)
+
+        assertEquals(listOf(credited), orders.load().map { it.usdtReceived })
+    }
+
+    // Neither copy of the request whose receipt names the transfer has it: only the one that holds it does.
+    @Test
+    fun `a restored receipt takes its usdt transfer from the request that holds it`() = runTest {
+        val credited = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
+        val holder = PaykitSentRequest(
+            id = "holder",
+            payer = PAYER,
+            sats = 0uL,
+            note = "",
+            createdAtMs = 0L,
+            requestHash = OTHER_HASH.toHex(),
+            usdtUnits = 10uL,
+            usdtReceived = credited,
+        )
+        orders.save(listOf(holder))
+        receipts.add("receipt", listOf(credited.transfer))
+        val restored = holder.copy(id = "id", requestHash = HASH.toHex(), usdtReceived = null, receiptMsgId = "receipt")
+
+        sut.restore(listOf(restored), wallet)
+
+        assertEquals(listOf(null, credited), orders.load().map { it.usdtReceived })
+    }
+
+    @Test
+    fun `a restore ends the same whichever request of the backup comes first`() = runTest {
+        val credited = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
+        val other = PaykitUsdtReceived("0xcd:1", units = 4uL, receivedAtMs = 9L)
+        val holder = PaykitSentRequest(
+            id = "holder",
+            payer = PAYER,
+            sats = 0uL,
+            note = "",
+            createdAtMs = 0L,
+            requestHash = OTHER_HASH.toHex(),
+            usdtUnits = 10uL,
+            usdtReceived = credited,
+        )
+        val first = holder.copy(usdtReceived = other)
+        val second = holder.copy(id = "id", requestHash = HASH.toHex(), receiptMsgId = "receipt")
+        receipts.add("receipt", listOf(credited.transfer))
+
+        for (backedUp in listOf(listOf(first, second), listOf(second, first))) {
+            orders.save(listOf(holder))
+            repeat(2) {
+                sut.restore(backedUp, wallet)
+
+                assertEquals(listOf(other, credited), orders.load().map { it.usdtReceived })
+            }
+        }
+    }
+
+    @Test
+    fun `a restore gives the usdt transfers alike in any order of the copies, and again`() = runTest {
+        val credited = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
+        val other = PaykitUsdtReceived("0xcd:1", units = 4uL, receivedAtMs = 9L)
+        val holder = PaykitSentRequest(
+            id = "7",
+            payer = PAYER,
+            sats = 0uL,
+            note = "",
+            createdAtMs = 0L,
+            requestHash = "77".repeat(32),
+            usdtUnits = 10uL,
+            usdtReceived = credited,
+        )
+        receipts.add("bitcoin", listOf("11".repeat(32)))
+        receipts.add("another transfer", listOf("0xef:1"))
+        receipts.add("first", listOf(credited.transfer))
+        receipts.add("second", listOf(credited.transfer))
+        receipts.add("other", listOf(other.transfer))
+        receipts.add("third", listOf("0x12:1"))
+        fun copy(
+            id: String,
+            holding: PaykitUsdtReceived? = null,
+            receipt: String? = null,
+            isPaid: Boolean = false,
+        ) = holder.copy(
+            id = id,
+            requestHash = id.repeat(64),
+            status = if (isPaid || receipt != null) PaykitSentRequest.Status.PAID else holder.status,
+            usdtReceived = holding,
+            receiptMsgId = receipt,
+        )
+        val third = PaykitUsdtReceived("0x12:1", units = 3uL, receivedAtMs = 9L)
+        // The request with the ID 7 holds `credited` here, and nothing else does.
+        val cases = listOf(
+            listOf(copy("7", receipt = "bitcoin"), copy("6", receipt = "first"), copy("4", receipt = "second")) to
+                listOf("7" to null, "4" to null, "6" to null),
+            listOf(copy("7", receipt = "bitcoin"), copy("6", holding = credited)) to
+                listOf("7" to null, "6" to credited),
+            listOf(copy("7", receipt = "another transfer"), copy("6", holding = credited)) to
+                listOf("7" to null, "6" to credited),
+            listOf(
+                copy("7", holding = other, isPaid = true),
+                copy("5", holding = other),
+                copy("6", receipt = "first"),
+                copy("4", receipt = "second"),
+            ) to listOf("7" to credited, "4" to null, "5" to other, "6" to null),
+            // What would replace it goes elsewhere.
+            listOf(
+                copy("7", holding = other, isPaid = true),
+                copy("6", receipt = "other"),
+                copy("5", holding = credited),
+            ) to listOf("7" to credited, "5" to null, "6" to other),
+            // A receipt whose payments can't be read says nothing about what is held.
+            listOf(copy("7", receipt = "unreadable")) to listOf("7" to null),
+            // A later one claims the replacement too.
+            listOf(
+                copy("7", holding = other, isPaid = true),
+                copy("6", holding = other, isPaid = true),
+                copy("5", holding = credited),
+            ) to listOf("7" to other, "6" to null, "5" to credited),
+        )
+
+        // Here the request with the ID 6 holds `other` besides.
+        val casesOfTwo = listOf(
+            // What would replace it is held by another.
+            listOf(copy("7", holding = other, isPaid = true), copy("5", holding = credited)) to
+                listOf("7" to credited, "6" to other, "5" to null),
+            // Two copies of a request, one paid with what another holds.
+            listOf(copy("7", holding = other, isPaid = true), copy("7", holding = third)) to
+                listOf("7" to credited, "6" to other),
+            // A receipt gives the other holder another.
+            listOf(
+                copy("6", holding = third, receipt = "third"),
+                copy("7", holding = other, isPaid = true),
+                copy("5", holding = credited),
+            ) to listOf("7" to other, "6" to third, "5" to credited),
+            // Two want the same one.
+            listOf(copy("7", holding = third, isPaid = true), copy("6", holding = third, isPaid = true)) to
+                listOf("7" to credited, "6" to third),
+            // Two would swap.
+            listOf(copy("7", holding = other, isPaid = true), copy("6", holding = credited, isPaid = true)) to
+                listOf("7" to credited, "6" to other),
+        )
+        val one = listOf(holder)
+        val two = one + holder.copy(id = "6", requestHash = "6".repeat(64), usdtReceived = other)
+        val all = cases.map { one to it } + casesOfTwo.map { two to it }
+
+        all.forEachIndexed { case, (here, restored) ->
+            val (backup, expected) = restored
+            val orderings = listOf(here, here.reversed()).flatMap { present ->
+                listOf(backup, backup.reversed()).map { present to it }
+            }
+            for ((present, backedUp) in orderings) {
+                orders.save(present)
+                repeat(2) {
+                    sut.restore(backedUp, wallet)
+
+                    // Each request by its ID, as the new ones are listed in the backup's order.
+                    val kept = orders.load().map { it.id to it.usdtReceived }.sortedBy { it.first }
+                    assertEquals(expected.sortedBy { it.first }, kept, "case $case")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a restore keeps both of two requests with the same terms, whichever comes first`() = runTest {
+        val here = PaykitSentRequest("here", PAYER, 1_500uL, "coffee", 0L, invoice = "lnbc")
+        val own = here.copy(requestHash = HASH.toHex(), status = PaykitSentRequest.Status.REQUESTED)
+        val twin = own.copy(id = "twin", requestHash = OTHER_HASH.toHex(), status = PaykitSentRequest.Status.PAID)
+
+        for (backedUp in listOf(listOf(own, twin), listOf(twin, own))) {
+            orders.save(listOf(here))
+            repeat(2) {
+                sut.restore(backedUp, wallet)
+
+                val kept = orders.load().map { it.id to it.requestHash }
+                assertEquals(listOf("here" to own.requestHash, "twin" to twin.requestHash), kept)
+            }
+        }
+    }
+
+    @Test
+    fun `a restore matches neither of two copies with the same terms to an unclear send`() = runTest {
+        val here = PaykitSentRequest("here", PAYER, 1_500uL, "coffee", 0L, invoice = "lnbc")
+        val open = here.copy(id = "open", requestHash = HASH.toHex(), status = PaykitSentRequest.Status.REQUESTED)
+        val paid = here.copy(id = "paid", requestHash = OTHER_HASH.toHex(), status = PaykitSentRequest.Status.PAID)
+
+        for (backedUp in listOf(listOf(open, paid), listOf(paid, open))) {
+            orders.save(listOf(here))
+            repeat(2) {
+                sut.restore(backedUp, wallet)
+
+                val kept = orders.load().associate { it.id to (it.requestHash to it.status) }
+                assertEquals(
+                    mapOf(
+                        "here" to (null to here.status),
+                        "open" to (open.requestHash to open.status),
+                        "paid" to (paid.requestHash to paid.status),
+                    ),
+                    kept,
+                )
+                assertEquals(3, orders.load().size)
+            }
+        }
+    }
+
+    @Test
+    fun `a restore takes two copies of a request as one`() = runTest {
+        val here = PaykitSentRequest("here", PAYER, 1_500uL, "coffee", 0L, invoice = "lnbc")
+        val twin = here.copy(id = "twin")
+        val own = here.copy(requestHash = HASH.toHex(), status = PaykitSentRequest.Status.REQUESTED)
+        val listed = own.copy(id = "listed")
+        val again = own.copy(id = "again")
+        // What is here, what the backup holds, and what is left here.
+        val cases = listOf(
+            // Its copy under another ID belongs to it once its hash is known, not to the twin with the same terms.
+            Triple(listOf(here, twin), listOf(own, listed), listOf("here" to own.requestHash, "twin" to null)),
+            // Two copies with one hash are one request.
+            Triple(listOf(here), listOf(listed, again), listOf("here" to own.requestHash)),
+        )
+
+        for ((present, backup, kept) in cases) {
+            for (backedUp in listOf(backup, backup.reversed())) {
+                orders.save(present)
+                repeat(2) {
+                    sut.restore(backedUp, wallet)
+
+                    assertEquals(kept, orders.load().map { it.id to it.requestHash })
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a list that is brought back keeps its order`() = runTest {
+        val first = PaykitSentRequest("2", PAYER, 1_500uL, "coffee", 0L, requestHash = OTHER_HASH.toHex())
+        val second = first.copy(id = "3", requestHash = HASH.toHex())
+        val again = first.copy(id = "1")
+        orders.save(emptyList())
+
+        sut.restore(listOf(first, second, again), wallet)
+
+        // Two copies of one request are listed where the first is, under the smaller ID.
+        val kept = orders.load().map { it.id to it.requestHash }
+        assertEquals(listOf("1" to first.requestHash, "3" to second.requestHash), kept)
+    }
+
     @Test
     fun `a request paid in bitcoin keeps no usdt transfer that didn't pay it`() = runTest {
         val underpaid = PaykitUsdtReceived("0xab:1", units = 4uL, receivedAtMs = 9L)
@@ -8916,6 +9353,8 @@ class PaykitWalletRequestsTest {
             fun restored(known: PaykitSentRequest): PaykitSentRequest {
                 val receipt = known.receiptMsgId
                     ?.let { PaykitReceipt(listOf(usdt.transfer), it, PaykitReceiptStatus.SENT) }
+                // A backup's receipts are restored before its requests.
+                receipt?.let { receipts.add(checkNotNull(it.msgId), it.payments) }
                 sut.restore(listOf(checkNotNull(PaykitBackedUpRequest.of(known, receipt)?.toOrder(id))), wallet)
                 return orders.load().last()
             }

@@ -273,7 +273,8 @@ fun SendConfirmScreen(
         autoPayContent = autoPayContent,
         onBack = onBack,
         onEvent = onEvent,
-        onClickAddTag = onClickAddTag,
+        // A released swipe pays with the tags on screen
+        onClickAddTag = { if (!isSwipeReleased) onClickAddTag() },
         onClickTag = onClickTag,
         onDismissRetainedSendWarning = { setLoading(false) },
         onSwipeRelease = { onSwipeRelease(uiState).also { isSwipeReleased = it } },
@@ -565,7 +566,7 @@ private fun ContentRunning(
                                 onEvent = onEvent,
                             )
                             VerticalSpacer(16.dp)
-                            TagsSection(uiState, onClickTag, onClickAddTag)
+                            TagsSection(uiState, onClickTag, onClickAddTag, enabled = !isLoading)
                             uiState.confirmationRequestNote?.let {
                                 VerticalSpacer(16.dp)
                                 PaymentRequestInvoiceNote(note = it)
@@ -684,17 +685,21 @@ private fun LnurlCommentSection(
     Caption13Up(stringResource(R.string.wallet__lnurl_pay_confirm__comment), color = Colors.White64)
     Spacer(modifier = Modifier.height(8.dp))
 
-    TextInput(
-        value = uiState.comment,
-        placeholder = stringResource(R.string.wallet__lnurl_pay_confirm__comment_placeholder),
-        onValueChange = { onEvent(SendEvent.CommentChange(it)) },
-        minLines = 3,
-        maxLines = 3,
-        enabled = enabled,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("CommentInput")
-    )
+    // The field keeps what is typed, so it starts anew from the comment that is sent for another send or a swipe
+    key(uiState.session, enabled) {
+        TextInput(
+            value = uiState.comment,
+            placeholder = stringResource(R.string.wallet__lnurl_pay_confirm__comment_placeholder),
+            onValueChange = { onEvent(SendEvent.CommentChange(it, uiState.session)) },
+            inputTransform = uiState::limitComment,
+            minLines = 3,
+            maxLines = 3,
+            enabled = enabled,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("CommentInput")
+        )
+    }
 }
 
 @Composable
@@ -702,6 +707,7 @@ private fun TagsSection(
     uiState: SendUiState,
     onClickTag: (String) -> Unit,
     onClickAddTag: () -> Unit,
+    enabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     SendCell(
@@ -716,11 +722,11 @@ private fun TagsSection(
                 TagButton(
                     text = tagText,
                     displayIconClose = true,
-                    onClick = { onClickTag(tagText) },
+                    onClick = { onClickTag(tagText) }.takeIf { enabled },
                 )
             }
             AddTagButton(
-                onClick = onClickAddTag,
+                onClick = onClickAddTag.takeIf { enabled },
                 modifier = Modifier.testTag("TagsAddSend")
             )
         }
@@ -1037,6 +1043,7 @@ private fun LightningDetails(
                 uiState = uiState,
                 onClickTag = onClickTag,
                 onClickAddTag = onClickAddTag,
+                enabled = interactionsEnabled,
             )
         }
 

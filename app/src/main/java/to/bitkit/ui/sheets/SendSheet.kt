@@ -110,6 +110,7 @@ import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.WalletViewModel
 import to.bitkit.viewmodels.awaitsSavingsSync
+import to.bitkit.viewmodels.needsNoChannel
 import kotlin.time.Duration.Companion.seconds
 
 private const val HARDWARE_SEND_FALLBACK_SATS_PER_VBYTE = 3uL
@@ -177,8 +178,8 @@ internal fun canSendWithoutWaiting(
 /**
  * A Lightning payment Spark can pay goes ahead without the node. One made through Paykit does only where
  * [sparkPaysAlone] says so, as Paykit pays nothing else before the node runs. Otherwise the node must run, and with
- * channels a payment waits for a usable one. With no channels at all there is nothing to sync into, so validation
- * reports the missing capacity instead.
+ * channels a payment waits for a usable one, unless it [needsNoChannel]. With no channels at all there is nothing to
+ * sync into, so validation reports the missing capacity instead.
  */
 internal fun waitsForNode(
     isNodeRunning: Boolean,
@@ -188,11 +189,12 @@ internal fun waitsForNode(
     destination: NavDestination? = null,
     isPaykitPayment: Boolean = false,
     sparkPaysAlone: Boolean = false,
+    needsNoChannel: Boolean = false,
 ): Boolean {
     if (destination?.isPaymentResult() == true) return false
     if (sparkCanPay && (isNodeRunning || !isPaykitPayment || sparkPaysAlone)) return false
     if (!isNodeRunning) return true
-    return hasAnyChannels && !hasUsableChannels
+    return hasAnyChannels && !hasUsableChannels && !needsNoChannel
 }
 
 /**
@@ -468,6 +470,12 @@ fun SendSheet(
         if (isAmountStep) appViewModel.onAmountShown()
         onDispose {}
     }
+    // A switch of the balance or a fee picker that still loads ends with the screen it was picked on, however it's left
+    DisposableEffect(navController, appViewModel) {
+        val onChange = NavController.OnDestinationChangedListener { _, _, _ -> appViewModel.endFundingSourceWait() }
+        navController.addOnDestinationChangedListener(onChange)
+        onDispose { navController.removeOnDestinationChangedListener(onChange) }
+    }
     // Each arrival on the withdraw Confirm is a new back stack entry, and the entry keeps its id across recreation
     val withdrawConfirmVisit = entry?.let { current ->
         current.id.takeIf { current.destination.hasRoute<SendRoute.WithdrawConfirm>() }
@@ -512,6 +520,7 @@ fun SendSheet(
         destination = entry?.destination,
         isPaykitPayment = sendUiState.contactPaymentId != null,
         sparkPaysAlone = isPaidBySparkAlone,
+        needsNoChannel = sendUiState.needsNoChannel,
     )
     val shouldShowSyncOverlay = isWaitingForSavingsSync || isWaitingForNodeOverlay
     val syncNodeVariant = if (hasAnyChannels && !isWaitingForSavingsSync) {

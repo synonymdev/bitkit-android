@@ -19,7 +19,9 @@ import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.AppCacheData
@@ -47,28 +49,51 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
     private var row: Activity? = null
 
     @Test
-    fun `set message does not write back a row the payment sync replaced meanwhile`() = coreTest {
-        row = Activity.Lightning(sent(status = PaymentState.PENDING, message = DESCRIPTION_HASH))
-        val succeeded = sent(status = PaymentState.SUCCEEDED, message = DESCRIPTION_HASH, fee = 1uL, preimage = "pre")
-        whenever(lightningService.listPayments()).thenAnswer {
-            row = Activity.Lightning(succeeded)
-            listOf(payment())
+    fun `the comment of a payment is set without asking the node`() = coreTest {
+        for (message in listOf("", DESCRIPTION_HASH)) {
+            val paid = sent(status = PaymentState.SUCCEEDED, message = message, preimage = "pre")
+            row = Activity.Lightning(paid)
+
+            sut().setLightningMessageIfEmpty(HASH, COMMENT)
+
+            assertEquals(paid.copy(message = COMMENT), (row as Activity.Lightning).v1)
         }
+        verify(cacheStore, times(2)).removePendingLightningMessage(HASH)
+        verifyNoInteractions(lightningService)
+    }
+
+    @Test
+    fun `a note saved on a payment stays when its comment is set`() = coreTest {
+        val noted = sent(status = PaymentState.SUCCEEDED, message = "Lunch")
+        row = Activity.Lightning(noted)
 
         sut().setLightningMessageIfEmpty(HASH, COMMENT)
 
-        assertEquals(succeeded.copy(message = COMMENT), (row as Activity.Lightning).v1)
+        assertEquals(noted, (row as Activity.Lightning).v1)
         verify(cacheStore).removePendingLightningMessage(HASH)
     }
 
     @Test
     fun `set message keeps the pending comment when the row does not exist yet`() = coreTest {
-        whenever(lightningService.listPayments()).thenReturn(listOf(payment()))
-
         sut().setLightningMessageIfEmpty(HASH, COMMENT)
 
         assertNull(row)
         verify(cacheStore, never()).removePendingLightningMessage(any())
+    }
+
+    @Test
+    fun `a send that went through is recorded without the list of all payments`() = coreTest {
+        row = Activity.Lightning(sent(status = PaymentState.PENDING, message = COMMENT))
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        whenever(lightningService.paidSend(HASH)).thenReturn(payment())
+
+        sut().handlePaymentEvent(HASH)
+
+        val stored = (row as Activity.Lightning).v1
+        assertEquals(PaymentState.SUCCEEDED, stored.status)
+        assertEquals("pre", stored.preimage)
+        assertEquals(COMMENT, stored.message)
+        verify(lightningService, never()).listPayments()
     }
 
     @Test

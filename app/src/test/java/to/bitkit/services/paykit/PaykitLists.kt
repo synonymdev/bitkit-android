@@ -55,12 +55,18 @@ internal fun NativeWallet.stubFromLists() {
 }
 
 /** Has [PaykitWalletRequests.recurringForLists] give what [PaykitWalletRequests.recurringRequests] is stubbed with. */
-internal fun KStubbing<PaykitWalletRequests>.stubRecurringForLists(clock: Clock = Clock.System) {
+internal fun KStubbing<PaykitWalletRequests>.stubRecurringForLists(
+    clock: Clock = Clock.System,
+    hidden: () -> Set<String> = { emptySet() },
+    hasAll: () -> Boolean = { true },
+) {
     onBlocking { recurringForLists() } doSuspendableAnswer {
-        PaykitRecurringRead(
+        val read = PaykitRecurringRead(
             (it.mock as PaykitWalletRequests).recurringRequests(),
             clock.now().toEpochMilliseconds(),
+            hasAll(),
         )
+        PaykitRecurringRead(read.requests, read.atMs, read.hasAll, read.listed + hidden())
     }
 }
 

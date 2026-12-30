@@ -62,6 +62,8 @@ data class PaykitAllowance(
     val canPayHere: Boolean = true,
     /** Another app of this identity pays under it, as it can until an end reaches the server. */
     val isPaidByOtherApp: Boolean = false,
+    /** The user blocked the counterparty, so Paykit accepts none from it. */
+    val isBlocked: Boolean = false,
 ) {
     enum class Role { ALLOWER, ALLOWEE }
 
@@ -105,6 +107,9 @@ data class PaykitAllowance(
 
     /** The counterparty offers to pay this wallet's requests, which costs it nothing: accepted without asking. */
     val isOfferFromAllower: Boolean get() = isAnswerable && !isAllower
+
+    /** The counterparty asks this wallet to pay its requests, which the user has to answer. */
+    val waitsForUser: Boolean get() = isAnswerable && isAllower && !isBlocked
 
     fun status(now: Instant): Status = when (lifecycle) {
         AllowanceStatus.PROPOSED -> if (isProposedByMe) Status.AWAITING_ANSWER else Status.AWAITING_MY_ANSWER
@@ -176,6 +181,7 @@ data class PaykitAllowance(
                 isReadyToPay = view.consented && view.totals != null,
                 canPayHere = canPayHere,
                 isPaidByOtherApp = isPaidByOtherApp,
+                isBlocked = view.blocked == true,
             )
         }
 
@@ -357,7 +363,18 @@ data class PaykitListedAllowances(
     val entries: List<PaykitAllowance>,
     val hasAll: Boolean,
     val isWhole: Boolean = hasAll,
-)
+) {
+    companion object {
+        /** What [read] lists, null while Allowances are off, also once that comes during the read. */
+        suspend fun whileOn(
+            areOn: suspend () -> Boolean,
+            read: suspend () -> PaykitListedAllowances,
+        ): PaykitListedAllowances? {
+            val listed = if (areOn()) read() else null
+            return listed?.takeIf { areOn() }
+        }
+    }
+}
 
 /** Keeps [PaykitAllowanceState] in a file beside the Paykit store, so it goes when the store does. */
 @Singleton
@@ -432,3 +449,26 @@ internal fun Throwable.isBehindKept(): Boolean = this is WalletException.NotSent
 
 /** Whether the call that failed can have left a message for a contact, or a change of the contacts, all the same. */
 internal fun Throwable.leavesMessage(): Boolean = this is WalletException.OutcomeUnknown || isKept()
+
+/**
+ * Whether the call for a contact that failed can have changed the wallet's contacts all the same, or still does with a
+ * later call. Only the failures named here surely changed nothing. Any other can hide the change, also one not known
+ * yet: as a store that failed, an answer that stops the wallet, or closing it on the way.
+ */
+internal fun Throwable.mayHaveApplied(): Boolean = when (this) {
+    is WalletException.RetryLater, is WalletException.NeedsUser -> isKept()
+
+    is WalletException.NotSent, is WalletException.Permanent, is WalletException.InvalidInput,
+    is WalletException.NotJoined, is WalletException.Reentrant, is WalletException.RuntimeUnavailable,
+    -> false
+
+    is PaykitWalletClosedError -> staying.isEmpty()
+    else -> true
+}
+
+/**
+ * Whether the call for a contact that failed was refused for good because of that contact, so the same call can still
+ * go through for others. [WalletException.InvalidInput] is for one that names no identity.
+ */
+internal fun Throwable.isRefusedForGood(): Boolean =
+    this is WalletException.Permanent || this is WalletException.InvalidInput

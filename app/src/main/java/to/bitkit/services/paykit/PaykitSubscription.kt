@@ -225,6 +225,20 @@ data class PaykitRunningSubscription(
 data class PaykitRunningSubscriptions(val subscriptions: List<PaykitRunningSubscription>, val isWhole: Boolean)
 
 /**
+ * The proposed subscriptions that wait for the user, and whether none can be missing. The IDs of all that are [listed]
+ * say of the others that they are over.
+ */
+data class PaykitListedProposals(
+    val entries: List<PaykitSubscription>,
+    val isWhole: Boolean,
+    val listed: Set<String> = emptySet(),
+)
+
+/** The proposed subscriptions among these requests that the user can answer at [now]. */
+fun List<PaykitIncomingRequest>.toProposals(now: Instant): List<PaykitSubscription> =
+    mapNotNull { it.toSubscription() }.filter { it.isProposalActionable(now) }
+
+/**
  * Null for a one-time request, for an amount Bitkit can't show, and for a proposal Paykit takes no answer to, as one
  * that contradicts another or whose record is still owed.
  */
@@ -283,7 +297,8 @@ private fun PaykitIncomingRequest.isPricedFor(endpoint: String): Boolean {
         RequestConversion.PerPeriod -> true
         null -> false
     }
-    return isRated || asset == amount.asset && (sats ?: usdtUnits) != null
+    // A fraction of a sat is shown rounded up, and no more than that is paid.
+    return isRated || asset == amount.asset
 }
 
 /** Null for a one-time request. */

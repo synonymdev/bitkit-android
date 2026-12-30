@@ -124,6 +124,16 @@ class WalletRepo @Inject constructor(
     @Volatile
     private var sparkSplitForgets = 0
 
+    /**
+     * How many syncs of the node had begun as the last move of money between Savings and Spark ended, [NO_SPARK_MOVE]
+     * before the first one. Until a later sync succeeds, Savings can be from before it and Spark's balance from after.
+     */
+    private val syncsBeforeSparkMoveEnd = MutableStateFlow(NO_SPARK_MOVE)
+
+    /** How many moves of money between Savings and Spark are under way, changed under [balanceMutex]. */
+    @Volatile
+    private var sparkMovesUnderWay = 0
+
     private var eventSyncJob: Job? = null
     private val receiveStateMutex = Mutex()
     private val receiveUpdateStatusLock = Any()
@@ -172,13 +182,24 @@ class WalletRepo @Inject constructor(
             }
         }
         repoScope.launch {
-            // A channel payment lowers Spending, which is otherwise read again only after the node's next sync.
-            // Payments that succeed during a read share the next one.
+            // A channel payment changes Spending, which is otherwise read again only after the node's next sync.
+            // Payments that come during a read share the next one.
             lightningRepo.nodeEventUpdates
-                .filter { it.event is Event.PaymentSuccessful }
+                .filter { it.event is Event.PaymentSuccessful || it.event is Event.PaymentReceived }
                 .conflate()
                 // A child per read: one that a wallet change cancels leaves the collection running.
                 .collect { coroutineScope { launch { syncBalances(isAfterPayment = true) } } }
+        }
+        repoScope.launch {
+            // Moves that end during one pass share the next one.
+            syncsBeforeSparkMoveEnd.filter { it != NO_SPARK_MOVE }.collect { syncs ->
+                // One in progress isn't made longer, as a payment can wait for it.
+                lightningRepo.lightningState.first { !it.isSyncingWallet }
+                // The node tries again after one that fails, and one that anything else asked for counts too.
+                if (!hasSyncedSinceSparkMove()) lightningRepo.syncAsync()
+                lightningRepo.syncRuns.first { it.lastSucceeded > syncs }
+                coroutineScope { launch { syncBalances() } }
+            }
         }
         repoScope.launch {
             hwWalletRepo.wallets.collect { wallets ->
@@ -560,7 +581,7 @@ class WalletRepo @Inject constructor(
         val result = measured(label = "Sync $sourceLabel", context = TAG, slowThreshold = SLOW_SYNC_THRESHOLD) {
             syncBalances()
             lightningRepo.sync().onSuccess {
-                syncBalances()
+                if (it == LightningRepo.SyncRun.Synced) syncBalances()
             }.onFailure {
                 if (it is TimeoutCancellationException) {
                     syncBalances()
@@ -571,7 +592,7 @@ class WalletRepo @Inject constructor(
         val endHeight = lightningRepo.lightningState.value.block()?.height
         Logger.debug("Sync $sourceLabel completed at block height=$endHeight", context = TAG)
 
-        result
+        result.map { }
     }
 
     /**
@@ -602,11 +623,26 @@ class WalletRepo @Inject constructor(
                 // Both under the lock: a payment during the first read is read after it, from what that read showed.
                 if (isAfterPayment && !hasLiveBalance) return@withLock
                 val forgets = sparkSplitForgets
+                // After it, so money that moves from here on is noticed below.
+                val isSynced = hasSyncedSinceSparkMove()
                 val result = deriveBalanceStateUseCase(_balanceState.value.takeIf { isAfterPayment })
                 val channels = lightningRepo.lightningState.value.channels
                 balanceMutex.withLock publish@{
-                    // The money that moved meanwhile can be in them twice or not at all, so the next read shows it.
-                    if (result.isSuccess && forgets != sparkSplitForgets) return@publish
+                    // Money that moves can be in them twice or not at all until the node synced after that, so the next
+                    // read then shows it. They aren't kept either, as the app can be closed before.
+                    val isMoving = sparkMovesUnderWay > 0 || forgets != sparkSplitForgets || !isSynced
+                    if (isMoving) {
+                        result.onSuccess {
+                            // What can be sent is no part of the total, so it doesn't wait.
+                            val shown = _balanceState.value.copy(
+                                maxSendLightningSats = it.maxSendLightningSats,
+                                maxSendOnchainSats = it.maxSendOnchainSats,
+                                channelFundableBalance = it.channelFundableBalance,
+                            )
+                            publishBalance(shown, channels)
+                            return@publish
+                        }
+                    }
                     val balance = result.getOrElse {
                         if (it is CancellationException) throw it
                         if (it is NodeNotRunningError || it is NodeRunTimeoutError) {
@@ -646,15 +682,27 @@ class WalletRepo @Inject constructor(
     }
 
     /**
-     * Call as money starts to move between Savings and Spark, and again once that call ended: the shown balance then
-     * waits for the node, as adding Spark's new balance to Savings from before would count that money twice or not at
-     * all.
+     * Call right before money goes out between Savings and Spark, not before its quote, which can stay unanswered, and
+     * [endSparkMove] once that call ended, however it did: the shown balance then waits for the node's next sync, which
+     * is asked for, as adding Spark's new balance to Savings from before would count that money twice or not at all. Of
+     * balances read in between only what can be sent is shown, and none are kept.
      */
-    suspend fun forgetSparkSplit() = withContext(NonCancellable) {
+    suspend fun beginSparkMove() = forgetSparkSplit(sparkMoves = 1)
+
+    suspend fun endSparkMove() = forgetSparkSplit(sparkMoves = -1)
+
+    private suspend fun forgetSparkSplit(sparkMoves: Int) = withContext(NonCancellable) {
         balanceMutex.withLock {
+            // One that a wipe overtook counts no more as it ends.
+            sparkMovesUnderWay = (sparkMovesUnderWay + sparkMoves).coerceAtLeast(0)
+            // Before the split goes, as a read that begins after that has to see it.
+            if (sparkMoves < 0) syncsBeforeSparkMoveEnd.value = lightningRepo.syncRuns.value.began
             dropSparkSplit()
         }
     }
+
+    private fun hasSyncedSinceSparkMove() =
+        lightningRepo.syncRuns.value.lastSucceeded > syncsBeforeSparkMoveEnd.value
 
     /** The caller holds [balanceMutex]. */
     private suspend fun dropSparkSplit() {
@@ -1031,6 +1079,8 @@ class WalletRepo @Inject constructor(
         }
         _balanceState.update { BalanceState() }
         hasLiveBalance = false
+        syncsBeforeSparkMoveEnd.value = NO_SPARK_MOVE
+        sparkMovesUnderWay = 0
     }
 
     fun getOnchainAddress(): String = _walletState.value.onchainAddress
@@ -1508,6 +1558,7 @@ class WalletRepo @Inject constructor(
     private companion object {
         const val TAG = "WalletRepo"
         const val EVENT_SYNC_DEBOUNCE_MS = 500L
+        const val NO_SPARK_MOVE = -1L
         val SLOW_SYNC_THRESHOLD = 5.seconds
         val KEPT_SPARK_INVOICE_MIN_VALIDITY = 1.hours
     }

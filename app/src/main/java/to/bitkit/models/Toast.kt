@@ -14,7 +14,10 @@ data class Toast(
     val interruptible: Boolean = true,
     /** A queued toast is replaced by a newer one with the same key, so only the latest status shows. */
     val replaceKey: String? = null,
-    /** Whether it waits for the unlock while the app is locked, as behind the lock it would come and go unseen. */
+    /**
+     * Whether it waits for the unlock while the app is locked, as behind the lock it would come and go unseen. One that
+     * shows as the app locks isn't drawn any more, and comes again after the unlock.
+     */
     val waitsForUnlock: Boolean = false,
     val earlierPayment: EarlierPayment? = null,
 ) {

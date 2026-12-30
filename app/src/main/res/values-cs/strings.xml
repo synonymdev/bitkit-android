@@ -471,6 +471,8 @@
     <string name="migration__nav_title">Migrace peněženky</string>
     <string name="migration__status_error">Stav migrace peněženky není dostupný. Před pokračováním to zkuste znovu.</string>
     <string name="migration__title">MIGRACE\n<accent>PENĚŽENKY</accent></string>
+    <string name="notification__allowance_offer__body">%1$s žádá o rozpočet. Otevřete Bitkit a zkontrolujte žádost.</string>
+    <string name="notification__allowance_offer__title">Nová žádost o rozpočet</string>
     <string name="notification__channel_node__body">Notifikační kanál pro službu Lightning uzlu na pozadí</string>
     <string name="notification__channel_node__name">Notifikace Lightning uzlu</string>
     <string name="notification__payment_request__body">%1$s žádá o platbu. Otevřete Bitkit a zaplaťte ji.</string>
@@ -479,6 +481,8 @@
     <string name="notification__received__title">Platba přijata</string>
     <string name="notification__service__body">Bitkit běží na pozadí, abyste mohli přijímat platby a žádosti</string>
     <string name="notification__service__stop">Zastavit aplikaci</string>
+    <string name="notification__subscription_offer__body">%1$s navrhuje předplatné. Otevřete Bitkit a zkontrolujte návrh.</string>
+    <string name="notification__subscription_offer__title">Nová žádost o předplatné</string>
     <string name="onboarding__advanced">Pokročilé</string>
     <string name="onboarding__advanced_setup">Pokročilé nastavení</string>
     <string name="onboarding__connection_saved">Uloženo. Zkuste to znovu a pokračujte v obnově.</string>
