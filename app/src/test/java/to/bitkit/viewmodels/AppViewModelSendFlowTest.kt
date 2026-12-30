@@ -12217,6 +12217,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         for ((hash, isOpen) in mapOf("01" to true, "02" to false)) {
             var found: Event? = null
             val sent = CompletableDeferred<Unit>()
+            whenever { lightningRepo.canStillPay(hash) }.thenAnswer { found == null }
             payInOpenSend(hash, sent) { found }
             emitNodeEvent(Event.PaymentFailed(hash, hash, PaymentFailureReason.RETRIES_EXHAUSTED))
             sent.complete(Unit)
@@ -12306,6 +12307,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val pending = usePendingPayments()
         var found: Event? = null
         val sent = CompletableDeferred<Unit>()
+        whenever { lightningRepo.canStillPay("01") }.thenAnswer { found == null }
         payInOpenSend("01", sent) { found }
         emitNodeEvent(failed("01"))
         sent.complete(Unit)
@@ -12403,6 +12405,60 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failure that Send's watch missed is shown without the time limit, whenever it is handled`() = test {
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        whenever(context.getString(R.string.wallet__payment_retries_exhausted)).thenReturn("No route worked")
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(MutableSharedFlow())
+        for ((hash, isOfSpark) in mapOf("01" to false, "02" to true)) {
+            // An earlier attempt's, had the other of the two told it.
+            whenever { lightningRepo.canStillPay(hash, isOfSpark = !isOfSpark) }.thenReturn(true)
+            for (isHandledFirst in listOf(true, false)) {
+                val name = "Of Spark: $isOfSpark, handled first: $isHandledFirst"
+                val sent = CompletableDeferred<Unit>()
+                payInOpenSend(hash, sent) { null }
+                effects.clear()
+
+                if (!isHandledFirst) sent.complete(Unit)
+                runCurrent()
+                val failure = Event.PaymentFailed(hash, hash, PaymentFailureReason.RETRIES_EXHAUSTED)
+                emitNodeEvent(failure, isOfSpark = isOfSpark)
+                sent.complete(Unit)
+                runCurrent()
+
+                val shown = assertIs<SendEffect.NavigateToError>(effects.singleOrNull(), name)
+                assertEquals("No route worked", shown.failure.message, name)
+                sut.hideSheet()
+                advanceUntilIdle()
+            }
+        }
+        collected.cancel()
+    }
+
+    @Test
+    fun `an earlier attempt's failure that Send's watch missed opens no error, and the retry's own does`() = test {
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        val sent = CompletableDeferred<Unit>()
+        whenever(context.getString(R.string.wallet__payment_retries_exhausted)).thenReturn("No route worked")
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(MutableSharedFlow())
+        whenever { lightningRepo.canStillPay("01", isOfSpark = false) }.thenReturn(true)
+        payInOpenSend("01", sent) { null }
+        effects.clear()
+
+        emitNodeEvent(failed("01"))
+        sent.complete(Unit)
+        runCurrent()
+        assertEquals(emptyList(), effects)
+
+        whenever { lightningRepo.canStillPay("01", isOfSpark = false) }.thenReturn(false)
+        emitNodeEvent(Event.PaymentFailed("01", "01", PaymentFailureReason.RETRIES_EXHAUSTED))
+        runCurrent()
+        assertEquals("No route worked", assertIs<SendEffect.NavigateToError>(effects.single()).failure.message)
+        collected.cancel()
+    }
+
+    @Test
     fun `a node failure read once Spark pays the retry opens no error, and Spark's own does`() = test {
         val effects = mutableListOf<SendEffect>()
         val collected = launch { sut.sendEffect.collect { effects += it } }
@@ -12438,19 +12494,41 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment that Spark takes over while an earlier failure is handled isn't told as failed`() = test {
+    fun `a payment that is tried again while an earlier failure is handled isn't told as failed`() = test {
         val told = stubPaymentMessages()
-        // Neither Send nor QuickPay on screen made it.
-        var isSparkSend = false
-        whenever(lightningRepo.isSparkSend("01")).thenAnswer { isSparkSend }
-        whenever { activityRepo.handlePaymentEvent("01") }.doSuspendableAnswer { isSparkSend = true }
-        whenever { lightningRepo.canStillPay("01", isOfSpark = false) }.thenAnswer { isSparkSend }
+        // Neither Send nor the QuickPay on screen made the first one, as when its QuickPay was closed.
+        var isTriedAgain = false
+        whenever { activityRepo.handlePaymentEvent("01") }.doSuspendableAnswer { isTriedAgain = true }
+        whenever { lightningRepo.isOfEarlierAttempt(failed("01"), isOfSpark = false) }.thenAnswer { isTriedAgain }
+        whenever { lightningRepo.canStillPay("01", isOfSpark = false) }.thenAnswer { isTriedAgain }
 
         emitNodeEvent(failed("01"))
         advanceUntilIdle()
 
-        assertTrue(isSparkSend)
+        assertTrue(isTriedAgain)
         assertEquals(emptyList(), told)
+    }
+
+    @Test
+    fun `the retry's failure is told once after an earlier attempt's was skipped while its Send waited`() = test {
+        val told = stubPaymentMessages()
+        val lookUp = CompletableDeferred<Event?>()
+        whenever { lightningRepo.isOfEarlierAttempt(failed("01"), isOfSpark = false) }.thenReturn(true)
+        whenever { lightningRepo.canStillPay("01") }.thenReturn(true)
+        payInOpenSend("01") { lookUp.await() }
+        emitNodeEvent(failed("01"))
+        runCurrent()
+        sut.hideSheet()
+        whenever { lightningRepo.isOfEarlierAttempt(failed("01"), isOfSpark = false) }.thenReturn(false)
+        whenever { lightningRepo.canStillPay("01") }.thenReturn(false)
+
+        // The closed Send finds the retry's failure before its event comes.
+        lookUp.complete(failed("01"))
+        runCurrent()
+        emitNodeEvent(failed("01"))
+        advanceUntilIdle()
+
+        assertEquals(listOf("PaymentFailedToast"), told)
     }
 
     @Test
