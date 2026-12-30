@@ -246,8 +246,6 @@ private class SavedProfile(
     val tagError: Throwable?,
     /** Bitkit's copy of a profile saved before its sign-in began, which is written once it did. */
     val owedCopy: PubkyProfileData? = null,
-    /** The copy an earlier profile left, where a new one's creation read it in time. */
-    val earlierCopy: PubkyProfileData? = null,
 )
 
 /** An identity's creation once its sign-in has begun, for [PubkyRepo.createIdentity] to finish however it ended. */
@@ -267,6 +265,8 @@ private class RestoreBase(
     val profile: PubkyProfile,
     val revision: String?,
     val tagsUnread: Boolean = false,
+    /** Bitkit's copy, where the form was filled from that alone. */
+    val copy: PubkyProfileData? = null,
 )
 
 /** Whether a Pubky identity is ready to use once restores already under way have finished. */
@@ -1828,7 +1828,7 @@ class PubkyRepo @Inject constructor(
             if (snapshot == null) {
                 copyRead.getOrThrow()
                 return@withContext copyData?.toPubkyProfile(prefixedKey)?.also {
-                    restoreBase = RestoreBase(prefixedKey, it, revision = null)
+                    restoreBase = RestoreBase(prefixedKey, it, revision = null, copy = copyData)
                 }
             }
             val avatarPending = prefixedKey in pubkyStore.data.first().pubkyAppAvatarPending
@@ -2073,11 +2073,11 @@ class PubkyRepo @Inject constructor(
         // A profile made from Bitkit's copy has its tags there, also where they weren't saved again.
         val isInCopy = restore != null && writes.missingCopy == null
         val isCopyMissing = saved.owedCopy != null || saved.tagError != null && !isInCopy
-        // The profile shows without them until then, so an edit has to keep those of the copy.
-        if (saved.tagError != null && restore != null && base == null) saved.tagsUnread = true
+        // The profile shows without the tags of a copy that is there, or that another phone saves, so an edit reads it.
+        if (base == null && (isCopyMissing || saved.tagError != null && restore != null)) saved.tagsUnread = true
         // Before the sign-in shows, so none of its loads takes an earlier profile's copy for this one's.
         if (base == null) {
-            val missing = MissingCopy(saved.profile.toProfileData(), saved.earlierCopy)
+            val missing = MissingCopy(saved.profile.toProfileData(), restore?.copy)
             writes.missingCopy = missing.takeIf { isCopyMissing }
         }
         return saved
@@ -2678,23 +2678,9 @@ class PubkyRepo @Inject constructor(
             links = links.takeIf { base == null || it != base.links }
                 ?.map { CorePubkyProfileLink(title = it.label, url = it.url) },
         )
-        // Another phone can save a new profile's copy only once that profile is there. So what is read by then is an
-        // earlier one's, and a read that is still open ends unused.
-        val earlierRead = if (base == null && signIn == null) {
-            scope.async(start = CoroutineStart.UNDISPATCHED) {
-                runSuspendCatching { pubkyService.fetchBitkitProfileCopy(publicKey) }.getOrNull()
-            }
-        } else {
-            null
+        val snapshot = profileWrite(publicKey, generation, signIn) {
+            withPubkyAppScope(signIn) { pubkyService.publishPubkyProfile(update, expectedRevision, publicKey) }
         }
-        val snapshot = try {
-            profileWrite(publicKey, generation, signIn) {
-                withPubkyAppScope(signIn) { pubkyService.publishPubkyProfile(update, expectedRevision, publicKey) }
-            }
-        } finally {
-            earlierRead?.cancel()
-        }
-        val earlierCopy = earlierRead?.takeUnless { it.isCancelled }?.await()
         // A save whose sign-in ended meanwhile writes nothing more: the store and revision are the next session's.
         signIn?.let { requireCurrent(it) }
         // Signing up has no sign-in yet: it installs the revision once signed in.
@@ -2704,8 +2690,9 @@ class PubkyRepo @Inject constructor(
         val baseTags = base?.tags.orEmpty()
         val stored = storedCopy(publicKey, copyUnread)
         val wasPending = publicKey in pubkyStore.data.first().pubkyAppAvatarPending
-        // The form could not show an avatar still to move while the copy was unread, so it stays pending.
-        val keepPending = snapshot.profile.image == null && copyUnread && wasPending
+        // Where the form could not show an avatar still to move, as the copy was unread, it stays pending.
+        val hadShownAvatar = base?.imageUrl?.isPaykitStorage() == true
+        val keepPending = snapshot.profile.image == null && copyUnread && wasPending && !hadShownAvatar
         val keptAvatar = stored?.image?.takeIf { keepPending }
         val pendingAvatar = pendingAvatar(snapshot.profile.image, paykitAvatar, keptAvatar)
         val avatarPending = pendingAvatar != null || keepPending
@@ -2732,7 +2719,9 @@ class PubkyRepo @Inject constructor(
         val copySaved = keptTags != null && copyError == null
         val saved = if (copySaved) profile else profile.copy(tags = baseTags)
         val wroteTags = copySaved && keptTags != baseTags
-        val tagsUnreadAfterSave = unreadTagsAfterCopy(copyUnread, copySaved, stored?.tags != null, wroteTags)
+        val isCopyMissing = signIn != null && profileWrites(publicKey).missingCopy != null
+        val tagsUnreadAfterSave =
+            unreadTagsAfterCopy(copyUnread, isCopyMissing, copySaved, stored?.tags != null, wroteTags)
         val tagError = PubkyProfileTagsNotSavedError(
             ProfileEditBase(saved, snapshot.revision, tagsUnread = copyUnread, signIn = signIn),
             copyError
@@ -2745,7 +2734,6 @@ class PubkyRepo @Inject constructor(
             tagsReadEpoch = readEpoch.takeUnless { wroteTags },
             tagError = tagError,
             owedCopy = copyData.takeIf { isCopyOwed },
-            earlierCopy = earlierCopy,
         )
     }
 
@@ -2785,10 +2773,13 @@ class PubkyRepo @Inject constructor(
 
     private fun unreadTagsAfterCopy(
         copyUnread: Boolean,
+        isCopyMissing: Boolean,
         copySaved: Boolean,
         readTags: Boolean,
         wroteTags: Boolean,
     ): Boolean? = when {
+        // Another phone can save the copy of a new profile meanwhile, whose tags don't show.
+        isCopyMissing -> true
         !copySaved -> true.takeIf { copyUnread }
         readTags || wroteTags -> false
         else -> null
@@ -2839,28 +2830,31 @@ class PubkyRepo @Inject constructor(
             .take(PUBKY_APP_LINKS_MAX_COUNT),
     )
 
-    // While a new profile's copy isn't there, the one in its place can be an earlier profile's, with that one's tags.
-    // Any other one was saved since, as on another phone, and is the profile's.
+    // While a new profile's copy is still to be written, the one there can be an earlier profile's, with its tags.
     private suspend fun readProfileCopy(publicKey: String): PubkyProfileData? =
-        profileWrites[publicKey]?.missingCopy?.profile?.takeIf { isCopyToCome(publicKey) }
-            ?: readStoredCopy(publicKey)
+        copyToCome(publicKey) ?: readStoredCopy(publicKey)
 
+    private fun copyToCome(publicKey: String): PubkyProfileData? =
+        profileWrites[publicKey]?.missingCopy?.profile?.takeIf { isCopyToCome(publicKey) }
+
+    // Once a new profile's copy couldn't be written, another one can be another phone's, so it counts as the profile's.
     private suspend fun readStoredCopy(publicKey: String): PubkyProfileData? {
         val writes = profileWrites[publicKey]
         val missing = writes?.missingCopy ?: return pubkyService.fetchBitkitProfileCopy(publicKey)
         val stored = pubkyService.fetchBitkitProfileCopy(publicKey)
-        if (stored == null || stored == missing.earlier) return missing.profile
+        if (missing.isMissingIn(stored)) return missing.profile
         if (writes.missingCopy === missing) writes.missingCopy = null
         return stored
     }
 
-    // Whether the server is known to hold no copy of a profile just created, as one from another phone would be newer.
+    // Looked at right before a new profile's copy is written late: another phone can have saved one by then. Where it
+    // isn't written, it stays noted as missing, so a later load takes the other one, or writes it.
     private suspend fun isStoredCopyMissing(publicKey: String): Boolean {
         val writes = profileWrites(publicKey)
-        if (writes.missingCopy == null) return false
-        return runSuspendCatching { readStoredCopy(publicKey) }
+        val missing = writes.missingCopy ?: return false
+        return runSuspendCatching { missing.isMissingIn(pubkyService.fetchBitkitProfileCopy(publicKey)) }
             .onFailure { Logger.warn("Failed to read Bitkit profile copy", it, context = TAG) }
-            .isSuccess && writes.missingCopy != null
+            .getOrDefault(false) && writes.missingCopy === missing
     }
 
     // Whether the copy of a profile just created is still to be written.
@@ -2882,11 +2876,16 @@ class PubkyRepo @Inject constructor(
     private suspend fun loadOwnProfile(signIn: PubkySignIn, generation: Long): LoadedProfile? {
         val publicKey = signIn.publicKey
         val saveEpoch = profileSaveEpoch.get()
-        val missingCopy = profileWrites[publicKey]?.missingCopy
-        val paykitRead = runSuspendCatching { readProfileCopy(publicKey) }
-            .onFailure { Logger.warn("Failed to read Bitkit profile copy", it, context = TAG) }
-        val paykitData = paykitRead.getOrNull()
+        val writes = profileWrites(publicKey)
+        val missingCopy = writes.missingCopy
+        val copyToCome = copyToCome(publicKey)
+        var paykitRead = readCopyForLoad(publicKey)
         val fetched = readRetryingOnce(publicKey) { pubkyService.fetchPubkyProfileWithRevision(publicKey) }
+        // The copy that was still to come can have failed to be written meanwhile, and another phone's can be there.
+        if (copyToCome != null && copyToCome(publicKey) == null && writes.missingCopy != null) {
+            paykitRead = readCopyForLoad(publicKey)
+        }
+        val paykitData = paykitRead.getOrNull()
         if (fetched == null) paykitRead.getOrThrow()
         val stored = pubkyStore.data.first()
         val hadPubkyAppProfile = publicKey in stored.pubkyAppProfileOwners
@@ -2917,10 +2916,14 @@ class PubkyRepo @Inject constructor(
         }
         val missing = missingCopy?.takeIf { it.profile === paykitData }
         if (!avatarPending && isCopyOutdated(publicKey, paykitData, profile, missing)) {
-            publishPaykitProfileCopy(signIn, profile, generation, saveEpoch)
+            publishPaykitProfileCopy(signIn, profile, generation, saveEpoch, onlyIfMissing = missing != null)
         }
-        return LoadedProfile(profile, snapshot.revision, tagsUnread = paykitRead.isFailure)
+        // Shown without a stored copy, the profile lacks the tags of one that another phone saves.
+        return LoadedProfile(profile, snapshot.revision, tagsUnread = paykitRead.isFailure || missing != null)
     }
+
+    private suspend fun readCopyForLoad(publicKey: String) = runSuspendCatching { readProfileCopy(publicKey) }
+        .onFailure { Logger.warn("Failed to read Bitkit profile copy", it, context = TAG) }
 
     private suspend fun migrateToPubkyApp(
         signIn: PubkySignIn,
@@ -2995,11 +2998,13 @@ class PubkyRepo @Inject constructor(
         profile: PubkyProfile,
         generation: Long,
         saveEpoch: Long,
+        onlyIfMissing: Boolean,
     ) {
         // After any copy write an earlier save left running, so that older write never lands over this one.
         val writes = profileWrites(signIn.publicKey)
         writes.copyOrder.withLock {
             writes.pendingCopy?.join()
+            if (onlyIfMissing && !isStoredCopyMissing(signIn.publicKey)) return@withLock
             runSuspendCatching {
                 profileWrite(signIn.publicKey, generation, signIn) {
                     // Checked under the write lock, so a save that starts after it writes its copy after this one.
@@ -3027,11 +3032,10 @@ class PubkyRepo @Inject constructor(
         var missingCopy: MissingCopy? = null
     }
 
-    /**
-     * A new [profile] as it was saved, until a copy of it was written, and the copy an [earlier] profile had left: null
-     * where there was none, or where it isn't known.
-     */
-    private class MissingCopy(val profile: PubkyProfileData, val earlier: PubkyProfileData?)
+    /** A new [profile] as it was saved, until a copy of it was written, and the copy it was [restored] from, if any. */
+    private class MissingCopy(val profile: PubkyProfileData, val restored: PubkyProfileData?) {
+        fun isMissingIn(stored: PubkyProfileData?) = stored == null || stored == restored
+    }
 
     private fun profileWrites(publicKey: String) = profileWrites.getOrPut(publicKey) { ProfileWrites() }
 
