@@ -7580,6 +7580,7 @@ class PaykitWalletRequestsTest {
             usdtReceived = holding,
             receiptMsgId = receipt,
         )
+        val third = PaykitUsdtReceived("0x12:1", units = 3uL, receivedAtMs = 9L)
         // The request with the ID 7 holds `credited` here, and nothing else does.
         val cases = listOf(
             listOf(copy("7", receipt = "bitcoin"), copy("6", receipt = "first"), copy("4", receipt = "second")) to
@@ -7604,9 +7605,29 @@ class PaykitWalletRequestsTest {
             listOf(copy("7", receipt = "unreadable")) to listOf("7" to null),
         )
 
-        cases.forEachIndexed { case, (backup, expected) ->
-            for (backedUp in listOf(backup, backup.reversed())) {
-                orders.save(listOf(holder))
+        // Here the request with the ID 6 holds `other` besides.
+        val casesOfTwo = listOf(
+            // What would replace it is held by another.
+            listOf(copy("7", holding = other, isPaid = true), copy("5", holding = credited)) to
+                listOf("7" to credited, "6" to other, "5" to null),
+            // Two copies of a request, one paid with what another holds.
+            listOf(copy("7", holding = other, isPaid = true), copy("7", holding = third)) to
+                listOf("7" to credited, "6" to other),
+            // Two would swap.
+            listOf(copy("7", holding = other, isPaid = true), copy("6", holding = credited, isPaid = true)) to
+                listOf("7" to credited, "6" to other),
+        )
+        val one = listOf(holder)
+        val two = one + holder.copy(id = "6", requestHash = "6".repeat(64), usdtReceived = other)
+        val all = cases.map { one to it } + casesOfTwo.map { two to it }
+
+        all.forEachIndexed { case, (here, restored) ->
+            val (backup, expected) = restored
+            val orderings = listOf(here, here.reversed()).flatMap { present ->
+                listOf(backup, backup.reversed()).map { present to it }
+            }
+            for ((present, backedUp) in orderings) {
+                orders.save(present)
                 repeat(2) {
                     sut.restore(backedUp, wallet)
 

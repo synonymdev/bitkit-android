@@ -3456,13 +3456,15 @@ class PaykitWalletRequests internal constructor(
         }
         fun PaykitSentRequest.isPaid() = status == PaykitSentRequest.Status.PAID || paidAtMs != null
         // Then what a request holds here. A copy that knows it is paid can name the transfer that paid it instead, if
-        // that one is still free, and unless two receipts name the one held, which then stays.
+        // that one is still free and no request holds it here, and unless two receipts name the one held, which then
+        // stays.
         orders.forEachIndexed { index, order ->
             val held = order.usdtReceived ?: return@forEachIndexed
             val id = held.transfer.lowercase()
             val isReplaced = (namings[id] ?: 0) < 2 && !order.isPaid() && copies.any { (at, copy) ->
                 val other = copy.usdtReceived?.transfer?.lowercase()
-                at == index && copy.isPaid() && other != null && other != id && other !in given
+                at == index && copy.isPaid() && other != null && other !in given &&
+                    orders.none { it.usdtReceived?.transfer?.lowercase() == other }
             }
             if (!isReplaced) give(held, index, order.receiptMsgId)
         }
