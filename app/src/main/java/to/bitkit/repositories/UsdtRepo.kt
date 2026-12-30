@@ -161,10 +161,13 @@ class UsdtRepo @Inject constructor(
                     if (settlement.exceptionOrNull() is UsdtException.RateLimited) settlement.getOrThrow()
                     // With those from before the refresh, as the block that just confirmed one can be dated after now.
                     if (history && !isSendPresented && !hasJustSent(saved + _state.value.transfers)) {
+                        val before = _state.value.transfers
                         val complete = wallet.syncHistory()
                         val current = wallet.history().toImmutableList()
                         _state.update { it.copy(historyComplete = it.historyComplete || complete, transfers = current) }
-                        // The balance above can be from before these arrived, and one read covers them all.
+                        readBalanceAfterSends(before, current)
+                        // The balance above can be from before these arrived, and one read covers them all. The last
+                        // read always counts, so it is this one, which notes them as read for.
                         readBalanceAfterReceipts(announceNewReceipts(previous, current))
                     }
                     settlement.getOrThrow()
@@ -187,8 +190,12 @@ class UsdtRepo @Inject constructor(
     private suspend fun refreshTransfers(wallet: UsdtWallet, saved: List<UsdtTransfer>) {
         val transfers = wallet.refreshTransfers().toImmutableList()
         _state.update { it.copy(transfers = transfers) }
-        transfers.filter { it.isConfirmed && saved.isSendPending(it.id) }.forEach { readBalanceAfterPayment(it.id) }
+        readBalanceAfterSends(saved, transfers)
     }
+
+    /** Reads the balance for each send that was pending [before] and is confirmed [now]. */
+    private fun readBalanceAfterSends(before: List<UsdtTransfer>, now: List<UsdtTransfer>) =
+        now.filter { it.isConfirmed && before.isSendPending(it.id) }.forEach { readBalanceAfterPayment(it.id) }
 
     /**
      * Shows the [balance] that [read] brought, which has its number from [balanceReads]. A later read can know of a
