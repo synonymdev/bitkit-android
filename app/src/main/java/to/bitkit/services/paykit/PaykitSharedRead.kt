@@ -100,6 +100,9 @@ internal class PaykitSharedRead<T> private constructor(
     /** Whether it was read since the app started, or since [forget]. */
     val wasRead: Boolean get() = last != null
 
+    /** What was read last, however old, null until [wasRead]. */
+    val lastValue: T? get() = last?.value
+
     /** What was read is another store's. */
     fun forget() {
         source.forget()

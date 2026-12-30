@@ -2214,7 +2214,7 @@ class PaykitWalletService @Inject constructor(
 
     /** The contacts, and everyone blocked, on the Dispatch allow list. */
     suspend fun peers(): PaykitPeers = withContext(ioDispatcher) {
-        whileOpen { allowList(openWallet()).toPeers() }
+        whileOpen { allowList(openWallet()) }.also { requests.get().onBlocksFetched(it.deny) }.toPeers()
     }
 
     /**

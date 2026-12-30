@@ -109,6 +109,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
@@ -10011,6 +10012,50 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         runningWallet { whenever(it.allowList()).thenReturn(list) }
 
         assertEquals(listOf(ALICE), sut.contacts())
+    }
+
+    @Test
+    fun `the contacts' fetch hides whom another app blocked, and has nothing read again without that`() = feedTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wallet = mock<NativeWallet>().also { it.stubFromLists() }
+        val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
+        val service = createSut(dispatcher, requests = requests)
+        stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.OPEN))
+        whenever(wallet.payments()).thenReturn(emptyList())
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
+        service.runWallet(wallet)
+        runCurrent()
+        var told = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { told++ } }
+        suspend fun shown() = withoutPaidWith { requests.incomingRead().requests.size }
+        suspend fun fetch(vararg blocked: ByteArray) {
+            // Paykit marks an open request of someone blocked in its list of requests, so that is read again, too.
+            val status = if (blocked.isEmpty()) OneTimeRequestStatus.OPEN else OneTimeRequestStatus.BLOCKED
+            stubLists(wallet, request(BOB_BYTES, status))
+            whenever(wallet.blockedCounterparties()).thenReturn(blocked.toList())
+            whenever(wallet.allowList()).thenReturn(allowList(deny = blocked.toList()))
+            service.contacts()
+        }
+        assertEquals(1, shown())
+
+        fetch()
+        requests.reloadNow()
+        assertEquals(1, shown())
+        assertEquals(1, told)
+        verify(wallet, times(1)).requestLists()
+        verify(wallet, times(1)).blockedCounterparties()
+
+        fetch(BOB_BYTES)
+        assertEquals(2, told)
+        assertEquals(0, shown(), "Blocked on another device since the lists were read")
+
+        fetch(BOB_BYTES)
+        assertEquals(2, told)
+
+        fetch()
+        assertEquals(3, told)
+        assertEquals(1, shown(), "Unblocked there")
     }
 
     @Test
