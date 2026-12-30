@@ -1911,7 +1911,7 @@ class PaykitAutomaticPaymentsTest {
     @Test
     fun `what a busy listener gets late is told only while its sign-in is still there`() = runTest {
         val heard = mutableListOf<PaykitAllowanceEvent>()
-        backgroundScope.launch(StandardTestDispatcher(testScheduler)) { sut.events.collect { heard += it } }
+        backgroundScope.launch(StandardTestDispatcher(testScheduler)) { sut.events.collect { heard += it.event } }
         runCurrent()
 
         // Handed to the listener, who gets to it only after the next sign-in began.
@@ -1923,6 +1923,20 @@ class PaykitAutomaticPaymentsTest {
         runCurrent()
 
         assertEquals(listOf<PaykitAllowanceEvent>(PaykitAllowanceEvent.PaidAutomatically("a2", PAYEE, 2_000uL)), heard)
+    }
+
+    @Test
+    fun `what the listener has already is current only while its sign-in is still there`() = runTest {
+        val heard = mutableListOf<PaykitAllowanceNotice>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.events.collect { heard += it } }
+        sut.onPaid("a1", PAYEE, 1_000uL)
+        val notice = heard.single()
+        assertTrue(sut.isCurrent(notice))
+
+        signIn = null
+        assertFalse(sut.isCurrent(notice))
+        signIn = 2
+        assertFalse(sut.isCurrent(notice))
     }
 
     @Test
@@ -6856,7 +6870,7 @@ class PaykitAutomaticPaymentsTest {
 
     private fun TestScope.events(from: PaykitAutomaticPayments = sut): List<PaykitAllowanceEvent> {
         val seen = mutableListOf<PaykitAllowanceEvent>()
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { from.events.collect { seen += it } }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { from.events.collect { seen += it.event } }
         return seen
     }
 

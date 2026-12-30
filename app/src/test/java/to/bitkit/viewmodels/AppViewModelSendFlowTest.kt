@@ -247,6 +247,7 @@ import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitAccountLoss
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceEvent
+import to.bitkit.services.paykit.PaykitAllowanceNotice
 import to.bitkit.services.paykit.PaykitAppOutcomeEffects
 import to.bitkit.services.paykit.PaykitAutomaticPayments
 import to.bitkit.services.paykit.PaykitBitcoin
@@ -436,7 +437,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val walletAllowances = mock<PaykitWalletAllowances> { on { offersToAnnounce } doReturn allowanceOffers }
     private val allowanceEvents = MutableSharedFlow<PaykitAllowanceEvent>()
     private val namedContacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
-    private val automaticPayments = mock<PaykitAutomaticPayments> { on { events } doReturn allowanceEvents }
+    private var allowanceSignIn = 1L
+    private val automaticPayments = mock<PaykitAutomaticPayments> {
+        on { events } doReturn allowanceEvents.map { PaykitAllowanceNotice(allowanceSignIn, it) }
+        on { isCurrent(any()) } doAnswer { it.getArgument<PaykitAllowanceNotice>(0).signInId == allowanceSignIn }
+    }
     private val isRestoringPubkySession = MutableStateFlow(false)
     private val sparkWithdrawalSettlements = MutableSharedFlow<SparkWithdrawalSettlement>(extraBufferCapacity = 8)
     private val testPublicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
@@ -932,6 +937,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         backupSheet: BackupTimedSheet = mock { on { type } doReturn TimedSheetType.BACKUP },
         receiveHandler: NotifyPaymentReceivedHandler = notifyPaymentReceivedHandler,
         pendingPaymentRepo: PendingPaymentRepo = this.pendingPaymentRepo,
+        requestNotifications: PaykitRequestNotifications = mock(),
     ) = AppViewModel(
         connectivityRepo = connectivityRepo,
         healthRepo = healthRepo,
@@ -990,6 +996,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         paykitAppsRepo = paykitAppsRepo,
         walletAllowances = walletAllowances,
         automaticPayments = automaticPayments,
+        requestNotifications = requestNotifications,
         clock = object : Clock {
             override fun now() = readClock()
         },
@@ -10220,6 +10227,97 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         assertEquals(2, posted.size())
         verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `an alert about an automatic payment shows only while its sign-in is still there`() = test {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val posted = shadowOf(app.getSystemService(NotificationManager::class.java))
+        val notifications = PaykitRequestNotifications(app, isEnabled = true)
+        var whileNamed = {}
+        recreateForAlerts(app, notifications) { whileNamed.also { whileNamed = {} }() }
+        val isLocked = mutableListOf<Boolean>()
+        whenever(automaticPayments.isCurrent(any())).thenAnswer {
+            isLocked += Thread.holdsLock(notifications)
+            it.getArgument<PaykitAllowanceNotice>(0).signInId == allowanceSignIn
+        }
+        val events = listOf(
+            PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL),
+            PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL),
+        )
+        for (areNotificationsOn in listOf(true, false)) {
+            posted.setNotificationsEnabled(areNotificationsOn)
+            for (event in events) {
+                val case = "$event, notifications on: $areNotificationsOn"
+                // The switch comes once the event was accepted, and clears what is there before this one shows.
+                whileNamed = {
+                    allowanceSignIn++
+                    notifications.clear()
+                }
+                allowanceEvents.emit(event)
+                runCurrent()
+                assertEquals(0, posted.size(), case)
+                verify(toastManager, never().description(case)).enqueue(any())
+                verifyBlocking(automaticPayments, never().description(case)) { onPaidTold(any()) }
+
+                allowanceEvents.emit(event)
+                runCurrent()
+                assertEquals(if (areNotificationsOn) 1 else 0, posted.size(), case)
+                verify(toastManager, times(if (areNotificationsOn) 0 else 1).description(case)).enqueue(any())
+                notifications.clear()
+                clearInvocations(toastManager, automaticPayments)
+            }
+        }
+        assertEquals(List(8) { true }, isLocked, "A sign-out clears the alerts under this lock")
+    }
+
+    @Test
+    fun `an accepted allowance offer is announced only while it is still listed for the sign-in`() = test {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val posted = shadowOf(app.getSystemService(NotificationManager::class.java))
+        val notifications = PaykitRequestNotifications(app, isEnabled = true)
+        var whileNamed = {}
+        recreateForAlerts(app, notifications) { whileNamed.also { whileNamed = {} }() }
+        var hasSignedOut = false
+        whenever(paykitWalletService.hasSignedOut).thenAnswer { hasSignedOut }
+        val offers = listOf(acceptedOffer())
+        val ends = mapOf(
+            "closed" to { allowanceOffers.value = emptyList() },
+            "signed out" to { hasSignedOut = true },
+        )
+        for ((name, end) in ends) {
+            whileNamed = {
+                end()
+                notifications.clear()
+            }
+            allowanceOffers.value = offers
+            runCurrent()
+            assertEquals(0, posted.size(), name)
+            verify(walletAllowances, never().description(name)).markOffersAnnounced(any())
+            allowanceOffers.value = emptyList()
+            runCurrent()
+        }
+
+        hasSignedOut = false
+        allowanceOffers.value = offers
+        runCurrent()
+        assertEquals(1, posted.size())
+        verify(walletAllowances).markOffersAnnounced(offers)
+    }
+
+    /** With [onNamed] called right before an alert that names a contact shows. */
+    private fun recreateForAlerts(app: Application, notifications: PaykitRequestNotifications, onNamed: () -> Unit) {
+        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
+            .thenReturn(Result.failure(IllegalStateException("No rate")))
+        sut.viewModelScope.cancel()
+        sut = createViewModel(context = app, requestNotifications = notifications)
+        sut.setIsAuthenticated(false)
+        whenever(pubkyRepo.namedContacts).thenAnswer {
+            onNamed()
+            namedContacts
+        }
     }
 
     @Test
