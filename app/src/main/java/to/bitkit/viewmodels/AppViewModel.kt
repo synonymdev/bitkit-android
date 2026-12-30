@@ -2615,6 +2615,12 @@ class AppViewModel @Inject constructor(
                     return@takeIf false
                 }
                 waitForUsableChannels(walletGeneration, lnInv.amountSatoshis.coerceAtLeast(1u))
+                val isOwnSparkInvoice = lnInv.isOwnSparkInvoice()
+                requireCurrentPaymentPreparation(walletGeneration)
+                if (isOwnSparkInvoice) {
+                    Logger.debug("Skipped own Spark invoice in unified URI, defaulting to onchain", context = TAG)
+                    return@takeIf false
+                }
                 val canSend = lightningRepo.canSend(lnInv.amountSatoshis.coerceAtLeast(1u))
                 if (!canSend) {
                     val nodeState = lightningRepo.lightningState.value.nodeLifecycleState
@@ -2636,7 +2642,8 @@ class AppViewModel @Inject constructor(
     /**
      * Whether this wallet created the invoice: the node is its payee, or it pays the wallet's Spark balance, which
      * the phone and a paired watch share. On a cold start the node id is known only once the node runs, so that wait
-     * is shown.
+     * is shown. Spark reads its address in an invoice only once it is connected, so whoever waits for it afterwards
+     * asks [isOwnSparkInvoice] again.
      */
     private suspend fun LightningInvoice.isOwnInvoice(): Boolean = isPayee(
         lightningRepo.getLastKnownNodeId() ?: showingNodeWait { lightningRepo.awaitNodeId() }
@@ -6270,6 +6277,12 @@ class AppViewModel @Inject constructor(
 
         // Checked before QuickPay, which pays without review
         waitForUsableChannels(walletGeneration, amount.coerceAtLeast(1u))
+        val isOwnSparkInvoice = !replaysOpenQuickPay && invoice.isOwnSparkInvoice()
+        requireCurrentPaymentPreparation(walletGeneration)
+        if (isOwnSparkInvoice) {
+            rejectOwnInvoiceScan()
+            return
+        }
         val canSend = lightningRepo.canSend(amount)
         requireCurrentPaymentPreparation(walletGeneration)
         if (canSend && !replaysOpenQuickPay) {

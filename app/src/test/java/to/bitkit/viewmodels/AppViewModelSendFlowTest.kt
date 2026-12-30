@@ -8678,6 +8678,35 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an own spark invoice is refused once spark connects during the wait, before QuickPay`() = test {
+        enableQuickPay()
+        sut.setIsAuthenticated(true)
+        for (isUnified in listOf(false, true)) {
+            val bolt11 = "lnbcrt1ownsparkwait$isUnified"
+            val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00002&lightning=$bolt11"
+            stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 2_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+            stubStartingNode(bolt11)
+            whenever(lightningRepo.canSend(any())).thenAnswer { isSparkAloneReady.value }
+            // Its Spark address tells it, which only a connected Spark can read.
+            whenever(lightningRepo.isOwnSparkInvoice(bolt11, "010203")).thenAnswer { isSparkAloneReady.value }
+            isSparkAloneReady.value = false
+            val told = toldByToasts()
+
+            sut.onScanResult(if (isUnified) uri else bolt11)
+            advanceTimeBy(1.seconds)
+            assertTrue(sut.isSendWaitingForNode.value, "Unified: $isUnified")
+            isSparkAloneReady.value = true
+            advanceTimeBy(1.seconds)
+
+            assertFalse(sut.isSendWaitingForNode.value, "Unified: $isUnified")
+            assertNull(sut.quickPayData.value, "Unified: $isUnified")
+            assertNull(sut.sendUiState.value.decodedInvoice, "Unified: $isUnified")
+            assertEquals(if (isUnified) emptyList() else listOf("SelfPaymentToast"), told)
+            assertEquals(if (isUnified) REGTEST_ADDRESS else "", sut.sendUiState.value.address)
+        }
+    }
+
+    @Test
     fun `an invoice waits for the node in a wallet that may have a channel, also as spark covers it`() = test {
         val bolt11 = "lnbcrt1sparkandchannel"
         val nodeStarted = stubStartingNode(bolt11)
