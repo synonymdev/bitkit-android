@@ -2,6 +2,7 @@ package to.bitkit.models
 
 import androidx.compose.runtime.Stable
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 @Stable
 @Serializable
@@ -17,6 +18,8 @@ data class BalanceState(
     /** Spark amounts included in the totals; null in caches whose rail split is unknown. */
     val sparkBalanceSats: ULong? = null,
     val sparkPendingDepositSats: ULong? = null,
+    /** Display only. A local close has a locked output and no transfer amount to show in Savings. */
+    @Transient val showsPendingChannelReturn: Boolean = false,
 ) {
     val totalSats
         get() = totalOnchainSats

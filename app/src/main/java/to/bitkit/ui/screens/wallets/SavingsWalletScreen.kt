@@ -42,8 +42,10 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import to.bitkit.R
+import to.bitkit.models.ActivityBannerType
 import to.bitkit.models.BalanceState
 import to.bitkit.ui.LocalBalances
+import to.bitkit.ui.components.ActivityBanner
 import to.bitkit.ui.components.BalanceHeaderView
 import to.bitkit.ui.components.EmptyStateView
 import to.bitkit.ui.components.IncomingTransfer
@@ -219,6 +221,14 @@ private fun SavingsWalletHeader(
         IncomingTransfer(
             amount = balances.balanceInTransferToSavings,
             remainingDuration = forceCloseRemainingDuration,
+            modifier = Modifier.padding(vertical = 8.dp)
+        )
+    } else if (balances.showsPendingChannelReturn) {
+        val banner = ActivityBannerType.SAVINGS
+        ActivityBanner(
+            gradientColor = banner.color,
+            title = stringResource(banner.title),
+            icon = banner.icon,
             modifier = Modifier.padding(vertical = 8.dp)
         )
     }

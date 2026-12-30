@@ -8,6 +8,7 @@ import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.BalanceSource
+import org.lightningdevkit.ldknode.BestBlock
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.LightningBalance
@@ -25,6 +26,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.entities.TransferEntity
+import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.TransferType
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
@@ -38,6 +40,7 @@ import to.bitkit.repositories.TransferRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.idleSparkRepo
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
@@ -626,6 +629,55 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
         assertEquals(newChannelSats, balanceState.totalLightningSats)
         assertEquals(0uL, balanceState.balanceInTransferToSavings)
         assertEquals(0uL, balanceState.balanceInTransferToSpending)
+    }
+
+    @Test
+    fun `shows a local force close without a transfer until the claim unlocks`() = test {
+        val claim = newClosingChannelBalance("local-close", 40_000uL, BalanceSource.HOLDER_FORCE_CLOSED)
+        val balance = newBalanceDetails().copy(
+            lightningBalances = listOf(claim),
+            totalLightningBalanceSats = claim.amountSatoshis,
+        )
+        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balance))
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        val block = mock<BestBlock> { on { height } doReturn 343u }
+        val node = LightningState(
+            nodeLifecycleState = NodeLifecycleState.Running,
+            nodeStatus = mock { on { currentBestBlock } doReturn block },
+            lastSuccessfulSyncAt = 1L,
+        )
+        val state = MutableStateFlow(node.copy(lastSuccessfulSyncAt = null))
+        whenever(lightningRepo.lightningState).thenReturn(state)
+        assertFalse(sut().getOrThrow().showsPendingChannelReturn)
+
+        state.value = node
+        whenever(block.height).thenReturn(0u)
+        assertFalse(sut().getOrThrow().showsPendingChannelReturn)
+        whenever(block.height).thenReturn(343u)
+        val locked = sut().getOrThrow()
+        assertEquals(140_000uL, locked.totalSats)
+        assertEquals(0uL, locked.maxSendLightningSats)
+        assertEquals(0uL, locked.balanceInTransferToSavings)
+        assertTrue(locked.showsPendingChannelReturn)
+
+        val recorded = newTransferEntity(TransferType.FORCE_CLOSE, 40_000L, channelId = claim.channelId)
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(recorded)))
+        val tracked = sut().getOrThrow()
+        assertEquals(40_000uL, tracked.balanceInTransferToSavings)
+        assertFalse(tracked.showsPendingChannelReturn)
+
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(recorded.copy(channelId = null))))
+        assertTrue(sut().getOrThrow().showsPendingChannelReturn)
+
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
+        whenever(block.height).thenReturn(claim.confirmationHeight)
+        assertFalse(sut().getOrThrow().showsPendingChannelReturn)
+
+        whenever(block.height).thenReturn(343u)
+        val otherClose = newClosingChannelBalance("remote", 40_000uL, BalanceSource.COUNTERPARTY_FORCE_CLOSED)
+        val other = balance.copy(lightningBalances = listOf(otherClose))
+        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(other))
+        assertFalse(sut().getOrThrow().showsPendingChannelReturn)
     }
 
     @Test
