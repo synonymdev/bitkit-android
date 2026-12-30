@@ -1824,7 +1824,8 @@ class PubkyRepo @Inject constructor(
 
     /**
      * Creates the profile of [onlyFor], which has to be signed in, or with null of the wallet's own pubky, which signs
-     * in for it. It writes nothing and fails with [PubkyProfileIdentityChangedError] while another one is signed in.
+     * in for it. It writes nothing and fails with [PubkyProfileIdentityChangedError] while another one is signed in, or
+     * where the key stored on this phone is another one's.
      */
     suspend fun createIdentity(
         name: String,
@@ -1838,9 +1839,13 @@ class PubkyRepo @Inject constructor(
     }
 
     // The wallet's own pubky is signed in already when an earlier try got as far as its sign-up.
-    private suspend fun mayCreateProfile(onlyFor: String?): Boolean {
+    private suspend fun mayCreateProfile(onlyFor: String?): Boolean = withContext(ioDispatcher) {
         val signedIn = _publicKey.value
-        return if (onlyFor != null) signedIn == onlyFor else signedIn == null || isSeedPubky(signedIn)
+        if (onlyFor != null) return@withContext signedIn == onlyFor
+        // With nobody signed in the stored key would sign in, and that can be another pubky's.
+        val pubky = signedIn ?: keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)?.takeIf { it.isNotEmpty() }
+            ?.let { pubkyService.publicKeyFromSecret(it) }
+        pubky == null || isSeedPubky(pubky)
     }
 
     private suspend fun createIdentityAdmitted(
