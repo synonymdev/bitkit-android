@@ -78,6 +78,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
@@ -101,7 +102,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
@@ -188,6 +188,7 @@ import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.Executor
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
@@ -657,10 +658,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         key = "cc"
         whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(BOB, 1))
-        val start = launch { service.start(DISPATCH_ORIGIN) }
+        val start = launch(start = CoroutineStart.UNDISPATCHED) { service.start(DISPATCH_ORIGIN) }
         runCurrent()
         assertEquals(listOf(true), ends)
         assertTrue(service.hasSignedOut)
+        verify(requestNotifications).clear()
         assertFalse(start.isCompleted)
 
         start.join()
@@ -672,7 +674,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     /** Whether the sign-in counted as ended, each time its number moved on. */
     private fun TestScope.signInEnds(service: PaykitWalletService): List<Boolean> {
         val ends = mutableListOf<Boolean>()
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+        // Runs as the number moves on, before anything that follows.
+        backgroundScope.launch(Executor { it.run() }.asCoroutineDispatcher()) {
             service.signInId.drop(1).collect { ends += service.hasSignedOut }
         }
         return ends
