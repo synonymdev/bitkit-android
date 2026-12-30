@@ -19,6 +19,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Before
 import org.junit.Rule
@@ -239,6 +240,22 @@ class PaykitBackedUpRecordsTest {
         assertEquals(mapOf(IDENTITY.toHex() to mapOf("transfer" to "contact")), snapshot.contacts())
         assertEquals(Json.parseToJsonElement("""["${sample.transfer()}","hash"]"""), snapshot["receipts"])
         assertEquals(mapOf(DOLLAR_REQUEST to sample.sent()[DOLLAR_REQUEST]), snapshot.sent().toMap())
+    }
+
+    @Test
+    fun `a receipt of unknown delivery is backed up with its request but not as sent`() = runTest {
+        enroll(IDENTITY)
+        orders.save(listOf(sampleOrders().last()))
+        receipts.restore(
+            emptyList(),
+            listOf(PaykitReceipt(listOf(sample.transfer()), RECEIPT, PaykitReceiptStatus.UNKNOWN)),
+        )
+
+        val snapshot = json(sut.snapshot())
+
+        val receipt = snapshot.sent().getValue(DOLLAR_REQUEST).jsonObject.getValue("receipt").jsonObject
+        assertEquals(JsonPrimitive(true), receipt["deliveryUnknown"])
+        assertEquals(emptyList(), snapshot["receipts"]?.jsonArray.orEmpty())
     }
 
     @Test

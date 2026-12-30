@@ -1,7 +1,6 @@
 package to.bitkit.services.paykit
 
 import android.content.Context
-import androidx.core.os.bundleOf
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
@@ -24,14 +23,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import to.bitkit.App
-import to.bitkit.R
 import to.bitkit.data.SettingsStore
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.flags.PaykitFeatureFlags
-import to.bitkit.ui.EXTRA_PAYKIT_PAYMENT
 import to.bitkit.ui.areNotificationsEnabled
-import to.bitkit.ui.pushNotification
 import to.bitkit.utils.Logger
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -282,6 +278,7 @@ class PaykitSubscriptionReminderWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
     private val settingsStore: SettingsStore,
+    private val notifications: PaykitRequestNotifications,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         // A clock moved back since scheduling runs the work early: it waits, retrying, for the billing boundary.
@@ -295,14 +292,7 @@ class PaykitSubscriptionReminderWorker @AssistedInject constructor(
         // Notifications or Paykit turned off while the wallet was closed leave a reminder queued: it posts nothing.
         if (!settingsStore.data.first().notificationsGranted) return Result.success()
         if (!PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitSwitchOn.first())) return Result.success()
-        applicationContext.pushNotification(
-            title = applicationContext.getString(R.string.subscriptions__payment_due_title),
-            text = applicationContext.getString(R.string.subscriptions__payment_due_description),
-            extras = bundleOf(
-                EXTRA_PAYKIT_PAYMENT to inputData.getString(PaykitSubscriptionReminders.KEY_PAYMENT),
-            ),
-            tag = PaykitRequestNotifications.IDENTITY_TAG,
-        )
+        notifications.postReminder(checkNotNull(inputData.getString(PaykitSubscriptionReminders.KEY_PAYMENT)))
         return Result.success()
     }
 }

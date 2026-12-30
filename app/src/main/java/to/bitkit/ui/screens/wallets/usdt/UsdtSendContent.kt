@@ -55,7 +55,6 @@ import com.synonym.bitkitcore.usdtFormatAmount
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.delay
 import to.bitkit.R
 import to.bitkit.env.Env
 import to.bitkit.ext.getClipboardText
@@ -107,7 +106,6 @@ import to.bitkit.ui.theme.AppTextStyles
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.NumberPadInputHandler
-import kotlin.time.Duration.Companion.seconds
 
 @Composable
 @Suppress("CyclomaticComplexMethod")
@@ -167,21 +165,9 @@ internal fun UsdtPaymentContent(
     val paymentId = quote?.id ?: spendingPayment?.id ?: spendingQuote?.id
     val hasReview = quote != null || spendingQuote != null
     val status = wallet.transfers.firstOrNull { it.id == quote?.id }?.status
-    val completed = state.submitted && !state.busy &&
+    val showSubmitted = state.submitted && !state.busy
+    val completed = showSubmitted &&
         (status == UsdtTransferStatus.CONFIRMED || spendingStatus == CrossChainTransferRecordStatus.COMPLETED)
-    val pending = state.submitted && !state.busy && !completed
-    var hasShownSubmitted by rememberSaveable(paymentId) { mutableStateOf(state.submitted && !state.busy) }
-    var showSuccess by rememberSaveable(paymentId) { mutableStateOf(false) }
-    LaunchedEffect(paymentId, pending) {
-        if (pending) hasShownSubmitted = true
-    }
-    LaunchedEffect(paymentId, completed) {
-        if (completed) {
-            delay(1.seconds)
-            showSuccess = true
-        }
-    }
-    val showSubmitted = pending || (completed && hasShownSubmitted)
     // The outcome is on screen now, so the journal can close or mark it seen; a kill before this keeps the retry hold.
     LaunchedEffect(spendingPayment?.id, showSubmitted) {
         if (showSubmitted && spendingPayment != null) onSpendingOutcomeShown()
@@ -189,7 +175,7 @@ internal fun UsdtPaymentContent(
     // A fixed amount (a payment request, or a scanned or linked one) waits for its quote on a confirm screen.
     val preparingConfirmation = !hasReview && page == UsdtPage.AMOUNT && !amountEditable &&
         (isPaymentRequest || isScannedAmount)
-    if (showSuccess && completed && paymentId != null) {
+    if (completed && paymentId != null) {
         NewTransactionSheetView(
             details = if (spendingPayment != null) {
                 NewTransactionSheetDetails(
@@ -263,7 +249,6 @@ internal fun UsdtPaymentContent(
                 requestWarnings = requestWarnings,
                 contact = contact,
                 onConfirm = onConfirm,
-                completed = completed,
                 onEditAmount = { if (amountEditable) onPageChange(UsdtPage.AMOUNT) },
                 fundingSource = fundingSource,
                 isSwitching = isSwitching,
@@ -278,7 +263,6 @@ internal fun UsdtPaymentContent(
                 requestWarnings = requestWarnings,
                 contact = contact,
                 onConfirm = onConfirm,
-                completed = completed,
                 onEditAmount = { if (amountEditable) onPageChange(UsdtPage.AMOUNT) },
                 fundingSource = fundingSource,
                 showFeeNote = false,
@@ -632,7 +616,6 @@ private fun UsdtConfirmation(
     requestWarnings: ImmutableList<PaymentRequestWarning>,
     contact: PubkyProfile?,
     onConfirm: () -> Unit,
-    completed: Boolean,
     onEditAmount: () -> Unit,
     fundingSource: (@Composable () -> Unit)?,
     showFeeNote: Boolean,
@@ -659,7 +642,7 @@ private fun UsdtConfirmation(
                     fundingSource = fundingSource,
                     details = details,
                 ) {
-                    if (!state.busy && !completed) onEditAmount()
+                    if (!state.busy) onEditAmount()
                 }
                 if (requestWarnings.isNotEmpty() && !showDetails) PaymentRequestWarnings(requestWarnings)
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -690,9 +673,9 @@ private fun UsdtConfirmation(
             text = stringResource(R.string.wallet__send_swipe),
             color = Colors.Usdt,
             onConfirm = onConfirm,
-            enabled = !state.busy && !completed && !isSwitching,
-            loading = (state.busy || isSwitching) && !completed,
-            confirmed = state.busy || state.authenticationRequired || completed,
+            enabled = !state.busy && !isSwitching,
+            loading = state.busy || isSwitching,
+            confirmed = state.busy || state.authenticationRequired,
             progress = swipeProgress,
             textStyle = AppTextStyles.BodySSB.copy(letterSpacing = 0.sp),
             modifier = Modifier.fillMaxWidth().testTag("UsdtConfirm")

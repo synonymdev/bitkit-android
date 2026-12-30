@@ -376,7 +376,7 @@ class SparkFundingViewModel @Inject constructor(
     private suspend fun send(quote: Quote) {
         val state = _uiState.value
         runSuspendCatching {
-            walletRepo.forgetSparkSplit()
+            var isMoving = false
             val sent = try {
                 lightningRepo.sendOnChain(
                     address = quote.address,
@@ -387,9 +387,13 @@ class SparkFundingViewModel @Inject constructor(
                     isMaxAmount = state.isMax,
                     // Savings never pay more than the Total the user confirmed, so a higher fee asks for another swipe.
                     approvedMiningFeeSats = quote.networkFeeSats.toULong(),
+                    onPrepared = {
+                        isMoving = true
+                        walletRepo.beginSparkMove()
+                    },
                 )
             } finally {
-                walletRepo.forgetSparkSplit()
+                if (isMoving) walletRepo.endSparkMove()
             }
             val outcome = sent.getOrThrow()
             if (outcome !is OnchainSendOutcome.Accepted) {

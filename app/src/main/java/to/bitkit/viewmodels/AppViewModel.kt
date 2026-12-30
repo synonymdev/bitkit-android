@@ -251,6 +251,7 @@ import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
+import to.bitkit.services.paykit.PaykitOffer
 import to.bitkit.services.paykit.PaykitOutcomeRank
 import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPayment
@@ -1307,12 +1308,29 @@ class AppViewModel @Inject constructor(
     fun onSparkExitNotificationTapped() = _isSparkExitRequested.update { true }
 
     /**
-     * The notification of a payment request or a subscription reminder was tapped: its payment opens before any other,
-     * once the unlocked wallet lists it.
+     * The notification of a payment request, a subscription reminder or an offer was tapped: what [key] names opens
+     * before any other, once the unlocked wallet lists it.
      */
-    fun onPaykitNotificationTapped(paymentKey: String) {
-        paymentRequestPresenter.open(paymentKey)
+    fun onPaykitNotificationTapped(key: String) {
+        // It would open again once the user closed it.
+        if (isReviewing(key)) return
+        paymentRequestPresenter.open(key)
         presentIncomingPaymentRequest()
+    }
+
+    /** Whether the sheet on screen is the review of the payment or offer [key] names. */
+    private fun isReviewing(key: String): Boolean {
+        val reviewed = when (val sheet = currentSheet.value) {
+            is Sheet.Send -> sheet.request?.key
+            is Sheet.Subscription -> (sheet.route as? SubscriptionRoute.Review)
+                ?.let { PaykitOffer.key(PaykitOffer.Kind.SUBSCRIPTION, it.id) }
+
+            is Sheet.Allowance -> (sheet.route as? AllowanceRoute.Review)
+                ?.let { PaykitOffer.key(PaykitOffer.Kind.ALLOWANCE, it.entryId) }
+
+            else -> null
+        }
+        return reviewed == key
     }
 
     /** A Spark emergency exit is under way, so the Savings transfer banner on Home opens its progress. */
@@ -3038,6 +3056,7 @@ class AppViewModel @Inject constructor(
                 )
 
                 is PaykitNextToOpen.Gone -> toastGoneRequest(it.request)
+                is PaykitNextToOpen.GoneOffer -> toastGoneOffer(it.kind)
             }
         }
     }
@@ -3326,6 +3345,22 @@ class AppViewModel @Inject constructor(
             else -> PaykitRefusal.UNDER_WAY
         }
         toastPaykitRefusal(refusal)
+    }
+
+    /** Says that the offer of a tapped notification can't be answered any more, as its review would. */
+    @VisibleForTesting
+    internal fun toastGoneOffer(kind: PaykitOffer.Kind) {
+        val (title, description) = when (kind) {
+            PaykitOffer.Kind.SUBSCRIPTION -> R.string.subscriptions__subscription to R.string.subscriptions__unavailable
+            PaykitOffer.Kind.ALLOWANCE ->
+                R.string.subscriptions__allowance_title to R.string.subscriptions__allowance_error_unavailable
+        }
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(title),
+            description = context.getString(description),
+            testTag = "OfferUnavailableToast",
+        )
     }
 
     /** Why the review of [request], which is over and not paid, closes. [current] is null once it isn't listed. */
@@ -6913,6 +6948,7 @@ class AppViewModel @Inject constructor(
                     address = _sendUiState.value.address,
                     speed = _sendUiState.value.speed,
                     utxosToSpend = _sendUiState.value.selectedUtxos,
+                    feeRates = _sendUiState.value.feeRates,
                 ).getOrNull() ?: return
         }
 
@@ -7308,8 +7344,7 @@ class AppViewModel @Inject constructor(
         if (original.requestId != null) return Result.failure(PaykitRequestRetryUnavailableError())
         val recheckBeforeSubmission = runSuspendCatching { paykitSavingsRetry.submissionCheck(original) }
             .getOrElse { return Result.failure(it) }
-        // It moves money from Savings to Spark, as when it was sent first.
-        if (original.isSparkFunding) walletRepo.forgetSparkSplit()
+        var isMovingToSpark = false
         val result = try {
             lightningRepo.retryOriginalOnchainSend(
                 original.attemptId,
@@ -7335,9 +7370,14 @@ class AppViewModel @Inject constructor(
                 // it.
                 sparkExitRepo.authorizePayAgain(attempt)
                 paykitSavingsRetry.authorize(attempt)
+                // It moves money from Savings to Spark, as when it was sent first.
+                if (original.isSparkFunding) {
+                    isMovingToSpark = true
+                    walletRepo.beginSparkMove()
+                }
             }
         } finally {
-            if (original.isSparkFunding) walletRepo.forgetSparkSplit()
+            if (isMovingToSpark) walletRepo.endSparkMove()
         }
         if (result.getOrNull() is OnchainSendOutcome.Accepted) {
             runSuspendCatching {
@@ -7819,10 +7859,16 @@ class AppViewModel @Inject constructor(
                     }
                 }
                 // A node failure comes with its reason in the watched event, which the payment list does not carry.
-                lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = false)
-                    ?.let(::outcome)
-                    ?.also { watch.cancel() }
-                    ?: watch.await()
+                val lookUp = async {
+                    lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = false)?.let(::outcome)
+                }
+                select {
+                    lookUp.onAwait { it?.also { watch.cancel() } ?: watch.await() }
+                    // Once an event says it was paid, nothing has to look it up. A failure can be an earlier attempt's.
+                    watch.onAwait {
+                        if (it?.isSuccess == true) it.also { lookUp.cancel() } else lookUp.await() ?: it
+                    }
+                }
             }
             return result ?: Result.failure(PaymentPendingException(hash))
         }

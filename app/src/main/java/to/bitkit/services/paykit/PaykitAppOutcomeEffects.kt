@@ -164,6 +164,7 @@ class PaykitAppOutcomeEffects internal constructor(
                         payment?.payee?.let(PubkyPublicKeyFormat::fromBytes)
                             ?.let { tellPaidAutomatically(attempt, it) }
 
+                    attempt == null && tellPaidAutomatically(attemptId, payment) -> Unit
                     !isToldByApp(attemptId, true, isShown) ->
                         notify(Notice.PAID, Ended(attemptId, earlierPayment = earlierPayment(payment)))
                 }
@@ -172,7 +173,8 @@ class PaykitAppOutcomeEffects internal constructor(
             PaykitOutcomeRank.FAILED -> {
                 checks.clear(attemptId)
                 // Nobody waits for an automatic payment: its request asks the user now.
-                if (attempt?.allowance == null && !isToldByApp(attemptId, false, isShown)) {
+                val isAutomatic = if (attempt != null) attempt.allowance != null else payment?.allowance != null
+                if (!isAutomatic && !isToldByApp(attemptId, false, isShown)) {
                     val isForNoRequest = payment != null && payment.requestHash == null
                     val notice = if (isForNoRequest) Notice.CONTACT_FAILED else Notice.FAILED
                     notify(notice, Ended(attemptId, attempt?.failure, earlierPayment(payment)))
@@ -217,6 +219,15 @@ class PaykitAppOutcomeEffects internal constructor(
 
     override fun tellPaidAutomatically(attempt: PaykitMethodAttempt, publicKey: String) {
         if (!attempt.isToldPaid) onPaidAutomatically(attempt.attemptId, publicKey, attempt.sats ?: return)
+    }
+
+    // By what Paykit has of the payment, for when the journal can't give the attempt. Whether that was enough.
+    private fun tellPaidAutomatically(attemptId: String, payment: PaymentEntry?): Boolean {
+        val publicKey = payment?.takeIf { it.allowance != null }?.payee?.let(PubkyPublicKeyFormat::fromBytes)
+            ?: return false
+        val sats = PaykitBitcoin.satsRoundedUp(payment.paid ?: payment.amount) ?: return false
+        onPaidAutomatically(attemptId, publicKey, sats)
+        return true
     }
 
     /** The check of a payment whose end nobody told, see [keepUnanswered]. */
