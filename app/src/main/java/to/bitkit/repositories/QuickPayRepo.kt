@@ -1342,13 +1342,13 @@ data class QuickPayCompletionOutcome(
     val kind: QuickPayCompletionKind = QuickPayCompletionKind.NONE,
     val invoicePaymentHash: String? = null,
     val sessionNotified: Boolean = false,
-    /**
-     * The request that the payment belongs to, if it's known here. With [QuickPayCompletionKind.NONE] it is the one of
-     * the payment that goes on, as the failure was an earlier one's of its invoice.
-     */
+    /** The request that the payment belongs to, if it's known here. See [isOfEarlierPayment]. */
     val requestId: String? = null,
 ) {
     val wasQuickPay: Boolean get() = kind != QuickPayCompletionKind.NONE
+
+    /** Whether the failure was an earlier payment's of the invoice, which the payment of [requestId] still pays. */
+    val isOfEarlierPayment: Boolean get() = !wasQuickPay && requestId != null
 
     companion object {
         val None = QuickPayCompletionOutcome()

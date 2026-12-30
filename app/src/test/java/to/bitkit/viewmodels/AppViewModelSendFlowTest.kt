@@ -15714,12 +15714,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
             .thenReturn(ignored)
 
-        sut.sendEffect.test {
-            emitNodeEvent(failed("01"))
-            advanceUntilIdle()
-            expectNoEvents()
+        for (isPending in listOf(false, true)) {
+            whenever(pendingPaymentRepo.isPending("01")).thenReturn(isPending)
+            sut.sendEffect.test {
+                emitNodeEvent(failed("01"))
+                advanceUntilIdle()
+                expectNoEvents()
+            }
         }
         assertEquals(emptyList(), told)
+        verify(pendingPaymentRepo, never()).resolve(any())
     }
 
     /** A Lightning send, of an invoice or of a link with a fixed amount. */

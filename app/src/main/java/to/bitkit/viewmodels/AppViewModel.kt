@@ -1883,7 +1883,7 @@ class AppViewModel @Inject constructor(
             refreshPaymentActivity(paymentHash)
             // It can be an earlier attempt's, so Send itself tells the end of one it waited for then or made since.
             if (isAwaited) return
-            val isUnconfirmed = lightningRepo.canStillPay(paymentHash, isOfSpark)
+            val isUnconfirmed = outcome.isOfEarlierPayment || lightningRepo.canStillPay(paymentHash, isOfSpark)
             // Asked again and last, as QuickPay can send the retry while the activity is refreshed.
             if (lightningRepo.isOfEarlierAttempt(event, isOfSpark)) return
             if (eventHash?.let { lightningAttempts[it] } !== attempt) return
