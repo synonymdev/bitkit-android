@@ -72,6 +72,21 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send that went through is recorded without the list of all payments`() = coreTest {
+        row = Activity.Lightning(sent(status = PaymentState.PENDING, message = COMMENT))
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        whenever(lightningService.paidSend(HASH)).thenReturn(payment())
+
+        sut().handlePaymentEvent(HASH)
+
+        val stored = (row as Activity.Lightning).v1
+        assertEquals(PaymentState.SUCCEEDED, stored.status)
+        assertEquals("pre", stored.preimage)
+        assertEquals(COMMENT, stored.message)
+        verify(lightningService, never()).listPayments()
+    }
+
+    @Test
     fun `payment sync creates the row with the pending comment and clears it`() = coreTest {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(pendingLightningMessages = mapOf(HASH to COMMENT))))
 

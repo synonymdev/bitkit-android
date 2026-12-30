@@ -565,7 +565,12 @@ class PaykitLivePaymentRails @Inject constructor(
         val repo = lightningRepo.get()
         // A node that can't list its payments may hold this one, so it can't tell yet. A starting one answers only once
         // it runs, which a payment that left on Spark needn't wait for.
-        val payments = if (rail == LightningRail.Spark && !isNodeRunning()) null else repo.listPaymentsOrNull()
+        val payments = if (rail == LightningRail.Spark && !isNodeRunning()) {
+            null
+        } else {
+            // One that went through is asked for alone first: the list of all payments waits for a wallet sync.
+            repo.paidNodeSend(paymentHash)?.let(::listOf) ?: repo.listPaymentsOrNull()
+        }
         val node = if (payments == null) {
             PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null)
         } else {

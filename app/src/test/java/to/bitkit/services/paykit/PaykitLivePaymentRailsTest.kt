@@ -33,6 +33,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -1059,6 +1060,20 @@ class PaykitLivePaymentRailsTest {
 
         whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
         assertEquals(PaykitRailPayment.Status.FAILED, sut.lightningPayment(HASH, LightningRail.Spark)?.status)
+    }
+
+    @Test
+    fun `a payment the node made is paid without its list of all payments`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.paidNodeSend(HASH)).thenReturn(bolt11Payment(PaymentStatus.SUCCEEDED, updatedAt = 9uL))
+        // A wallet sync is under way.
+        whenever(repo.listPaymentsOrNull()).doSuspendableAnswer { awaitCancellation() }
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.NotFound)
+
+        val payment = withTimeoutOrNull(1.seconds) { rails(repo).lightningPayment(HASH, LightningRail.Ldk) }
+
+        assertEquals(PaykitRailPayment.Status.SUCCEEDED, payment?.status)
+        assertEquals(9_000L, payment?.timestampMs)
     }
 
     @Test

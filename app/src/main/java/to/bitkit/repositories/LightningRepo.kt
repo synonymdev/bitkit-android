@@ -2834,6 +2834,9 @@ class LightningRepo @Inject constructor(
     /** The node's record of paying [paymentHash], for the last check before a send, on the node's queue. */
     fun nodePayment(paymentHash: String): PaymentDetails? = lightningService.payment(paymentHash)
 
+    /** The node's payment of [paymentHash] if it went through, see [LightningService.paidSend]. */
+    suspend fun paidNodeSend(paymentHash: String): PaymentDetails? = lightningService.paidSend(paymentHash)
+
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
     }
@@ -4001,6 +4004,8 @@ class LightningRepo @Inject constructor(
         }
 
     private suspend fun settledNodeSendEvent(paymentHash: String, includeFailure: Boolean): Event? {
+        // Asked alone first: the list of all payments waits for a wallet sync.
+        lightningService.paidSend(paymentHash)?.let { return it.toPaidEvent(it.kind as PaymentKind.Bolt11) }
         val key = paymentHash.lowercase()
         // Read before the row too, so a retry that ends while it is read still counts as live. The marks come first,
         // so a send they count as recorded is already admitted or in flight when liveness is read.
@@ -4016,12 +4021,7 @@ class LightningRepo @Inject constructor(
         } ?: return null
         val kind = payment.kind as PaymentKind.Bolt11
         return when (payment.status) {
-            PaymentStatus.SUCCEEDED -> Event.PaymentSuccessful(
-                payment.id,
-                kind.hash,
-                kind.preimage,
-                payment.feePaidMsat,
-            )
+            PaymentStatus.SUCCEEDED -> payment.toPaidEvent(kind)
             PaymentStatus.FAILED -> {
                 // A failed row can be an earlier attempt's while a retry of it on either rail can still pay it.
                 val isLive = wasLive || isSendLive(paymentHash, key, ldkRecordsBefore) ||
@@ -4031,6 +4031,9 @@ class LightningRepo @Inject constructor(
             PaymentStatus.PENDING -> null
         }
     }
+
+    private fun PaymentDetails.toPaidEvent(kind: PaymentKind.Bolt11) =
+        Event.PaymentSuccessful(id, kind.hash, kind.preimage, feePaidMsat)
 
     /**
      * Spark's record of the Lightning send with [paymentHash], for recovery after its completion event was missed. One

@@ -52,8 +52,10 @@ import org.lightningdevkit.ldknode.OnchainSendResult
 import org.lightningdevkit.ldknode.OnchainWalletAccount
 import org.lightningdevkit.ldknode.OnchainWalletAccountConfig
 import org.lightningdevkit.ldknode.PaymentDetails
+import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentId
 import org.lightningdevkit.ldknode.PaymentKind
+import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.PeerDetails
 import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.lightningdevkit.ldknode.PublicKey
@@ -1783,6 +1785,17 @@ class LightningService internal constructor(
 
     /** The node's record of [paymentId] now, without waiting for its other work, for a check on the LDK queue. */
     fun payment(paymentId: PaymentId): PaymentDetails? = node?.payment(paymentId)
+
+    /**
+     * The node's own Lightning payment of [paymentHash] if it went through, which the node records before it tells of
+     * it. Unlike [listPayments] it waits for no wallet sync. Null says nothing of the payment: only the list does then.
+     */
+    suspend fun paidSend(paymentHash: String): PaymentDetails? = withContext(ioDispatcher) {
+        runSuspendCatching { payment(paymentHash) }.getOrNull()?.takeIf {
+            it.direction == PaymentDirection.OUTBOUND && it.status == PaymentStatus.SUCCEEDED &&
+                (it.kind as? PaymentKind.Bolt11)?.hash.equals(paymentHash, ignoreCase = true)
+        }
+    }
 
     /** Lists the payments once any wallet sync in progress has ended, as a sync updates the payments last. */
     suspend fun listPayments(): List<PaymentDetails>? {

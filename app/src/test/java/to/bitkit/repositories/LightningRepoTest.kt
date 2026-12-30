@@ -52,6 +52,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -4474,6 +4475,22 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
 
         assertEquals("h", assertIs<Event.PaymentFailed>(sut.settledSparkSendEvent("h")).paymentHash)
+    }
+
+    @Test
+    fun `a node send that went through settles as paid without the list of all payments`() = test {
+        startNodeForTesting()
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        whenever(lightningService.listPayments()).thenReturn(emptyList())
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("h")
+        assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
+        whenever(lightningService.paidSend("h")).thenReturn(nodeSend("h", PaymentStatus.SUCCEEDED))
+        // A wallet sync is under way.
+        whenever(lightningService.listPayments()).doSuspendableAnswer { awaitCancellation() }
+
+        val event = withTimeoutOrNull(1.seconds) { sut.settledSparkSendEvent("h") }
+
+        assertEquals("h", assertIs<Event.PaymentSuccessful>(event).paymentHash)
     }
 
     @Test

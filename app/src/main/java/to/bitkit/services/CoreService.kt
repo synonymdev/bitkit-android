@@ -1032,7 +1032,9 @@ class ActivityService(
     suspend fun handlePaymentEvent(paymentHash: String) = withReceiptOperation { receipt ->
         ServiceQueue.CORE.background {
             receipt.requireCurrent()
-            val payments = lightningService.listPayments() ?: run {
+            // A send that went through is asked for alone first: the list of all payments waits for a wallet sync.
+            val paid = lightningService.paidSend(paymentHash)
+            val payments = paid?.let(::listOf) ?: lightningService.listPayments() ?: run {
                 Logger.warn("No payments available for hash $paymentHash", context = TAG)
                 return@background
             }
