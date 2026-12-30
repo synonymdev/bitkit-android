@@ -1427,7 +1427,9 @@ class PaykitWalletSubscriptionsTest {
             suspend fun listed(list: RecurringRequestList): Pair<List<String>, Boolean> {
                 nowMs++
                 whenever(wallet.recurringRequests()).thenReturn(list)
-                return sut.listedProposals().run { entries.map { it.id } to isWhole }
+                val listed = sut.listedProposals()
+                assertEquals(listed.isWhole, sut.hasAllRecurring())
+                return listed.entries.map { it.id } to listed.isWhole
             }
             assertEquals(listOf(REQUEST_KEY) to true, listed(recurringRequestList(open)))
             assertEquals(emptyList<String>() to false, listed(recurringRequestList(leftOut = 1uL)))

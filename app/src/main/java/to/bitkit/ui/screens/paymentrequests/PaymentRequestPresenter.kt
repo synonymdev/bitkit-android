@@ -324,15 +324,23 @@ class PaymentRequestPresenter internal constructor(
     ) {
         val listed = incoming.mapTo(mutableSetOf()) { it.key }
         val unlisted = loadShown(identity, started).orEmpty().filterNot { it in listed }
-        if (notified.isEmpty() && unlisted.isEmpty()) return
+        val (reminders, others) = notified.partition(PaykitIncomingRequest::isPeriod)
+        if (reminders.isNotEmpty() && hasAllRecurring()) notifications.removeSettled(reminders.toSet(), unpaid)
+        if (others.isEmpty() && unlisted.isEmpty()) return
         val kept = runSuspendCatching { requests.listedKeys() }.getOrElse {
             Logger.warn("Failed to read which shown payment requests are left", it, context = TAG)
             return
         } ?: return
-        if (notified.isNotEmpty()) notifications.removeSettled(notified, unpaid)
+        if (others.isNotEmpty()) notifications.removeSettled(others.toSet(), unpaid)
         // One of a blocked payee is off the list only until the user unblocks them, so it stays shown.
         val gone = unlisted.filterNot { key -> kept.any { PaykitIncomingRequest.isOf(key, it) } }
         if (gone.isNotEmpty()) updateShown(identity, started) { it - gone.toSet() }
+    }
+
+    // A reminder goes by the subscriptions alone: a one-time request that can't be opened says nothing of them.
+    private suspend fun hasAllRecurring(): Boolean = runSuspendCatching { requests.hasAllRecurring() }.getOrElse {
+        Logger.warn("Failed to read whether a subscription is missing", it, context = TAG)
+        false
     }
 
     // Takes away those of the [notified] offers that wait no more, unless one that can't be read may still do.
@@ -344,7 +352,7 @@ class PaymentRequestPresenter internal constructor(
         if (notified.isEmpty()) return
         val waiting = runSuspendCatching {
             val asked = if (withAllowances) allowances.listed() else null
-            if (requests.listedKeys() == null || asked?.hasAll == false) return@runSuspendCatching null
+            if (asked?.hasAll == false || !requests.hasAllRecurring()) return@runSuspendCatching null
             recurring.toProposals(clock.now()).map { it.toOffer() } +
                 asked?.entries.orEmpty().filter { it.waitsForUser }.map { it.toOffer() }
         }.getOrElse {

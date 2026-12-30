@@ -80,6 +80,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         onBlocking { recurringRequests() } doReturn emptyList()
         onBlocking { incomingRequests() } doReturn emptyList()
         onBlocking { listedKeys() } doReturn emptySet()
+        onBlocking { hasAllRecurring() } doReturn true
     }
     private var listedAsks = emptyList<PaykitAllowance>()
     private val allowances = mock<PaykitWalletAllowances> {
@@ -140,10 +141,17 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         sut.presentNext({ false }) { _, _ -> }
         verify(notifications).removeSettled(setOf("1"), incoming)
 
+        // One that can't be read may be the notified one, but a request says nothing of a subscription's payment.
+        clearInvocations(notifications)
+        val reminder = due(1uL).key
         whenever(requests.listedKeys()).thenReturn(null)
-        posted = setOf("2")
-        sut.presentNext({ false }) { _, _ -> }
-        verify(notifications, never()).removeSettled(setOf("2"), incoming)
+        for (hasAllRecurring in listOf(true, false)) {
+            whenever(requests.hasAllRecurring()).thenReturn(hasAllRecurring)
+            posted = setOf("2", reminder)
+            sut.presentNext({ false }) { _, _ -> }
+        }
+        verify(notifications).removeSettled(setOf(reminder), incoming)
+        verify(notifications, times(1)).removeSettled(any(), any())
     }
 
     @Test
@@ -154,6 +162,8 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         val asked = allowance("4")
         val listed = listOf(asked, allowance("5", lifecycle = AllowanceStatus.ACCEPTED))
         whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listed, hasAll = true))
+        // A one-time request that can't be read says nothing of the offers.
+        whenever(requests.listedKeys()).thenReturn(null)
         postedOffers = setOf("1")
         val sut = presenter()
 
@@ -173,7 +183,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listed, hasAll = false))
         sut.presentNext(withAllowances = true, { false }) {}
         whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listed, hasAll = true))
-        whenever(requests.listedKeys()).thenReturn(null)
+        whenever(requests.hasAllRecurring()).thenReturn(false)
         sut.presentNext(withAllowances = true, { false }) {}
         verify(notifications, never()).removeSettledOffers(any(), any())
     }
@@ -270,7 +280,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     fun `a look asks the wallet for nothing to tidy up once a request opens`() = test {
         whenever(requests.isSynced).thenReturn(true)
         whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
-        posted = setOf("1")
+        posted = setOf("1", due(1uL).key)
         val sut = presenter()
         // One the wallet lists no more.
         sut.markShown(payable(seed = 2))
@@ -279,11 +289,12 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         sut.presentNext({ true }) { request, _ -> shown += request.key }
         assertEquals(listOf(payable().key), shown)
         verify(requests, never()).listedKeys()
+        verify(requests, never()).hasAllRecurring()
         sut.markShown(payable())
 
         sut.presentNext({ true }) { request, _ -> shown += request.key }
         assertEquals(1, shown.size)
-        verify(notifications).removeSettled(any(), any())
+        verify(notifications, times(2)).removeSettled(any(), any())
         assertEquals(setOf(payable().key), PaykitShownRequests(keychain, testDispatcher).load(ALICE))
     }
 
@@ -312,12 +323,13 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     @Test
     fun `a look for the next request that began waits for no payment by hand, so a wipe doesn't either`() = test {
         whenever(requests.isSynced).thenReturn(true)
-        posted = setOf("1")
+        posted = setOf("1", due(1uL).key)
         // As a read for a list does once the user pays by hand.
         suspend fun <T> asked(answer: T): T = answer.also { if (isReadingForList()) awaitCancellation() }
         whenever(requests.incomingRequests()).doSuspendableAnswer { asked(listOf(payable())) }
         whenever(requests.recurringRequests()).doSuspendableAnswer { asked(emptyList()) }
         whenever(requests.listedKeys()).doSuspendableAnswer { asked(emptySet()) }
+        whenever(requests.hasAllRecurring()).doSuspendableAnswer { asked(true) }
         whenever(requests.destinations(any(), anyOrNull())).doSuspendableAnswer { asked(emptyList()) }
         val shown = mutableListOf<String>()
         val sut = presenter()

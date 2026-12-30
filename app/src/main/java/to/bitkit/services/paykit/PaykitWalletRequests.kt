@@ -1374,6 +1374,12 @@ class PaykitWalletRequests internal constructor(
         (oneTime.entries.map { it.id } + hidden).mapTo(due.toMutableSet()) { PaykitIncomingRequest.key(it) }
     }
 
+    /** Whether Paykit can open every recurring request, so that one missing from [recurringRequests] is gone. */
+    suspend fun hasAllRecurring(): Boolean = withContext(ioDispatcher) {
+        val wallet = openWallet()
+        recurringRead.of(wallet).whole(wallet).leftOut == 0uL
+    }
+
     // A payment ledger that can't be read doesn't empty the list.
     private suspend fun readPaymentRails(wallet: NativeWallet): Map<String, PaykitMethodAttempt.Rail> =
         runSuspendCatching { paymentRails(paymentsRead.of(wallet)) }.getOrElse {
