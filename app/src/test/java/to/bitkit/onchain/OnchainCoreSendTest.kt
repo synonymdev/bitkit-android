@@ -432,6 +432,21 @@ class OnchainCoreSendTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment a sync found again before the hand-over is not sent again`() = test {
+        wallet.rows = listOf(coreRow(FIRST, OnchainBroadcastState.DROPPED))
+        val retry = sut.prepareRetry(open, attempt(), 3uL, null)
+        val found = listOf(coreRow(FIRST, OnchainBroadcastState.ACCEPTED))
+        for (rows in listOf(found, listOf(coreRow(FIRST, OnchainBroadcastState.UNKNOWN)), emptyList())) {
+            wallet.rows = rows
+
+            val error = assertFailsWith<PreparedOnchainSendRefused> { retry.broadcast() }
+
+            assertIs<OnchainPaymentNoLongerDropped>(error.cause)
+        }
+        assertEquals(emptyList(), wallet.rebroadcasts)
+    }
+
+    @Test
     fun `a rebroadcast gives each answer and each error of the wallet`() = test {
         val answers = listOf(
             OnchainRebroadcastResult.Accepted(FIRST) to OnchainRebroadcastOutcome.Accepted,

@@ -37,6 +37,9 @@ data class OnchainCpfpLinks(val live: List<Pair<String, String>>, val dropped: L
 /** No cancel of the original coins pays more than the payment it must replace. */
 class OnchainCancelCannotOutbid : AppError("The cancel cannot pay more than the payment it replaces")
 
+/** The payment was found again while its second copy waited for approval, so there is nothing to send again. */
+class OnchainPaymentNoLongerDropped : AppError("The payment is no longer dropped")
+
 /** The wallet object a transaction was prepared on, and whether it is still the open one. */
 internal class OnchainOpenWallet(val wallet: OnchainWalletInterface, val isOpen: () -> Boolean)
 
@@ -242,6 +245,9 @@ internal class OnchainCoreSend(
                 ensureDeadline(deadline)
                 beforeDispatch()
                 if (!open.isOpen()) throw OnchainWalletNotOpen()
+                // Last, as a sync can have found it while the user approved. One that finds it from here on does no
+                // harm: what is handed over is the same signed transaction
+                if (!isDropped(open.wallet, txid)) throw OnchainPaymentNoLongerDropped()
             }.onFailure {
                 throw if (it is ServiceError.PaymentDeadlineExpired) it else PreparedOnchainSendRefused(it)
             }
@@ -258,6 +264,10 @@ internal class OnchainCoreSend(
             }
         }
     }
+
+    private suspend fun isDropped(wallet: OnchainWalletInterface, txid: String): Boolean =
+        wallet.listPendingBroadcasts()
+            .any { it.txid.equals(txid, ignoreCase = true) && it.state == OnchainBroadcastState.DROPPED }
 
     suspend fun rebroadcast(wallet: OnchainWalletInterface, txid: String): OnchainRebroadcastOutcome =
         when (val result = wallet.rebroadcastTransaction(txid)) {
