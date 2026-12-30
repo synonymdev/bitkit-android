@@ -9099,6 +9099,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice that waited for the node's id in vain doesn't wait for its first run too`() = test {
+        val bolt11 = "lnbcrt1nodeidinvain"
+        stubStartingNode(bolt11, isNodeIdKept = false)
+        whenever(lightningRepo.awaitNodeId()).thenReturn(null)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        sut.setIsAuthenticated(true)
+
+        sut.onScanResult(bolt11)
+        advanceTimeBy(1.seconds)
+
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        verify(lightningRepo, never()).awaitFirstNodeRun()
+    }
+
+    @Test
     fun `an open QuickPay payment's review doesn't wait in a wallet known to have no channel`() = test {
         val bolt11 = "lnbcrt1quickpayopenalone"
         enableQuickPay()
