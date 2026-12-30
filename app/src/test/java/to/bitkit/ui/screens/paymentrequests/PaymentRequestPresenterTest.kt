@@ -41,6 +41,7 @@ import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitListedAllowances
 import to.bitkit.services.paykit.PaykitListedProposals
 import to.bitkit.services.paykit.PaykitOffer
+import to.bitkit.services.paykit.PaykitOfferList
 import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitRequestNotifications
 import to.bitkit.services.paykit.PaykitRequestsError
@@ -101,6 +102,9 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     private val notifications = mock<PaykitRequestNotifications> {
         on { posted() } doAnswer { posted }
         on { postedOffers() } doAnswer { postedOffers }
+        on { removeSettledOffers(any(), any()) } doAnswer {
+            postedOffers -= it.getArgument<Set<String>>(0).filter(it.getArgument<PaykitOfferList>(1)::isOver).toSet()
+        }
     }
 
     private var checks: List<PaykitPaymentCheck>? = emptyList()
@@ -152,42 +156,83 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             posted = setOf("2", reminder)
             sut.presentNext({ false }) { _, _ -> }
         }
-        verify(notifications).removeSettled(setOf(reminder), incoming)
+        verify(notifications).removeSettled(setOf(reminder), emptyList())
         verify(notifications, times(1)).removeSettled(any(), any())
+
+        // One that was read says itself that it is settled, but not one that is only left from an earlier read.
+        val paid = payable(3).copy(status = PaykitIncomingRequest.Status.PAID)
+        val unread = payable(4).copy(isUnread = true)
+        whenever(requests.incomingRequests()).thenReturn(listOf(paid, unread))
+        posted = setOf("2", paid.key, unread.key)
+        sut.presentNext({ false }) { _, _ -> }
+        verify(notifications).removeSettled(setOf(paid.key), listOf(paid, unread))
+        verify(notifications, times(2)).removeSettled(any(), any())
+
+        // It can be read by the time the keys are asked for, which the next check goes by.
+        whenever(requests.listedKeys()).thenReturn(setOf(paid.key, unread.key))
+        posted = setOf("2", unread.key)
+        sut.presentNext({ false }) { _, _ -> }
+        verify(notifications).removeSettled(setOf("2"), listOf(paid, unread))
+        verify(notifications, times(3)).removeSettled(any(), any())
     }
 
     @Test
-    fun `each read takes away the notifications of answered offers, unless one of them can't be read`() = test {
+    fun `the reminder of a settled payment goes though the requests can't be read, and one of a due one stays`() =
+        test {
+            whenever(requests.isSynced).thenReturn(true)
+            whenever(requests.incomingRequests()).thenAnswer { throw PaykitRequestsError.RecordsNotListed() }
+            val due = due(1uL)
+            // A payment may have gone out for this one, though Paykit lists it as due.
+            val warned = due(2uL)
+            whenever(requests.recurringRequests()).thenAnswer { listOf(subscribed(due, warned)) }
+            checks = listOf(check(warned))
+            posted = setOf(due.key, warned.key, due(3uL).key, "1")
+
+            presenter().presentNext({ true }) { _, _ -> }
+
+            verify(notifications).removeSettled(setOf(due.key, warned.key, due(3uL).key), listOf(due))
+            verify(notifications, times(1)).removeSettled(any(), any())
+        }
+
+    @Test
+    fun `each read takes away the notifications of answered offers, by the list of each kind alone`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         val proposal = proposal()
-        whenever(requests.recurringRequests()).thenReturn(listOf(proposal, proposal(3).copy(isSubscribed = true)))
-        val asked = allowance("4")
-        val listed = listOf(asked, allowance("5", lifecycle = AllowanceStatus.ACCEPTED))
-        whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listed, hasAll = true))
+        val accepted = proposal(3).copy(isSubscribed = true)
+        // Left from an earlier read, which can't tell what became of it.
+        val unread = proposal(4).copy(isSubscribed = true, isUnread = true)
+        whenever(requests.recurringRequests()).thenReturn(listOf(proposal, accepted, unread))
+        var asks = PaykitListedAllowances(
+            listOf(allowance("4"), allowance("5", lifecycle = AllowanceStatus.ACCEPTED)),
+            hasAll = false,
+        )
+        whenever(allowances.listed()).thenAnswer { asks }
         // A one-time request that can't be read says nothing of the offers.
         whenever(requests.listedKeys()).thenReturn(null)
-        postedOffers = setOf("1")
+        hasAllRecurring = false
+        val waiting = setOf("subscription:${proposal.key}", "allowance:4")
+        val missing = setOf("subscription:${unread.key}", "allowance:missing")
+        val all = waiting + missing + setOf("subscription:${accepted.key}", "allowance:5")
+        postedOffers = all
         val sut = presenter()
+        suspend fun look(areOn: Boolean = true) = sut.presentNext(areAllowancesOn = { areOn }, { false }) {}
 
         // Before the feed was read, the store may not have the notified offer yet.
-        sut.presentNext(withAllowances = true, { false }) {}
-        verify(notifications, never()).removeSettledOffers(any(), any())
+        look()
+        assertEquals(all, postedOffers)
 
         whenever(requests.isSynced).thenReturn(true)
-        sut.presentNext(withAllowances = true, { false }) {}
-        val subscription = PaykitOffer(PaykitOffer.Kind.SUBSCRIPTION, proposal.key, proposal.payee)
-        val waiting = listOf(subscription, PaykitOffer(PaykitOffer.Kind.ALLOWANCE, asked.id, BOB))
-        verify(notifications).removeSettledOffers(setOf("1"), waiting)
-        sut.presentNext(withAllowances = false, { false }) {}
-        verify(notifications).removeSettledOffers(setOf("1"), listOf(subscription))
-
-        clearInvocations(notifications)
-        whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listed, hasAll = false))
-        sut.presentNext(withAllowances = true, { false }) {}
-        whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listed, hasAll = true))
-        hasAllRecurring = false
-        sut.presentNext(withAllowances = true, { false }) {}
-        verify(notifications, never()).removeSettledOffers(any(), any())
+        look()
+        assertEquals(waiting + missing, postedOffers)
+        hasAllRecurring = true
+        asks = asks.copy(hasAll = true, isWhole = false)
+        look()
+        assertEquals(waiting + "allowance:missing", postedOffers)
+        asks = asks.copy(isWhole = true)
+        look()
+        assertEquals(waiting, postedOffers)
+        look(areOn = false)
+        assertEquals(setOf("subscription:${proposal.key}"), postedOffers)
     }
 
     @Test
@@ -260,7 +305,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
         val opened = mutableListOf<PaykitNextToOpen>()
         val sut = presenter()
-        suspend fun look() = sut.presentNext(withAllowances = true, canPresent = { true }) { opened += it }
+        suspend fun look() = sut.presentNext(areAllowancesOn = { true }, canPresent = { true }) { opened += it }
 
         look()
         assertEquals("4", (opened.single() as PaykitNextToOpen.Allowance).allowance.id)
@@ -295,7 +340,8 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
 
         sut.presentNext({ true }) { request, _ -> shown += request.key }
         assertEquals(1, shown.size)
-        verify(notifications, times(2)).removeSettled(any(), any())
+        // The reminder with each look, the request with the second one.
+        verify(notifications, times(3)).removeSettled(any(), any())
         assertEquals(setOf(payable().key), PaykitShownRequests(keychain, testDispatcher).load(ALICE))
     }
 
@@ -834,7 +880,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
                 val sut = presenter()
                 val opened = mutableListOf<PaykitNextToOpen>()
                 suspend fun look(canPresent: Boolean = true) =
-                    sut.presentNext(withAllowances = true, { canPresent }) { opened += it }
+                    sut.presentNext(areAllowancesOn = { true }, { canPresent }) { opened += it }
                 sut.open(key)
 
                 look()
@@ -859,7 +905,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         val opened = mutableListOf<PaykitNextToOpen>()
         val sut = presenter().apply { open(payable(2).key) }
 
-        sut.presentNext(withAllowances = true, { true }) { opened += it }
+        sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
 
         assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Request(request, emptyList())), opened)
     }
@@ -891,7 +937,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             val sut = presenter()
             val opened = mutableListOf<PaykitNextToOpen>()
             suspend fun look(canPresent: Boolean = true) =
-                sut.presentNext(withAllowances, { canPresent }) { opened += it }
+                sut.presentNext({ withAllowances }, { canPresent }) { opened += it }
             sut.open(key)
 
             look()
@@ -915,21 +961,27 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         val asked = allowance("4")
         suspend fun opened(key: String) = mutableListOf<PaykitNextToOpen>().also { opened ->
             val sut = presenter().apply { open(key) }
-            sut.presentNext(withAllowances = true, { true }) { opened += it }
+            sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
         }
         whenever(requests.recurringRequests()).thenAnswer { throw PaykitRequestsError.RecordsNotListed() }
 
         var proposals: PaykitListedProposals? = null
         whenever(requests.listedProposals())
             .thenAnswer { proposals ?: throw PaykitRequestsError.RecordsNotListed() }
-        var asks: PaykitListedAllowances? = PaykitListedAllowances(listOf(asked), hasAll = false)
+        val answered = allowance("5", lifecycle = AllowanceStatus.ACCEPTED)
+        var asks: PaykitListedAllowances? = PaykitListedAllowances(listOf(asked, answered), hasAll = false)
         whenever(allowances.listed()).thenAnswer { asks ?: throw PaykitRequestsError.RecordsNotListed() }
         assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Allowance(asked)), opened("allowance:4"))
+        val gone = PaykitNextToOpen.GoneOffer(PaykitOffer.Kind.ALLOWANCE)
+        assertEquals(listOf<PaykitNextToOpen>(gone), opened("allowance:5"))
 
         proposals = PaykitListedProposals(listOf(subscription), isWhole = false)
         asks = null
         val opened = opened("subscription:${subscription.id}")
         assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Subscription(subscription)), opened)
+        proposals = proposals.copy(listed = setOf(subscription.id, "over"))
+        val goneSubscription = PaykitNextToOpen.GoneOffer(PaykitOffer.Kind.SUBSCRIPTION)
+        assertEquals(listOf<PaykitNextToOpen>(goneSubscription), opened("subscription:over"))
         assertEquals(0, testScheduler.currentTime)
     }
 
@@ -968,7 +1020,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
                 val sut = presenter().apply { open("allowance:4") }
                 val startedAtMs = testScheduler.currentTime
 
-                sut.presentNext(withAllowances = true, { true }) { opened += it }
+                sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
 
                 assertEquals(listOf(next), opened)
                 assertEquals(seconds * 1_000L, testScheduler.currentTime - startedAtMs)
@@ -985,14 +1037,103 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         val opened = mutableListOf<PaykitNextToOpen>()
         val sut = presenter().apply { open("subscription:${proposal().key}") }
 
-        sut.presentNext(withAllowances = true, { true }) { opened += it }
+        sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
 
         assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Allowance(asked)), opened)
         sut.markAllowanceShown(asked.id)
         sut.open("subscription:${proposal().key}")
-        sut.presentNext(withAllowances = true, { true }) { opened += it }
+        sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
         assertEquals(1, opened.size)
         assertEquals(20_000, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `one-time requests open though the subscriptions stay unread, whose due payments stay counted`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        val due = due(1uL)
+        whenever(requests.recurringRequests()).thenAnswer { listOf(subscribed(due)) }
+        val sut = presenter()
+        sut.presentNext({ false }) { _, _ -> }
+        assertEquals(1, sut.payableCount.first())
+        whenever(requests.listedProposals()).doSuspendableAnswer { awaitCancellation() }
+        whenever(requests.recurringRequests()).doSuspendableAnswer { awaitCancellation() }
+        whenever(requests.listedKeys()).doSuspendableAnswer { awaitCancellation() }
+        val request = payable()
+        whenever(requests.incomingRequests()).thenReturn(listOf(request))
+        posted = setOf(due.key, payable(2).key)
+        clearInvocations(notifications)
+        val opened = mutableListOf<PaykitNextToOpen>()
+
+        sut.open("subscription:${proposal().key}")
+        sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
+        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Request(request, emptyList())), opened)
+        assertEquals(2, sut.payableCount.first())
+
+        // A payment tapped meanwhile waits for the subscriptions, and nothing opens in its place.
+        whenever(requests.incomingRequests()).thenAnswer {
+            sut.open(due.key)
+            listOf(request)
+        }
+        sut.open("subscription:${proposal().key}")
+        sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
+        assertEquals(1, opened.size)
+        verify(notifications, never()).removeSettled(any(), any())
+    }
+
+    @Test
+    fun `one-time requests open after the tap on a subscription whose list fails each time`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.listedProposals()).thenAnswer { throw PaykitRequestsError.RecordsNotListed() }
+        whenever(requests.recurringRequests()).thenAnswer { throw PaykitRequestsError.RecordsNotListed() }
+        val request = payable()
+        whenever(requests.incomingRequests()).thenReturn(listOf(request))
+        val opened = mutableListOf<PaykitNextToOpen>()
+        val sut = presenter().apply { open("subscription:${proposal().key}") }
+
+        sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
+
+        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Request(request, emptyList())), opened)
+        assertEquals(10_000, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `no allowance opens once they are switched off while it is read, and its notification goes`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        listedAsks = listOf(allowance("4"))
+        var areOn = true
+        whenever(allowances.listed()).thenAnswer {
+            areOn = false
+            PaykitListedAllowances(listedAsks, hasAll = true)
+        }
+        postedOffers = setOf("allowance:4")
+        val opened = mutableListOf<PaykitNextToOpen>()
+        val sut = presenter()
+
+        sut.presentNext(areAllowancesOn = { areOn }, { true }) { opened += it }
+        assertEquals(emptyList(), opened)
+        assertEquals(emptySet(), postedOffers)
+
+        areOn = true
+        sut.open("allowance:4")
+        sut.presentNext(areAllowancesOn = { areOn }, { true }) { opened += it }
+        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.GoneOffer(PaykitOffer.Kind.ALLOWANCE)), opened)
+    }
+
+    @Test
+    fun `no allowance opens once they are switched off after it was read`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        listedAsks = listOf(allowance("4"))
+        val opened = mutableListOf<PaykitNextToOpen>()
+        val sut = presenter()
+        // On before and after the read, and off before it opens.
+        for ((key, asksBefore) in listOf(null to 3, "allowance:4" to 2)) {
+            key?.let(sut::open)
+            var asks = 0
+
+            sut.presentNext(areAllowancesOn = { asks++ < asksBefore }, { true }) { opened += it }
+        }
+
+        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.GoneOffer(PaykitOffer.Kind.ALLOWANCE)), opened)
     }
 
     @Test
@@ -1002,7 +1143,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.isSynced).thenAnswer { isOpen }
         val opened = mutableListOf<PaykitNextToOpen>()
         val sut = presenter().apply { open("allowance:4") }
-        suspend fun look() = sut.presentNext(withAllowances = true, { true }) { opened += it }
+        suspend fun look() = sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
 
         var closes = true
         whenever(allowances.listed()).thenAnswer {
@@ -1045,7 +1186,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
 
         val answer = Answer<Any?> { period.takeIf { _ -> it.method.name.startsWith("billingPeriodAt") } }
         mockStatic(Class.forName(PAYKIT_FUNCTIONS_CLASS), answer).use {
-            sut.presentNext(withAllowances = true, { true }) { opened += it }
+            sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
         }
 
         val gone = assertIs<PaykitNextToOpen.Gone>(opened.single()).request
@@ -1064,8 +1205,8 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             val opened = mutableListOf<PaykitNextToOpen>()
 
             // Tapped right before the other one would have opened.
-            sut.presentNext(withAllowances, { sut.open(tapped.key).let { true } }) { opened += it }
-            if (opened.isEmpty()) sut.presentNext(withAllowances, { true }) { opened += it }
+            sut.presentNext({ withAllowances }, { sut.open(tapped.key).let { true } }) { opened += it }
+            if (opened.isEmpty()) sut.presentNext({ withAllowances }, { true }) { opened += it }
 
             assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Request(tapped, destinations = null)), opened)
         }
@@ -1085,11 +1226,11 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         }
         val sut = presenter()
         val opened = mutableListOf<PaykitNextToOpen>()
-        val check = launch { sut.presentNext(withAllowances = true, { true }) { opened += it } }
+        val check = launch { sut.presentNext({ true }, { true }) { opened += it } }
         testScheduler.runCurrent()
 
         sut.open(tapped.key)
-        val next = launch { sut.presentNext(withAllowances = true, { true }) { opened += it } }
+        val next = launch { sut.presentNext({ true }, { true }) { opened += it } }
         answer.completeExceptionally(AppError("no answer"))
         joinAll(check, next)
 
@@ -1378,7 +1519,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         sut.expired.test {
             sut.presentNext({ false }) { _, _ -> }
             sut.open(expired.key)
-            sut.presentNext(withAllowances = false, { true }) { opened += it }
+            sut.presentNext(areAllowancesOn = { false }, { true }) { opened += it }
             expectNoEvents()
         }
 
@@ -1476,7 +1617,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     private suspend fun PaymentRequestPresenter.presentNext(
         canPresent: suspend () -> Boolean,
         present: (PaykitIncomingRequest, List<PaykitDestination>?) -> Unit,
-    ) = presentNext(withAllowances = false, canPresent) {
+    ) = presentNext(areAllowancesOn = { false }, canPresent) {
         if (it is PaykitNextToOpen.Request) present(it.request, it.destinations)
     }
 
@@ -1486,7 +1627,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         present: (PaykitAllowance) -> Unit,
     ): Boolean {
         var isOpened = false
-        presentNext(withAllowances = true, canPresent) {
+        presentNext(areAllowancesOn = { true }, canPresent) {
             if (it !is PaykitNextToOpen.Allowance) return@presentNext
             isOpened = true
             present(it.allowance)
@@ -1500,7 +1641,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         present: (PaykitSubscription) -> Unit,
     ): Boolean {
         var isOpened = false
-        presentNext(withAllowances = false, canPresent) {
+        presentNext(areAllowancesOn = { false }, canPresent) {
             if (it !is PaykitNextToOpen.Subscription) return@presentNext
             isOpened = true
             present(it.subscription)
