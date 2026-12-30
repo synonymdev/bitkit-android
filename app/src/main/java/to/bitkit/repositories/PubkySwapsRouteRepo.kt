@@ -294,9 +294,9 @@ class PubkySwapsRouteRepo @Inject constructor(
     private fun watchHoldFailures() {
         if (!isWatchingHolds.compareAndSet(false, true)) return
         scope.launch {
-            lightningRepo.nodeEvents.collect { event ->
+            lightningRepo.nodeEventUpdates.collect { (event, session) ->
                 val hash = (event as? Event.PaymentFailed)?.paymentHash ?: return@collect
-                walletSessions.runBound {
+                walletSessions.runWithin(session) {
                     cacheStore.data.first().pubkySwapHoldHashes.filterValues { it == hash }.keys.forEach {
                         Logger.info("Stopping Pubky Swaps route '$it' after its hold payment failed", context = TAG)
                         dropFailedSwap(it)

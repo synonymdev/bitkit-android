@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.map
@@ -240,6 +241,9 @@ class PaykitAllowanceExecutor @Inject constructor(
     /** Requests whose live attempt already sent its acceptance on failure, so autoPay does not send it again. */
     private val acceptanceSentRequestIds = ConcurrentHashMap.newKeySet<PaykitPaymentRequestId>()
     private val _events = MutableSharedFlow<Pair<PaykitAllowanceEvent, WalletSession>>(extraBufferCapacity = 16)
+
+    /** Every event with the wallet it belongs to. */
+    internal val sessionEvents = _events.asSharedFlow()
 
     /** Leaves out what a wallet wiped meanwhile still announced. */
     val events: Flow<PaykitAllowanceEvent> = _events.filterNot { (_, session) -> session.isEnded }.map { it.first }

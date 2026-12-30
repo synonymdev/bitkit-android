@@ -217,10 +217,16 @@ class PaykitAllowanceRepo @Inject constructor(
     }
 
     init {
-        scope.launch { executor.events.collect { walletSessions.runBound { onAllowanceEvent(it) } } }
+        scope.launch {
+            executor.sessionEvents.collect { (event, session) ->
+                walletSessions.runWithin(session) { onAllowanceEvent(event) }
+            }
+        }
         // Apart from the events, so a slow event never delays backing up a spend.
         scope.launch { executor.spendBackups.collect { walletSessions.runBound { backUpSpend() } } }
-        scope.launch { lightningRepo.nodeEvents.collect { walletSessions.runBound { onNodeEvent(it) } } }
+        scope.launch {
+            lightningRepo.nodeEventUpdates.collect { walletSessions.runWithin(it.session) { onNodeEvent(it.event) } }
+        }
         scope.launch {
             lightningRepo.lightningState
                 .map { it.nodeLifecycleState.isRunning() }

@@ -78,6 +78,7 @@ import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletSession
+import to.bitkit.data.WalletSessionEnded
 import to.bitkit.data.WalletSessions
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.backup.VssClientCoordinator
@@ -306,10 +307,10 @@ class LightningRepo @Inject constructor(
             return
         }
 
-        val job = scope.launch {
+        val job = walletSessions.launchIn(scope) {
             // Don't start retry loop if offline
             if (connectivityRepo.isOnline.first() != ConnectivityState.CONNECTED) {
-                return@launch
+                return@launchIn
             }
 
             while (isActive) {
@@ -321,7 +322,7 @@ class LightningRepo @Inject constructor(
                 }
 
                 delay(SYNC_RETRY_DELAY_MS)
-                if (restartStoppedNode()) return@launch
+                if (restartStoppedNode()) return@launchIn
                 Logger.info("Retrying sync after failure", context = TAG)
                 runSync().onSuccess {
                     when (it) {
@@ -431,7 +432,7 @@ class LightningRepo @Inject constructor(
         operation().getOrThrow()
     }.onFailure {
         // Cancellation is expected during pull-to-refresh, rethrow per Kotlin best practices
-        if (it is CancellationException) throw it
+        if (it is CancellationException || it is WalletSessionEnded) throw it
         if (it is PaymentAbortedBeforeSend || it.isStoppedAtSubmission()) {
             Logger.debug("Aborted '$operationName' before dispatch", context = TAG)
         } else if (it.cause is OnchainSendReviewEndedError) {
@@ -1022,7 +1023,7 @@ class LightningRepo @Inject constructor(
 
     /** Connects Spark again for a wallet that a failed wipe left in place, unless a pending reset keeps it out. */
     fun resumeSpark() {
-        scope.launch { if (isWalletAvailable()) sparkRepo.resumeAfterFailedWipe() }
+        scope.launch { if (isWalletAvailable() && !isWipeGateUp()) sparkRepo.resumeAfterFailedWipe() }
     }
 
     private fun isWipeGateUp(): Boolean = isWiping || keychain.isWipePendingOrUnreadable()
@@ -1313,7 +1314,8 @@ class LightningRepo @Inject constructor(
             SyncRun.Synced
         }.also { result ->
             // A failure is recorded before the lock is released, so a send waiting on the lock sees it
-            val error = result.exceptionOrNull()?.takeUnless { it is CancellationException }
+            val error = result.exceptionOrNull()
+                ?.takeUnless { it is CancellationException || it is WalletSessionEnded }
             _lightningState.update { state ->
                 state.copy(isSyncingWallet = false, lastSyncError = error ?: state.lastSyncError)
             }
@@ -1324,6 +1326,7 @@ class LightningRepo @Inject constructor(
                 if (syncPending.getAndSet(false)) syncAsync()
                 throw it
             }
+            if (it is WalletSessionEnded) throw it
             startSyncRetryLoopIfNeeded()
         }
     }
@@ -2001,7 +2004,7 @@ class LightningRepo @Inject constructor(
     private suspend fun <T> executeWithoutNode(
         operationName: String,
         operation: suspend () -> Result<T>,
-    ): Result<T> = withContext(bgDispatcher) {
+    ): Result<T> = inSession {
         Logger.verbose("Operation called without the node: '$operationName'", context = TAG)
         executeOperation(operationName, operation)
     }

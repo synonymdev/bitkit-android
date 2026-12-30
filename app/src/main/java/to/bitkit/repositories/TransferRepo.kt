@@ -83,7 +83,7 @@ class TransferRepo @Inject constructor(
         txTotalSats: Long? = null,
         preTransferOnchainSats: Long? = null,
     ): Result<String> = withContext(bgDispatcher) {
-        runCatching {
+        runSuspendCatching {
             val id = UUID.randomUUID().toString()
             WalletSession.requireCallerActive()
             transferDao.insert(
@@ -113,7 +113,7 @@ class TransferRepo @Inject constructor(
     // activities but not these records. Deleting on settle, or wiring up TransferDao.deleteOldSettled,
     // regresses synonymdev/bitkit-android#1130.
     suspend fun markSettled(id: String): Result<Unit> = withContext(bgDispatcher) {
-        runCatching {
+        runSuspendCatching {
             val settledAt = clock.now().epochSeconds
             WalletSession.requireCallerActive()
             transferDao.markSettled(id, settledAt)

@@ -2157,8 +2157,8 @@ class SparkRepo @Inject constructor(
             // Runs for the life of the process, so each event is bound to the wallet it came from instead.
             scope.launch {
                 sparkService.events.onSubscription { eventsSubscribed.complete(Unit) }.collect { (event, session) ->
-                    runSuspendCatching { walletSessions.within(session) { onSdkEvent(event) } }
-                        .onFailure { Logger.debug("Skipped a Spark event of a wiped wallet", context = TAG) }
+                    runSuspendCatching { walletSessions.runWithin(session) { onSdkEvent(event) } }
+                        .onFailure { Logger.error("Failed to handle a Spark event", it, context = TAG) }
                 }
             }
         }
