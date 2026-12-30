@@ -560,10 +560,11 @@ class PaymentRequestPresenter internal constructor(
         return if (isGone) PaykitNextToOpen.Gone(over) else null
     }
 
-    // The tapped one that the lists lacked is gone, unless Paykit can open it by now. Null while that can't be told.
+    // The tapped one that the lists lacked is gone, unless Paykit can open it by now, whatever else it can't open. Null
+    // while that can't be told.
     private suspend fun missingPayment(key: String): PaykitNextToOpen? = runSuspendCatching {
-        val kept = requests.listedKeys() ?: return@runSuspendCatching null
-        if (key !in kept) return@runSuspendCatching PaykitNextToOpen.Gone(null)
+        val kept = requests.listedKeys()
+        if (kept != null && key !in kept) return@runSuspendCatching PaykitNextToOpen.Gone(null)
         val recurring = recurring().getOrThrow()
         val (incoming, unpaid, listed) = readIncoming(recurring?.requests.orEmpty())
         tappedPayment(key, incoming, unpaid, listed, recurring)
