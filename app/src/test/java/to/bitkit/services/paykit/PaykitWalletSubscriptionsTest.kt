@@ -1421,6 +1421,30 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a look at the proposals goes by a new read, without one of a blocked contact`() = runTest {
+        withDays {
+            val open = subscription(acceptedAtMs = null)
+                .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+            suspend fun listed(list: RecurringRequestList): Pair<List<String>, Boolean> {
+                nowMs++
+                whenever(wallet.recurringRequests()).thenReturn(list)
+                val listed = sut.listedProposals()
+                assertEquals(listed.isWhole, withoutPaidWith { sut.recurringForLists() }.hasAll)
+                return listed.entries.map { it.id } to listed.isWhole
+            }
+            assertEquals(listOf(REQUEST_KEY) to true, listed(recurringRequestList(open)))
+            assertEquals(emptyList<String>() to false, listed(recurringRequestList(leftOut = 1uL)))
+            assertEquals(emptyList<String>() to true, listed(recurringRequestList(subscription())))
+            val incomplete = recurringRequestList(open, complete = false)
+            assertFailsWith<PaykitRequestsError.RecordsNotListed> { listed(incomplete) }
+
+            whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+            sut.notifyChanged()
+            assertEquals(emptyList<String>() to true, listed(recurringRequestList(open)))
+        }
+    }
+
+    @Test
     fun `a proposal expires only by a complete list`() = runTest {
         withDays {
             nowMs = 2 * DAY
