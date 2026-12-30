@@ -53,8 +53,10 @@ internal fun Context.notificationBuilder(
     extra: Bundle? = null,
     channelId: String = CHANNEL_MAIN,
     requestCode: Int = 0,
+    action: String? = null,
 ): NotificationCompat.Builder {
-    val intent = Intent(this, MainActivity::class.java).apply {
+    // Android tells two pending intents apart by the code and the action, never by the extras.
+    val intent = Intent(action, null, this, MainActivity::class.java).apply {
         flags = FLAG_ACTIVITY_CLEAR_TOP
         extra?.let { putExtras(it) }
     }
@@ -88,7 +90,7 @@ internal fun Context.pushNotification(
         requiresPermission(permission.POST_NOTIFICATIONS)
 
     if (!needsPermissionGrant) {
-        val builder = notificationBuilder(extras, requestCode = id)
+        val builder = notificationBuilder(extras, requestCode = id, action = tag)
             .setContentTitle(title)
             .setContentText(text)
             .apply {

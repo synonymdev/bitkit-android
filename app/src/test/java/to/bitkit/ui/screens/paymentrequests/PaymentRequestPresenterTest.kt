@@ -89,8 +89,8 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
     private var walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
     private var identity: String? = ALICE
-    private var posted = emptySet<Int>()
-    private var postedOffers = emptySet<Int>()
+    private var posted = emptySet<String>()
+    private var postedOffers = emptySet<String>()
     private val notifications = mock<PaykitRequestNotifications> {
         on { posted() } doAnswer { posted }
         on { postedOffers() } doAnswer { postedOffers }
@@ -118,7 +118,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.isSynced).thenReturn(false)
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(requests.incomingRequests()).thenAnswer {
-            posted = setOf(1, 2)
+            posted = setOf("1", "2")
             incoming
         }
         val sut = presenter()
@@ -128,14 +128,14 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         verify(notifications, never()).removeSettled(any(), any())
 
         whenever(requests.isSynced).thenReturn(true)
-        posted = setOf(1)
+        posted = setOf("1")
         sut.presentNext({ false }) { _, _ -> }
-        verify(notifications).removeSettled(setOf(1), incoming)
+        verify(notifications).removeSettled(setOf("1"), incoming)
 
         whenever(requests.listedKeys()).thenReturn(null)
-        posted = setOf(2)
+        posted = setOf("2")
         sut.presentNext({ false }) { _, _ -> }
-        verify(notifications, never()).removeSettled(setOf(2), incoming)
+        verify(notifications, never()).removeSettled(setOf("2"), incoming)
     }
 
     @Test
@@ -146,7 +146,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         val asked = allowance("4")
         val listed = listOf(asked, allowance("5", lifecycle = AllowanceStatus.ACCEPTED))
         whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listed, hasAll = true))
-        postedOffers = setOf(1)
+        postedOffers = setOf("1")
         val sut = presenter()
 
         // Before the feed was read, the store may not have the notified offer yet.
@@ -157,9 +157,9 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         sut.presentNext(withAllowances = true, { false }) {}
         val subscription = PaykitOffer(PaykitOffer.Kind.SUBSCRIPTION, proposal.key, proposal.payee)
         val waiting = listOf(subscription, PaykitOffer(PaykitOffer.Kind.ALLOWANCE, asked.id, BOB))
-        verify(notifications).removeSettledOffers(setOf(1), waiting)
+        verify(notifications).removeSettledOffers(setOf("1"), waiting)
         sut.presentNext(withAllowances = false, { false }) {}
-        verify(notifications).removeSettledOffers(setOf(1), listOf(subscription))
+        verify(notifications).removeSettledOffers(setOf("1"), listOf(subscription))
 
         clearInvocations(notifications)
         whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listed, hasAll = false))
@@ -262,7 +262,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     fun `a look asks the wallet for nothing to tidy up once a request opens`() = test {
         whenever(requests.isSynced).thenReturn(true)
         whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
-        posted = setOf(1)
+        posted = setOf("1")
         val sut = presenter()
         // One the wallet lists no more.
         sut.markShown(payable(seed = 2))
@@ -304,7 +304,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     @Test
     fun `a look for the next request that began waits for no payment by hand, so a wipe doesn't either`() = test {
         whenever(requests.isSynced).thenReturn(true)
-        posted = setOf(1)
+        posted = setOf("1")
         // As a read for a list does once the user pays by hand.
         suspend fun <T> asked(answer: T): T = answer.also { if (isReadingForList()) awaitCancellation() }
         whenever(requests.incomingRequests()).doSuspendableAnswer { asked(listOf(payable())) }

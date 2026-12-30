@@ -308,7 +308,7 @@ class PaymentRequestPresenter internal constructor(
         started: Int,
         incoming: List<PaykitIncomingRequest>,
         unpaid: List<PaykitIncomingRequest>,
-        notified: Set<Int>,
+        notified: Set<String>,
     ) {
         val listed = incoming.mapTo(mutableSetOf()) { it.key }
         val unlisted = loadShown(identity, started).orEmpty().filterNot { it in listed }
@@ -325,7 +325,7 @@ class PaymentRequestPresenter internal constructor(
 
     // Takes away those of the [notified] offers that wait no more, unless one that can't be read may still do.
     private suspend fun removeSettledOffers(
-        notified: Set<Int>,
+        notified: Set<String>,
         recurring: List<PaykitIncomingRequest>,
         withAllowances: Boolean,
     ) {

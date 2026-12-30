@@ -274,6 +274,20 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
+    fun `two offers whose ids come out the same keep a notification and a tap each`() = test {
+        listed = emptyList()
+        offers = listOf(allowance("Aa"), allowance("BB"))
+        assertEquals(1, offers.orEmpty().map { requestNotificationId(it.key) }.toSet().size)
+
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals(offers.orEmpty().map { it.key }.toSet(), notifications.allNotifications.map(::tapped).toSet())
+
+        offers = listOf(allowance("BB"))
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals("allowance:BB", tapped(notifications.allNotifications.single()))
+    }
+
+    @Test
     fun `an offer whose review opened before notifies nothing, also after a restore`() = test {
         listed = emptyList()
         offers = listOf(subscription("a"), allowance("a"), subscription("b"), allowance("b"))
