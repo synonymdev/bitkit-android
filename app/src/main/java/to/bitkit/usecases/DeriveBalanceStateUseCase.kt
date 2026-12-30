@@ -79,8 +79,9 @@ class DeriveBalanceStateUseCase @Inject constructor(
 
             val sparkShare = getSparkShare(spark, exit, previous)
             val nodeShare = node?.let { getNodeShare(it, transfers) } ?: getSavedNodeShare(previous, sparkShare)
+            val savedOnchainSats = getSavedOnchainSats(onchain)
             val closes = when {
-                node != null -> getCloses(node, transfers, listed, previous?.closesToSavings.orEmpty())
+                node != null -> getCloses(node, transfers, listed, previous?.closesToSavings, savedOnchainSats != null)
                 previous == null -> emptyList()
                 else -> previous.closesToSavings?.let { updateCloses(it, transfers, listed) }
             }
@@ -96,7 +97,7 @@ class DeriveBalanceStateUseCase @Inject constructor(
             val maxSendOnchainSats = quoteMaxSendAmount(spendableSats)
 
             val balanceState = BalanceState(
-                totalOnchainSats = getTotalOnchainSats(onchain, previous),
+                totalOnchainSats = savedOnchainSats ?: onchain?.totalSats ?: previous?.totalOnchainSats ?: 0uL,
                 totalLightningSats = nodeShare.sats.safe() + sparkSats.safe(),
                 maxSendLightningSats = getMaxSendLightning(spark, previous),
                 maxSendOnchainSats = maxSendOnchainSats ?: withoutFeeShare(spendableSats),
@@ -123,14 +124,12 @@ class DeriveBalanceStateUseCase @Inject constructor(
     }
 
     /** The saved number while the wallet's own says nothing. A restored wallet has none, and shows what it found. */
-    private suspend fun getTotalOnchainSats(onchain: OnchainBalance?, previous: BalanceState?): ULong {
-        val saved = if (onchain == null || onchainReadiness.state.value.showsSavedBalance) {
+    private suspend fun getSavedOnchainSats(onchain: OnchainBalance?): ULong? =
+        if (onchain == null || onchainReadiness.state.value.showsSavedBalance) {
             cacheStore.data.first().balance?.totalOnchainSats
         } else {
             null
         }
-        return saved ?: onchain?.totalSats ?: previous?.totalOnchainSats ?: 0uL
-    }
 
     /** A payment goes over one rail, so the larger of the two balances caps it; Spark keeps its fee. */
     private fun getMaxSendLightning(spark: SparkState, previous: BalanceState?): ULong {
@@ -237,12 +236,18 @@ class DeriveBalanceStateUseCase @Inject constructor(
             TransferToSavings(transfer.id, channelId, balance?.amountSats() ?: 0uL, balance)
         }
 
-    /** What the node has on its way to savings: closes that wait for their timelock, and sweeps. */
+    /**
+     * What the node has on its way to savings: closes that wait for their timelock, and sweeps.
+     *
+     * An earlier version saved a total that already has every sweep that was sent, and named none in [previous]. While
+     * that total is shown and the wallet has no list yet, such a sweep counts as listed: else it would count twice.
+     */
     private suspend fun getCloses(
         node: BalanceDetails,
         transfers: List<TransferEntity>,
         listed: Set<String>?,
-        previous: List<CloseToSavings>,
+        previous: List<CloseToSavings>?,
+        isSavedTotalShown: Boolean,
     ): List<CloseToSavings> {
         val toSavings = getTransfersToSavings(transfers, lightningRepo.getChannels().orEmpty(), node)
         val coopCloseIds = transfers.filter { it.type == TransferType.COOP_CLOSE }.map { it.id }.toSet()
@@ -259,7 +264,11 @@ class DeriveBalanceStateUseCase @Inject constructor(
                 txid = txid,
                 sats = sweep.amountSats(),
                 transferId = sweep.channelId()?.let { transferIds[it] },
-                isListed = isListed(txid, listed, wasListed = previous.any { it.txid == txid && it.isListed }),
+                isListed = isListed(
+                    txid,
+                    listed,
+                    wasListed = previous?.any { it.txid == txid && it.isListed } ?: isSavedTotalShown,
+                ),
             )
         }
     }

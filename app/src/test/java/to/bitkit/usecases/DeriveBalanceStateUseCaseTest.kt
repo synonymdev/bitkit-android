@@ -534,6 +534,38 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
     }
 
     @Test
+    fun `before the first sync a sweep is in the total an earlier version saved, and not in transfer too`() = test {
+        givenSweeps(listOf(newSweep()), walletTxids = null)
+        onchainReadiness.update { it.copy(syncedOnce = false) }
+        val saved = BalanceState(totalOnchainSats = 77_000uL)
+        cache.value = AppCacheData(balance = saved)
+
+        val balance = derive(saved).getOrThrow()
+
+        assertEquals(77_000uL, balance.totalOnchainSats)
+        assertEquals(0uL, balance.balanceInTransferToSavings)
+        // What it says of the sweep stays until the wallet has a list, which then decides
+        assertEquals(0uL, derive(balance).getOrThrow().balanceInTransferToSavings)
+        onchainReadiness.update { it.copy(syncedOnce = true) }
+        whenever(lightningRepo.walletTxids()).thenReturn(emptySet())
+        assertEquals(19_056uL, derive(balance).getOrThrow().balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `before the first sync a sweep the saved total does not have is in transfer`() = test {
+        givenSweeps(listOf(newSweep()), walletTxids = null)
+        onchainReadiness.update { it.copy(syncedOnce = false) }
+
+        // A restored wallet has no saved total
+        assertEquals(19_056uL, derive(BalanceState()).getOrThrow().balanceInTransferToSavings)
+
+        // This version names the closes it saved, and this sweep is none of them
+        val saved = BalanceState(totalOnchainSats = 77_000uL, closesToSavings = emptyList())
+        cache.value = AppCacheData(balance = saved)
+        assertEquals(19_056uL, derive(saved).getOrThrow().balanceInTransferToSavings)
+    }
+
+    @Test
     fun `should count the sweep of a close with no transfer before it is broadcast`() = test {
         val sweep = PendingSweepBalance.PendingBroadcast(channelId = "force-closed", amountSatoshis = 18_774u)
         givenSweeps(listOf(sweep), walletTxids = null, isTracked = false)
