@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import androidx.annotation.VisibleForTesting
+import com.synonym.paykit.AccountEvent
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.DeliveryEvent
@@ -482,6 +483,14 @@ data class PaykitIncomingRequest(
     fun paidPayments(): List<PaykitIncomingRequest> =
         paidPeriods.map { payment(of = it, status = Status.PAID).copy(isSubscribed = true) }
 
+    /** This subscription's payment that [key] names, also one that is neither due nor paid any more. */
+    fun payment(key: String): PaykitIncomingRequest? {
+        val known = (duePayments() + paidPayments()).firstOrNull { it.key == key }
+        if (known != null || recurrence == null || !isOf(key, key(id))) return known
+        val period = periodStartsAt(key)?.let { PaykitBillingPeriods.at(recurrence, it) } ?: return null
+        return payment(of = period, status = Status.UNAVAILABLE).copy(isSubscribed = true)
+    }
+
     private fun payment(of: BillingPeriod, status: Status) = copy(
         createdAtMs = of.startsAt.toLong(),
         period = of,
@@ -642,6 +651,23 @@ object PaykitStopReason {
 /** Whether something Paykit had kept to send it later was refused for good, so that it never goes out. */
 internal fun WalletReceiveReport.hasRefusedKept(): Boolean =
     events.any { (it.data as? WalletEventData.Delivery)?.event is DeliveryEvent.BatchRefused }
+
+/**
+ * Whether the registration for pushes went, as after a move to another server, and none was made since. An account that
+ * is back after it was gone has none either.
+ */
+internal fun WalletReceiveReport.hasLostPush(): Boolean = events.mapNotNull {
+    when (val data = it.data) {
+        is WalletEventData.Account -> true.takeIf { data.event is AccountEvent.AccountBack }
+        is WalletEventData.Delivery -> when (data.event) {
+            is DeliveryEvent.PushRemoved -> true
+            is DeliveryEvent.PushRegistered -> false
+            else -> null
+        }
+
+        else -> null
+    }
+}.lastOrNull() == true
 
 /** Whether a message in the feed waits for another record. */
 internal fun WalletReceiveReport.hasDeferred(): Boolean =

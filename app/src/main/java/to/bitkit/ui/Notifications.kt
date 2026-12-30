@@ -78,6 +78,7 @@ internal fun Context.pushNotification(
     bigText: String? = null,
     id: Int = Random.nextInt(),
     tag: String? = null,
+    timeoutAfterMs: Long? = null,
 ): Int {
     // Not its text, which can name a contact.
     Logger.debug("Push notification requested: '$title'", context = TAG)
@@ -94,6 +95,7 @@ internal fun Context.pushNotification(
                 bigText?.let {
                     setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
                 }
+                timeoutAfterMs?.let { setTimeoutAfter(it) }
             }
         notificationManagerCompat.notify(tag, id, builder.build())
         Logger.debug("Push notification posted with id: $id", context = TAG)
