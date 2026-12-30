@@ -138,7 +138,8 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
     private val shownRequests = PaykitShownRequests(keychain, testDispatcher)
     private val notifiedRequests = PaykitNotifiedRequests(keychain, testDispatcher)
-    private val walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json)
+    private val backup = mutableMapOf<String, String>()
+    private val walletBackup = PaykitWalletBackupStore(memoryKeychain(backup), Json)
 
     private val alerts = PaykitRequestNotifications(context, isEnabled = true)
     private val sut = check()
@@ -340,6 +341,22 @@ class PaykitRequestCheckTest : BaseUnitTest() {
 
         assertEquals(setOf("allowance:a", "subscription:b"), notifications.allNotifications.map(::tapped).toSet())
         assertEquals(setOf("allowance:a", "subscription:b"), notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `while it can't be told which reviews opened no offer is told, and a settled one loses its alert`() = test {
+        listed = emptyList()
+        val left = allowance("a")
+        offers = listOf(subscription("a"), left)
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals(2, notifications.size())
+
+        backup[Keychain.Key.PAYKIT_WALLET_BACKUP.name] = "unreadable"
+        offers = listOf(left, allowance("b"))
+        assertTrue(sut(WAKE).isFailure)
+
+        assertEquals(left.key, tapped(notifications.allNotifications.single()))
+        assertEquals(setOf(left.key), notifiedRequests.load(ALICE))
     }
 
     @Test

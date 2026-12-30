@@ -164,7 +164,7 @@ class PaykitRequestCheck @Inject constructor(
         val read = read()
         val incoming = read.requests
         val reviewed = reviewedOffers(identity)
-        val offers = read.offers.takeIf { reviewed != null }
+        val offers = read.offers
         val kept = notified.filter { isLeft(it, read, offers) }.toSet()
         if (!settingsStore.data.first().notificationsGranted || !context.areNotificationsEnabled()) return
         notifyMutex.withLock {
@@ -176,8 +176,9 @@ class PaykitRequestCheck @Inject constructor(
             if (generation != started || pubkyRepo.publicKey.value != identity || isOnScreen) return
             val new = PaymentRequestPresenter.unshown(incoming, known)
             val offerLists = offers?.let { listOf(it.subscriptions, allowances) }.orEmpty()
+            // Without what was reviewed before none is new for sure.
             val newOffers = offerLists.flatMap { it.waiting }
-                .filter { !it.isHeld && it.key !in notified && it.key !in reviewed.orEmpty() }
+                .filter { reviewed != null && !it.isHeld && it.key !in notified && it.key !in reviewed }
             // A sign-out either clears these posts or gets here first and prevents them.
             synchronized(notifications) {
                 if (session != notifications.generation) return
@@ -194,7 +195,7 @@ class PaykitRequestCheck @Inject constructor(
             }
         }
         // What was read doesn't wait for the rest, which the next try tells.
-        check(read.hasAll && read.isSure && offers?.hasAll == true) {
+        check(read.hasAll && read.isSure && offers?.hasAll == true && reviewed != null) {
             "Not all requests and offers could be read"
         }
     }
