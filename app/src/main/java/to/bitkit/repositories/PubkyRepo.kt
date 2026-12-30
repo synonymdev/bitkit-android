@@ -1867,10 +1867,16 @@ class PubkyRepo @Inject constructor(
         onlyFor: String?,
     ): Result<Unit> = identityChange {
         var created: PubkySignIn? = null
+        var isComplete = false
         try {
             createIdentityAdmitted(name, bio, links, tags, avatarBytes, onlyFor) { created = it }.getOrThrow()
+            isComplete = true
         } finally {
-            created?.let(::finishIdentityCreation)
+            created?.let {
+                // The wallet waits for none that failed or was cancelled.
+                if (!isComplete) unfinishedCreation.compareAndSet(it, null)
+                finishIdentityCreation(it)
+            }
         }
     }
 

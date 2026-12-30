@@ -12031,6 +12031,7 @@ class PubkyRepoTest : BaseUnitTest() {
             authenticateForTesting(publicKey = VALID_SELF_KEY)
             profileSetupPending.value = true
             stubPubkyApp(mutableListOf())
+            holdOldAddresses()
             val uploading = Held()
             whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.doSuspendableAnswer {
                 uploading.started.complete(Unit)
@@ -12093,6 +12094,7 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `the wallet waits no longer for a new profile whose creation failed after its sign-in`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         profileSetupPending.value = true
+        holdOldAddresses()
         doAnswer { throw TestAppError("full disk") }.whenever(settingsStore).setPubkyProfileSetupPending(any())
         val before = sut.currentSignIn()
 
@@ -12103,6 +12105,13 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(wallet.isCompleted)
         verifyBlocking(pubkyService) { ensureDispatchSession("secret") }
+    }
+
+    /** The removal of the old payment addresses is still to do, and doesn't end. */
+    private fun holdOldAddresses() {
+        whenever(pubkyStore.data).thenReturn(MutableStateFlow(PubkyStoreData()))
+        whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
+            .doSuspendableAnswer { awaitCancellation() }
     }
 
     @Test
