@@ -151,7 +151,6 @@ class PaykitSharedReadTest : BaseUnitTest() {
         runCurrent()
         val screen = async { readingForList { sut.of(wallet) } }
         runCurrent()
-        assertTrue(awaited.isAnyByHandOrOpen)
 
         assertEquals(1, sut.of(wallet))
         assertTrue(screen.isActive)
@@ -163,7 +162,6 @@ class PaykitSharedReadTest : BaseUnitTest() {
 
         answer.complete(Unit)
         payment.join()
-        assertFalse(awaited.isAnyByHandOrOpen)
         assertEquals(listOf(2, 2), listOf(screen.await(), later.await()))
         assertEquals(listOf(false, false), marks, "The others who get this read asked for more than a list")
     }

@@ -70,9 +70,14 @@ class PaykitReceipts internal constructor(
     val statuses: Flow<Map<String, PaykitReceiptStatus>> = flow {
         emitAll(
             state.map { receipts ->
-                receipts.filter { it.status != PaykitReceiptStatus.UNKNOWN }
-                    .flatMap { receipt -> receipt.payments.map { it to receipt.status } }
-                    .toMap()
+                val statuses = mutableMapOf<String, PaykitReceiptStatus>()
+                for (receipt in receipts.filter { it.status != PaykitReceiptStatus.UNKNOWN }) {
+                    for (payment in receipt.payments) {
+                        // One that was sent stays so, whatever a receipt that also names it says.
+                        if (statuses[payment] != PaykitReceiptStatus.SENT) statuses[payment] = receipt.status
+                    }
+                }
+                statuses.toMap()
             }
         )
     }
@@ -89,7 +94,9 @@ class PaykitReceipts internal constructor(
         if (receipts.any { it.msgId == msgId }) return@change receipts
         val known = payments.map { it.lowercase() }
         // One a backup says was sent stays so: Paykit knows of no delivery from before the restore.
-        val wasSent = receipts.any { it.msgId == null && it.payments.any(known::contains) }
+        // It has to list every payment, as one of them can also have paid another receipt.
+        val listed = receipts.filter { it.msgId == null }.flatMapTo(mutableSetOf()) { it.payments }
+        val wasSent = known.isNotEmpty() && listed.containsAll(known)
         receipts + PaykitReceipt(known, msgId, if (wasSent) PaykitReceiptStatus.SENT else PaykitReceiptStatus.SENDING)
     }
 
@@ -120,7 +127,8 @@ class PaykitReceipts internal constructor(
 
     /**
      * Adds a backup's [payments], and the [receipts] its requests came with. A receipt or payment this wallet has
-     * already keeps its own, except that an unknown one a backup knows as sent is sent.
+     * already keeps its own, except that an unknown one is sent once a backup knows its message
+     * or all of its payments as sent.
      * The file goes next to the Paykit store, so this throws until the wallet has been opened.
      */
     fun restore(payments: List<String>, receipts: List<PaykitReceipt> = emptyList()) = change { here ->
@@ -130,11 +138,14 @@ class PaykitReceipts internal constructor(
             it.msgId
         }
         val all = (here + receipts.filter { it.msgId !in known }).map { receipt ->
-            val wasSent = receipt.msgId in sentMessages || receipt.payments.any(restored::contains)
+            val wasSent = receipt.msgId in sentMessages ||
+                receipt.payments.isNotEmpty() && restored.containsAll(receipt.payments)
             if (receipt.status != PaykitReceiptStatus.UNKNOWN || !wasSent) return@map receipt
             receipt.copy(status = PaykitReceiptStatus.SENT)
         }
-        val rest = restored - all.flatMapTo(mutableSetOf()) { it.payments }
+        // A payment listed as sent stays so beside an unknown receipt that it paid in part, which shows no line.
+        val shown = all.filter { it.status != PaykitReceiptStatus.UNKNOWN }
+        val rest = restored - shown.flatMapTo(mutableSetOf()) { it.payments }
         if (rest.isEmpty()) all else all + PaykitReceipt(rest, status = PaykitReceiptStatus.SENT)
     }
 

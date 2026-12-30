@@ -201,11 +201,13 @@ class PaykitWalletBackupTest {
         val sent = """{"msgId":"m","payments":["a"]}"""
         val unknown = """{"msgId":"m","payments":["a"],"deliveryUnknown":true}"""
         val other = """{"msgId":"other","payments":["b"],"deliveryUnknown":true}"""
+        val explicit = """{"msgId":"m","payments":["a"],"deliveryUnknown":false}"""
 
         assertEquals(backup(sent), backup(unknown) + backup(sent))
         assertEquals(backup(sent), backup(sent) + backup(unknown))
         assertEquals(backup(unknown), backup(unknown) + backup(unknown))
         assertEquals(backup(sent), backup(sent) + backup(other))
+        assertEquals(backup(sent), backup(unknown) + backup(explicit))
     }
 
     @Test
