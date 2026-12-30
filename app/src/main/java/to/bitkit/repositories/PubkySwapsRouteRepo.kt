@@ -296,9 +296,11 @@ class PubkySwapsRouteRepo @Inject constructor(
         scope.launch {
             lightningRepo.nodeEvents.collect { event ->
                 val hash = (event as? Event.PaymentFailed)?.paymentHash ?: return@collect
-                cacheStore.data.first().pubkySwapHoldHashes.filterValues { it == hash }.keys.forEach {
-                    Logger.info("Stopping Pubky Swaps route '$it' after its hold payment failed", context = TAG)
-                    dropFailedSwap(it)
+                walletSessions.runBound {
+                    cacheStore.data.first().pubkySwapHoldHashes.filterValues { it == hash }.keys.forEach {
+                        Logger.info("Stopping Pubky Swaps route '$it' after its hold payment failed", context = TAG)
+                        dropFailedSwap(it)
+                    }
                 }
             }
         }

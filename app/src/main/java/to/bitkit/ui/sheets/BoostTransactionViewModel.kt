@@ -303,6 +303,9 @@ class BoostTransactionViewModel @Inject constructor(
             runSuspendCatching { handleCpfpBoost(currentActivity) }.onFailure {
                 handleError("Unexpected error during boost", it, currentActivity)
             }
+        }.invokeOnCompletion { cause ->
+            // Only a wipe stops it, and a wipe that then fails leaves the sheet usable.
+            if (cause != null) _uiState.update { it.copy(boosting = false) }
         }
     }
 

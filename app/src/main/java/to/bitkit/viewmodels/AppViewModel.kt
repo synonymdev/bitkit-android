@@ -7646,13 +7646,13 @@ class AppViewModel @Inject constructor(
         _sendUiState.update { it.copy(initialSubscriptionPaymentAutoStartPending = false) }
         if (!state.shouldAutomaticallyPay) return
         val generation = sendStateGeneration
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             val isFeeKnown = awaitAutomaticOnchainFee()
-            if (generation != sendStateGeneration) return@launch
+            if (generation != sendStateGeneration) return@launchIn
             // The refresh it waited for can find that Savings no longer covers the amount, which a swipe ignores
             if (!isFeeKnown || !_sendUiState.value.isAmountInputValid) {
                 _sendUiState.update { it.copy(initialSubscriptionPaymentNeedsConfirmation = true) }
-                return@launch
+                return@launchIn
             }
             val current = _sendUiState.value
             if (current.payMethod == SendMethod.ONCHAIN && current.selectedUtxos == null) {
@@ -8031,7 +8031,9 @@ class AppViewModel @Inject constructor(
 
     private fun finishManualAllowancePayment(attemptId: String?, succeeded: Boolean?, transactionId: String? = null) {
         if (attemptId == null) return
-        viewModelScope.launch { paykitAllowanceRepo.finishManualPayment(attemptId, succeeded, transactionId) }
+        walletSessions.launchIn(viewModelScope) {
+            paykitAllowanceRepo.finishManualPayment(attemptId, succeeded, transactionId)
+        }
     }
 
     private fun keepLnurlInvoice(invoice: LightningInvoice, session: Long) = _sendUiState.update {
@@ -8574,7 +8576,7 @@ class AppViewModel @Inject constructor(
         val tagsSaved = saveSwapRouteTags(holdPaymentHash, send.selectedTags, send.address)
         // Recorded before the payment goes out, so a hold failing at any point stops the swap.
         pubkySwapsRouteRepo.watchHold(payment.swapId, holdPaymentHash)
-        val holdFailure = viewModelScope.async(start = CoroutineStart.UNDISPATCHED) {
+        val holdFailure = walletSessions.asyncIn(viewModelScope, start = CoroutineStart.UNDISPATCHED) {
             lightningRepo.nodeEvents.watchUntil {
                 when (it) {
                     is Event.PaymentFailed if it.paymentHash == holdPaymentHash -> WatchResult.Complete(it.reason)
@@ -8618,7 +8620,7 @@ class AppViewModel @Inject constructor(
         }
         // The claim wait can take minutes, so it runs outside this send's submission: other sends, backups and
         // Paykit's background work go on meanwhile.
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             finishSwapRoutedPayment(
                 SwapRoutedPayment(
                     payment = payment,
@@ -8736,7 +8738,7 @@ class AppViewModel @Inject constructor(
         // A failed hold payment paid the contact's list nothing; the swaps repo stops the swap itself.
         swapIdsByHoldHash.remove(paymentHash)?.let {
             val context = synchronized(contactPaymentContextLock) { pendingContactPaymentContexts[paymentHash] }
-            viewModelScope.launch { releaseSwapPrivatePaymentList(context) }
+            walletSessions.launchIn(viewModelScope) { releaseSwapPrivatePaymentList(context) }
         }
         val swap = committedSwap?.takeIf { it.holdPaymentHash == paymentHash } ?: return
         committedSwap = null
@@ -8838,7 +8840,9 @@ class AppViewModel @Inject constructor(
         }
         incomingPaymentRequest?.let { request ->
             // The journaled withdrawal and Spark's payment list let a later reconcile finish a proof that fails here.
-            viewModelScope.launch { paykitPaymentProofRepo.completeSparkOnchainPayment(request, txid) }
+            walletSessions.launchIn(viewModelScope) {
+                paykitPaymentProofRepo.completeSparkOnchainPayment(request, txid)
+            }
         }
         finishManualAllowancePayment(allowanceAttemptId, succeeded = true, transactionId = txid)
         Logger.info("Paid Paykit contact through '${leg.service}' in '$txid'", context = TAG)
@@ -8905,7 +8909,9 @@ class AppViewModel @Inject constructor(
         if (outcome is SparkWithdrawalOutcome.Sent) {
             // Spark already lists it, so the send succeeded: its proof's resolution may have gone by already.
             incomingPaymentRequest?.let { request ->
-                viewModelScope.launch { paykitPaymentProofRepo.completeSparkOnchainPayment(request, outcome.txid) }
+                walletSessions.launchIn(viewModelScope) {
+                    paykitPaymentProofRepo.completeSparkOnchainPayment(request, outcome.txid)
+                }
             }
             finishManualAllowancePayment(allowanceAttemptId, succeeded = true, transactionId = outcome.txid)
             onSendSuccess(
@@ -9258,7 +9264,7 @@ class AppViewModel @Inject constructor(
     ) {
         val paymentRequest = request ?: return
         if (preparation == null) return
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             runSuspendCatching {
                 paykitPaymentProofRepo.completeOnchainPayment(
                     request = paymentRequest,
@@ -9511,7 +9517,7 @@ class AppViewModel @Inject constructor(
         val paymentHashOrTxId = _transactionSheet.value.paymentHashOrTxId ?: return
         val activityWalletId = _transactionSheet.value.activityWalletId ?: WalletScope.default
         _transactionSheet.update { it.copy(isLoadingDetails = true) }
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             activityRepo.findActivityByPaymentId(
                 paymentHashOrTxId = paymentHashOrTxId,
                 type = activityType,
@@ -9537,7 +9543,7 @@ class AppViewModel @Inject constructor(
         val paymentHashOrTxId = _successSendUiState.value.paymentHashOrTxId ?: return
         val activityWalletId = _successSendUiState.value.activityWalletId ?: WalletScope.default
         _successSendUiState.update { it.copy(isLoadingDetails = true) }
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             activityRepo.findActivityByPaymentId(
                 paymentHashOrTxId = paymentHashOrTxId,
                 type = activityType,
@@ -10312,7 +10318,7 @@ class AppViewModel @Inject constructor(
     }
 
     fun connectBTCPay(setup: SamRockSetupRequest) {
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             updateBTCPayConnectionSheet(setup) {
                 it.copy(
                     isConnecting = true,
@@ -11101,7 +11107,7 @@ class AppViewModel @Inject constructor(
         }
         contactContext ?: return
 
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             activityRepo.setContact(
                 contactPublicKey = contactContext.publicKey,
                 forPaymentId = paymentHashOrTxId,
@@ -11322,7 +11328,7 @@ class AppViewModel @Inject constructor(
         onCreated: (PaykitSubscription) -> Unit,
     ) {
         val sourceSheet = currentSheet.value.takeIf { it is Sheet.CreateSubscription }
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             paykitPaymentRequestRepo.proposeSubscription(
                 draft = draft,
                 target = target,
@@ -11487,7 +11493,7 @@ class AppViewModel @Inject constructor(
         onCreated: (PaykitPaymentRequest) -> Unit,
     ) {
         val sourceReceiveSheet = currentSheet.value as? Sheet.Receive
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             createPaymentRequest(draft, target)
                 .onSuccess { creation ->
                     val creatorIsCurrent = PubkyPublicKeyFormat.matches(

@@ -158,10 +158,11 @@ class WalletSessions @Inject constructor() {
     fun <T> asyncIn(
         scope: CoroutineScope,
         context: CoroutineContext = EmptyCoroutineContext,
+        start: CoroutineStart = CoroutineStart.LAZY,
         block: suspend CoroutineScope.() -> T,
     ): Deferred<T> {
         val session = WalletSession.ofCaller ?: current
-        val deferred = scope.async(context + session, CoroutineStart.LAZY, block)
+        val deferred = scope.async(context + session, start, block)
         if (session.track(deferred)) deferred.start() else deferred.cancel()
         return deferred
     }

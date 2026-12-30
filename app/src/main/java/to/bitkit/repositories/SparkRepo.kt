@@ -1417,6 +1417,7 @@ class SparkRepo @Inject constructor(
                 ensureNotExiting()
                 sparkService.send(prepared.response)
             }
+            WalletSession.requireCallerActive()
             preparedWithdrawal = null
             (payment.details as? PaymentDetails.Withdraw)?.txId?.let { withdrawalTxids += it }
             Unit
@@ -1426,6 +1427,7 @@ class SparkRepo @Inject constructor(
             runSuspendCatching { refresh() }
                 .onFailure { Logger.warn("Failed to refresh Spark after its withdrawal", it, context = TAG) }
         }.onFailure {
+            if (it is WalletSessionEnded) throw it
             withdrawalFailedAtSecs = clock.now().epochSeconds.toULong()
             Logger.error("Failed to withdraw from Spark", it, context = TAG)
         }
@@ -1676,6 +1678,7 @@ class SparkRepo @Inject constructor(
                 if (payment.status != PaymentStatus.COMPLETED) throw SparkError.WithdrawalNotCompleted()
                 (payment.details as? PaymentDetails.Withdraw)?.txId ?: payment.id
             }.onFailure {
+                if (it is WalletSessionEnded) throw it
                 Logger.error("Failed to withdraw to a Paykit contact with Spark", it, context = TAG)
             }
         }
