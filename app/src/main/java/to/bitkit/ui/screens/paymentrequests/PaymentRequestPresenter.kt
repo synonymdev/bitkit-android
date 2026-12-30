@@ -33,6 +33,7 @@ import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitOffer
 import to.bitkit.services.paykit.PaykitPaymentCheck
+import to.bitkit.services.paykit.PaykitRecurringRead
 import to.bitkit.services.paykit.PaykitRequestNotifications
 import to.bitkit.services.paykit.PaykitSubscription
 import to.bitkit.services.paykit.PaykitWalletAllowances
@@ -182,12 +183,12 @@ class PaymentRequestPresenter internal constructor(
             val readsAllowances = withAllowances && unread != PaykitOffer.Kind.ALLOWANCE
             if (readsAllowances && proposals?.presentAllowance() == true) return
             if (unread == PaykitOffer.Kind.SUBSCRIPTION) return
-            val recurring = runSuspendCatching { withoutPaidWith { requests.recurringRequests() } }.getOrElse {
+            val recurring = runSuspendCatching { withoutPaidWith { requests.recurringForLists() } }.getOrElse {
                 // The wallet opens after the node; the next change notification checks again.
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load subscriptions", it, context = TAG)
                 return
             }
-            if (proposals?.presentSubscription(recurring) == true) return
+            if (proposals?.presentSubscription(recurring.requests) == true) return
             val isOpened = presentRequest(identity, started, isSynced, recurring, notified, canPresent, present)
             if (isSynced && !isOpened && unread == null) removeSettledOffers(notifiedOffers, recurring, withAllowances)
         }
@@ -261,12 +262,12 @@ class PaymentRequestPresenter internal constructor(
         identity: String,
         started: Int,
         isSynced: Boolean,
-        recurring: List<PaykitIncomingRequest>,
+        recurring: PaykitRecurringRead,
         notified: Set<String>,
         canPresent: suspend () -> Boolean,
         present: (PaykitNextToOpen) -> Unit,
     ): Boolean {
-        val (incoming, unpaid) = runSuspendCatching { readIncoming(recurring) }.getOrElse {
+        val (incoming, unpaid) = runSuspendCatching { readIncoming(recurring.requests) }.getOrElse {
             if (it !is PaykitWalletClosedError) Logger.warn("Failed to load payment requests", it, context = TAG)
             return false
         }
@@ -280,11 +281,12 @@ class PaymentRequestPresenter internal constructor(
             incoming.filter { it.status == PaykitIncomingRequest.Status.EXPIRED && it.key in unopened }
         }
         if (expired.isNotEmpty()) _expired.tryEmit(expired)
-        val isOpened = presentRequested(incoming, unpaid, recurring, isSynced, started, canPresent, present) ||
-            // Until the feed was read, the store may still hold requests paid or withdrawn since.
-            isSynced && presentUnshown(identity, started, unpaid, canPresent, present)
+        val isOpened =
+            presentRequested(incoming, unpaid, recurring.requests, isSynced, started, canPresent, present) ||
+                // Until the feed was read, the store may still hold requests paid or withdrawn since.
+                isSynced && presentUnshown(identity, started, unpaid, canPresent, present)
         // Only then, as what tidies up asks the wallet too, and the payment that opened needs it now.
-        if (isSynced && !isOpened) tidyUp(identity, started, incoming, unpaid, notified)
+        if (isSynced && !isOpened) tidyUp(identity, started, incoming, unpaid, notified, recurring.hasAll)
         return isOpened
     }
 
@@ -321,11 +323,13 @@ class PaymentRequestPresenter internal constructor(
         incoming: List<PaykitIncomingRequest>,
         unpaid: List<PaykitIncomingRequest>,
         notified: Set<String>,
+        hasAllRecurring: Boolean,
     ) {
         val listed = incoming.mapTo(mutableSetOf()) { it.key }
         val unlisted = loadShown(identity, started).orEmpty().filterNot { it in listed }
         val (reminders, others) = notified.partition(PaykitIncomingRequest::isPeriod)
-        if (reminders.isNotEmpty() && hasAllRecurring()) notifications.removeSettled(reminders.toSet(), unpaid)
+        // They go by the subscriptions alone: a one-time request that can't be opened says nothing of them.
+        if (reminders.isNotEmpty() && hasAllRecurring) notifications.removeSettled(reminders.toSet(), unpaid)
         if (others.isEmpty() && unlisted.isEmpty()) return
         val kept = runSuspendCatching { requests.listedKeys() }.getOrElse {
             Logger.warn("Failed to read which shown payment requests are left", it, context = TAG)
@@ -337,23 +341,17 @@ class PaymentRequestPresenter internal constructor(
         if (gone.isNotEmpty()) updateShown(identity, started) { it - gone.toSet() }
     }
 
-    // A reminder goes by the subscriptions alone: a one-time request that can't be opened says nothing of them.
-    private suspend fun hasAllRecurring(): Boolean = runSuspendCatching { requests.hasAllRecurring() }.getOrElse {
-        Logger.warn("Failed to read whether a subscription is missing", it, context = TAG)
-        false
-    }
-
     // Takes away those of the [notified] offers that wait no more, unless one that can't be read may still do.
     private suspend fun removeSettledOffers(
         notified: Set<String>,
-        recurring: List<PaykitIncomingRequest>,
+        recurring: PaykitRecurringRead,
         withAllowances: Boolean,
     ) {
-        if (notified.isEmpty()) return
+        if (notified.isEmpty() || !recurring.hasAll) return
         val waiting = runSuspendCatching {
             val asked = if (withAllowances) allowances.listed() else null
-            if (asked?.hasAll == false || !requests.hasAllRecurring()) return@runSuspendCatching null
-            recurring.toProposals(clock.now()).map { it.toOffer() } +
+            if (asked?.hasAll == false) return@runSuspendCatching null
+            recurring.requests.toProposals(clock.now()).map { it.toOffer() } +
                 asked?.entries.orEmpty().filter { it.waitsForUser }.map { it.toOffer() }
         }.getOrElse {
             if (it !is PaykitWalletClosedError) Logger.warn("Failed to read which offers are left", it, context = TAG)

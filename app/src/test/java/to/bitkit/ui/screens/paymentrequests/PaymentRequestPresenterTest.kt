@@ -52,6 +52,7 @@ import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.doubtSinceLoss
 import to.bitkit.services.paykit.isReadingForList
 import to.bitkit.services.paykit.isWithoutPaidWith
+import to.bitkit.services.paykit.stubRecurringForLists
 import to.bitkit.services.paykit.toSubscription
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
@@ -73,6 +74,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     private val paying = MutableStateFlow(emptySet<String>())
+    private var hasAllRecurring = true
     private val requests = mock<PaykitWalletRequests> {
         on { paying } doReturn paying
         onBlocking { destinations(any(), anyOrNull()) } doReturn emptyList()
@@ -80,7 +82,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         onBlocking { recurringRequests() } doReturn emptyList()
         onBlocking { incomingRequests() } doReturn emptyList()
         onBlocking { listedKeys() } doReturn emptySet()
-        onBlocking { hasAllRecurring() } doReturn true
+        stubRecurringForLists { hasAllRecurring }
     }
     private var listedAsks = emptyList<PaykitAllowance>()
     private val allowances = mock<PaykitWalletAllowances> {
@@ -145,8 +147,8 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         clearInvocations(notifications)
         val reminder = due(1uL).key
         whenever(requests.listedKeys()).thenReturn(null)
-        for (hasAllRecurring in listOf(true, false)) {
-            whenever(requests.hasAllRecurring()).thenReturn(hasAllRecurring)
+        for (hasAll in listOf(true, false)) {
+            hasAllRecurring = hasAll
             posted = setOf("2", reminder)
             sut.presentNext({ false }) { _, _ -> }
         }
@@ -183,7 +185,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listed, hasAll = false))
         sut.presentNext(withAllowances = true, { false }) {}
         whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listed, hasAll = true))
-        whenever(requests.hasAllRecurring()).thenReturn(false)
+        hasAllRecurring = false
         sut.presentNext(withAllowances = true, { false }) {}
         verify(notifications, never()).removeSettledOffers(any(), any())
     }
@@ -289,7 +291,6 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         sut.presentNext({ true }) { request, _ -> shown += request.key }
         assertEquals(listOf(payable().key), shown)
         verify(requests, never()).listedKeys()
-        verify(requests, never()).hasAllRecurring()
         sut.markShown(payable())
 
         sut.presentNext({ true }) { request, _ -> shown += request.key }
@@ -329,7 +330,6 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.incomingRequests()).doSuspendableAnswer { asked(listOf(payable())) }
         whenever(requests.recurringRequests()).doSuspendableAnswer { asked(emptyList()) }
         whenever(requests.listedKeys()).doSuspendableAnswer { asked(emptySet()) }
-        whenever(requests.hasAllRecurring()).doSuspendableAnswer { asked(true) }
         whenever(requests.destinations(any(), anyOrNull())).doSuspendableAnswer { asked(emptyList()) }
         val shown = mutableListOf<String>()
         val sut = presenter()

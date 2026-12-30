@@ -1032,7 +1032,7 @@ class PaykitWalletRequests internal constructor(
             dueChange.schedule(expiriesMs + proposalExpiriesMs + startsMs, nowMs)
         }
         // The clock can be set back since the read as well.
-        return PaykitRecurringRead(requests, minOf(read.atMs, nowMs))
+        return PaykitRecurringRead(requests, minOf(read.atMs, nowMs), hasAll = read.value.leftOut == 0uL)
     }
 
     /**
@@ -1372,12 +1372,6 @@ class PaykitWalletRequests internal constructor(
         if (recurring.leftOut + oneTime.leftOut > 0uL) return@withContext null
         val hidden = recurring.entries.filter { isBlocked(it, blocked) }.map { it.id }
         (oneTime.entries.map { it.id } + hidden).mapTo(due.toMutableSet()) { PaykitIncomingRequest.key(it) }
-    }
-
-    /** Whether Paykit can open every recurring request, so that one missing from [recurringRequests] is gone. */
-    suspend fun hasAllRecurring(): Boolean = withContext(ioDispatcher) {
-        val wallet = openWallet()
-        recurringRead.of(wallet).whole(wallet).leftOut == 0uL
     }
 
     // A payment ledger that can't be read doesn't empty the list.
@@ -4445,7 +4439,7 @@ suspend fun PaykitWalletRequests.payRequest(
 
 private fun PaykitRecurringRead.withPaidWaysOf(last: PaykitRecurringRead?): PaykitRecurringRead {
     val known = last?.requests.orEmpty().associate { it.key to it.periodsPaidWith }
-    return PaykitRecurringRead(requests.map { it.copy(periodsPaidWith = known[it.key].orEmpty()) }, atMs)
+    return PaykitRecurringRead(requests.map { it.copy(periodsPaidWith = known[it.key].orEmpty()) }, atMs, hasAll)
 }
 
 private object WithoutPaidWith : CoroutineContext.Element, CoroutineContext.Key<WithoutPaidWith> {
