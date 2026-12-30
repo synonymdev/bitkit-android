@@ -1694,25 +1694,15 @@ class OnchainWalletService @Inject constructor(
     }
 
     private suspend fun scan(open: OpenedWallet, stopGap: UInt) {
-        var isRestoreScan = false
-        try {
-            val scanned = try {
-                isRestoreScan = storeTurn.withLock {
-                    record(open).restoreFacts(open.wallet.loadedAccounts()).isScanOwed.also {
-                        if (it) open.restoreScans++
-                    }
-                }
-                scanAndRecord(open, stopGap)
-            } finally {
-                // From here on syncs are not refused any more: the drain is no part of the scan
-                open.calls.endScan()
-            }
-            // Also after a scan that failed: it may have stored events before it did
-            drain(open)
-            scanned.getOrThrow()
+        val scanned = try {
+            scanAndRecord(open, stopGap)
         } finally {
-            if (isRestoreScan) withContext(NonCancellable) { storeTurn.withLock { open.restoreScans-- } }
+            // From here on syncs are not refused any more: the drain is no part of the scan
+            open.calls.endScan()
         }
+        // Also after a scan that failed: it may have stored events before it did
+        drain(open)
+        scanned.getOrThrow()
     }
 
     private suspend fun scanAndRecord(open: OpenedWallet, stopGap: UInt): Result<OnchainSyncResult> {
@@ -1739,8 +1729,11 @@ class OnchainWalletService @Inject constructor(
                 val loaded = open.wallet.loadedAccounts()
                 val asked = open.stillAtFloor(before.atFloor)
                 updateRecord(open) {
+                    val isUnread = it.scanEventsUnread || it.isRestoreScanOwed(loaded)
                     it.scanned(stopGap, covered).synced(asked).completeWhenScanned(loaded).reached(result.tipHeight)
+                        .copy(scanEventsUnread = isUnread)
                 }
+                open.scansRecorded++
                 Logger.info("Ran full scan with stop gap '$stopGap' of '${covered.size}' accounts", context = TAG)
             }
         }
@@ -1756,11 +1749,13 @@ class OnchainWalletService @Inject constructor(
         val inTurn = OnchainEventTurn { read ->
             storeTurn.withLock {
                 if (opened !== open) throw OnchainWalletNotOpen()
-                read(restoreFacts(open))
+                read(record(open).restoreFacts(open.wallet.loadedAccounts()))
             }
         }
+        val scansBefore = open.scansRecorded
         return runSuspendCatching { pump.drain(open.wallet, open.walletIndex, inTurn) }
             .onSuccess {
+                scanEventsRead(open, scansBefore)
                 repairCpfpLinks(open)
                 if (it.skippedTxids.isEmpty()) return@onSuccess
                 Logger.error("Gave up '${it.skippedTxids.size}' on-chain events", context = TAG)
@@ -1768,12 +1763,16 @@ class OnchainWalletService @Inject constructor(
             .onFailure { Logger.warn("Failed to apply on-chain events: ${redacted(it)}", context = TAG) }
     }
 
-    // The record says that the scan of a restored wallet is over before its events are read. Until they are, another
-    // drain can read them too, and they are from before the scan. Guarded by storeTurn.
-    private suspend fun restoreFacts(open: OpenedWallet): OnchainRestoreFacts =
-        record(open).restoreFacts(open.wallet.loadedAccounts()).let {
-            if (open.restoreScans > 0) it.copy(isScanOwed = true) else it
-        }
+    // A drain read every event there was when it began. A scan that was recorded since can have left more, and its own
+    // drain ends the mark. One that cannot be written stays, and the next drain ends it.
+    private suspend fun scanEventsRead(open: OpenedWallet, scansBefore: Int) = withContext(NonCancellable) {
+        runSuspendCatching {
+            storeTurn.withLock {
+                if (opened !== open || open.scansRecorded != scansBefore) return@withLock
+                if (record(open).scanEventsUnread) updateRecord(open) { it.copy(scanEventsUnread = false) }
+            }
+        }.onFailure { Logger.warn("Failed to record that the scan was read: ${redacted(it)}", context = TAG) }
+    }
 
     // Runs at the end of every sync and of every owed scan. Takes storeTurn, so it must not be called with it held.
     private suspend fun hideUnlistedOnce(open: OpenedWallet) {
@@ -1957,8 +1956,9 @@ private class OpenedWallet(
     /** How often the import or a reservation raised a floor or began to. Guarded by the service's store turn. */
     var floorRaises = 0
 
-    /** The scans of a restored wallet whose events were not read to their end. Guarded by the service's store turn. */
-    var restoreScans = 0
+    /** Counts the scans on record, for a drain that has to know of one that ended meanwhile. */
+    @Volatile
+    var scansRecorded = 0
 
     /** What was listed when the running sync began, for a restored wallet before its scan. */
     @Volatile

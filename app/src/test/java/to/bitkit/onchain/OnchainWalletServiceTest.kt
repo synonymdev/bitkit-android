@@ -3129,6 +3129,72 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `events of a restore scan are from before it after a death or a failed drain, until one read them`() = test {
+        val first = wallet()
+        val second = wallet()
+        stubOpen(first, second)
+        val facts = mutableListOf<OnchainRestoreFacts>()
+        var isFailing = false
+        whenever(pump.drain(any(), any(), any())).doSuspendableAnswer { call ->
+            call.getArgument<OnchainEventTurn>(2).take { facts.add(it) }
+            if (isFailing) throw IOException("database")
+            OnchainEventDrainResult()
+        }
+        sut.wipeForSeed(0, isRestored = true)
+        sut.open(0)
+        assertEquals(false, floors()?.scanEventsUnread)
+        isFailing = true
+        assertTrue(sut.runOwedScan())
+        assertFalse(sut.facts().scanOwed)
+        assertEquals(true, floors()?.scanEventsUnread)
+
+        // The app died: the same files, nothing in memory
+        sut = service()
+        sut.open(0)
+        facts.clear()
+        assertFailsWith<IOException> { sut.drainEvents() }
+        assertEquals(listOf(true), facts.map { it.isScanOwed })
+        assertEquals(true, floors()?.scanEventsUnread)
+
+        isFailing = false
+        sut.drainEvents()
+        assertEquals(false, floors()?.scanEventsUnread)
+        facts.clear()
+        sut.drainEvents()
+        assertEquals(listOf(false), facts.map { it.isScanOwed })
+    }
+
+    @Test
+    fun `a drain that began before a restore scan was recorded does not end the mark of the scan`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        val early = Hold()
+        var isHeld = false
+        var isFailing = false
+        whenever(pump.drain(any(), any(), any())).doSuspendableAnswer {
+            if (isHeld) {
+                isHeld = false
+                early.pass()
+            } else if (isFailing) {
+                throw IOException("database")
+            }
+            OnchainEventDrainResult()
+        }
+        sut.wipeForSeed(0, isRestored = true)
+        sut.open(0)
+        isHeld = true
+        isFailing = true
+        val draining = async { sut.drainEvents() }
+        early.reached.await()
+        assertTrue(sut.runOwedScan())
+
+        early.release()
+        draining.await()
+
+        assertEquals(true, floors()?.scanEventsUnread)
+    }
+
+    @Test
     fun `a drain of a wallet that was opened again goes on with no other wallet`() = test {
         val first = wallet()
         val second = wallet()
