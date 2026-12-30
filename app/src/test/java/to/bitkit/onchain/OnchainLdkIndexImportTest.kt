@@ -1608,6 +1608,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
 
             ldkReadError = null
             ldkIndexes = listOf(index("native_segwit", ldkIndex))
+            clock.instant += OnchainWalletService.IMPORT_RETRY_INTERVAL
             sut.sync()
 
             assertFalse(sut.facts().importOwed)

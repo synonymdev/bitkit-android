@@ -1371,10 +1371,10 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             coinSelectAuto = true,
             coinSelectPreference = CoinSelectionPreference.Consolidate,
         )
-        whenever(backend.spendableOutputs()).doSuspendableAnswer { throw OnchainWalletException.Connection("refused") }
+        doSuspendableAnswer { throw OnchainWalletException.Connection("refused") }.whenever(backend).spendableOutputs()
         assertNull(sut.determineUtxosToSpend(1_000uL, 10uL, ADDRESS))
 
-        whenever(backend.spendableOutputs()).doSuspendableAnswer { throw CancellationException("left") }
+        doSuspendableAnswer { throw CancellationException("left") }.whenever(backend).spendableOutputs()
         assertFailsWith<CancellationException> { sut.determineUtxosToSpend(1_000uL, 10uL, ADDRESS) }
     }
 
