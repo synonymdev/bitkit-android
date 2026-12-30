@@ -29,7 +29,6 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.ChannelDataMigration
 import to.bitkit.App
 import to.bitkit.R
 import to.bitkit.data.ConnectionRecoveryOwnerChanged
@@ -650,15 +649,9 @@ class WalletViewModel @Inject constructor(
                 if (!backupOnly || (revision != null && appliedConnection != connection)) {
                     if (!backupOnly && !backupRepo.hasPendingWalletRestore()) _restoreState.update { it.countRetry() }
                     setInitNodeLifecycleState()
-                    migrationService.lockChannelMigration()
-                    try {
-                        val channelMigration = buildChannelMigrationIfAvailable()
-                        startNodeOwned(owner.walletIndex, channelMigration, isRestoreRetry = true) {
-                            startupSession.commitCurrentState { appliedConnection = connection }
-                        }.getOrThrow()
-                    } finally {
-                        migrationService.unlockChannelMigration()
-                    }
+                    startNodeOwned(owner.walletIndex, isRestoreRetry = true) {
+                        startupSession.commitCurrentState { appliedConnection = connection }
+                    }.getOrThrow()
                 }
             }
             if (backupOnly || backupRepo.hasPendingWalletRestore()) {
@@ -848,14 +841,6 @@ class WalletViewModel @Inject constructor(
         if (finished == null) Logger.warn("waitForRestoreIfNeeded timeout, proceeding anyway", context = TAG)
     }
 
-    private fun buildChannelMigrationIfAvailable(): ChannelDataMigration? =
-        migrationService.peekPendingChannelMigration()?.let { migration ->
-            ChannelDataMigration(
-                channelManager = migration.channelManager.map { it.toUByte() },
-                channelMonitors = migration.channelMonitors.map { monitor -> monitor.map { it.toUByte() } },
-            )
-        }
-
     private suspend fun startNode(walletIndex: Int = 0): Result<Unit> {
         val attempt = startupAttempt.incrementAndGet()
         var owner: WalletConnectionRecovery.Owner? = null
@@ -869,19 +854,13 @@ class WalletViewModel @Inject constructor(
                 val revision = session.replay()
                 onchainStarter.compareServer()
                 val connection = appliedConnection(admittedOwner, revision)
-                migrationService.lockChannelMigration()
-                try {
-                    // A skipped start of a running node cannot acknowledge a newly saved configuration.
-                    startNodeOwned(
-                        walletIndex,
-                        buildChannelMigrationIfAvailable(),
-                        isRestoreRetry = revision != null && appliedConnection != connection,
-                    ) {
-                        session.commitCurrentState { appliedConnection = connection }
-                    }.getOrThrow()
-                } finally {
-                    migrationService.unlockChannelMigration()
-                }
+                // A skipped start of a running node cannot acknowledge a newly saved configuration.
+                startNodeOwned(
+                    walletIndex,
+                    isRestoreRetry = revision != null && appliedConnection != connection,
+                ) {
+                    session.commitCurrentState { appliedConnection = connection }
+                }.getOrThrow()
                 revision
             }
             connectionRecovery.withOperation(admittedOwner) { session ->
@@ -895,7 +874,6 @@ class WalletViewModel @Inject constructor(
 
     private suspend fun startNodeOwned(
         walletIndex: Int,
-        channelMigration: ChannelDataMigration?,
         isRestoreRetry: Boolean,
         onStarted: suspend () -> Unit,
     ): Result<Unit> {
@@ -914,7 +892,6 @@ class WalletViewModel @Inject constructor(
         }
         val result = if (isRestoreRetry) {
             lightningRepo.restartNode(
-                channelMigration,
                 walletIndex,
                 shouldCancelPendingStop = false,
                 stopRequestsSeen = stopRequests,
@@ -922,7 +899,6 @@ class WalletViewModel @Inject constructor(
         } else {
             lightningRepo.start(
                 walletIndex,
-                channelMigration = channelMigration,
                 shouldCancelPendingStop = false,
                 stopRequestsSeen = stopRequests,
             )
@@ -930,9 +906,6 @@ class WalletViewModel @Inject constructor(
         return result
             .onSuccess {
                 onStarted()
-                if (channelMigration != null) {
-                    migrationService.consumePendingChannelMigration()
-                }
                 walletRepo.setWalletExistsState()
                 walletRepo.syncBalances()
                 if (_restoreState.value.isIdle()) {

@@ -50,10 +50,12 @@ class MigrationServiceTest : BaseUnitTest() {
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 
+    /** An earlier version set it once a node start took the channels of the files. */
+    private val channelsTakenKey = stringPreferencesKey("rnLocalChannelDataConsumed")
+
     @Test
-    fun `reset still warns after restart until a node takes the local channels`() = test {
+    fun `reset still warns after restart unless an earlier version took the local channels`() = test {
         withLegacyAppData { service, store, keyStore ->
-            service.migrateLdkData().getOrThrow()
             store.edit {
                 it[stringPreferencesKey(MigrationService.RN_MIGRATION_COMPLETED_KEY)] = "true"
                 it[stringPreferencesKey(MigrationService.RN_MIGRATION_CHECKED_KEY)] = "true"
@@ -62,12 +64,9 @@ class MigrationServiceTest : BaseUnitTest() {
 
             val restarted = legacyService(store, keyStore)
             assertTrue(restarted.isMigrationChecked())
-            assertNull(restarted.peekPendingChannelMigration())
             assertTrue(restarted.shouldWarnAboutChannelsOnReset())
-            assertNull(restarted.peekPendingChannelMigration())
 
-            restarted.migrateLdkData().getOrThrow()
-            restarted.consumePendingChannelMigration()
+            store.edit { it[channelsTakenKey] = "true" }
             assertTrue(restarted.hasRNLdkData())
             val afterStart = legacyService(store, keyStore)
             assertFalse(withContext(Dispatchers.IO) { afterStart.shouldWarnAboutChannelsOnReset() })
@@ -95,11 +94,12 @@ class MigrationServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `wipe removes the legacy seed, app state and the channel files a node start took`() = test {
+    fun `wipe removes the legacy seed, app state and the channel files an earlier version took`() = test {
         withLegacyAppData { service, store, keyStore ->
-            store.edit { it[stringPreferencesKey(MigrationService.RN_MIGRATION_COMPLETED_KEY)] = "true" }
-            service.migrateLdkData().getOrThrow()
-            service.consumePendingChannelMigration()
+            store.edit {
+                it[stringPreferencesKey(MigrationService.RN_MIGRATION_COMPLETED_KEY)] = "true"
+                it[channelsTakenKey] = "true"
+            }
 
             assertTrue(service.removeLegacyAppData().isSuccess)
 
@@ -107,7 +107,7 @@ class MigrationServiceTest : BaseUnitTest() {
             assertFalse(rnKeychainFile.exists())
             assertFalse(rnMmkvDir.exists())
             assertFalse(rnLdkDir.exists())
-            assertNull(store.data.first()[stringPreferencesKey("rnLocalChannelDataConsumed")])
+            assertNull(store.data.first()[channelsTakenKey])
         }
     }
 
@@ -142,9 +142,9 @@ class MigrationServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `wipe keeps the legacy channel files that no node start took`() = test {
+    fun `wipe keeps the legacy channel files that no earlier version took`() = test {
         withLegacyAppData { service, store, keyStore ->
-            // The migration completed in an earlier process, or failed to load its channel files, and left no evidence
+            // This version leaves the channel files unread, and an earlier one can have failed to load them
             store.edit { it[stringPreferencesKey(MigrationService.RN_MIGRATION_COMPLETED_KEY)] = "true" }
 
             service.removeLegacyAppData()
@@ -152,11 +152,6 @@ class MigrationServiceTest : BaseUnitTest() {
             verify(keyStore).deleteEntry("wallet0")
             assertFalse(rnKeychainFile.exists())
             assertFalse(rnMmkvDir.exists())
-            assertTrue(rnLdkDir.exists())
-
-            // Loaded, but the node start that takes them has not run
-            service.migrateLdkData().getOrThrow()
-            service.removeLegacyAppData()
             assertTrue(rnLdkDir.exists())
         }
     }

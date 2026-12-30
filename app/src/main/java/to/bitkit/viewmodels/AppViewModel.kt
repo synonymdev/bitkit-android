@@ -95,7 +95,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ClosureReason
 import org.lightningdevkit.ldknode.Event
 import to.bitkit.App
@@ -3220,43 +3219,6 @@ class AppViewModel @Inject constructor(
         migrationService.shouldWarnAboutChannelsOnReset()
     }
 
-    private fun buildChannelMigrationIfAvailable(): ChannelDataMigration? {
-        val migration = migrationService.peekPendingChannelMigration() ?: return null
-        return ChannelDataMigration(
-            channelManager = migration.channelManager.map { it.toUByte() },
-            channelMonitors = migration.channelMonitors.map { monitor -> monitor.map { it.toUByte() } },
-        )
-    }
-
-    private suspend fun applyPendingChannelMigration(): Boolean {
-        migrationService.lockChannelMigration()
-        try {
-            val channelMigration = buildChannelMigrationIfAvailable() ?: return true
-            lightningRepo.stop().onFailure {
-                Logger.error("Failed to stop node during remote restore restart", it, context = TAG)
-            }
-            if (lightningRepo.lightningState.value.nodeLifecycleState.isRunningOrStarting()) {
-                Logger.error("Node still running, pending channel migration was not applied", context = TAG)
-                return false
-            }
-            delay(REMOTE_RESTORE_NODE_RESTART_DELAY_MS)
-            var applied = false
-            lightningRepo.start(channelMigration = channelMigration, shouldRetry = false)
-                .onSuccess {
-                    migrationService.consumePendingChannelMigration()
-                    walletRepo.syncNodeAndWallet()
-                    walletRepo.syncBalances()
-                    applied = true
-                }
-                .onFailure { e ->
-                    Logger.error("Failed to restart node after remote restore", e, context = TAG)
-                }
-            return applied
-        } finally {
-            migrationService.unlockChannelMigration()
-        }
-    }
-
     private suspend fun completeMigration() {
         if (isCompletingMigration) return
         isCompletingMigration = true
@@ -3266,11 +3228,6 @@ class AppViewModel @Inject constructor(
                 Logger.warn("Failed to get payments during migration: $e", e, context = TAG)
             }
             activityRepo.markAllUnseenActivitiesAsSeen()
-
-            if (!applyPendingChannelMigration()) {
-                finishMigrationWithError()
-                return@runCatching
-            }
 
             walletRepo.syncNodeAndWallet()
                 .onSuccess { finishMigrationSuccessfully() }
@@ -11861,7 +11818,6 @@ class AppViewModel @Inject constructor(
         private const val MIGRATION_LOADING_TIMEOUT_MS = 120_000L
         private const val POST_RESTORE_PRUNE_DELAY_MS = 30_000L
         private const val MIGRATION_AUTH_RESET_DELAY_MS = 500L
-        private const val REMOTE_RESTORE_NODE_RESTART_DELAY_MS = 500L
         private const val AUTH_CHECK_INITIAL_DELAY_MS = 1000L
         private const val AUTH_CHECK_SPLASH_DELAY_MS = 500L
         private const val ADDRESS_VALIDATION_DEBOUNCE_MS = 1000L

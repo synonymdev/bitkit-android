@@ -30,7 +30,6 @@ import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.Bolt11InvoiceDescription
 import org.lightningdevkit.ldknode.BuildException
 import org.lightningdevkit.ldknode.Builder
-import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Config
 import org.lightningdevkit.ldknode.ElectrumSyncConfig
@@ -267,20 +266,13 @@ class LightningService internal constructor(
     suspend fun setup(
         walletIndex: Int,
         customServerUrl: String? = null,
-        channelMigration: ChannelDataMigration? = null,
     ) {
         awaitNodeRelease()
         Logger.debug("Building node…", context = TAG)
 
         val config = config(walletIndex)
         val monitor = NodeRuntimeMonitor()
-        val builtNode = build(
-            walletIndex,
-            customServerUrl,
-            config,
-            monitor,
-            channelMigration,
-        )
+        val builtNode = build(walletIndex, customServerUrl, config, monitor)
         currentWalletIndex = walletIndex
         runtimeMonitor = monitor
         isStartTried = false
@@ -301,10 +293,9 @@ class LightningService internal constructor(
         customServerUrl: String?,
         config: Config,
         runtimeMonitor: NodeRuntimeMonitor,
-        channelMigration: ChannelDataMigration? = null,
     ): Node = ServiceQueue.LDK.background(ldkQueue) {
         try {
-            buildNode(walletIndex, customServerUrl, config, runtimeMonitor, channelMigration)
+            buildNode(walletIndex, customServerUrl, config, runtimeMonitor)
         } catch (e: BuildException) {
             throw LdkError(e)
         }
@@ -316,7 +307,6 @@ class LightningService internal constructor(
         customServerUrl: String?,
         config: Config,
         runtimeMonitor: NodeRuntimeMonitor,
-        channelMigration: ChannelDataMigration?,
     ): Node {
         val storedSettings = settingsStore.data.first()
         val settings = storedSettings.withRequiredNativeSegwitMonitoring()
@@ -338,14 +328,6 @@ class LightningService internal constructor(
             setScoringFeeParams(scorerFeeParameters())
             setAddressType(selectedType)
             setAddressTypesToMonitor(monitoredTypes)
-
-            if (channelMigration != null) {
-                setChannelDataMigration(channelMigration)
-                Logger.info(
-                    "Applied channel migration: ${channelMigration.channelMonitors.size} monitors",
-                    context = "Migration"
-                )
-            }
         }
         val vssStoreId = applyWalletSecrets(builder, walletIndex)
         try {

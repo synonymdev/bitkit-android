@@ -294,7 +294,6 @@ import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.services.PaykitSdkService
-import to.bitkit.services.PendingChannelMigration
 import to.bitkit.services.PublicEndpointSync
 import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
@@ -11614,61 +11613,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(lightningRepo, never()).getPayments()
         verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(anyOrNull())
         verify(migrationService, never()).cleanupAfterMigration()
-    }
-
-    @Test
-    fun `migration completion rechecks pending channels after startup releases the lock`() = test {
-        (lightningRepo.lightningState as MutableStateFlow<LightningState>).value =
-            LightningState(nodeLifecycleState = NodeLifecycleState.Running)
-        val startup = CompletableDeferred<Unit>()
-        whenever(migrationService.lockChannelMigration()).doSuspendableAnswer { startup.await() }
-        whenever(migrationService.needsPostMigrationSync()).thenReturn(true)
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
-        whenever(activityRepo.markAllUnseenActivitiesAsSeen()).thenReturn(Result.success(Unit))
-        whenever(migrationService.peekPendingChannelMigration()).thenReturn(
-            PendingChannelMigration(byteArrayOf(1), listOf(byteArrayOf(2))),
-        )
-
-        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
-        runCurrent()
-        verify(lightningRepo, never()).stop()
-        whenever(migrationService.peekPendingChannelMigration()).thenReturn(null)
-        whenever(walletRepo.syncNodeAndWallet()).thenReturn(Result.success(Unit))
-        startup.complete(Unit)
-        advanceUntilIdle()
-
-        verify(lightningRepo, never()).stop()
-        verify(migrationService).unlockChannelMigration()
-        verify(migrationService).setNeedsPostMigrationSync(false)
-    }
-
-    @Test
-    fun `pending channel migration is kept when the node stays running after stop`() = test {
-        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
-        whenever(lightningRepo.lightningState).thenReturn(nodeState)
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
-        whenever(lightningRepo.stop()).thenReturn(Result.success(Unit))
-        whenever(activityRepo.markAllUnseenActivitiesAsSeen()).thenReturn(Result.success(Unit))
-        whenever(migrationService.needsPostMigrationSync()).thenReturn(true)
-        whenever(migrationService.peekPendingChannelMigration()).thenReturn(
-            PendingChannelMigration(byteArrayOf(1), listOf(byteArrayOf(2))),
-        )
-
-        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
-        advanceUntilIdle()
-
-        verify(lightningRepo, never()).start(
-            any(),
-            anyOrNull(),
-            any(),
-            anyOrNull(),
-            anyOrNull(),
-            anyOrNull(),
-            any(),
-            any(),
-            anyOrNull(),
-        )
-        verify(migrationService, never()).consumePendingChannelMigration()
     }
 
     @Test

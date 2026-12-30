@@ -1,7 +1,6 @@
 package to.bitkit.services
 
 import android.content.Context
-import androidx.annotation.VisibleForTesting
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -21,7 +20,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -116,9 +114,8 @@ class MigrationService internal constructor(
         private const val RN_RETRY_SCHEDULE_KEY = "rnMigrationRetrySchedule"
         private const val RN_PENDING_TRANSFERS_KEY = "rnPendingTransfers"
         private const val RN_PENDING_BOOSTS_KEY = "rnPendingBoosts"
-        private const val RN_CHANNEL_RECOVERY_CHECKED_KEY = "rnChannelRecoveryChecked"
 
-        /** Set once a node start took the channels of the RN app's channel files, then no longer their only copy. */
+        /** Set by earlier versions once a node start took the channels of the RN app's files, no longer their only copy. */
         private const val RN_LOCAL_CHANNEL_DATA_CONSUMED_KEY = "rnLocalChannelDataConsumed"
 
         /** Show the warning if the migration store cannot confirm the handoff in time. */
@@ -129,12 +126,6 @@ class MigrationService internal constructor(
         private const val RN_WALLET_NAME = "wallet0"
         private const val MS_PER_SEC = 1000
     }
-
-    private val channelMigrationMutex = Mutex()
-
-    suspend fun lockChannelMigration() = channelMigrationMutex.lock()
-
-    fun unlockChannelMigration() = channelMigrationMutex.unlock()
 
     @Inject
     constructor(
@@ -165,34 +156,10 @@ class MigrationService internal constructor(
 
     fun setShowingMigrationLoading(value: Boolean) = _isShowingMigrationLoading.update { value }
 
-    @Volatile
-    private var pendingChannelMigration: PendingChannelMigration? = null
-
-    @Volatile
-    private var localChannelMigration: PendingChannelMigration? = null
-
-    /** Takes the channel migration a node start applied. */
-    suspend fun consumePendingChannelMigration(): PendingChannelMigration? {
-        val migration = pendingChannelMigration ?: return null
-        pendingChannelMigration = null
-        if (migration === localChannelMigration) markLocalChannelDataConsumed()
-        return migration
-    }
-
-    private suspend fun markLocalChannelDataConsumed() {
-        localChannelMigration = null
-        runSuspendCatching {
-            rnMigrationStore.edit { it[stringPreferencesKey(RN_LOCAL_CHANNEL_DATA_CONSUMED_KEY)] = "true" }
-        }.onFailure { Logger.warn("Failed to record that the node took the RN channel files", it, context = TAG) }
-    }
-
     suspend fun shouldWarnAboutChannelsOnReset(): Boolean {
-        if (peekPendingChannelMigration() != null) return true
         if (!hasRNLdkData()) return false
         return withTimeoutOrNull(CHANNEL_CHECK_TIMEOUT) { !hasTakenLocalChannels() } ?: true
     }
-
-    fun peekPendingChannelMigration(): PendingChannelMigration? = pendingChannelMigration
 
     @Volatile
     private var pendingRemoteTransfers: Map<String, String>? = null
@@ -354,10 +321,6 @@ class MigrationService internal constructor(
                 Logger.debug("Cannot cleanup: pending metadata/transfers/boosts exists", context = TAG)
                 return false
             }
-            if (peekPendingChannelMigration() != null) {
-                Logger.debug("Cannot cleanup: pending channel migration exists", context = TAG)
-                return false
-            }
             return true
         }
 
@@ -392,17 +355,6 @@ class MigrationService internal constructor(
         rnMigrationStore.edit { it[key] = "true" }
     }
 
-    suspend fun isChannelRecoveryChecked(): Boolean {
-        val key = stringPreferencesKey(RN_CHANNEL_RECOVERY_CHECKED_KEY)
-        return rnMigrationStore.data.first()[key] == "true"
-    }
-
-    suspend fun markChannelRecoveryChecked() {
-        val key = stringPreferencesKey(RN_CHANNEL_RECOVERY_CHECKED_KEY)
-        rnMigrationStore.edit { it[key] = "true" }
-        Logger.info("markChannelRecoveryChecked", context = TAG)
-    }
-
     suspend fun hasRNWalletData(): Boolean {
         val mnemonic = loadStringFromRNKeychain(RNKeychainKey.MNEMONIC)
         if (mnemonic?.isNotEmpty() == true) return true
@@ -431,12 +383,6 @@ class MigrationService internal constructor(
 
         if (seedMigrated) {
             migratePin()
-
-            if (hasRNLdkData()) {
-                migrateLdkData().onFailure {
-                    Logger.warn("LDK data migration failed, continuing with other migrations: $it", it, context = TAG)
-                }
-            }
 
             if (hasRNMmkvData()) {
                 migrateMMKVData()
@@ -496,39 +442,6 @@ class MigrationService internal constructor(
         }
 
         keychain.saveString(Keychain.Key.PIN.name, pin)
-    }
-
-    @VisibleForTesting
-    internal fun migrateLdkData() = runCatching {
-        val accountPath = buildRnLdkAccountPath()
-        val managerPath = File(accountPath, "channel_manager.bin")
-
-        if (!managerPath.exists()) {
-            Logger.warn("LDK channel_manager.bin not found at ${managerPath.path}", context = TAG)
-            return@runCatching
-        }
-
-        val managerData = managerPath.readBytes()
-        val monitors = mutableListOf<ByteArray>()
-
-        val channelsPath = File(accountPath, "channels")
-        val monitorsPath = File(accountPath, "monitors")
-        val monitorDir = if (channelsPath.exists()) channelsPath else monitorsPath
-
-        monitorDir.takeIf { it.exists() }?.listFiles()?.forEach { file ->
-            if (file.name.endsWith(".bin")) {
-                monitors.add(file.readBytes())
-            }
-        }
-
-        val migration = PendingChannelMigration(
-            channelManager = managerData,
-            channelMonitors = monitors,
-        )
-        localChannelMigration = migration
-        pendingChannelMigration = migration
-    }.onFailure {
-        Logger.error("Failed to migrate LDK data: $it", it, context = TAG)
     }
 
     fun loadRNMmkvData(): Map<String, String>? = runCatching {
@@ -1170,8 +1083,8 @@ class MigrationService internal constructor(
     /**
      * Removes the RN app's seed, passphrase and PIN, and its app state, for a wipe, after which nothing reads them.
      * Fails when its keystore keys or keychain file remain, as they hold the seed; the rest is best effort. Its channel
-     * files go only on evidence that a node start took their channels. Without it, as after a migration that failed,
-     * was killed or ran before that evidence was kept, they may be the only copy of the channel monitors.
+     * files go only on evidence that a node start of an earlier version took their channels. Without it they may be the
+     * only copy of the channel monitors: this version leaves them unread.
      */
     suspend fun removeLegacyAppData(): Result<Unit> {
         val secretsRemoved = runSuspendCatching {
@@ -1188,8 +1101,7 @@ class MigrationService internal constructor(
     private suspend fun hasTakenLocalChannels(): Boolean = runSuspendCatching {
         val preferences = rnMigrationStore.data.first()
         preferences[stringPreferencesKey(RN_MIGRATION_COMPLETED_KEY)] == "true" &&
-            preferences[stringPreferencesKey(RN_LOCAL_CHANNEL_DATA_CONSUMED_KEY)] == "true" &&
-            peekPendingChannelMigration() == null
+            preferences[stringPreferencesKey(RN_LOCAL_CHANNEL_DATA_CONSUMED_KEY)] == "true"
     }.getOrDefault(false)
 
     private suspend fun removeTakenLegacyChannelFiles() {
@@ -1614,29 +1526,6 @@ class MigrationService internal constructor(
             result["blocks"] = blocksOptions.toString().encodeToByteArray()
         }
 
-        return result
-    }
-}
-
-data class PendingChannelMigration(
-    val channelManager: ByteArray,
-    val channelMonitors: List<ByteArray>,
-) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (javaClass != other?.javaClass) return false
-
-        other as PendingChannelMigration
-
-        if (!channelManager.contentEquals(other.channelManager)) return false
-        if (channelMonitors != other.channelMonitors) return false
-
-        return true
-    }
-
-    override fun hashCode(): Int {
-        var result = channelManager.contentHashCode()
-        result = 31 * result + channelMonitors.hashCode()
         return result
     }
 }
