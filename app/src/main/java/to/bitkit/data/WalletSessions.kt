@@ -108,6 +108,8 @@ class WalletSessions @Inject constructor() {
     suspend fun <T> boundResult(block: suspend CoroutineScope.() -> Result<T>): Result<T> = try {
         bound(block)
     } catch (e: WalletSessionEnded) {
+        // A caller of the same wallet is cancelled too, so it stops here instead of handling a failure.
+        currentCoroutineContext().ensureActive()
         Result.failure(e)
     }
 
@@ -162,7 +164,8 @@ class WalletSessions @Inject constructor() {
         block: suspend CoroutineScope.() -> T,
     ): Deferred<T> {
         val session = WalletSession.ofCaller ?: current
-        val deferred = scope.async(context + session, start, block)
+        // Work of an ended wallet must not begin, which any other start could do before it is cancelled.
+        val deferred = scope.async(context + session, if (session.isEnded) CoroutineStart.LAZY else start, block)
         if (session.track(deferred)) deferred.start() else deferred.cancel()
         return deferred
     }

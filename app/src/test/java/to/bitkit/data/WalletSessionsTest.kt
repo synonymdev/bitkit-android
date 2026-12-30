@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
 import org.junit.Test
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import kotlin.test.assertEquals
@@ -60,6 +61,23 @@ class WalletSessionsTest : BaseUnitTest() {
         work.await()
 
         assertFalse(hasFollowUpRun)
+    }
+
+    @Test
+    fun `stopped work never handles the wipe as a failure`() = test {
+        val finish = CompletableDeferred<Unit>()
+        var hasFailed = false
+        val work = sut.launchIn(this) {
+            withContext(NonCancellable) { finish.await() }
+            runSuspendCatching { WalletSession.requireCallerActive() }.onFailure { hasFailed = true }
+            sut.boundResult { Result.success(Unit) }.onFailure { hasFailed = true }
+        }
+
+        sut.end()
+        finish.complete(Unit)
+        work.join()
+
+        assertFalse(hasFailed)
     }
 
     @Test

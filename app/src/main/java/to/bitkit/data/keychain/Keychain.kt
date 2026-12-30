@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import to.bitkit.async.BaseCoroutineScope
 import to.bitkit.data.AppDb
+import to.bitkit.data.WalletSession
+import to.bitkit.data.WalletSessionEnded
 import to.bitkit.data.boundToWallet
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.fromBase64
@@ -25,6 +27,7 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 
 @VisibleForTesting
@@ -158,11 +161,13 @@ class Keychain @Inject constructor(
         fun upsert(key: String, value: ByteArray) {
             try {
                 val encryptedValue = encrypt(key, value, blockingSnapshot)
-                runBlocking {
+                runBlocking(WalletSession.ofCaller ?: EmptyCoroutineContext) {
                     keychain.edit { it[key.indexedBlocking] = encryptedValue }
                 }
             } catch (c: CancellationException) {
                 throw c
+            } catch (e: WalletSessionEnded) {
+                throw e
             } catch (t: Throwable) {
                 throw KeychainError.FailedToSave(key, cause = t)
             }
@@ -171,11 +176,13 @@ class Keychain @Inject constructor(
 
         fun delete(key: String) {
             try {
-                runBlocking {
+                runBlocking(WalletSession.ofCaller ?: EmptyCoroutineContext) {
                     keychain.edit { it.remove(key.indexedBlocking) }
                 }
             } catch (c: CancellationException) {
                 throw c
+            } catch (e: WalletSessionEnded) {
+                throw e
             } catch (t: Throwable) {
                 throw KeychainError.FailedToDelete(key, cause = t)
             }
@@ -193,6 +200,8 @@ class Keychain @Inject constructor(
             keychain.edit { it[key.indexed] = encryptedValue }
         } catch (c: CancellationException) {
             throw c
+        } catch (e: WalletSessionEnded) {
+            throw e
         } catch (t: Throwable) {
             throw KeychainError.FailedToSave(key, cause = t)
         }
@@ -213,6 +222,8 @@ class Keychain @Inject constructor(
             keychain.edit { it[indexedKey] = encryptedValue }
         } catch (c: CancellationException) {
             throw c
+        } catch (e: WalletSessionEnded) {
+            throw e
         } catch (t: Throwable) {
             throw KeychainError.FailedToSave(key, cause = t)
         }
@@ -232,6 +243,8 @@ class Keychain @Inject constructor(
             keychain.edit { it.remove(indexedKey) }
         } catch (c: CancellationException) {
             throw c
+        } catch (e: WalletSessionEnded) {
+            throw e
         } catch (t: Throwable) {
             throw KeychainError.FailedToDelete(key, cause = t)
         }
@@ -287,6 +300,8 @@ class Keychain @Inject constructor(
             keychain.edit { it[WIPE_PENDING] = intent }
         } catch (c: CancellationException) {
             throw c
+        } catch (e: WalletSessionEnded) {
+            throw e
         } catch (t: Throwable) {
             throw KeychainError.FailedToSave(WIPE_PENDING.name, cause = t)
         }
@@ -299,6 +314,8 @@ class Keychain @Inject constructor(
             keychain.edit { it.remove(WIPE_PENDING) }
         } catch (c: CancellationException) {
             throw c
+        } catch (e: WalletSessionEnded) {
+            throw e
         } catch (t: Throwable) {
             throw KeychainError.FailedToDelete(WIPE_PENDING.name, cause = t)
         }
