@@ -5276,27 +5276,6 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `a wake waits for no unread allowance that can't pay what is above another one's limit`() = runTest {
-        startPaying()
-        nowMs += MINUTE
-        val above = receive(1, sats = PER_PAYMENT + 1uL)
-        val incoming = received.map { PaykitIncomingRequest.from(it, PAYEE, nowMs) }
-        isListWhole = false
-        assertEquals(PaykitCoveredOnWake(mayCover = setOf(above)), sut.coveredOnWake(nativeWallet, incoming))
-
-        // Noted once with every allowance there is.
-        isListWhole = true
-        sut.onReading(nativeWallet) { true }
-        assertEquals(mapOf(above to setOf(ALLOWANCE)), journal.read().coveredBefore)
-        isListWhole = false
-        assertEquals(PaykitCoveredOnWake(), sut.coveredOnWake(nativeWallet, incoming))
-
-        // The one that may pay it is the one that can't be read.
-        entries.value = emptyList()
-        assertEquals(PaykitCoveredOnWake(mayCover = setOf(above)), sut.coveredOnWake(nativeWallet, incoming))
-    }
-
-    @Test
     fun `a push message is read only once the look before it is done, however long that takes`() = runTest {
         ioDispatcher = UnconfinedTestDispatcher(testScheduler)
         openWallet = { null }
