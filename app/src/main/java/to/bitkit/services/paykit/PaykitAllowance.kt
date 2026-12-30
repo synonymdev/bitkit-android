@@ -365,13 +365,13 @@ data class PaykitListedAllowances(
     val isWhole: Boolean = hasAll,
 ) {
     companion object {
-        /** What [read] lists, or that there is none while Allowances are off, also once that comes during the read. */
+        /** What [read] lists, null while Allowances are off, also once that comes during the read. */
         suspend fun whileOn(
             areOn: suspend () -> Boolean,
             read: suspend () -> PaykitListedAllowances,
-        ): PaykitListedAllowances {
+        ): PaykitListedAllowances? {
             val listed = if (areOn()) read() else null
-            return listed?.takeIf { areOn() } ?: PaykitListedAllowances(emptyList(), hasAll = true)
+            return listed?.takeIf { areOn() }
         }
     }
 }

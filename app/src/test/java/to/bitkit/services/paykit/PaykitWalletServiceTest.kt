@@ -15378,15 +15378,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             val allowance = PaykitOffer(PaykitOffer.Kind.ALLOWANCE, "a", BOB)
             // Those of a blocked contact can wait again.
             val blockedId = PaykitIncomingRequest.key(left.first().id)
-            val proposals = PaykitWakeOffers(
+            val subscriptions = PaykitOfferList(
+                kind = PaykitOffer.Kind.SUBSCRIPTION,
                 waiting = listOf(subscription),
+                listed = (left + open).map { "subscription:${PaykitIncomingRequest.key(it.id)}" }.toSet(),
+            )
+            val asks = PaykitOfferList(
+                kind = PaykitOffer.Kind.ALLOWANCE,
+                waiting = listOf(allowance),
+                listed = (others + asked).map { "allowance:${it.id}" }.toSet(),
+            )
+            val proposals = PaykitWakeOffers(
+                subscriptions = subscriptions,
+                allowances = null,
                 open = setOf(subscription.key, "subscription:$blockedId"),
                 hasAll = true,
             )
-            val all = PaykitWakeOffers(
-                waiting = listOf(subscription, allowance),
+            val all = proposals.copy(
+                allowances = asks,
                 open = proposals.open + setOf("allowance:a", "allowance:b"),
-                hasAll = true,
             )
             assertEquals(all, sut.offersOnWake(wallet))
             areAllowancesEnabled.value = false
@@ -15404,12 +15414,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             for (hasAll in listOf(false, true)) {
                 val lacking = PaykitListedAllowances(others + asked, hasAll, isWhole = false)
                 doReturn(lacking).whenever(allowances).listed(wallet)
-                assertEquals(all.copy(hasAll = hasAll, isWhole = false), sut.offersOnWake(wallet))
+                val expected = all.copy(allowances = asks.copy(isWhole = false), hasAll = hasAll)
+                assertEquals(expected, sut.offersOnWake(wallet))
             }
             whenever(allowances.listed(wallet)).thenReturn(PaykitListedAllowances(others + asked, hasAll = true))
             whenever(wallet.recurringRequests())
                 .thenReturn(recurringRequestList(open, *left.toTypedArray(), leftOut = 1uL))
-            assertEquals(all.copy(hasAll = false, isWhole = false), sut.offersOnWake(wallet))
+            val lacking = all.copy(subscriptions = subscriptions.copy(isWhole = false), hasAll = false)
+            assertEquals(lacking, sut.offersOnWake(wallet))
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open, complete = false))
             assertNull(sut.offersOnWake(wallet))
         }

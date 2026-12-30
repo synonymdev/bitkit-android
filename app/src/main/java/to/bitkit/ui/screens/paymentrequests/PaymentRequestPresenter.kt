@@ -33,6 +33,7 @@ import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitListedAllowances
 import to.bitkit.services.paykit.PaykitOffer
+import to.bitkit.services.paykit.PaykitOfferList
 import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitRecurringRead
 import to.bitkit.services.paykit.PaykitRequestNotifications
@@ -44,6 +45,7 @@ import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.allDuePayments
 import to.bitkit.services.paykit.destinationsOf
 import to.bitkit.services.paykit.toOffer
+import to.bitkit.services.paykit.toOfferList
 import to.bitkit.services.paykit.toProposals
 import to.bitkit.services.paykit.withoutPaidWith
 import to.bitkit.utils.Logger
@@ -253,9 +255,9 @@ class PaymentRequestPresenter internal constructor(
                 entries.firstOrNull { it.toOffer().key == key }?.let(PaykitNextToOpen::Subscription) to isWhole
             }
 
-            PaykitOffer.Kind.ALLOWANCE -> listedAllowances(areAllowancesOn).run {
-                entries.firstOrNull { it.waitsForUser && it.toOffer().key == key }
-                    ?.let(PaykitNextToOpen::Allowance) to isWhole
+            PaykitOffer.Kind.ALLOWANCE -> listedAllowances(areAllowancesOn).let { listed ->
+                listed?.entries.orEmpty().firstOrNull { it.waitsForUser && it.toOffer().key == key }
+                    ?.let(PaykitNextToOpen::Allowance) to (listed?.isWhole != false)
             }
         }
         found ?: PaykitNextToOpen.GoneOffer(kind).takeIf { isWhole }
@@ -264,7 +266,7 @@ class PaymentRequestPresenter internal constructor(
         null
     }
 
-    private suspend fun listedAllowances(areOn: suspend () -> Boolean): PaykitListedAllowances =
+    private suspend fun listedAllowances(areOn: suspend () -> Boolean): PaykitListedAllowances? =
         PaykitListedAllowances.whileOn(areOn) { allowances.listed() }
 
     /**
@@ -364,23 +366,24 @@ class PaymentRequestPresenter internal constructor(
         if (gone.isNotEmpty()) updateShown(identity, started) { it - gone.toSet() }
     }
 
-    // Takes away those of the [notified] offers that wait no more, unless one that can't be read may still do.
+    // Takes away those of the [notified] offers that wait no more, each by the list of its own kind.
     private suspend fun removeSettledOffers(
         notified: Set<String>,
         recurring: PaykitRecurringRead,
         areAllowancesOn: suspend () -> Boolean,
     ) {
-        if (notified.isEmpty() || !recurring.hasAll) return
-        val waiting = runSuspendCatching {
-            val asked = listedAllowances(areAllowancesOn)
-            if (!asked.isWhole) return@runSuspendCatching null
-            recurring.requests.toProposals(clock.now()).map { it.toOffer() } +
-                asked.entries.filter { it.waitsForUser }.map { it.toOffer() }
-        }.getOrElse {
+        if (notified.isEmpty()) return
+        notifications.removeSettledOffers(notified, recurring.requests.toOfferList(clock.now(), recurring.hasAll))
+        if (notified.none { PaykitOffer.kindOf(it) == PaykitOffer.Kind.ALLOWANCE }) return
+        val asked = runSuspendCatching { listedAllowances(areAllowancesOn) }.getOrElse {
             if (it !is PaykitWalletClosedError) Logger.warn("Failed to read which offers are left", it, context = TAG)
             return
-        } ?: return
-        notifications.removeSettledOffers(notified, waiting)
+        }
+        // While Allowances are off, none waits.
+        notifications.removeSettledOffers(
+            notified,
+            asked?.toOfferList() ?: PaykitOfferList(PaykitOffer.Kind.ALLOWANCE),
+        )
     }
 
     // Nothing opens over a request open to pay or a payment by hand the user waits for, whose review and answer would
@@ -435,7 +438,8 @@ class PaymentRequestPresenter internal constructor(
             if (!areAllowancesOn() || isNotificationTapped()) return false
             val asked = runSuspendCatching {
                 val last = allowances.allowances(isShared = true).filter { it.isAnswerable && it.isAllower }
-                if (last.isEmpty()) last else listedAllowances(areAllowancesOn).entries.filter { it.waitsForUser }
+                val listed = if (last.isEmpty()) null else listedAllowances(areAllowancesOn)
+                listed?.entries.orEmpty().filter { it.waitsForUser }
             }.getOrElse {
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load Allowances", it, context = TAG)
                 return false

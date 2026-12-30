@@ -114,8 +114,9 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     private var hasAllOffers = true
     private var isWhole = true
 
-    // The offers of a blocked contact.
+    // The offers of a blocked contact, and those that are listed as over.
     private var heldBack = emptyList<PaykitOffer>()
+    private var over = emptyList<PaykitOffer>()
     private val walletService = mock<PaykitWalletService> {
         on { nativeWallet } doAnswer { openWallet }
         on { canOpen() } doReturn true
@@ -441,7 +442,27 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         hasAllOffers = true
         whenever(requests.listedKeys()).thenReturn(listed.map { it.key }.toSet())
         assertTrue(sut(WAKE).isSuccess)
-        val left = told.filter { PaykitOffer.kindOf(it) != null }.toSet() + listed.single().key
+        val left = told.filter { PaykitOffer.kindOf(it) == PaykitOffer.Kind.ALLOWANCE }.toSet() +
+            listOf(listed.single().key, offers.orEmpty().first().key)
+        assertEquals(left, notifications.allNotifications.map(::tapped).toSet())
+        assertEquals(left, notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `an offer listed as over loses its alert though others can't be read`() = test {
+        val ended = listOf(subscription("a"), allowance("a"))
+        val waiting = listOf(subscription("b"), allowance("b"))
+        offers = ended + waiting
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals(5, notifications.size())
+
+        hasAllOffers = false
+        isWhole = false
+        offers = listOf(subscription("b"))
+        over = ended
+        assertTrue(sut(WAKE).isFailure)
+
+        val left = setOf(request(1).key, "subscription:b", "allowance:b")
         assertEquals(left, notifications.allNotifications.map(::tapped).toSet())
         assertEquals(left, notifiedRequests.load(ALICE))
     }
@@ -833,7 +854,18 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     )
 
     private fun foundOffers() = offers?.let { waiting ->
-        PaykitWakeOffers(waiting, (waiting + heldBack).map { it.key }.toSet(), hasAllOffers, isWhole)
+        fun list(kind: PaykitOffer.Kind, isWhole: Boolean) = PaykitOfferList(
+            kind = kind,
+            waiting = waiting.filter { it.kind == kind },
+            listed = (waiting + heldBack + over).map { it.key }.toSet(),
+            isWhole = isWhole,
+        )
+        PaykitWakeOffers(
+            subscriptions = list(PaykitOffer.Kind.SUBSCRIPTION, isWhole = hasAllOffers),
+            allowances = list(PaykitOffer.Kind.ALLOWANCE, isWhole).takeIf { areAllowancesOn.value },
+            open = (waiting + heldBack).map { it.key }.toSet(),
+            hasAll = hasAllOffers,
+        )
     }
 
     private fun request(seed: Int) = PaykitIncomingRequest(

@@ -41,6 +41,7 @@ import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitListedAllowances
 import to.bitkit.services.paykit.PaykitListedProposals
 import to.bitkit.services.paykit.PaykitOffer
+import to.bitkit.services.paykit.PaykitOfferList
 import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitRequestNotifications
 import to.bitkit.services.paykit.PaykitRequestsError
@@ -101,6 +102,9 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     private val notifications = mock<PaykitRequestNotifications> {
         on { posted() } doAnswer { posted }
         on { postedOffers() } doAnswer { postedOffers }
+        on { removeSettledOffers(any(), any()) } doAnswer {
+            postedOffers -= it.getArgument<Set<String>>(0).filter(it.getArgument<PaykitOfferList>(1)::isOver).toSet()
+        }
     }
 
     private var checks: List<PaykitPaymentCheck>? = emptyList()
@@ -175,40 +179,42 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         }
 
     @Test
-    fun `each read takes away the notifications of answered offers, unless one of them can't be read`() = test {
+    fun `each read takes away the notifications of answered offers, by the list of each kind alone`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         val proposal = proposal()
-        whenever(requests.recurringRequests()).thenReturn(listOf(proposal, proposal(3).copy(isSubscribed = true)))
-        val asked = allowance("4")
-        val listed = listOf(asked, allowance("5", lifecycle = AllowanceStatus.ACCEPTED))
-        whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listed, hasAll = true))
+        val accepted = proposal(3).copy(isSubscribed = true)
+        whenever(requests.recurringRequests()).thenReturn(listOf(proposal, accepted))
+        var asks = PaykitListedAllowances(
+            listOf(allowance("4"), allowance("5", lifecycle = AllowanceStatus.ACCEPTED)),
+            hasAll = false,
+        )
+        whenever(allowances.listed()).thenAnswer { asks }
         // A one-time request that can't be read says nothing of the offers.
         whenever(requests.listedKeys()).thenReturn(null)
-        postedOffers = setOf("1")
+        hasAllRecurring = false
+        val waiting = setOf("subscription:${proposal.key}", "allowance:4")
+        val missing = setOf("subscription:missing", "allowance:missing")
+        val all = waiting + missing + setOf("subscription:${accepted.key}", "allowance:5")
+        postedOffers = all
         val sut = presenter()
+        suspend fun look(areOn: Boolean = true) = sut.presentNext(areAllowancesOn = { areOn }, { false }) {}
 
         // Before the feed was read, the store may not have the notified offer yet.
-        sut.presentNext(areAllowancesOn = { true }, { false }) {}
-        verify(notifications, never()).removeSettledOffers(any(), any())
+        look()
+        assertEquals(all, postedOffers)
 
         whenever(requests.isSynced).thenReturn(true)
-        sut.presentNext(areAllowancesOn = { true }, { false }) {}
-        val subscription = PaykitOffer(PaykitOffer.Kind.SUBSCRIPTION, proposal.key, proposal.payee)
-        val waiting = listOf(subscription, PaykitOffer(PaykitOffer.Kind.ALLOWANCE, asked.id, BOB))
-        verify(notifications).removeSettledOffers(setOf("1"), waiting)
-        sut.presentNext(areAllowancesOn = { false }, { false }) {}
-        verify(notifications).removeSettledOffers(setOf("1"), listOf(subscription))
-
-        clearInvocations(notifications)
-        for (hasAll in listOf(false, true)) {
-            val lacking = PaykitListedAllowances(listed, hasAll, isWhole = false)
-            whenever(allowances.listed()).thenReturn(lacking)
-            sut.presentNext(areAllowancesOn = { true }, { false }) {}
-        }
-        whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listed, hasAll = true))
-        hasAllRecurring = false
-        sut.presentNext(areAllowancesOn = { true }, { false }) {}
-        verify(notifications, never()).removeSettledOffers(any(), any())
+        look()
+        assertEquals(waiting + missing, postedOffers)
+        hasAllRecurring = true
+        asks = asks.copy(hasAll = true, isWhole = false)
+        look()
+        assertEquals(waiting + "allowance:missing", postedOffers)
+        asks = asks.copy(isWhole = true)
+        look()
+        assertEquals(waiting, postedOffers)
+        look(areOn = false)
+        assertEquals(setOf("subscription:${proposal.key}"), postedOffers)
     }
 
     @Test
@@ -1065,7 +1071,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
 
         sut.presentNext(areAllowancesOn = { areOn }, { true }) { opened += it }
         assertEquals(emptyList(), opened)
-        verify(notifications).removeSettledOffers(postedOffers, emptyList())
+        assertEquals(emptySet(), postedOffers)
 
         areOn = true
         sut.open("allowance:4")

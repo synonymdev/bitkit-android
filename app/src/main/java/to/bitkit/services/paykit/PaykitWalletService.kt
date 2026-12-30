@@ -1576,20 +1576,21 @@ class PaykitWalletService @Inject constructor(
         }
         val blocked = blockedOn(wallet)
         val nowMs = nowMillis()
-        val (heldBack, received) = recurring.received(nowMs).partition { it.payee in blocked }
-        // One a restore left open is told in its review only, as with the requests.
-        val subscriptions = received.filter { it.status == PaykitIncomingRequest.Status.PAYABLE }
-            .toProposals(Instant.fromEpochMilliseconds(nowMs))
-        val asked = listed.entries.filter { it.isAnswerable && it.isAllower }
-        val waiting = subscriptions.map { it.toOffer() } + asked.filter { it.waitsForUser }.map { it.toOffer() }
-        val hasAllSubscriptions = recurring.leftOut == 0uL
+        val received = recurring.received(nowMs)
+        val now = Instant.fromEpochMilliseconds(nowMs)
+        val subscriptions = received.toOfferList(now, isWhole = recurring.leftOut == 0uL) {
+            // One a restore left open is told in its review only, as with the requests.
+            it.status == PaykitIncomingRequest.Status.PAYABLE && it.payee !in blocked
+        }
+        // Paykit doesn't say what became of a blocked contact's proposal.
+        val heldBack = received.filter { it.payee in blocked }
+            .map { PaykitOffer.key(PaykitOffer.Kind.SUBSCRIPTION, it.key) }
+        val asked = listed?.entries.orEmpty().filter { it.isAnswerable && it.isAllower }.map { it.toOffer().key }
         PaykitWakeOffers(
-            waiting = waiting,
-            // Paykit doesn't say what became of a blocked contact's proposal.
-            open = (waiting + asked.map { it.toOffer() }).map { it.key }.toSet() +
-                heldBack.map { PaykitOffer.key(PaykitOffer.Kind.SUBSCRIPTION, it.key) },
-            hasAll = hasAllSubscriptions && listed.hasAll,
-            isWhole = hasAllSubscriptions && listed.isWhole,
+            subscriptions = subscriptions,
+            allowances = listed?.toOfferList(),
+            open = (subscriptions.waiting.map { it.key } + heldBack + asked).toSet(),
+            hasAll = subscriptions.isWhole && listed?.hasAll != false,
         )
     }.onFailure { Logger.warn("Failed to read offers for a wake: '${describe(it)}'", context = TAG) }.getOrNull()
 

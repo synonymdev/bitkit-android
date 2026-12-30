@@ -74,15 +74,19 @@ data class PaykitWakeRead(
 }
 
 /**
- * The offers [waiting] for the user's answer, and the keys of all that are still [open], also of those a blocked
- * contact made. For [hasAll] and [isWhole] see [PaykitListedAllowances].
+ * The offers a push wake found, the [allowances] only while they are on, and the keys of all that are still [open],
+ * also of those a blocked contact made. For [hasAll] see [PaykitListedAllowances].
  */
 data class PaykitWakeOffers(
-    val waiting: List<PaykitOffer>,
+    val subscriptions: PaykitOfferList,
+    val allowances: PaykitOfferList?,
     val open: Set<String>,
     val hasAll: Boolean,
-    val isWhole: Boolean = hasAll,
-)
+) {
+    /** Whether the offer of [key] is over for good, so that it can't wait again. */
+    fun isOver(key: String): Boolean =
+        key !in open && (subscriptions.isOver(key) || allowances?.isOver(key) == true)
+}
 
 /**
  * Tells the user about new payment requests, subscriptions and Allowances once the push relay woke Bitkit, which it
@@ -170,14 +174,18 @@ class PaykitRequestCheck @Inject constructor(
             // Wiped, signed out or switched meanwhile: these are not the user's any more.
             if (generation != started || pubkyRepo.publicKey.value != identity || isOnScreen) return
             val new = PaymentRequestPresenter.unshown(incoming, known)
-            val newOffers = offers?.waiting.orEmpty().filter { it.key !in notified && it.key !in reviewed.orEmpty() }
+            // While Allowances are off, none waits.
+            val offerLists = offers
+                ?.run { listOf(subscriptions, allowances ?: PaykitOfferList(PaykitOffer.Kind.ALLOWANCE)) }.orEmpty()
+            val newOffers = offerLists.flatMap { it.waiting }
+                .filter { it.key !in notified && it.key !in reviewed.orEmpty() }
             // A sign-out either clears these posts or gets here first and prevents them.
             synchronized(notifications) {
                 if (session != notifications.generation) return
                 // One missing from a list that lacks some might still wait.
                 if (read.listed != null) notifications.removeSettled(posted, incoming)
                 new.forEach { notifications.post(it, nameOf(it.payee)) }
-                if (offers?.isWhole == true) notifications.removeSettledOffers(postedOffers, offers.waiting)
+                offerLists.forEach { notifications.removeSettledOffers(postedOffers, it) }
                 newOffers.forEach { notifications.post(it, nameOf(it.counterparty)) }
             }
             val told = kept + new.map { it.key } + newOffers.map { it.key }
@@ -194,12 +202,8 @@ class PaykitRequestCheck @Inject constructor(
 
     // Whether what [key] was notified for is still there, as the shown ones are kept: it can wait again without being
     // new, once its contact isn't blocked any more or Allowances are on again.
-    private suspend fun isLeft(key: String, listed: Set<String>?, offers: PaykitWakeOffers?): Boolean =
-        when (PaykitOffer.kindOf(key)) {
-            null -> listed == null || key in listed
-            PaykitOffer.Kind.ALLOWANCE if !settingsStore.areAllowancesEnabled.first() -> true
-            else -> offers?.isWhole != true || key in offers.open
-        }
+    private fun isLeft(key: String, listed: Set<String>?, offers: PaykitWakeOffers?): Boolean =
+        if (PaykitOffer.kindOf(key) == null) listed == null || key in listed else offers?.isOver(key) != true
 
     // Those whose review opened before, by notification key. Without them none is told, as with the shown requests.
     private suspend fun reviewedOffers(identity: String): Set<String>? = runSuspendCatching {
