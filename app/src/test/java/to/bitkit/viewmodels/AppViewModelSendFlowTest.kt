@@ -11838,6 +11838,85 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment's success event shows it as sent while it is still looked up`() = test {
+        val bolt11 = "lnbcrt1eventbeforelookup"
+        val paymentHash = "node_hash"
+        payWithLookUp(bolt11, paymentHash) { awaitCancellation() }
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            runCurrent()
+            emitNodeEvent(paymentSuccessful(paymentHash))
+            runCurrent()
+
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+        }
+    }
+
+    // The event can be an earlier attempt's, after which the node paid the invoice all the same.
+    @Test
+    fun `a payment's failure event isn't shown before its look-up says that it wasn't paid`() = test {
+        val bolt11 = "lnbcrt1failurebeforelookup"
+        val paymentHash = "node_hash"
+        val lookUp = CompletableDeferred<Event?>()
+        payWithLookUp(bolt11, paymentHash) { lookUp.await() }
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            runCurrent()
+            emitNodeEvent(Event.PaymentFailed(paymentHash, paymentHash, PaymentFailureReason.RETRIES_EXHAUSTED))
+            runCurrent()
+            expectNoEvents()
+            lookUp.complete(paymentSuccessful(paymentHash))
+            runCurrent()
+
+            assertEquals(SendEffect.PaymentSuccess, awaitItem())
+        }
+    }
+
+    @Test
+    fun `a payment that failed shows its reason once its look-up has no answer`() = test {
+        val bolt11 = "lnbcrt1failurewithoutanswer"
+        val paymentHash = "node_hash"
+        val lookUp = CompletableDeferred<Event?>()
+        whenever(context.getString(R.string.wallet__payment_retries_exhausted)).thenReturn("No route worked")
+        payWithLookUp(bolt11, paymentHash) { lookUp.await() }
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            runCurrent()
+            emitNodeEvent(Event.PaymentFailed(paymentHash, paymentHash, PaymentFailureReason.RETRIES_EXHAUSTED))
+            runCurrent()
+            lookUp.complete(null)
+            runCurrent()
+
+            assertEquals("No route worked", assertIs<SendEffect.NavigateToError>(awaitItem()).failure.message)
+        }
+        verify(pendingPaymentRepo, never()).track(paymentHash)
+    }
+
+    private suspend fun payWithLookUp(bolt11: String, paymentHash: String, lookUp: suspend () -> Event?) {
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
+        whenever(lightningRepo.settledSparkSendEvent(eq(paymentHash), any())).doSuspendableAnswer { lookUp() }
+        setSendState(
+            SendUiState(
+                address = bolt11,
+                amount = 1000u,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11, amountSats = 1000u),
+            ),
+        )
+    }
+
+    private fun paymentSuccessful(paymentHash: String) = Event.PaymentSuccessful(
+        paymentId = paymentHash,
+        paymentHash = paymentHash,
+        paymentPreimage = "preimage",
+        feePaidMsat = 0uL,
+    )
+
+    @Test
     fun `pending spark send whose success was handled before it was tracked resolves as sent`() = test {
         val bolt11 = "lnbcrt1sparkpending"
         val paymentHash = "spark_hash"
@@ -15634,6 +15713,21 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(SanityWarning.FEE_OVER_HALF_VALUE, sut.sendUiState.value.showSanityWarningDialog)
         verify(lightningRepo, never())
             .calculateTotalFee(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `fee warnings of a send use the fee rates it goes out at`() = test {
+        val feeRates = FeeRates(fast = 5u, mid = 2u, slow = 1u)
+        whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), eq(feeRates), any()) }
+            .thenReturn(Result.success(600uL))
+        sut.setIsAuthenticated(true)
+        openOnchainConfirm(reviewedFeeSats = 600)
+        setSendState(sut.sendUiState.value.copy(feeRates = feeRates))
+
+        swipeToPay()
+        advanceUntilIdle()
+
+        assertEquals(SanityWarning.FEE_OVER_HALF_VALUE, sut.sendUiState.value.showSanityWarningDialog)
     }
 
     @Test

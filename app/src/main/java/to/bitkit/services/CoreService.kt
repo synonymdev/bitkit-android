@@ -1032,7 +1032,9 @@ class ActivityService(
     suspend fun handlePaymentEvent(paymentHash: String) = withReceiptOperation { receipt ->
         ServiceQueue.CORE.background {
             receipt.requireCurrent()
-            val payments = lightningService.listPayments() ?: run {
+            // A send that went through is asked for alone first: the list of all payments waits for a wallet sync.
+            val paid = lightningService.paidSend(paymentHash)
+            val payments = paid?.let(::listOf) ?: lightningService.listPayments() ?: run {
                 Logger.warn("No payments available for hash $paymentHash", context = TAG)
                 return@background
             }
@@ -1202,9 +1204,10 @@ class ActivityService(
      * when the row does not exist yet, so the payment sync applies it later.
      */
     suspend fun setLightningMessageIfEmpty(paymentHash: String, message: String) = ServiceQueue.CORE.background {
-        val description = lightningService.listPayments()
-            ?.firstOrNull { it.id == paymentHash }
-            ?.let { (it.kind as? PaymentKind.Bolt11)?.description }
+        // As in [handlePaymentEvent], a send that went through is asked for alone first.
+        val payment = lightningService.paidSend(paymentHash)
+            ?: lightningService.listPayments()?.firstOrNull { it.id == paymentHash }
+        val description = (payment?.kind as? PaymentKind.Bolt11)?.description
         val existing = getActivityById(walletId = defaultWalletId, activityId = paymentHash)
             as? Activity.Lightning ?: return@background
         val updated = existing.v1.withPendingMessage(pendingMessage = message, description = description)
@@ -2497,6 +2500,9 @@ class ActivityService(
 
 // region Blocktank
 
+/** Fee [rates], and whether the fee service just gave them. Otherwise they are the ones saved last. */
+data class FetchedFeeRates(val rates: FeeRates, val isFresh: Boolean)
+
 class BlocktankService(
     @Suppress("unused") private val coreService: CoreService, // used to ensure CoreService inits first
 ) {
@@ -2510,7 +2516,10 @@ class BlocktankService(
         return info(refresh)?.onchain?.feeRates
     }
 
-    suspend fun getFees(): Result<FeeRates> {
+    suspend fun getFees(): Result<FeeRates> = fetchFees().map { it.rates }
+
+    /** As [getFees], for a caller that has to know whether the rates are saved ones. */
+    suspend fun fetchFees(): Result<FetchedFeeRates> {
         val fresh = runSuspendCatching { fees(refresh = true) }
         val error = fresh.exceptionOrNull()
         if (error != null && !isInfoUnavailable(error)) throw error
@@ -2525,7 +2534,7 @@ class BlocktankService(
             return Result.failure(error ?: AppError("Fees unavailable from bitkit-core"))
         }
 
-        return Result.success(fees)
+        return Result.success(FetchedFeeRates(fees, isFresh = fresh.getOrNull() != null))
     }
 
     private fun isInfoUnavailable(error: Throwable): Boolean {
