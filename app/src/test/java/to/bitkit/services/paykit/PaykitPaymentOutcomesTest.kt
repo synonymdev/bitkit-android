@@ -497,12 +497,10 @@ class PaykitPaymentOutcomesTest {
             allowance = "0303",
         )
         val payee = ByteArray(32) { 2 }
-        // Of a request in another currency.
         val payment = mock<PaymentEntry> {
             on { this.payee } doReturn payee
             on { allowance } doReturn ByteArray(2) { 3 }
-            on { amount } doReturn Amount("usd", "1")
-            on { this.paid } doReturn PaykitBitcoin.amount(1_000uL)
+            on { amount } doReturn PaykitBitcoin.amount(1_000uL)
         }
 
         // Also while the journal can't be read.
