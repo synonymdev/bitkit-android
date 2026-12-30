@@ -10371,7 +10371,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         app.onActivityResumed(mock<Activity>())
         runCurrent()
         sut.setIsAuthenticated(false)
-        app.onActivityResumed(mock<MainActivity>())
+        app.bringToFront()
         runCurrent()
         verify(toastManager, never()).enqueue(any())
 
@@ -10413,6 +10413,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             val waits = listOf<Pair<() -> Unit, () -> Unit>>(
                 {} to { advanceTimeBy(2.seconds) },
                 { app.onActivityPaused(main) } to { app.onActivityResumed(main) },
+                { app.onFocusChanged(main, false) } to { app.onFocusChanged(main, true) },
                 { settingsData.value = SettingsData(isDevModeEnabled = true, disableAllToasts = true) } to
                     { settingsData.value = SettingsData() },
             )
@@ -10466,6 +10467,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         allowanceOffers.value = listOf(acceptedOffer())
         runCurrent()
 
+        sut.viewModelScope.cancel()
+        runCurrent()
+
+        verify(automaticPayments).tellLater(PaykitAllowanceNotice(signIn = 1, event))
+        verifyBlocking(automaticPayments, never()) { onPaidTold(any()) }
+        verify(walletAllowances, never()).markOffersAnnounced(any())
+    }
+
+    @Test
+    fun `a notice about an allowance never counts as told while a dialog stays in front of it`() = test {
+        stubAllowanceToasts()
+        val main = mock<MainActivity>()
+        bringToFront(main)
+        showToasts()
+        App.currentActivity?.onFocusChanged(main, hasFocus = false)
+        val event = PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL)
+        allowanceEvents.emit(event)
+        allowanceOffers.value = listOf(acceptedOffer())
+        advanceTimeBy(1.minutes)
+        verify(toastManager, never()).enqueue(any())
+
+        // The next screen tells it.
         sut.viewModelScope.cancel()
         runCurrent()
 
@@ -10687,7 +10710,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `limit reached behind the pin screen still notifies, once unlocked`() = test {
         stubAllowanceToasts()
-        App.currentActivity = CurrentActivity().also { it.onActivityResumed(mock<MainActivity>()) }
+        App.currentActivity = CurrentActivity().also { it.bringToFront() }
         sut.setIsAuthenticated(false)
         runCurrent()
 
@@ -10723,7 +10746,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         verify(toastManager, never()).enqueue(any())
 
-        app.onActivityResumed(mock<MainActivity>())
+        app.bringToFront()
         runCurrent()
 
         verify(toastManager).enqueue(argThat { testTag == "AllowanceLimitToast" })
@@ -10749,8 +10772,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     private fun bringToFront(main: MainActivity = mock()) {
         App.currentActivity = App.currentActivity ?: CurrentActivity()
-        App.currentActivity?.onActivityResumed(main)
+        App.currentActivity?.bringToFront(main)
         sut.setIsAuthenticated(true)
+    }
+
+    private fun CurrentActivity.bringToFront(main: MainActivity = mock()) {
+        onActivityResumed(main)
+        onFocusChanged(main, hasFocus = true)
     }
 
     /** The queue as it is. The screen shows its toast at once, if [isDrawn]. */

@@ -17,6 +17,7 @@ import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -166,13 +167,21 @@ class CurrentActivity(
     /** Follows [hasStartedActivity]. */
     val isOnScreen: Flow<Boolean> = startedCount.map { it > 0 }.distinctUntilChanged()
 
-    private val resumedMainCount = MutableStateFlow(0)
+    private val resumedMain = MutableStateFlow<Activity?>(null)
+    private val focusedMain = MutableStateFlow<Activity?>(null)
 
     /**
      * Follows whether [MainActivity] is in front. No other activity shows the toasts, as the configuration of a widget,
-     * and another window can cover a paused one.
+     * and another window can cover a paused one. So can a dialog, which has a window of its own and takes the focus. A
+     * new one has none before its first frame.
      */
-    val showsToasts: Flow<Boolean> = resumedMainCount.map { it > 0 }.distinctUntilChanged()
+    val showsToasts: Flow<Boolean> = combine(resumedMain, focusedMain) { resumed, focused ->
+        resumed != null && resumed === focused
+    }.distinctUntilChanged()
+
+    /** The window of [main] got or lost the focus, which another one can have by now. */
+    fun onFocusChanged(main: MainActivity, hasFocus: Boolean) =
+        focusedMain.update { last -> if (hasFocus) main else last.takeUnless { it === main } }
 
     override fun onActivityCreated(activity: Activity, bundle: Bundle?) = Unit
     override fun onActivityStarted(activity: Activity) = run {
@@ -181,10 +190,10 @@ class CurrentActivity(
     }
     override fun onActivityResumed(activity: Activity) = run {
         this.value = activity
-        if (activity is MainActivity) resumedMainCount.update { it + 1 }
+        if (activity is MainActivity) resumedMain.update { activity }
     }
     override fun onActivityPaused(activity: Activity) = run {
-        if (activity is MainActivity) resumedMainCount.update { maxOf(0, it - 1) }
+        resumedMain.update { last -> last.takeUnless { it === activity } }
         clearIfCurrent(activity)
     }
     override fun onActivityStopped(activity: Activity) = run {
@@ -194,7 +203,10 @@ class CurrentActivity(
         if (started == 0 && !activity.isChangingConfigurations) onBackground()
     }
     override fun onActivitySaveInstanceState(activity: Activity, bundle: Bundle) = Unit
-    override fun onActivityDestroyed(activity: Activity) = clearIfCurrent(activity)
+    override fun onActivityDestroyed(activity: Activity) = run {
+        focusedMain.update { last -> last.takeUnless { it === activity } }
+        clearIfCurrent(activity)
+    }
 
     private fun clearIfCurrent(activity: Activity) = run { if (this.value == activity) this.value = null }
 }
