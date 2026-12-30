@@ -34,6 +34,7 @@ import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.TransactionDetails
 import to.bitkit.data.CacheStore
 import to.bitkit.data.HwWalletStore
+import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.di.BgDispatcher
 import to.bitkit.di.IoDispatcher
@@ -76,6 +77,7 @@ class ActivityRepo @Inject constructor(
     private val cacheStore: CacheStore,
     private val hwWalletStore: HwWalletStore,
     private val transferRepo: TransferRepo,
+    private val connectionRecovery: WalletConnectionRecovery,
     private val clock: Clock,
 ) {
     val isSyncingLdkNodePayments = MutableStateFlow(false)
@@ -1006,17 +1008,24 @@ class ActivityRepo @Inject constructor(
         }
     }
 
-    suspend fun upsertActivity(activity: Activity): Result<Unit> = withContext(bgDispatcher) {
-        runCatching {
-            val id = activity.rawId()
-            if (cacheStore.data.first().isActivityDeleted(id, activity.walletId())) {
-                Logger.debug("Activity $id was deleted, skipping", context = TAG)
-                return@withContext Result.failure(ActivityDeletedError(id))
+    /** Saves [activity], unless the wallet it is saved for is wiped before its row is written. */
+    suspend fun upsertActivity(activity: Activity): Result<Unit> {
+        // None while a migration sets the wallet up, whose rows are saved as they come.
+        val walletGeneration = connectionRecovery.currentGeneration()
+        return withContext(bgDispatcher) {
+            runCatching {
+                val id = activity.rawId()
+                if (cacheStore.data.first().isActivityDeleted(id, activity.walletId())) {
+                    Logger.debug("Activity $id was deleted, skipping", context = TAG)
+                    return@withContext Result.failure(ActivityDeletedError(id))
+                }
+                coreService.activity.upsert(activity) {
+                    walletGeneration == null || connectionRecovery.isCurrentGeneration(walletGeneration)
+                }
+                notifyActivitiesChanged()
+            }.onFailure {
+                Logger.error("upsertActivity error", it, context = TAG)
             }
-            coreService.activity.upsert(activity)
-            notifyActivitiesChanged()
-        }.onFailure {
-            Logger.error("upsertActivity error", it, context = TAG)
         }
     }
 

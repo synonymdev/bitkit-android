@@ -2449,6 +2449,47 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a manual invoice Spark covers waits for the node's first run after launch`() = test {
+        val bolt11 = "lnbcrt1manualfirstrun"
+        val nodeStarted = stubStartingNode(bolt11)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceTimeBy(10.seconds)
+        assertTrue(sut.isSendWaitingForNode.value)
+        assertFalse(sut.sendUiState.value.isAddressInputValid)
+
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.isSendWaitingForNode.value)
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+        verify(lightningRepo).waitForUsableChannels(awaitUsable = false)
+    }
+
+    @Test
+    fun `a manual own spark invoice is refused once spark connects during the wait`() = test {
+        val bolt11 = "lnbcrt1manualownspark"
+        stubStartingNode(bolt11)
+        whenever(lightningRepo.canSend(any())).thenAnswer { isSparkAloneReady.value }
+        // Its Spark address tells it, which only a connected Spark can read.
+        whenever(lightningRepo.isOwnSparkInvoice(bolt11, "010203")).thenAnswer { isSparkAloneReady.value }
+        val told = toldByToasts()
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceTimeBy(10.seconds)
+        assertTrue(sut.isSendWaitingForNode.value)
+        isSparkAloneReady.value = true
+        advanceTimeBy(1.seconds)
+
+        assertFalse(sut.isSendWaitingForNode.value)
+        assertEquals(listOf("SelfPaymentToast"), told)
+        assertFalse(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
     fun `manual invoice with the node running checks capacity without waiting`() = test {
         val bolt11 = "lnbcrt1manualrunning"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
@@ -8659,6 +8700,130 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(lightningRepo).waitForUsableChannels()
         assertFalse(isQuickPaySetBeforeWait)
         assertEquals(QuickPayData.Bolt11(sats = 500u, bolt11 = bolt11), sut.quickPayData.value?.data)
+    }
+
+    @Test
+    fun `an invoice opened before spark is ready goes on once spark alone can pay it`() = test {
+        val bolt11 = "lnbcrt1sparkaloneinvoice"
+        stubStartingNode(bolt11, isFirstRun = false)
+        sut.setIsAuthenticated(true)
+        sut.onScanResult(bolt11)
+        advanceTimeBy(1.seconds)
+        assertNull(sut.currentSheet.value)
+        assertTrue(sut.isSendWaitingForNode.value)
+
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        isSparkAloneReady.value = true
+        advanceTimeBy(1.seconds)
+
+        assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertFalse(sut.isSendWaitingForNode.value)
+        verify(lightningRepo, atLeastOnce()).canPayWithSparkAlone(2_000u)
+    }
+
+    @Test
+    fun `an own spark invoice is refused once spark connects during the wait, before QuickPay`() = test {
+        enableQuickPay()
+        sut.setIsAuthenticated(true)
+        for (isUnified in listOf(false, true)) {
+            val bolt11 = "lnbcrt1ownsparkwait$isUnified"
+            val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00002&lightning=$bolt11"
+            stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 2_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+            val nodeStarted = stubStartingNode(bolt11)
+            whenever(lightningRepo.canSend(any())).thenAnswer { isSparkAloneReady.value }
+            // Its Spark address tells it, which only a connected Spark can read.
+            whenever(lightningRepo.isOwnSparkInvoice(bolt11, "010203")).thenAnswer { isSparkAloneReady.value }
+            isSparkAloneReady.value = false
+            val told = toldByToasts()
+
+            sut.onScanResult(if (isUnified) uri else bolt11)
+            advanceTimeBy(1.seconds)
+            assertTrue(sut.isSendWaitingForNode.value, "Unified: $isUnified")
+            isSparkAloneReady.value = true
+            advanceTimeBy(1.seconds)
+
+            assertFalse(sut.isSendWaitingForNode.value, "Unified: $isUnified")
+            assertNull(sut.quickPayData.value, "Unified: $isUnified")
+            assertNull(sut.sendUiState.value.decodedInvoice, "Unified: $isUnified")
+            assertEquals(if (isUnified) emptyList() else listOf("SelfPaymentToast"), told)
+            assertEquals(if (isUnified) REGTEST_ADDRESS else "", sut.sendUiState.value.address)
+            nodeStarted.complete(Unit)
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `an invoice waits for the node in a wallet that may have a channel, also as spark covers it`() = test {
+        val bolt11 = "lnbcrt1sparkandchannel"
+        val nodeStarted = stubStartingNode(bolt11, isFirstRun = false)
+        val spark = MutableStateFlow(0)
+        doReturn(spark.map {}).whenever(lightningRepo).sparkAloneChanges
+        sut.setIsAuthenticated(true)
+        sut.onScanResult(bolt11)
+        advanceTimeBy(1.seconds)
+
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        spark.value = 1
+        advanceTimeBy(1.minutes)
+        assertNull(sut.currentSheet.value)
+
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+    }
+
+    @Test
+    fun `right after launch QuickPay waits for channels nobody knows of yet, also as spark covers it`() = test {
+        enableQuickPay()
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        sut.setIsAuthenticated(true)
+        for (isUnified in listOf(false, true)) {
+            val bolt11 = "lnbcrt1firstrun$isUnified"
+            val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00002&lightning=$bolt11"
+            stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 2_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+            val nodeStarted = stubStartingNode(bolt11)
+            whenever(lightningRepo.canSend(any())).thenReturn(true)
+            clearInvocations(lightningRepo)
+
+            sut.onScanResult(if (isUnified) uri else bolt11)
+            advanceTimeBy(10.seconds)
+            assertTrue(sut.isSendWaitingForNode.value, "Unified: $isUnified")
+            assertNull(sut.quickPayData.value, "Unified: $isUnified")
+
+            nodeStarted.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(sut.isSendWaitingForNode.value, "Unified: $isUnified")
+            assertEquals(QuickPayData.Bolt11(sats = 2_000u, bolt11 = bolt11), sut.quickPayData.value?.data)
+            // The channels are read before the payment chooses between them and Spark.
+            verify(lightningRepo, atLeastOnce()).waitForUsableChannels(awaitUsable = false)
+            sut.hideSheet()
+            sut.resetQuickPay()
+        }
+    }
+
+    @Test
+    fun `right after launch QuickPay doesn't wait in a wallet known to have no channel`() = test {
+        enableQuickPay()
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        sut.setIsAuthenticated(true)
+        for (isReadyLater in listOf(false, true)) {
+            val bolt11 = "lnbcrt1firstrunalone$isReadyLater"
+            stubStartingNode(bolt11)
+            whenever(lightningRepo.canSend(any())).thenReturn(true)
+            isSparkAloneReady.value = !isReadyLater
+
+            sut.onScanResult(bolt11)
+            advanceTimeBy(1.seconds)
+            assertEquals(isReadyLater, sut.isSendWaitingForNode.value)
+            isSparkAloneReady.value = true
+            advanceTimeBy(1.seconds)
+
+            assertEquals(QuickPayData.Bolt11(sats = 2_000u, bolt11 = bolt11), sut.quickPayData.value?.data)
+            sut.hideSheet()
+            sut.resetQuickPay()
+        }
     }
 
     @Test
@@ -18266,18 +18431,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertNull(sut.currentSheet.value)
     }
 
-    // A node still starting, without its channels, until what is returned completes.
-    private suspend fun stubStartingNode(bolt11: String): CompletableDeferred<Unit> {
+    // A node still starting, without its channels, until what is returned completes. [isFirstRun] is since launch.
+    private suspend fun stubStartingNode(bolt11: String, isFirstRun: Boolean = true): CompletableDeferred<Unit> {
         val nodeStarted = CompletableDeferred<Unit>()
         val state = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
         stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
         whenever(lightningRepo.lightningState).thenReturn(state)
         whenever(lightningRepo.canSend(any())).thenReturn(false)
-        whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer {
+        suspend fun awaitStart() {
             nodeStarted.await()
             state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
         }
+        whenever(lightningRepo.isBeforeFirstNodeRun())
+            .thenAnswer { isFirstRun && !state.value.nodeLifecycleState.isRunning() }
+        // Stubbed this way round, as a second node in a test would else wait here for the first one's start.
+        doSuspendableAnswer { awaitStart() }.whenever(lightningRepo).awaitFirstNodeRun()
+        doSuspendableAnswer { awaitStart() }.whenever(lightningRepo).awaitPendingNodeStart()
         return nodeStarted
     }
 
@@ -19920,14 +20090,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a request for a fraction of a sat goes by the exact limits of its lnurl`() = test {
         whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description)).thenReturn("Min {amount}")
-        whenever(formatMoneyValue(501uL)).thenReturn("501")
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_max__description)).thenReturn("Too much")
+        whenever(formatMoneyValue(502uL)).thenReturn("502")
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
         whenever(lightningRepo.canSend(any())).thenReturn(true)
         val price = Amount("btc", "0.000005005")
-        for ((data, toast) in listOf(
-            lnurlWithin(minSendable = 1_000u, maxSendable = 500_499u) to "LnurlPayAmountTooHighToast",
-            lnurlWithin(minSendable = 500_501u, maxSendable = 900_000u) to "LnurlPayAmountTooLowToast",
-            lnurlWithin(minSendable = 500_500u, maxSendable = 500_500u) to null,
+        for ((data, toast, limit) in listOf(
+            Triple(lnurlWithin(1_000u, 500_499u), "LnurlPayAmountTooHighToast", "Too much"),
+            Triple(lnurlWithin(501_001u, 900_000u), "LnurlPayAmountTooLowToast", "Min 502"),
+            // It reads as the 501 sats asked for.
+            Triple(lnurlWithin(500_501u, 900_000u), "LnurlPayAmountTooLowToast", null),
+            Triple(lnurlWithin(500_500u, 500_500u), null, null),
         )) {
             whenever(coreService.decode(data.uri)).thenReturn(Scanner.LnurlPay(data))
             val destination = paykitDestination(PaykitBitcoin.LIGHTNING_LNURL, data.uri, price)
@@ -19935,7 +20108,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             openRequest(incomingRequest(price), destination)
 
             if (toast != null) {
-                verify(toastManager).enqueue(check { assertEquals(toast, it.testTag) })
+                verify(toastManager).enqueue(check { assertEquals(toast to limit, it.testTag to it.description) })
                 sut.hideSheet()
                 advanceUntilIdle()
                 continue

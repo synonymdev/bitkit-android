@@ -5869,6 +5869,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start that can't read once whether ring removed bitkit is tried again unless damaged`() = test {
+        stubRingIdentity()
+        // At the start's first look, or at the one after the session was refused.
+        listOf(true, false).flatMap { listOf(it to false, it to true) }.forEach { (failsAtFirst, isDamaged) ->
+            val case = "At first: $failsAtFirst, damaged: $isDamaged"
+            var isUnreadable = failsAtFirst
+            var state = ringEnrollment()
+            keepEnrollment(null) {
+                if (!isUnreadable) return@keepEnrollment state
+                if (isDamaged) Json.decodeFromString<PaykitEnrollmentState>("{}")
+                throw KeychainError.FailedToLoad(Keychain.Key.PAYKIT_ENROLLMENT.name)
+            }
+            whenever(pubkyRepo.ensureDispatchSession(eq(RING_KEY), any())).doSuspendableAnswer {
+                isUnreadable = true
+                Result.failure(AppError("refused"))
+            }
+
+            assertFalse(sut.start(DISPATCH_ORIGIN), case)
+            // Damaged, it stays so: nothing starts it again by itself.
+            assertEquals(!isDamaged, sut.mayOpenLater.value, case)
+            assertEquals(isDamaged, sut.isRefused.value, case)
+            assertTrue(runCatching { sut.isRemovedByRing(RING_PUBKY) }.isFailure, case)
+
+            isUnreadable = false
+            state = state.removed()
+            assertTrue(sut.start(DISPATCH_ORIGIN), case)
+        }
+    }
+
+    @Test
     fun `a removal stands after a sign-out, only for its own identity, until ring approves again`() = test {
         stubEnrollment(ringEnrollment().removed())
         assertTrue(sut.isRemovedByRing(RING_PUBKY))
@@ -15582,6 +15612,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wake that finds the pause after its read leaves the reminders`() = test {
+        stubWakeEnrollment()
+        val wallet = mock<NativeWallet>()
+        val report = report()
+        whenever(wallet.receive()).thenReturn(report)
+        whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+        whenever(wallet.requests()).thenAnswer { throw refusal("paused") }
+
+        assertNull(sut.openForWake { wallet })
+
+        assertTrue(sut.isPaused.value)
+        verifyBlocking(wallet, never()) { recurringRequests() }
+    }
+
+    @Test
     fun `going on here without a newer backup of this app fails and leaves the wallet open and paused`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = pausedWallet()
@@ -15983,8 +16028,15 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 ),
                 isSure = mayCover.isEmpty(),
             )
-            assertEquals(expected, sut.unpaidOnWake(wallet, incoming, tried = setOf(other.key)))
+            assertEquals(expected, sut.unpaidOnWake(wallet, PaykitWakeRead(incoming), tried = setOf(other.key)))
         }
+
+        // While that can't be told none counts as the user's.
+        doAnswer { error("no records") }.whenever(leftRecords).paymentChecks(anyOrNull())
+        val held = PaykitWakeRead(incoming.map { it.copy(awaitsAutomaticPayment = true) }, isSure = false)
+        assertEquals(held, sut.unpaidOnWake(wallet, PaykitWakeRead(incoming)))
+        doAnswer { throw PaykitRequestsError.WalletPaused() }.whenever(leftRecords).paymentChecks(anyOrNull())
+        assertFailsWith<PaykitRequestsError.WalletPaused> { sut.unpaidOnWake(wallet, PaykitWakeRead(incoming)) }
     }
 
     @Test
@@ -16153,7 +16205,38 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
         verifyBlocking(reminders) { removeEnded(check { assertEquals(listOf(false), it.map { it.isRenewing }) }) }
         verify(requestNotifications).removeSettled(setOf(duePayment), emptyList())
+
+        // They go by the subscriptions alone.
+        whenever(wallet.requests()).thenReturn(requestList(complete = false))
+        assertNull(sut.openForWake { wallet })
+        verify(requestNotifications, times(2)).removeSettled(setOf(duePayment), emptyList())
         verifyBlocking(reminders, never()) { reschedule(any()) }
+    }
+
+    @Test
+    fun `a wake that can't read the subscriptions in time isn't done, and the next one removes the reminders`() = test {
+        stubWakeEnrollment()
+        val wallet = mock<NativeWallet>()
+        val report = report()
+        whenever(wallet.receive()).thenReturn(report)
+        whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+        whenever(wallet.requests()).thenReturn(requestList())
+        whenever(settingsStore.areAllowancesEnabled).thenReturn(MutableStateFlow(false))
+        val duePayment = PaykitIncomingRequest.key(cancelledSubscription().id, BillingPeriod(1uL, 2uL))
+        whenever(requestNotifications.posted()).thenReturn(setOf(duePayment))
+        var reads = 0
+        whenever(wallet.recurringRequests()).doSuspendableAnswer {
+            if (reads++ == 0) delay(PaykitWakeRead.REST_TIMEOUT + 1.seconds)
+            recurringRequestList(cancelledSubscription())
+        }
+        val service = createSut(testDispatcher)
+
+        assertEquals(false, service.openForWake { wallet }?.offers?.hasAll)
+        verify(requestNotifications, never()).removeSettled(any(), any())
+
+        assertEquals(true, service.openForWake { wallet }?.offers?.hasAll)
+        verify(requestNotifications).removeSettled(setOf(duePayment), emptyList())
+        verifyBlocking(reminders) { removeEnded(any()) }
     }
 
     private fun deferred(): WalletEvent {
@@ -16364,17 +16447,53 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val wallet = mock<NativeWallet>()
         val report = report()
         whenever(wallet.receive()).thenReturn(report)
-        whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
         whenever(wallet.requests()).thenReturn(requestList())
-        // The first read is for the reminders.
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList())
+        whenever(settingsStore.areAllowancesEnabled).thenReturn(MutableStateFlow(false))
+        // The first read is for the requests.
         var reads = 0
-        whenever(wallet.recurringRequests()).doSuspendableAnswer {
-            if (reads++ == 0) recurringRequestList() else awaitCancellation()
+        whenever(wallet.blockedCounterparties()).doSuspendableAnswer {
+            if (reads++ == 0) emptyList() else awaitCancellation()
         }
 
         assertEquals(PaykitWakeRead(emptyList(), hasAll = true), createSut(testDispatcher).openForWake { wallet })
         assertEquals(2, reads)
         verifyBlocking(wallet) { shutdown() }
+    }
+
+    @Test
+    fun `a wake reads the rest though the look at the allowances begins late or never ends`() = test {
+        stubWakeEnrollment()
+        val wallet = mock<NativeWallet>()
+        val report = report()
+        val open = request(BOB_BYTES, OneTimeRequestStatus.OPEN)
+        whenever(wallet.receive()).thenReturn(report)
+        whenever(wallet.identity()).thenReturn(ALICE_BYTES)
+        whenever(leftRecords.paymentChecks(ALICE_BYTES)).thenReturn(emptyList())
+        whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+        whenever(wallet.requests()).doSuspendableAnswer {
+            delay(PaykitWakeRead.TIMEOUT - 4.seconds)
+            requestList(open)
+        }
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList())
+        whenever(settingsStore.areAllowancesEnabled).thenReturn(MutableStateFlow(true))
+        whenever(allowances.listed(wallet)).thenReturn(PaykitListedAllowances(listOf(allowance("a")), hasAll = true))
+        val service = createSut(testDispatcher)
+
+        for (takes in listOf(PaykitWakeRead.REST_TIMEOUT, Duration.INFINITE)) {
+            whenever(automaticPayments.coveredOnWake(any(), any(), any())).doSuspendableAnswer {
+                delay(takes)
+                PaykitCoveredOnWake()
+            }
+
+            val read = service.openForWake { wallet }
+
+            assertEquals(listOf(open.id), read?.requests?.map { it.id })
+            assertEquals(takes.isInfinite(), read?.requests?.single()?.awaitsAutomaticPayment)
+            assertEquals(takes.isFinite(), read?.isSure)
+            assertEquals(true, read?.hasAll)
+            assertEquals(listOf("allowance:a"), read?.offers?.allowances?.waiting?.map { it.key })
+        }
     }
 
     @Test
@@ -16388,7 +16507,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             delay(PaykitWakeRead.REST_TIMEOUT * 2)
             requestList()
         }
-        // Read for the reminders first.
         whenever(wallet.recurringRequests()).doSuspendableAnswer { awaitCancellation() }
         whenever(settingsStore.areAllowancesEnabled).thenReturn(MutableStateFlow(true))
         whenever(allowances.listed(wallet)).doSuspendableAnswer {
