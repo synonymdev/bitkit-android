@@ -98,6 +98,7 @@ import to.bitkit.services.CoreService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.OnchainService
 import to.bitkit.services.SparkError
+import to.bitkit.services.SparkEvent
 import to.bitkit.services.SparkService
 import to.bitkit.services.paykit.PaykitHoldPayer
 import to.bitkit.services.paykit.PaykitJsonFile
@@ -112,6 +113,7 @@ import to.bitkit.services.paykit.PaykitSpendingQuote
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.FakeWatchGuardState
 import to.bitkit.test.InMemoryDataStore
+import to.bitkit.test.UsdtSpendingFixtures
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ServiceError
@@ -149,7 +151,7 @@ class SparkRepoTest : BaseUnitTest() {
 
     private val sparkService = mock<SparkService>()
     private val activityRepo = mock<ActivityRepo>()
-    private val sparkEvents = MutableSharedFlow<SdkEvent>()
+    private val sparkEvents = MutableSharedFlow<SparkEvent>()
     private val cacheData = MutableStateFlow(AppCacheData())
     private val cacheStore = mock<CacheStore> { on { data } doReturn cacheData }
     private val pendingPaymentRepo = PendingPaymentRepo()
@@ -1909,10 +1911,17 @@ class SparkRepoTest : BaseUnitTest() {
         val received = SdkEvent.PaymentSucceeded(receivedPayment())
         val sent = SdkEvent.PaymentSucceeded(sentPayment(fees = 0))
         val failed = SdkEvent.PaymentFailed(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED))
+        val withdrawn = SdkEvent.PaymentSucceeded(contactWithdrawal())
+        val paidInUsdt = SdkEvent.PaymentMetadataUpdated(UsdtSpendingFixtures.payment())
+        cacheData.update { it.copy(pendingSparkWithdrawal = PendingSparkWithdrawal("bcrt1qcontact", 20_000uL, null)) }
         // Where the wipe overtakes the event, and how many writes of its activity had begun then.
         val cases = listOf(
             Triple(received, "the refresh", 0),
             Triple(failed, "the list after the refresh", 0),
+            Triple(received, "the read of its row", 0),
+            Triple(received, "a read after its row's", 0),
+            Triple(withdrawn, "a read after its row's", 0),
+            Triple(paidInUsdt, "the read of its row", 0),
             Triple(received, "the write", 1),
             Triple(failed, "the write", 1),
             Triple(sent, "the write", 1),
@@ -1925,6 +1934,18 @@ class SparkRepoTest : BaseUnitTest() {
                 if (lists.removeFirstOrNull() == wipedAt) gate.await()
                 emptyList<Payment>()
             }.whenever(sparkService).listPayments()
+            var isRowRead = false
+            doSuspendableAnswer {
+                if (wipedAt == "the read of its row") gate.await()
+                isRowRead = true
+                Result.success(null)
+            }.whenever(activityRepo).getActivity(any(), any())
+            val cache = flow {
+                val read = cacheData.value
+                if (isRowRead && wipedAt == "a read after its row's") gate.await()
+                emit(read)
+            }
+            whenever(cacheStore.data).thenReturn(cache)
             doSuspendableAnswer {
                 writes++
                 if (wipedAt == "the write") gate.await()
@@ -1955,6 +1976,60 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an event that waits behind another as its wallet is wiped isn't taken for the next wallet's`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        // Keeps as many as the service does.
+        val waiting = MutableSharedFlow<SparkEvent>(extraBufferCapacity = 64)
+        whenever(sparkService.events).thenReturn(waiting)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val told = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { told += it } }
+        val list = pausedList()
+        val sent = SdkEvent.PaymentSucceeded(sentPayment(fees = 0))
+        listOf(
+            SdkEvent.PaymentSucceeded(receivedPayment()),
+            sent,
+            SdkEvent.PaymentSucceeded(receivedPayment()),
+            SdkEvent.PaymentFailed(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED)),
+            SdkEvent.PaymentPending(sentPayment(fees = 0).copy(status = PaymentStatus.PENDING)),
+            SdkEvent.PaymentMetadataUpdated(UsdtSpendingFixtures.payment()),
+        ).forEach { waiting.emit(it) }
+        runCurrent()
+
+        connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
+        list.complete(emptyList())
+        runCurrent()
+
+        verify(activityRepo, never()).upsertActivity(any())
+        assertEquals(emptyList(), told)
+
+        waiting.emit(sent)
+        runCurrent()
+        assertIs<Event.PaymentSuccessful>(told.single())
+    }
+
+    @Test
+    fun `a send whose failure is returned after a wipe isn't recorded in the next wallet`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = unexpiredPrepared()
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        val result = CompletableDeferred<Payment>()
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer { result.await() }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val sending = launch { sut.payInvoice("lnbc1", 100uL) }
+        runCurrent()
+        verify(sparkService).send(any(), anyOrNull())
+
+        connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
+        result.complete(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED))
+        sending.join()
+
+        verify(activityRepo, never()).upsertActivity(any())
+    }
+
+    @Test
     fun `a held send that a wipe overtook as it settled isn't recorded or told in the next wallet`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         whenever { sparkService.getInfo() }.thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
@@ -1965,7 +2040,7 @@ class SparkRepoTest : BaseUnitTest() {
         val told = mutableListOf<Event>()
         backgroundScope.launch { sut.nodeEvents.collect { told += it } }
         // The wiped step of its settling: Spark lists its failure, or never had it when only its hold ends.
-        for (wipedAt in listOf("its list", "the end of its hold", "its write")) {
+        for (wipedAt in listOf("its list", "the end of its hold", "the read of its row", "its write")) {
             val isListed = wipedAt != "the end of its hold"
             whenever { sparkService.listPayments() }.thenReturn(emptyList())
             sut.start(0).getOrThrow()
@@ -1983,6 +2058,10 @@ class SparkRepoTest : BaseUnitTest() {
                 isEnded = true
                 if (!isListed) gate.await()
             }.whenever(cacheStore).removeSparkUncertainSend(any())
+            doSuspendableAnswer {
+                if (isEnded && wipedAt == "the read of its row") gate.await()
+                Result.success(null)
+            }.whenever(activityRepo).getActivity(any(), any())
             var writes = 0
             doSuspendableAnswer {
                 writes++
@@ -5023,7 +5102,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         fun synced(balanceSats: ULong) = info(balanceSats).copy(lastSyncedAt = now.epochSeconds.toULong())
         val claims = mapOf<String, suspend () -> Unit>(
-            "claimed by a sync" to { sparkEvents.emit(SdkEvent.ClaimedDeposits(emptyList())) },
+            "claimed by a sync" to { sparkEvents.emit(SdkEvent.ClaimedDeposits(listOf(waitingDeposit))) },
             "claimed by a sync that hasn't told of it yet" to { sut.refreshState().getOrThrow() },
             "claimed by the user" to { sut.claimEarly(offer).getOrThrow() },
             "listed as claimed before the balance has it" to {
@@ -5071,30 +5150,43 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `a sync under way as a deposit is claimed doesn't settle spark's balance`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
-        whenever { sparkService.getInfo() }.thenReturn(info(900uL))
-        listDeposit()
+        val claimedBefore = waitingDeposit.copy(vout = 1u)
         val sut = createSut()
-        sut.start(0).getOrThrow()
-        val syncs = List(2) { CompletableDeferred<Unit>() }
-        var asked = 0
-        doSuspendableAnswer { syncs[asked++].await() }.whenever(sparkService).syncWallet()
-        sut.expectSync()
-        val returning = launch { sut.start(0) }
-        runCurrent()
+        val underWay = mapOf<String, suspend () -> Unit>(
+            "for the app's return" to {
+                sut.expectSync()
+                launch { sut.start(0) }
+            },
+            "for another deposit's claim" to {
+                sparkEvents.emit(SdkEvent.ClaimedDeposits(listOf(claimedBefore)))
+            },
+        )
+        for ((name, sync) in underWay) {
+            whenever { sparkService.getInfo() }.thenReturn(info(900uL))
+            whenever { sparkService.listUnclaimedDeposits() }.thenReturn(listOf(waitingDeposit, claimedBefore))
+            doSuspendableAnswer { }.whenever(sparkService).syncWallet()
+            sut.start(0).getOrThrow()
+            val syncs = List(2) { CompletableDeferred<Unit>() }
+            var asked = 0
+            doSuspendableAnswer { syncs[asked++].await() }.whenever(sparkService).syncWallet()
+            whenever { sparkService.listUnclaimedDeposits() }.thenReturn(listOf(waitingDeposit))
+            sync()
+            runCurrent()
+            assertEquals(1, asked, name)
 
-        // Spark hasn't told of the claim yet.
-        whenever { sparkService.listUnclaimedDeposits() }.thenReturn(emptyList())
-        sut.refreshState().getOrThrow()
-        syncs[0].complete(Unit)
-        returning.join()
-        runCurrent()
-        assertFalse(sut.state.value.isBalanceSettled)
+            // Spark hasn't told of the claim yet.
+            whenever { sparkService.listUnclaimedDeposits() }.thenReturn(emptyList())
+            sut.refreshState().getOrThrow()
+            syncs[0].complete(Unit)
+            runCurrent()
+            assertFalse(sut.state.value.isBalanceSettled, name)
 
-        whenever { sparkService.getInfo() }.thenReturn(info(50_900uL))
-        syncs[1].complete(Unit)
-        runCurrent()
-        assertEquals(50_900uL, sut.state.value.balanceSats)
-        assertTrue(sut.state.value.isBalanceSettled)
+            whenever { sparkService.getInfo() }.thenReturn(info(50_900uL))
+            syncs[1].complete(Unit)
+            runCurrent()
+            assertEquals(50_900uL, sut.state.value.balanceSats, name)
+            assertTrue(sut.state.value.isBalanceSettled, name)
+        }
     }
 
     @Test
@@ -6604,10 +6696,14 @@ class SparkRepoTest : BaseUnitTest() {
 
     private fun receivedPayment() = sentPayment(fees = 0).copy(id = "receive", paymentType = PaymentType.RECEIVE)
 
+    /** Emits [event] as the service does once Spark told the current wallet of it. */
+    private suspend fun MutableSharedFlow<SparkEvent>.emit(event: SdkEvent) =
+        emit(SparkEvent(event, connectionRecovery.currentGeneration()))
+
+    private val waitingDeposit = DepositInfo("txid", 0u, 50_000uL, false, null, null, null, null, null, null)
+
     private fun listDeposit() {
-        whenever { sparkService.listUnclaimedDeposits() }.thenReturn(
-            listOf(DepositInfo("txid", 0u, 50_000uL, false, null, null, null, null, null, null))
-        )
+        whenever { sparkService.listUnclaimedDeposits() }.thenReturn(listOf(waitingDeposit))
     }
 
     private fun quote(earlyFee: ULong?) = FetchClaimDepositQuoteResponse(

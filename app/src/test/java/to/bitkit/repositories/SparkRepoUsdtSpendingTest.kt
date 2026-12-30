@@ -46,6 +46,7 @@ import to.bitkit.env.Env
 import to.bitkit.models.PaykitUsdt
 import to.bitkit.services.CoreService
 import to.bitkit.services.NodeServiceFgState
+import to.bitkit.services.SparkEvent
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.UsdtSpendingFixtures
@@ -68,7 +69,7 @@ import kotlin.time.Instant
 class SparkRepoUsdtSpendingTest : BaseUnitTest() {
     private val sparkService = mock<SparkService>()
     private val activityRepo = mock<ActivityRepo>()
-    private val sparkEvents = MutableSharedFlow<SdkEvent>()
+    private val sparkEvents = MutableSharedFlow<SparkEvent>()
     private val cacheData = MutableStateFlow(AppCacheData())
     private val cacheStore = mock<CacheStore> { on { data } doReturn cacheData }
     private val settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) }
@@ -555,7 +556,7 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
             status = PaymentStatus.COMPLETED,
         )
 
-        sparkEvents.emit(SdkEvent.PaymentMetadataUpdated(delivered))
+        sparkEvents.emit(SparkEvent(SdkEvent.PaymentMetadataUpdated(delivered), walletGeneration = 0L))
 
         val transfer = update.await().transfer
         assertEquals("979500", transfer?.deliveredAmount)
