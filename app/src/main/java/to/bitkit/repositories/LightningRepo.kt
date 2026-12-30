@@ -341,7 +341,7 @@ class LightningRepo @Inject constructor(
                 delay(SYNC_RETRY_DELAY_MS)
                 if (restartStoppedNode()) return@launch
                 Logger.info("Retrying sync after failure", context = TAG)
-                runSync().onSuccess {
+                sync().onSuccess {
                     when (it) {
                         SyncRun.Synced -> Logger.info("Sync retry succeeded", context = TAG)
                         // The sync in progress runs once more for it unless it fails; the next check sees its outcome
@@ -1291,11 +1291,10 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    suspend fun sync(): Result<Unit> = runSync().map { }
+    /** How a [sync] that didn't fail went: it ran, or was left to one in progress, which can have begun long before. */
+    enum class SyncRun { Synced, Deferred }
 
-    private enum class SyncRun { Synced, Deferred }
-
-    private suspend fun runSync(): Result<SyncRun> = executeWhenNodeRunning("sync") {
+    suspend fun sync(): Result<SyncRun> = executeWhenNodeRunning("sync") {
         // If sync is in progress, mark pending and skip
         if (!syncMutex.tryLock()) {
             syncPending.set(true)
@@ -1352,7 +1351,7 @@ class LightningRepo @Inject constructor(
             if (syncMutex.isLocked) {
                 syncMutex.withLock { }
             } else {
-                val run = runSync().getOrElse { return Result.failure(SyncUnhealthyError()) }
+                val run = sync().getOrElse { return Result.failure(SyncUnhealthyError()) }
                 if (run == SyncRun.Synced) return Result.success(Unit)
                 syncMutex.withLock { }
             }
@@ -2835,6 +2834,9 @@ class LightningRepo @Inject constructor(
     /** The node's record of paying [paymentHash], for the last check before a send, on the node's queue. */
     fun nodePayment(paymentHash: String): PaymentDetails? = lightningService.payment(paymentHash)
 
+    /** The node's payment of [paymentHash] if it went through, see [LightningService.paidSend]. */
+    suspend fun paidNodeSend(paymentHash: String): PaymentDetails? = lightningService.paidSend(paymentHash)
+
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
     }
@@ -4022,6 +4024,8 @@ class LightningRepo @Inject constructor(
         val ldkRecordsBefore = ldkSendRecordedAt[key] ?: 0L
         val sparkRecordsBefore = sparkRepo.sendRecordMark()
         val wasLive = isSendLive(paymentHash, key, ldkRecordsBefore)
+        // Asked alone first: the list of all payments waits for a wallet sync.
+        lightningService.paidSend(paymentHash)?.let { return it.toPaidEvent(it.kind as PaymentKind.Bolt11) }
         val payments = runSuspendCatching { lightningService.listPayments() }
             .onFailure { Logger.warn("Failed to list node payments", it, context = TAG) }
             .getOrNull()
@@ -4031,21 +4035,19 @@ class LightningRepo @Inject constructor(
         } ?: return null
         val kind = payment.kind as PaymentKind.Bolt11
         return when (payment.status) {
-            PaymentStatus.SUCCEEDED -> Event.PaymentSuccessful(
-                payment.id,
-                kind.hash,
-                kind.preimage,
-                payment.feePaidMsat,
-            )
+            PaymentStatus.SUCCEEDED -> payment.toPaidEvent(kind)
             PaymentStatus.FAILED -> {
                 // A failed row can be an earlier attempt's while a retry of it on either rail can still pay it.
                 val isLive = wasLive || isSendLive(paymentHash, key, ldkRecordsBefore) ||
-                    sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash)
+                    sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash) || !isLdkSend(paymentHash)
                 Event.PaymentFailed(payment.id, kind.hash, null).takeIf { includeFailure && !isLive }
             }
             PaymentStatus.PENDING -> null
         }
     }
+
+    private fun PaymentDetails.toPaidEvent(kind: PaymentKind.Bolt11) =
+        Event.PaymentSuccessful(id, kind.hash, kind.preimage, feePaidMsat)
 
     /**
      * Spark's record of the Lightning send with [paymentHash], for recovery after its completion event was missed. One

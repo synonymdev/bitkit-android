@@ -469,6 +469,8 @@
     <string name="migration__nav_title">ترحيل المحفظة</string>
     <string name="migration__status_error">حالة ترحيل المحفظة غير متاحة. أعد المحاولة قبل المتابعة.</string>
     <string name="migration__title">جارٍ ترحيل\n&lt;accent&gt;المحفظة&lt;/accent&gt;</string>
+    <string name="notification__allowance_offer__body">%1$s يطلب ميزانية. افتح Bitkit لمراجعتها.</string>
+    <string name="notification__allowance_offer__title">طلب ميزانية جديد</string>
     <string name="notification__channel_node__body">قناة الإشعارات لخدمة عقدة Lightning في المقدمة</string>
     <string name="notification__channel_node__name">إشعار عقدة Lightning</string>
     <string name="notification__payment_request__body">%1$s يطلب دفعة. افتح Bitkit لدفعها.</string>
@@ -477,6 +479,8 @@
     <string name="notification__received__title">تم استلام الدفع</string>
     <string name="notification__service__body">Bitkit يعمل في الخلفية حتى تتمكن من استلام المدفوعات والطلبات</string>
     <string name="notification__service__stop">إيقاف التطبيق</string>
+    <string name="notification__subscription_offer__body">%1$s يقترح اشتراكًا. افتح Bitkit لمراجعته.</string>
+    <string name="notification__subscription_offer__title">طلب اشتراك جديد</string>
     <string name="onboarding__advanced">متقدم</string>
     <string name="onboarding__advanced_setup">إعداد متقدم</string>
     <string name="onboarding__connection_saved">تم الحفظ. أعد المحاولة لمتابعة الاستعادة.</string>
