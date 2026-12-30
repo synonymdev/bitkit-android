@@ -118,9 +118,9 @@ class PaykitRequestNotifications internal constructor(
     fun removeSettled(posted: Set<String>, incoming: List<PaykitIncomingRequest>) =
         remove(REQUEST_TAG, posted - incoming.filter { it.isPayable }.map { it.key }.toSet())
 
-    /** Removes those of [posted] whose offer isn't among the [waiting] ones. Reads as for [removeSettled]. */
-    fun removeSettledOffers(posted: Set<String>, waiting: List<PaykitOffer>) =
-        remove(OFFER_TAG, posted - waiting.map { it.key }.toSet())
+    /** Removes those of [posted] whose offer waits no more by the list of its kind. Reads as for [removeSettled]. */
+    fun removeSettledOffers(posted: Set<String>, offers: PaykitOfferList) =
+        remove(OFFER_TAG, posted.filter(offers::isOver).toSet())
 
     private fun remove(tag: String, keys: Set<String>) =
         keys.forEach { context.notificationManager.cancel(tag + it, requestNotificationId(it)) }

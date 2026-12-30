@@ -64,6 +64,9 @@ sealed interface PaykitAllowanceEvent {
 /** An [event] with the number of the sign-in it is of, the only one that may hear of it. */
 data class PaykitAllowanceNotice(val signIn: Long, val event: PaykitAllowanceEvent)
 
+/** The keys of a wake's requests that an Allowance [covers], and of those that one Paykit can't read now [mayCover]. */
+data class PaykitCoveredOnWake(val covers: Set<String> = emptySet(), val mayCover: Set<String> = emptySet())
+
 /** The keys of the requests an Allowance covers that nothing has paid yet. */
 data class PaykitCoveredRequests(
     /** Paid now, or waiting a moment for the payee's payment details, so there is nothing to show. */
@@ -450,17 +453,22 @@ class PaykitAutomaticPayments internal constructor(
         wallet: NativeWallet,
         incoming: List<PaykitIncomingRequest>,
         tried: Set<String> = emptySet(),
-    ): Set<String> {
-        if (!isEnabled.first()) return emptySet()
+    ): PaykitCoveredOnWake {
+        if (!isEnabled.first()) return PaykitCoveredOnWake()
         val kept = journal.read()
-        val listed = allowances.listed(wallet)
-        check(listed.hasAll) { "Incomplete Allowance list" }
+        val listed = runSuspendCatching { allowances.listed(wallet) }.getOrElse {
+            if (PaykitWalletService.isFromPause(it)) throw it
+            Logger.warn("Failed to read Allowances for a wake: '${PaykitWalletService.describe(it)}'", context = TAG)
+            PaykitListedAllowances(emptyList(), hasAll = false)
+        }
         // Also a new one, which pays from its acceptance on once the app opens.
         val covering = activeWhileEnabled(wallet, listed.entries).orEmpty().filter { kept.startOf(it) != null }
         val since = enabledAtMs.first()
-        return incoming.filter {
+        val (covered, others) = incoming.partition {
             isUnanswered(it, tried, kept, covering, since, emptyList()) && covering.anyCovers(it, kept)
-        }.keys
+        }
+        val open = others.filter { !listed.hasAll && it.sats != null && isLeftOpen(it, tried, kept, since) }
+        return PaykitCoveredOnWake(covered.keys, mayCover = open.keys)
     }
 
     /**
@@ -880,11 +888,19 @@ class PaykitAutomaticPayments internal constructor(
         paying: List<PaykitAllowance>,
         sinceMs: Long,
         warned: List<PaykitPaymentCheck>?,
-    ): Boolean = request.status == PaykitIncomingRequest.Status.PAYABLE && !request.manualOnly &&
-        request.createdAtMs >= sinceMs &&
-        request.key !in tried && request.key !in kept.manualRequests && request.key !in settled &&
+    ): Boolean = isLeftOpen(request, tried, kept, sinceMs) &&
         refusedUnder[request.key] != paying.ids && kept.isCovered(request, paying) &&
         warned?.none { it.isFor(request) } == true
+
+    // Whether an Allowance may pay [request] as far as that says, whichever there are.
+    private fun isLeftOpen(
+        request: PaykitIncomingRequest,
+        tried: Set<String>,
+        kept: PaykitAllowanceState,
+        sinceMs: Long,
+    ): Boolean = request.status == PaykitIncomingRequest.Status.PAYABLE && !request.manualOnly &&
+        request.createdAtMs >= sinceMs &&
+        request.key !in tried && request.key !in kept.manualRequests && request.key !in settled
 
     // The payments the user is told may have gone out, also what an earlier app of the identity left. Null while they
     // can't be read: an Allowance pays nothing then.
