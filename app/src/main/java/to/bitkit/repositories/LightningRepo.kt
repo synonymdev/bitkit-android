@@ -1495,6 +1495,7 @@ class LightningRepo @Inject constructor(
                 // First here, so one still being kept isn't written after the kept one is gone.
                 lastKnownNodeId.update { null }
                 cacheStore.setNodeId(null)
+                cached.update { it?.copy(nodeId = null) }
                 _lastKnownChannels.update { persistentListOf() }
                 listedChannelCount.update { null }
                 lightningService.wipeStorage(walletIndex)

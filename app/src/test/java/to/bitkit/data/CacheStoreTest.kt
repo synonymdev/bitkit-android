@@ -4,6 +4,9 @@ import android.app.Application
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -63,6 +66,24 @@ class CacheStoreTest : BaseUnitTest() {
         assertEquals(MAX_SPARK_OWN_INVOICES, kept.size)
         assertFalse("first" in kept)
         assertTrue("hash0" in kept)
+    }
+
+    @Test
+    fun `forgetting the node id also forgets one that is just being written`() = test {
+        val data = InMemoryDataStore(AppCacheData())
+        val isWritten = CompletableDeferred<Unit>()
+        val slow = object : DataStore<AppCacheData> by data {
+            override suspend fun updateData(transform: suspend (AppCacheData) -> AppCacheData): AppCacheData =
+                data.updateData { before -> transform(before).also { if (it.nodeId != null) isWritten.await() } }
+        }
+        val store = CacheStore(slow)
+
+        val keeping = async { store.setNodeId("node") }
+        val forgetting = async { store.setNodeId(null) }
+        isWritten.complete(Unit)
+        awaitAll(keeping, forgetting)
+
+        assertNull(data.data.first().nodeId)
     }
 
     @Test

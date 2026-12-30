@@ -539,12 +539,14 @@ class AppViewModel @Inject constructor(
      * usable channel: a running node only publishes its current channels, which the send limit reads, and a node not
      * running yet is skipped, so a payment opened right after launch does not wait for the node to start, but for what
      * [awaitFirstNodeRun] waits for. When Spark comes to cover it only later, the wait ends then in a wallet known to
-     * have no channel, but for a payment that [needsNode], as one to a contact does.
+     * have no channel, but for a payment that [needsNode], as one to a contact does. Without [needsChannel], asked once
+     * no start is pending any more, the wait is only for the node.
      */
     private suspend fun waitForUsableChannels(
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
         amountSats: ULong? = null,
         needsNode: Boolean = false,
+        needsChannel: () -> Boolean = { true },
     ) {
         requireCurrentPaymentPreparation(walletGeneration)
         val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
@@ -556,7 +558,7 @@ class AppViewModel @Inject constructor(
                 val sparkSats = amountSats.takeUnless { needsNode }
                 waitUnless({ sparkSats?.let { awaitSparkAlonePays(it) } ?: awaitCancellation() }) {
                     lightningRepo.awaitPendingNodeStart()
-                    lightningRepo.waitForUsableChannels(awaitUsable = true)
+                    if (needsChannel()) lightningRepo.waitForUsableChannels(awaitUsable = true)
                 }
             }
             isNodeRunning -> lightningRepo.waitForUsableChannels(awaitUsable = false)
@@ -3735,7 +3737,7 @@ class AppViewModel @Inject constructor(
 
     /**
      * A request or contact can be opened before the node runs or its channels reconnect, so wait for them before
-     * [route] is weighed against the balances, unless Spark covers it.
+     * [route] is weighed against the balances, unless Spark covers it. What only Savings pays needs just the node.
      */
     private suspend fun awaitRouteBalances(route: PaykitRouteUi, walletGeneration: Long?) {
         if (route.lightningSats == null && route.onchainSats == null || activeHardwareWalletId != null) return
@@ -3748,9 +3750,13 @@ class AppViewModel @Inject constructor(
         }
         val lightning = lightningRepo.lightningState.value
         val isReconnecting = lightning.channels.isNotEmpty() && lightning.channels.none { it.isUsable }
-        if (wasRunning && lightning.nodeLifecycleState.isRunning() && !isReconnecting) return
-        waitForUsableChannels(walletGeneration, amountSats = route.lightningSats, needsNode = true)
+        val waitsForChannel = isReconnecting && needsChannel(route)
+        if (wasRunning && lightning.nodeLifecycleState.isRunning() && !waitsForChannel) return
+        waitForUsableChannels(walletGeneration, route.lightningSats, needsNode = true) { needsChannel(route) }
     }
+
+    /** Whether Spending may pay [route]: its Lightning endpoint, or an on-chain one that Savings doesn't cover. */
+    private fun needsChannel(route: PaykitRouteUi): Boolean = route.lightningSats != null || !savingsCover(route)
 
     /**
      * With no node start coming, or one that takes longer than [awaitRouteBalances] waits, a request waits for the node
@@ -3767,7 +3773,7 @@ class AppViewModel @Inject constructor(
             val sparkCovers = route.lightningSats?.let { lightningRepo.canSendWithSpark(it) } == true
             if (sparkCovers || paysUsdtFirst(route, payment.request?.amount?.toPaykitAmount()?.asset)) return
             lightningRepo.lightningState.first { it.nodeLifecycleState.isRunning() }
-            waitForUsableChannels(walletGeneration, amountSats = route.lightningSats, needsNode = true)
+            waitForUsableChannels(walletGeneration, route.lightningSats, needsNode = true) { needsChannel(route) }
         }
     }
 
@@ -3929,11 +3935,12 @@ class AppViewModel @Inject constructor(
      * make goes to Spending, which can also reach an on-chain endpoint, unless it is empty.
      */
     private suspend fun preferredPayMethod(route: PaykitRouteUi): SendMethod {
-        val onchainSats = route.onchainSats ?: return SendMethod.LIGHTNING
-        if (canPayLightning(route)) return SendMethod.LIGHTNING
-        val coversOnchain = walletRepo.balanceState.value.maxSendOnchainSats >= onchainSats
-        return if (coversOnchain || isSpendingEmpty()) SendMethod.ONCHAIN else SendMethod.LIGHTNING
+        if (route.onchainSats == null || canPayLightning(route)) return SendMethod.LIGHTNING
+        return if (savingsCover(route) || isSpendingEmpty()) SendMethod.ONCHAIN else SendMethod.LIGHTNING
     }
+
+    private fun savingsCover(route: PaykitRouteUi): Boolean =
+        route.onchainSats?.let { walletRepo.balanceState.value.maxSendOnchainSats >= it } == true
 
     private fun isSpendingEmpty(): Boolean =
         walletRepo.balanceState.value.maxSendLightningSats == 0uL && !lightningRepo.canWithdrawWithSpark(1uL)
@@ -6599,11 +6606,10 @@ class AppViewModel @Inject constructor(
                 rejectExpiredInvoiceScan()
                 return
             }
-        } else {
-            awaitFirstNodeRun(amount.coerceAtLeast(1u))
         }
 
         // Checked before QuickPay, which pays without review
+        awaitFirstNodeRun(amount.coerceAtLeast(1u))
         waitForUsableChannels(walletGeneration, amount.coerceAtLeast(1u))
         val isOwnSparkInvoice = !replaysOpenQuickPay && invoice.isOwnSparkInvoice()
         requireCurrentPaymentPreparation(walletGeneration)
@@ -10243,6 +10249,10 @@ data class RetainedSendCheck(
 internal fun SendUiState.awaitsSavingsSync(hasSavingsHistory: Boolean): Boolean =
     payMethod == SendMethod.ONCHAIN && hardwareWalletId == null && !isPreparedFeeReview && !paykitUsesUsdt &&
         !hasSavingsHistory
+
+/** Whether Savings makes this payment to a contact that has no Lightning endpoint, so it waits for no channel. */
+internal val SendUiState.needsNoChannel: Boolean
+    get() = payMethod == SendMethod.ONCHAIN && paykitRoute != null && paykitRoute.lightningSats == null
 
 /** Shows the fee of the signed bytes that will go out, and stops it being edited. */
 internal fun SendUiState.withLockedRetainedFee(feeRate: ULong, miningFeeSats: ULong): SendUiState = copy(
