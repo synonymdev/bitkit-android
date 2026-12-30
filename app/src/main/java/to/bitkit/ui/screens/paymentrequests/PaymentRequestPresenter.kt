@@ -166,7 +166,9 @@ class PaymentRequestPresenter internal constructor(
         canPresent: suspend () -> Boolean,
         present: (PaykitNextToOpen) -> Unit,
     ) {
-        if (presentTappedOffer(withAllowances, canPresent, present)) return
+        // The kind the tap gave up on while it was still read: this check doesn't wait for it again.
+        var unread: PaykitOffer.Kind? = null
+        if (presentTappedOffer(withAllowances, canPresent, present) { unread = it }) return
         checking {
             // A reset while this check waits ends it: what it read belongs to the wallet before the reset.
             val started = synchronized(lock) { generation }
@@ -175,7 +177,9 @@ class PaymentRequestPresenter internal constructor(
             val isSynced = requests.isSynced
             val proposals = Proposals(identity, started, canPresent, present).takeIf { isSynced }
             val notifiedOffers = notifications.postedOffers()
-            if (withAllowances && proposals?.presentAllowance() == true) return
+            val readsAllowances = withAllowances && unread != PaykitOffer.Kind.ALLOWANCE
+            if (readsAllowances && proposals?.presentAllowance() == true) return
+            if (unread == PaykitOffer.Kind.SUBSCRIPTION) return
             val recurring = runSuspendCatching { withoutPaidWith { requests.recurringRequests() } }.getOrElse {
                 // The wallet opens after the node; the next change notification checks again.
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load subscriptions", it, context = TAG)
@@ -183,7 +187,7 @@ class PaymentRequestPresenter internal constructor(
             }
             if (proposals?.presentSubscription(recurring) == true) return
             val isOpened = presentRequest(identity, started, isSynced, recurring, canPresent, present)
-            if (isSynced && !isOpened) removeSettledOffers(notifiedOffers, recurring, withAllowances)
+            if (isSynced && !isOpened && unread == null) removeSettledOffers(notifiedOffers, recurring, withAllowances)
         }
     }
 
@@ -191,21 +195,26 @@ class PaymentRequestPresenter internal constructor(
      * Opens the offer whose notification the user tapped, shown before or not, or tells that it waits no more, and
      * answers whether it did either. It holds the others back until the feed was read and nothing else is on screen.
      * Then it goes by a read that began after the tap. One that says neither is made again for [TAP_TIMEOUT] at most,
-     * without holding up a wipe. After that the tap is over, and the others open.
+     * without holding up a wipe. After that the tap is over, and the others open. [onUnread] hears its kind when a read
+     * was still under way.
      */
     private suspend fun presentTappedOffer(
         withAllowances: Boolean,
         canPresent: suspend () -> Boolean,
         present: (PaykitNextToOpen) -> Unit,
+        onUnread: (PaykitOffer.Kind) -> Unit,
     ): Boolean {
         val (key, started) = synchronized(lock) { requested to generation }
         val kind = key?.let(PaykitOffer::kindOf) ?: return false
         requests.awaitNothingToPay()
         fun isWaiting() = requests.isSynced && synchronized(lock) { requested == key && generation == started }
         if (!isWaiting() || !canPresent()) return false
+        var isReading = false
         val next = withTimeoutOrNull(TAP_TIMEOUT) {
             while (isWaiting()) {
+                isReading = true
                 tappedOffer(key, kind, withAllowances)?.let { return@withTimeoutOrNull it }
+                isReading = false
                 delay(TAP_RETRY_PAUSE)
             }
             null
@@ -215,6 +224,7 @@ class PaymentRequestPresenter internal constructor(
         fun answer() = synchronized(lock) { isWaiting().also { if (it) requested = null } }
         if (next == null) {
             if (answer()) Logger.warn("Gave up on a tapped offer Paykit can't list", context = TAG)
+            if (isReading) onUnread(kind)
             return false
         }
         return checkMutex.withLock {

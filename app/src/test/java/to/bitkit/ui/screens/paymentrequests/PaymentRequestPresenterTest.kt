@@ -927,6 +927,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
                 { unread },
                 last,
             )
+            whenever(allowances.allowances(any())).doSuspendableAnswer { allowances.listed().entries }
             val others = PaykitNextToOpen.Request(request, emptyList())
             for ((reads, next, seconds) in listOf(
                 Triple(
@@ -954,6 +955,26 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
                 assertEquals(seconds * 1_000L, testScheduler.currentTime - startedAtMs)
             }
         }
+
+    @Test
+    fun `no check waits again for the subscriptions that a tapped one was let go for`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.listedProposals()).doSuspendableAnswer { awaitCancellation() }
+        whenever(requests.recurringRequests()).doSuspendableAnswer { awaitCancellation() }
+        val asked = allowance("4")
+        whenever(allowances.allowances(any())).thenReturn(listOf(asked))
+        val opened = mutableListOf<PaykitNextToOpen>()
+        val sut = presenter().apply { open("subscription:${proposal().key}") }
+
+        sut.presentNext(withAllowances = true, { true }) { opened += it }
+
+        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Allowance(asked)), opened)
+        sut.markAllowanceShown(asked.id)
+        sut.open("subscription:${proposal().key}")
+        sut.presentNext(withAllowances = true, { true }) { opened += it }
+        assertEquals(1, opened.size)
+        assertEquals(20_000, testScheduler.currentTime)
+    }
 
     @Test
     fun `a tapped offer waits for a wallet that closed, and a wipe doesn't wait for its read`() = test {
