@@ -487,7 +487,9 @@ class MigrationServiceTest : BaseUnitTest() {
         whenever(context.applicationContext).thenReturn(context)
         whenever(context.filesDir).thenReturn(temporaryFolder.root)
         return MigrationService(
-            context, keychain, settingsStore,
+            context = context,
+            keychain = keychain,
+            settingsStore = settingsStore,
             bip39Service = bip39Service,
             saveWalletSeed = saveWalletSeed,
             rnMigrationStore = store,

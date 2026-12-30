@@ -1661,8 +1661,9 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `a start still preparing when the app leaves the screen does not start the node`() = test {
         stubWalletExists()
+        var isLeaving = true
         whenever { onchainStarter.compareServer() }.thenAnswer {
-            sut.stop()
+            if (isLeaving) sut.stop()
         }
 
         sut.start()
@@ -1672,7 +1673,7 @@ class WalletViewModelTest : BaseUnitTest() {
         verify(lightningRepo, times(1)).cancelPendingStop()
         assertNull(sut.connectionStartupError.value)
 
-        whenever { onchainStarter.compareServer() }.thenReturn(Unit)
+        isLeaving = false
         whenever(lightningRepo.startAny()).thenReturn(Result.failure(AppError("Connection failed")))
         sut.start()
         advanceUntilIdle()
@@ -2432,19 +2433,6 @@ class WalletViewModelTest : BaseUnitTest() {
             repo,
             never(),
         ).start(
-            any(),
-            anyOrNull(),
-            any(),
-            anyOrNull(),
-            anyOrNull(),
-            any(),
-            any(),
-            anyOrNull(),
-        )
-    }
-
-    private suspend fun verifyNodeStarted(repo: LightningRepo) {
-        verify(repo).start(
             any(),
             anyOrNull(),
             any(),

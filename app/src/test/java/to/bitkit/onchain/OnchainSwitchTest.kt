@@ -279,7 +279,9 @@ class OnchainSwitchTest : BaseUnitTest() {
         }
         try {
             val service = MigrationService(
-                context, keychain, settingsStore,
+                context = context,
+                keychain = keychain,
+                settingsStore = settingsStore,
                 bip39Service = bip39Service,
                 saveWalletSeed = saveWalletSeed,
                 rnMigrationStore = store,
