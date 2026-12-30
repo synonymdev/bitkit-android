@@ -180,10 +180,10 @@ class WalletRepo @Inject constructor(
             }
         }
         repoScope.launch {
-            // A channel payment lowers Spending, which is otherwise read again only after the node's next sync.
-            // Payments that succeed during a read share the next one.
+            // A channel payment changes Spending, which is otherwise read again only after the node's next sync.
+            // Payments that come during a read share the next one.
             lightningRepo.nodeEventUpdates
-                .filter { it.event is Event.PaymentSuccessful }
+                .filter { it.event is Event.PaymentSuccessful || it.event is Event.PaymentReceived }
                 .conflate()
                 // A child per read: one that a wallet change cancels leaves the collection running.
                 .collect { coroutineScope { launch { syncBalances(isAfterPayment = true) } } }

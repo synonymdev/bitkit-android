@@ -821,6 +821,9 @@ class LightningRepo @Inject constructor(
         }
         queueWatchOnlyAccountsLoad()
         scheduleOrdinaryFollowupRetry()
+        // The start that ran it can have been cut short before it read them.
+        refreshChannelsAndPeers()
+        followStartedChannels()
         return lightningService.startEventListener(::onEvent).onFailure {
             Logger.warn("Failed to start event listener", it, context = TAG)
         }
@@ -2095,10 +2098,10 @@ class LightningRepo @Inject constructor(
     /**
      * Whether Spending surely can't make a Paykit payment of [amountSats], also once the node runs: the wallet is
      * known to have no channel, Spark doesn't cover the payment with its fee and nothing on its way changes that, and
-     * the node is known not to have sent [bolt11] before. False whenever something isn't known, as in
-     * [canPayWithSparkAlone].
+     * the node is known not to have sent [bolt11] before. An LNURL has no invoice yet. False whenever something isn't
+     * known, as in [canPayWithSparkAlone].
      */
-    fun isShortWithSparkAlone(amountSats: ULong, bolt11: String): Boolean {
+    fun isShortWithSparkAlone(amountSats: ULong, bolt11: String?): Boolean {
         // As the app comes back, Spark is asked what it holds now only once the node starts again.
         val isStopped = _lightningState.value.nodeLifecycleState.isStoppedOrStopping()
         // The number kept can be older, when keeping the last one failed.
@@ -2879,23 +2882,30 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    private suspend fun awaitUsableChannels(
-        pollDelay: Duration = CHANNELS_USABLE_POLL_DELAY,
-    ): LightningState? = withTimeoutOrNull(CHANNELS_USABLE_TIMEOUT) {
+    private suspend fun awaitUsableChannels(): LightningState? = withTimeoutOrNull(CHANNELS_USABLE_TIMEOUT) {
         while (!_lightningState.value.shouldStopWaitingForUsableChannels()) {
             // Another look can find a usable one meanwhile, so this one doesn't sleep past that.
-            withTimeoutOrNull(pollDelay) { _lightningState.first { it.hasUsableChannels() } }
+            withTimeoutOrNull(CHANNELS_USABLE_POLL_DELAY) { _lightningState.first { it.hasUsableChannels() } }
                 ?: refreshChannelsAndPeers()
         }
         _lightningState.value
     }
 
     /**
-     * Re-reads the channels of a node that just started, whose channels are published, until one is usable. No node
-     * event tells when a peer is back, so without this it is known only after the first full sync.
+     * Re-reads the channels of a node that just started, whose channels are published, until all that are ready are
+     * usable, for a while at most. No node event tells when a peer is back, so without this it is known only after the
+     * first full sync.
      */
     private fun followStartedChannels() {
-        startedChannels.getAndSet(scope.launch { awaitUsableChannels(STARTED_CHANNELS_POLL_DELAY) })?.cancel()
+        val following = scope.launch {
+            withTimeoutOrNull(CHANNELS_USABLE_TIMEOUT) {
+                while (_lightningState.value.isWaitingForPeer()) {
+                    delay(STARTED_CHANNELS_POLL_DELAY)
+                    refreshChannelsAndPeers()
+                }
+            }
+        }
+        startedChannels.getAndSet(following)?.cancel()
     }
 
     // Before the node goes, also a read under way: it would publish what is left of the node meanwhile.
@@ -2916,6 +2926,9 @@ class LightningRepo @Inject constructor(
     }
 
     private fun LightningState.hasUsableChannels() = channels.any { it.isUsable }
+
+    private fun LightningState.isWaitingForPeer() =
+        nodeLifecycleState.canRun() && channels.any { it.isChannelReady && !it.isUsable }
 
     private fun LightningState.shouldStopWaitingForLoadedChannels() =
         !nodeLifecycleState.canRun() || nodeLifecycleState.isRunning() || channels.isNotEmpty()

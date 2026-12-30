@@ -81,7 +81,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -256,6 +257,7 @@ import to.bitkit.services.paykit.PaykitPaymentFailure
 import to.bitkit.services.paykit.PaykitPaymentPlan
 import to.bitkit.services.paykit.PaykitPaymentScreen
 import to.bitkit.services.paykit.PaykitRailNotSent
+import to.bitkit.services.paykit.PaykitRequestNotifications
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitRingReturn
 import to.bitkit.services.paykit.PaykitRingShopAnswer
@@ -293,6 +295,7 @@ import to.bitkit.ui.sheets.SendRoute
 import to.bitkit.ui.sheets.hardware.HardwareRoute
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.ALLOWANCE_LIMIT_TOAST
+import to.bitkit.ui.utils.ALLOWANCE_OFFER_TOAST
 import to.bitkit.ui.utils.ALLOWANCE_PAID_TOAST
 import to.bitkit.ui.utils.PAUSED_TOAST
 import to.bitkit.ui.utils.ScreenDeepLinks
@@ -456,12 +459,16 @@ class AppViewModel @Inject constructor(
         .map { it > 0 }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** The transfers under way, null when they can't be read. */
+    /** The transfers under way, null while they can't be read, which is tried again. */
     private val knownTransfers: Flow<List<TransferEntity>?>
-        get() = transferRepo.activeTransfers.catch<List<TransferEntity>?> {
-            Logger.warn("Failed to read the transfers under way", it, context = TAG)
-            emit(null)
-        }
+        get() = transferRepo.activeTransfers
+            .map<List<TransferEntity>, List<TransferEntity>?> { it }
+            .retryWhen { error, attempt ->
+                Logger.warn("Failed to read the transfers under way", error, context = TAG)
+                emit(null)
+                delay(TRANSFERS_RETRY_DELAY * (attempt + 1).toInt())
+                true
+            }
 
     /**
      * Whether nothing of the request under review waits for the node, as Spark alone pays it. It stays so once the node
@@ -623,9 +630,14 @@ class AppViewModel @Inject constructor(
     private fun isNewAmount(amount: ULong): Boolean =
         _sendUiState.value.run { !paykitUsesUsdt && isAmountEditable && this.amount != amount }
 
+    /**
+     * Whether nothing may change the send anymore: a released swipe approved it as shown, or it is prepared, and saved
+     * its tags with its attempt, before its fee is reviewed.
+     */
+    private fun isSendFrozen() = preparedFeeReview != null || isSendApprovalPending.value
+
     fun setSendEvent(event: SendEvent) {
-        // A released swipe approved the send as shown, so nothing changes it before the swipe is handled.
-        if ((preparedFeeReview != null || isSendApprovalPending.value) && event.changesReviewedSend()) return
+        if (isSendFrozen() && event.changesReviewedSend()) return
         when (event) {
             SendEvent.AmountContinue -> {
                 if (amountContinuePending) return
@@ -638,6 +650,9 @@ class AppViewModel @Inject constructor(
 
             // Read at the swipe itself, whose event waits for a balance that is still being switched.
             is SendEvent.SwipeToPay -> if (event.session == sendSession) keepSwipedContactWay()
+
+            // Applied at once: behind an event that takes long, it could reach the next send.
+            is SendEvent.CommentChange -> return onCommentChange(event)
 
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitchPending) return
@@ -905,8 +920,7 @@ class AppViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     fun addTagToSelected(newTag: String) {
-        // A prepared send saved its tags with its attempt, before the fee review.
-        if (preparedFeeReview != null) return
+        if (isSendFrozen()) return
         _sendUiState.update {
             it.copy(
                 selectedTags = (it.selectedTags + newTag).distinct().toImmutableList()
@@ -918,7 +932,7 @@ class AppViewModel @Inject constructor(
     }
 
     fun removeTag(tag: String) {
-        if (preparedFeeReview != null) return
+        if (isSendFrozen()) return
         _sendUiState.update {
             it.copy(
                 selectedTags = it.selectedTags.filterNot { tagItem -> tagItem == tag }.toImmutableList()
@@ -962,7 +976,7 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             // They would tell the next identity.
             paykitAppsRepo.signInEnds.collect {
-                listOf(UNCONFIRMED_TOAST, ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST)
+                listOf(UNCONFIRMED_TOAST, ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST, ALLOWANCE_OFFER_TOAST)
                     .forEach(toastManager::dismissTagged)
             }
         }
@@ -2152,7 +2166,7 @@ class AppViewModel @Inject constructor(
 
                         is SendEvent.CoinSelectionContinue -> onCoinSelectionContinue(it.utxos)
 
-                        is SendEvent.CommentChange -> onCommentChange(it.value)
+                        is SendEvent.CommentChange -> Unit // Applied in setSendEvent
 
                         SendEvent.SpeedAndFee -> {
                             if (_sendUiState.value.isRetainedHardwarePayment) return@collect
@@ -2969,14 +2983,16 @@ class AppViewModel @Inject constructor(
                 is PaykitNextToOpen.Subscription ->
                     showSheet(Sheet.Subscription(SubscriptionRoute.Review(it.subscription.id)))
 
-                // Without its ways it is the one of a reminder the user tapped. That waited for a deletion too, but it
-                // is presented only once, so nothing would bring it back from here.
+                // Without its ways it is the one of a notification the user tapped. That waited for a deletion too, but
+                // it is presented only once, so nothing would bring it back from here.
                 is PaykitNextToOpen.Request -> openPaymentRequest(
                     request = it.request,
                     tags = persistentListOf(),
                     known = it.destinations,
                     opensByItself = it.destinations != null,
                 )
+
+                is PaykitNextToOpen.Gone -> toastGoneRequest(it.request)
             }
         }
     }
@@ -3253,6 +3269,19 @@ class AppViewModel @Inject constructor(
     ) {
         if (refusal == PaykitRefusal.EXPIRED && request != null) keyToldExpired = request.key
         toastPaykitRefusal(refusal, isRequest = request != null, payment, earlierPayment)
+    }
+
+    /** Says why the payment of a tapped notification doesn't open. [request] is null once it isn't listed. */
+    @VisibleForTesting
+    internal fun toastGoneRequest(request: PaykitIncomingRequest?) {
+        if (toastPaidRequest(request)) return
+        val refusal = when {
+            request == null -> PaykitRefusal.UNAVAILABLE
+            request.isOver -> endOf(request, request)
+            // A payment may have gone out for it.
+            else -> PaykitRefusal.UNDER_WAY
+        }
+        toastPaykitRefusal(refusal)
     }
 
     /** Why the review of [request], which is over and not paid, closes. [current] is null once it isn't listed. */
@@ -3544,8 +3573,9 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Runs a [wait] for the node, which ends once Spark alone can pay the invoice of a request, or nothing can. A
-     * payment without a request waits for the node.
+     * Runs a [wait] for the node, which ends once Spark alone can pay the invoice of a request, or nothing can. An
+     * LNURL has no invoice yet, so for that one it ends only once nothing can. A payment without a request waits for
+     * the node.
      */
     private suspend fun untilSparkAlonePays(
         payment: ContactPaymentContext,
@@ -3553,14 +3583,17 @@ class AppViewModel @Inject constructor(
         walletGeneration: Long?,
         wait: suspend () -> Unit,
     ) {
-        val sats = route.lightningSats
+        val sats = route.lightningSats?.takeIf { route.isLightningInLimits }
         val bolt11 = route.invoice?.bolt11
-        if (payment.request == null || sats == null || bolt11 == null) return wait()
+        if (payment.request == null || sats == null) return wait()
         val paysAlone = coroutineScope {
             val waiting = async { wait() }
             val paying = launch {
-                merge(lightningRepo.sparkAloneChanges, knownTransfers).first {
-                    lightningRepo.canPayWithSparkAlone(sats, bolt11) || isShortWithoutNode(route)
+                // Spark alone can pay before the transfers are read.
+                val transfers = knownTransfers.onStart { emit(null) }
+                combine(lightningRepo.sparkAloneChanges, transfers) { _, known -> known }.first { known ->
+                    bolt11 != null && lightningRepo.canPayWithSparkAlone(sats, bolt11) ||
+                        isShortWithoutNode(route, known)
                 }
             }
             select {
@@ -3579,14 +3612,14 @@ class AppViewModel @Inject constructor(
 
     /**
      * Whether Spending doesn't cover a request that only it can pay on [route], and a running node wouldn't change
-     * that. False whenever that isn't certain, as while a transfer may run. With an address the node's sync may tell of
-     * a deposit to Savings.
+     * that. False whenever that isn't certain, as while one of [transfers] runs or, with null, while they aren't known.
+     * With an address the node's sync may tell of a deposit to Savings.
      */
-    private suspend fun isShortWithoutNode(route: PaykitRouteUi): Boolean {
+    private fun isShortWithoutNode(route: PaykitRouteUi, transfers: List<TransferEntity>?): Boolean {
         val sats = route.lightningSats ?: return false
-        val bolt11 = route.invoice?.bolt11 ?: return false
-        if (!isPaidFromSpendingOnly(route)) return false
-        return lightningRepo.isShortWithSparkAlone(sats, bolt11) && knownTransfers.first()?.isEmpty() == true
+        if (!isPaidFromSpendingOnly(route) || transfers?.isEmpty() != true) return false
+        // Asked last, as Spark can change while the transfers are read.
+        return lightningRepo.isShortWithSparkAlone(sats, route.invoice?.bolt11)
     }
 
     private fun isPaidFromSpendingOnly(route: PaykitRouteUi): Boolean =
@@ -4555,7 +4588,7 @@ class AppViewModel @Inject constructor(
             type = Toast.ToastType.SUCCESS,
             title = context.getString(R.string.subscriptions__allowance_offer_accepted_title),
             description = description,
-            testTag = "AllowanceOfferAcceptedToast",
+            testTag = ALLOWANCE_OFFER_TOAST,
         )
     }
 
@@ -4564,8 +4597,11 @@ class AppViewModel @Inject constructor(
      * a toast. When notifications are off it falls back to one.
      */
     private fun notifyAllowanceEvent(type: Toast.ToastType, title: String, description: String, testTag: String) {
-        val isPosted = NotificationManagerCompat.from(context).areNotificationsEnabled() &&
-            context.pushNotification(title, description) != ID_NOTIFICATION_SKIPPED
+        val isPosted = NotificationManagerCompat.from(context).areNotificationsEnabled() && context.pushNotification(
+            title,
+            description,
+            tag = PaykitRequestNotifications.IDENTITY_TAG,
+        ) != ID_NOTIFICATION_SKIPPED
         if (isPosted) return
         toast(type = type, title = title, description = description, testTag = testTag)
     }
@@ -4818,13 +4854,8 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun onCommentChange(comment: String) {
-        // Apply maxLength from lnurlPay commentAllowed
-        val maxLength = (_sendUiState.value.lnurl as? LnurlParams.LnurlPay)?.data?.commentAllowed ?: 0u
-        val trimmed = comment.take(maxLength.toInt())
-        _sendUiState.update {
-            it.copy(comment = trimmed)
-        }
+    private fun onCommentChange(event: SendEvent.CommentChange) = _sendUiState.update {
+        if (it.session == event.session) it.copy(comment = it.limitComment(event.value)) else it
     }
 
     fun onSelectSpeed(speed: TransactionSpeed) {
@@ -6545,8 +6576,14 @@ class AppViewModel @Inject constructor(
             return
         }
         swipedSend = approved ?: _sendUiState.value.let {
-            val needsConfirmation = it.initialSubscriptionPaymentNeedsConfirmation
-            SwipedSend(session, it.amount, it.selectedFundingSource(), it.onchainFeeUi, needsConfirmation)
+            SwipedSend(
+                session = session,
+                amount = it.amount,
+                source = it.selectedFundingSource(),
+                onchainFee = it.onchainFeeUi,
+                comment = it.comment,
+                needsConfirmation = it.initialSubscriptionPaymentNeedsConfirmation,
+            )
         }
         isSwipeUnchecked = true
         viewModelScope.launch {
@@ -6571,12 +6608,12 @@ class AppViewModel @Inject constructor(
     private fun isSwipeOfEarlierSend() = swipedSend?.let { it.session != sendSession } == true
 
     /**
-     * Whether the amount or the balance is another one than the swipe of this send approved, or was for a while in a
-     * first payment that goes out by itself.
+     * Whether the amount, the balance or the comment is another one than the swipe of this send approved, or the
+     * balance was for a while in a first payment that goes out by itself.
      */
     private fun SendUiState.differsFromSwiped() = swipedSend?.takeIf { it.session == session }
         ?.let {
-            amount != it.amount || selectedFundingSource() != it.source ||
+            amount != it.amount || selectedFundingSource() != it.source || comment != it.comment ||
                 initialSubscriptionPaymentNeedsConfirmation != it.needsConfirmation
         } == true
 
@@ -7738,13 +7775,13 @@ class AppViewModel @Inject constructor(
     /**
      * Starts the approval as the payer releases the swipe, before its animation ends, so a sync landing meanwhile does
      * not change the amount or fee on screen. Refuses it if one, or a switch of the balance, is already changing them,
-     * or has changed them from what [shown] had when the payer swiped.
+     * or if anything the swipe approves is another than [shown] had when the payer swiped.
      */
     fun onSendSwipeRelease(shown: SendUiState): Boolean {
         val state = _sendUiState.value
         if (state.session != shown.session || state.session != sendSession || !state.canSwipeToPay()) return false
         // A switched balance has no fee until its switch is done.
-        if (fundingSourceSwitchPending || state.hasOtherCostThan(shown)) return false
+        if (fundingSourceSwitchPending || state.differsFrom(shown)) return false
         onSendApprovalChange(true)
         return true
     }
@@ -7934,10 +7971,7 @@ class AppViewModel @Inject constructor(
         )
     }
 
-    private fun SendUiState.hasOtherCostThan(shown: SendUiState) = amount != shown.amount ||
-        selectedFundingSource() != shown.selectedFundingSource() ||
-        spendingOnchain?.feeSats != shown.spendingOnchain?.feeSats ||
-        payMethod == SendMethod.ONCHAIN && onchainFeeUi.sats != shown.onchainFeeUi.sats ||
+    private fun SendUiState.differsFrom(shown: SendUiState) = swipeTerms() != shown.swipeTerms() ||
         payMethod == SendMethod.LIGHTNING && lightningFeeSats != shown.lightningFeeSats
 
     private fun SendUiState.divergedFrom(snapshot: SendUiState) = amount != snapshot.amount ||
@@ -9480,6 +9514,9 @@ class AppViewModel @Inject constructor(
         /** How long the review waits for the limits of an LNURL. */
         private val LNURL_LIMITS_WAIT = 9.seconds
 
+        /** After how long the transfers under way are read again when that failed, longer each time. */
+        private val TRANSFERS_RETRY_DELAY = 1.seconds
+
         /** Why Spending may have to pay another way, or at another fee, than the user reviewed. */
         private val SPENDING_CHANGES = setOf(
             PaykitPaymentFailure.ROUTE_CHANGED,
@@ -9663,6 +9700,12 @@ data class SendUiState(
 
     val paysLnurl: Boolean
         get() = lnurl is LnurlParams.LnurlPay && payMethod == SendMethod.LIGHTNING
+
+    /** [comment], cut to the length its LNURL takes. */
+    fun limitComment(comment: String): String {
+        val limit = (lnurl as? LnurlParams.LnurlPay)?.data?.commentAllowed ?: 0u
+        return comment.take(limit.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt())
+    }
 
     val awaitsSparkMaxFee: Boolean
         get() = isAmountlessLightningInvoice && pendingSparkMaxInvoice != null &&
@@ -9896,7 +9939,8 @@ sealed interface SendEvent {
 
     data class CoinSelectionContinue(val utxos: List<SpendableUtxo>) : SendEvent
 
-    data class CommentChange(val value: String) : SendEvent
+    /** A comment typed on the review of the send of [session], see [SendUiState.session]. */
+    data class CommentChange(val value: String, val session: Long) : SendEvent
 
     /** A swipe on the review of the send of [session], see [SendUiState.session]. */
     data class SwipeToPay(val session: Long) : SendEvent
@@ -9918,7 +9962,7 @@ sealed interface SendEvent {
 
 private fun SendEvent.changesReviewedSend(): Boolean = when (this) {
     SendEvent.SpeedAndFee, SendEvent.BackToAmount, SendEvent.NavToAddress, SendEvent.PaymentMethodSwitch,
-    is SendEvent.PaymentMethodSelect -> true
+    is SendEvent.PaymentMethodSelect, is SendEvent.CommentChange -> true
 
     else -> false
 }
@@ -9932,6 +9976,7 @@ private data class SwipedSend(
     val amount: ULong,
     val source: SendFundingSource,
     val onchainFee: OnchainFeeUi,
+    val comment: String,
     /** [SendUiState.initialSubscriptionPaymentNeedsConfirmation] at the swipe. */
     val needsConfirmation: Boolean,
 )

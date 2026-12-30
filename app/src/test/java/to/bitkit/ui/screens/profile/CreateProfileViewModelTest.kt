@@ -1,6 +1,8 @@
 package to.bitkit.ui.screens.profile
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -9,8 +11,11 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
@@ -75,6 +80,90 @@ class CreateProfileViewModelTest : BaseUnitTest() {
 
         effectsJob.cancel()
         toastJob.cancel()
+    }
+
+    @Test
+    fun `a second save while one is under way creates and navigates once`() = test {
+        whenever(context.getString(R.string.profile__edit_tags_error)).thenReturn("Tags not saved")
+        listOf(false, true).forEach { tagsUnsaved ->
+            clearInvocations(pubkyRepo, publicPaykitRepo)
+            val created = CompletableDeferred<Unit>()
+            val enabled = CompletableDeferred<Unit>()
+            whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull())).doSuspendableAnswer {
+                created.await()
+                if (tagsUnsaved) {
+                    Result.failure(PubkyProfileTagsNotSavedError(ProfileEditBase(null, "revision")))
+                } else {
+                    Result.success(Unit)
+                }
+            }
+            whenever { publicPaykitRepo.enableForNewProfile() }.doSuspendableAnswer {
+                enabled.await()
+                Result.success(Unit)
+            }
+            val effects = mutableListOf<CreateProfileEffect>()
+            val effectsJob = launch { sut.effects.collect { effects.add(it) } }
+
+            sut.save()
+            sut.save()
+            created.complete(Unit)
+            advanceUntilIdle()
+            assertTrue(sut.uiState.value.isSaving)
+            sut.save()
+            enabled.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(listOf<CreateProfileEffect>(CreateProfileEffect.CreateSuccess), effects)
+            assertFalse(sut.uiState.value.isSaving)
+            verify(pubkyRepo, times(1)).createIdentity(any(), any(), any(), any(), anyOrNull())
+            verify(publicPaykitRepo, times(1)).enableForNewProfile()
+
+            effectsJob.cancel()
+        }
+    }
+
+    @Test
+    fun `save works again after a failure`() = test {
+        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull()))
+            .thenReturn(Result.failure(CreateProfileTestAppError("offline")), Result.success(Unit))
+        val effects = mutableListOf<CreateProfileEffect>()
+        val effectsJob = launch { sut.effects.collect { effects.add(it) } }
+
+        sut.save()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isSaving)
+        assertTrue(effects.isEmpty())
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals(listOf<CreateProfileEffect>(CreateProfileEffect.CreateSuccess), effects)
+        verify(pubkyRepo, times(2)).createIdentity(any(), any(), any(), any(), anyOrNull())
+
+        effectsJob.cancel()
+    }
+
+    @Test
+    fun `save works again after it was cancelled at its end`() = test {
+        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
+        var isCancelled = true
+        whenever { publicPaykitRepo.enableForNewProfile() }.doSuspendableAnswer {
+            if (isCancelled) throw CancellationException("cancelled")
+            Result.success(Unit)
+        }
+        val effects = mutableListOf<CreateProfileEffect>()
+        val effectsJob = launch { sut.effects.collect { effects.add(it) } }
+
+        sut.save()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isSaving)
+        assertTrue(effects.isEmpty())
+        isCancelled = false
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals(listOf<CreateProfileEffect>(CreateProfileEffect.CreateSuccess), effects)
+
+        effectsJob.cancel()
     }
 
     @Test
