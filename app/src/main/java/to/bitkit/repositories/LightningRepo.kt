@@ -1949,25 +1949,36 @@ class LightningRepo @Inject constructor(
 
     /**
      * Takes the address types without a balance away that a restore added. False when it could not look: while a type
-     * is being changed, the history of the wallet is not complete, or the node has a channel or does not tell. The
-     * caller asks again later then.
+     * is being changed, the history of the wallet is not complete, no sync works, or the node has a channel or money of
+     * a closed one, or does not tell. The caller asks again later then.
      *
      * The node pays a closed channel to the address type that was selected when the channel was opened, and savings
-     * would not show that money without the type.
+     * would not show that money without the type. So the balances are read after a sync that began when the node had
+     * nothing left of any channel.
      */
     suspend fun pruneEmptyAddressTypesAfterRestore(): Boolean = withContext(bgDispatcher) {
+        val isSameWallet = notWipedSinceNow()
         // Before the list is taken: it can stay so for months, and the user can change the types meanwhile
-        if (getChannels()?.isEmpty() != true) return@withContext false
+        if (!isDoneWithChannels() || !onchainStarter.get().isHistoryComplete()) return@withContext false
+        // The first one can be a sync that already ran, the second one began after it
+        onchainStarter.get().sync(OnchainSyncReason.CHANNELS_GONE)
+        if (onchainStarter.get().sync(OnchainSyncReason.CHANNELS_GONE).isFailure) return@withContext false
         // A change by the user has the list for itself, and so has this
         if (!isChangingAddressType.compareAndSet(false, true)) return@withContext false
-        val isSameWallet = notWipedSinceNow()
         try {
-            onchainStarter.get().isHistoryComplete() && awaitNodeNotStarting() &&
-                // Asked again right before the balances are read: the wait can have been long
+            // Asked again right before the balances are read: the wait can have been long
+            awaitNodeNotStarting() && isDoneWithChannels() &&
                 onchainStarter.get().isHistoryComplete() && removeEmptyAddressTypes(isSameWallet)
         } finally {
             isChangingAddressType.set(false)
         }
+    }
+
+    /** True when the node has no channel and nothing of a closed one on its way. False also when it does not tell. */
+    private fun isDoneWithChannels(): Boolean {
+        val balances = if (getChannels()?.isEmpty() == true) lightningService.balances else null
+        return balances != null && balances.lightningBalances.isEmpty() &&
+            balances.pendingBalancesFromChannelClosures.isEmpty()
     }
 
     private suspend fun removeEmptyAddressTypes(isSameWallet: () -> Boolean): Boolean {

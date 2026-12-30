@@ -22,6 +22,7 @@ import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.LightningBalance
 import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.PendingSweepBalance
@@ -134,7 +135,12 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         }
     }
     private var ldkHandler: LdkHandler? = null
+    private val noNodeBalances = mock<BalanceDetails> {
+        on { lightningBalances } doReturn emptyList()
+        on { pendingBalancesFromChannelClosures } doReturn emptyList()
+    }
     private val lightningService = mock<LightningService> {
+        on { balances } doReturn noNodeBalances
         onBlocking { start(anyOrNull(), any()) } doSuspendableAnswer {
             step("node start")
             @Suppress("UNCHECKED_CAST")
@@ -921,6 +927,72 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         whenever(lightningService.channels).thenReturn(emptyList())
         assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
         assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `no type is pruned while money of a closed channel is on its way`() = test {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        val claim = mock<LightningBalance>()
+        val sweep = PendingSweepBalance.BroadcastAwaitingConfirmation("channel", 7u, "ABCD", 9_000uL)
+        val closing = listOf(
+            mock<BalanceDetails> {
+                on { lightningBalances } doReturn listOf(claim)
+                on { pendingBalancesFromChannelClosures } doReturn emptyList()
+            },
+            mock<BalanceDetails> {
+                on { lightningBalances } doReturn emptyList()
+                on { pendingBalancesFromChannelClosures } doReturn listOf(sweep)
+            },
+            null,
+        )
+        for (balances in closing) {
+            whenever(lightningService.balances).thenReturn(balances)
+            assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
+        }
+        // A close that begins while the wallet syncs
+        whenever(lightningService.balances).thenReturn(noNodeBalances, closing.first())
+        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
+        assertEquals(emptyList(), steps)
+
+        whenever(lightningService.balances).thenReturn(noNodeBalances)
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `the money of the last channel is looked for by a sync that began after it was gone`() = test {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        // The first sync is one that already ran and does not know the close, the second one finds its money
+        var syncs = 0
+        whenever(starter.sync(any())).doSuspendableAnswer {
+            if (++syncs == 2) balances[TAPROOT] = 9_000uL
+            Result.success(Unit)
+        }
+
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
+
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `no type is pruned after a sync that failed, and the user can change them during it`() = test {
+        startNode()
+        monitor("nativeSegwit", "taproot", "legacy")
+        loaded += listOf(TAPROOT, LEGACY)
+        var change: Result<Unit>? = null
+        whenever(starter.sync(any())).doSuspendableAnswer {
+            if (change == null) change = sut.setMonitoring(LEGACY, enabled = false)
+            Result.failure(AppError("offline"))
+        }
+
+        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
+
+        assertTrue(assertNotNull(change).isSuccess)
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
     }
 
     @Test
