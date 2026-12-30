@@ -262,6 +262,31 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request listed as settled loses its notification though another record can't be read`() = test {
+        for ((seeds, wallet) in listOf(1..4 to null, 5..8 to mock<NativeWallet>())) {
+            openWallet = wallet
+            hasAllRequests = true
+            val asked = seeds.map { request(it) }
+            listed = asked
+            assertTrue(sut(WAKE).isSuccess)
+
+            // The last one is missing, and the one before it is only left from an earlier read.
+            hasAllRequests = false
+            val paid = asked[1]
+            listed = listOf(
+                asked[0],
+                paid.copy(status = PaykitIncomingRequest.Status.PAID),
+                asked[2].copy(isUnread = true),
+            )
+            assertTrue(sut(WAKE).isFailure)
+
+            val left = notifications.allNotifications.map(::tapped).toSet()
+            assertEquals((asked - paid).map { it.key }.toSet(), left)
+            assertEquals(asked.map { it.key }.toSet(), notifiedRequests.load(ALICE))
+        }
+    }
+
+    @Test
     fun `each new offer notifies once by the contact's name, and its tap names it`() = test {
         contacts.value = listOf(PubkyProfile.forDisplay(publicKey = BOB, name = "Bob", imageUrl = null))
         listed = emptyList()
@@ -872,7 +897,11 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     private val Notification.text get() = extras.getString(Notification.EXTRA_TEXT)
 
     private fun found() =
-        unpaid(listed.filter { it.payee == BOB }).copy(listed = allKeys(), offers = foundOffers())
+        unpaid(listed.filter { it.payee == BOB }).copy(
+            listed = listed.filterNot { it.isUnread }.map { it.key }.toSet(),
+            hasAll = hasAllRequests,
+            offers = foundOffers(),
+        )
 
     private fun allKeys(): Set<String>? = listed.map { it.key }.toSet().takeIf { hasAllRequests }
 

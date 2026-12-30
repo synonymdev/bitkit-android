@@ -43,12 +43,13 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * What a push wake found: the [requests], the keys of all that are [listed], also of those left out of them, as of a
- * blocked contact, and the [offers]. The keys are null while one can be missing, and the offers while they can't be
- * read. Unless it [isSure], a request may be left to an Allowance only because Paykit can't read each of those.
+ * blocked contact, and the [offers], null while they can't be read. With [hasAll] no key is missing. Unless it
+ * [isSure], a request may be left to an Allowance only because Paykit can't read each of those.
  */
 data class PaykitWakeRead(
     val requests: List<PaykitIncomingRequest>,
-    val listed: Set<String>? = null,
+    val listed: Set<String> = emptySet(),
+    val hasAll: Boolean = false,
     val offers: PaykitWakeOffers? = null,
     val isSure: Boolean = true,
 ) {
@@ -169,7 +170,7 @@ class PaykitRequestCheck @Inject constructor(
         val incoming = read.requests
         val reviewed = reviewedOffers(identity)
         val offers = read.offers.takeIf { reviewed != null }
-        val kept = notified.filter { isLeft(it, read.listed, offers) }.toSet()
+        val kept = notified.filter { isLeft(it, read, offers) }.toSet()
         if (!settingsStore.data.first().notificationsGranted || !context.areNotificationsEnabled()) return
         notifyMutex.withLock {
             // They can be off since the read. Then none waits.
@@ -186,7 +187,7 @@ class PaykitRequestCheck @Inject constructor(
             synchronized(notifications) {
                 if (session != notifications.generation) return
                 // One missing from a list that lacks some might still wait.
-                if (read.listed != null) notifications.removeSettled(posted, incoming)
+                notifications.removeSettled(posted.filter { read.hasAll || it in read.listed }.toSet(), incoming)
                 new.forEach { notifications.post(it, nameOf(it.payee)) }
                 offerLists.forEach { notifications.removeSettledOffers(postedOffers, it) }
                 newOffers.forEach { notifications.post(it, nameOf(it.counterparty)) }
@@ -198,15 +199,15 @@ class PaykitRequestCheck @Inject constructor(
             }
         }
         // What was read doesn't wait for the rest, which the next try tells.
-        check(read.listed != null && read.isSure && offers?.hasAll == true) {
+        check(read.hasAll && read.isSure && offers?.hasAll == true) {
             "Not all requests and offers could be read"
         }
     }
 
     // Whether what [key] was notified for is still there, as the shown ones are kept: it can wait again without being
     // new, once its contact isn't blocked any more or Allowances are on again.
-    private fun isLeft(key: String, listed: Set<String>?, offers: PaykitWakeOffers?): Boolean =
-        if (PaykitOffer.kindOf(key) == null) listed == null || key in listed else offers?.isOver(key) != true
+    private fun isLeft(key: String, read: PaykitWakeRead, offers: PaykitWakeOffers?): Boolean =
+        if (PaykitOffer.kindOf(key) == null) !read.hasAll || key in read.listed else offers?.isOver(key) != true
 
     // Those whose review opened before, by notification key. Without them none is told, as with the shown requests.
     private suspend fun reviewedOffers(identity: String): Set<String>? = runSuspendCatching {
@@ -221,25 +222,26 @@ class PaykitRequestCheck @Inject constructor(
     private suspend fun read(): PaykitWakeRead {
         val opened = walletService.nativeWallet
             ?: return checkNotNull(walletService.openForWake()) { "Paykit couldn't be opened" }
-        var hasAll = false
         val read = PaykitWakeRead.inTime(
             requests = {
                 // The store can still list requests that were paid or withdrawn since.
                 walletService.awaitWakeRead()
                 val received = requests.receivedRead()
-                hasAll = received.hasAll
-                walletService.unpaidOnWake(opened, received.requests, requests.triedRequests())
+                walletService.unpaidOnWake(opened, received.requests, requests.triedRequests()).copy(
+                    listed = received.requests.filterNot { it.isUnread }.map { it.key }.toSet(),
+                    hasAll = received.hasAll,
+                )
             },
             offers = { walletService.offersOnWake(opened) },
         )
         checkNotNull(read) { "Paykit's feed wasn't read in time" }
-        // As with the offers: what was read is told also without them.
+        // As with the offers: what was read is told also without them. They can be of a later read than the requests,
+        // so they say nothing of what those lacked.
         val listed = withTimeoutOrNull(PaykitWakeRead.REST_TIMEOUT) {
             runSuspendCatching { requests.listedKeys() }.getOrNull()
         }
         check(opened === walletService.nativeWallet) { "The wallet changed during the read" }
-        // The keys can be of a later read than the requests, which lacked some then.
-        return read.copy(listed = listed.takeIf { hasAll })
+        return if (read.hasAll && listed != null) read.copy(listed = listed) else read.copy(hasAll = false)
     }
 
     private fun nameOf(publicKey: String): String =

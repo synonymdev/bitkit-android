@@ -1537,7 +1537,8 @@ class PaykitWalletService @Inject constructor(
                 PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
             }.filter { it.status == PaykitIncomingRequest.Status.PAYABLE && it.payee !in blocked }
             unpaidOnWake(wallet, incoming).copy(
-                listed = list.entries.map { PaykitIncomingRequest.key(it.id) }.toSet().takeIf { list.leftOut == 0uL },
+                listed = list.entries.map { PaykitIncomingRequest.key(it.id) }.toSet(),
+                hasAll = list.leftOut == 0uL,
             )
         }.onFailure {
             if (isFromPause(it)) pause()
