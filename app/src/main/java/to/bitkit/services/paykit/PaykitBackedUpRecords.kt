@@ -157,7 +157,8 @@ data class PaykitBackedUpRequest(
             paidAtMs = paidAt,
             paidWith = paidWith?.let { PaykitMethodAttempt.Rail.valueOf(it.name) },
             usdtUnits = usdtUnits,
-            usdtReceived = usdtReceived?.let { PaykitUsdtReceived(it.transfer, it.units, it.receivedAt) },
+            usdtReceived = usdtReceived?.takeIf { receipt == null || it.transfer in receipt.payments }
+                ?.let { PaykitUsdtReceived(it.transfer, it.units, it.receivedAt) },
             receiptMsgId = receipt?.msgId,
         )
     }
@@ -222,7 +223,13 @@ class PaykitBackedUpRecords @Inject constructor(
         decoded("receipts") {
             receipts.get().restore(backup.receipts, sent.mapNotNull { (_, request) -> request.receipt?.toReceipt() })
         }
-        requests.get().restore(sent.mapNotNull { (id, request) -> request.toOrder(id) }, wallet)
+        requests.get().restore(
+            sent.mapNotNull { (id, request) -> request.toOrder(id) },
+            wallet,
+            transfers = sent.mapNotNull { (_, request) ->
+                request.usdtReceived?.let { PaykitUsdtReceived(it.transfer, it.units, it.receivedAt) }
+            },
+        )
     }
 
     // Throws, and the backup is made again, when another identity took the store over meanwhile: nothing tells then

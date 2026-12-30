@@ -3327,11 +3327,17 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Adds a backup's [requests] missing here, and to the others what only the backup knows. The feed finds their
-     * records by request hash. [wallet] is the open one, null while none is.
+     * records by request hash. [wallet] is the open one, null while none is. [transfers] is every USDT transfer the
+     * backup has, also one that its own request is left without.
      */
-    fun restore(requests: List<PaykitSentRequest>, wallet: NativeWallet?) {
+    fun restore(
+        requests: List<PaykitSentRequest>,
+        wallet: NativeWallet?,
+        transfers: List<PaykitUsdtReceived> = emptyList(),
+    ) {
         val isChanged = mutateOrders(wallet) { orders ->
-            settleTransfers(requests.fold(orders, ::withCopy), before = requests + orders)
+            val known = transfers + orders.mapNotNull { it.usdtReceived }
+            settleTransfers(requests.fold(orders, ::withCopy), known)
         }
         if (isChanged) notifyChanged()
     }
@@ -3353,12 +3359,12 @@ class PaykitWalletRequests internal constructor(
     }
 
     // A transfer that a receipt names belongs to that receipt's request, and every other request without such a receipt
-    // gives it up. [before] has the transfers as they were before the merge. Unread receipts change nothing.
+    // gives it up. [known] has the transfers as they were before the merge. Unread receipts change nothing.
     private fun settleTransfers(
         orders: List<PaykitSentRequest>,
-        before: List<PaykitSentRequest>,
+        known: List<PaykitUsdtReceived>,
     ): List<PaykitSentRequest> {
-        val transfers = before.mapNotNull { it.usdtReceived }.associateBy { it.transfer.lowercase() }
+        val transfers = known.associateBy { it.transfer.lowercase() }
         if (transfers.isEmpty()) return orders
         val payments = receipts.paymentsByMessage()
         val owned = orders.flatMapTo(mutableSetOf()) { order -> order.receiptMsgId?.let(payments::get).orEmpty() }
