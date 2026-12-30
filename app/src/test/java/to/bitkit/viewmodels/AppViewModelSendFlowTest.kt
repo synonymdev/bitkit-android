@@ -11995,6 +11995,64 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a pending payment stays pending over a failure that the node can't confirm`() = test {
+        val pending = usePendingPayments()
+        val told = toldByToasts()
+        val resolutions = mutableListOf<PendingPaymentResolution>()
+        val collected = launch { pending.resolution.collect { resolutions += it } }
+        for ((hash, isOfSend) in mapOf("01" to true, "02" to false)) {
+            var found: Event? = null
+            if (isOfSend) {
+                payInOpenSend(hash) { found }
+                advanceUntilIdle()
+                pending.setActiveHash(hash)
+            } else {
+                whenever { lightningRepo.settledSparkSendEvent(eq(hash), any()) }.doSuspendableAnswer { found }
+                pending.track(hash)
+            }
+            told.clear()
+            resolutions.clear()
+
+            whenever { lightningRepo.canNodeStillPay(hash) }.thenReturn(true)
+            emitNodeEvent(Event.PaymentFailed(hash, hash, PaymentFailureReason.RETRIES_EXHAUSTED))
+            advanceUntilIdle()
+            assertTrue(pending.isPending(hash), "Of Send: $isOfSend")
+            assertEquals(emptyList(), told, "Of Send: $isOfSend")
+
+            found = failed(hash)
+            emitNodeEvent(Event.SyncCompleted(SyncType.LIGHTNING_WALLET, 100u))
+            advanceUntilIdle()
+
+            val failure = PendingPaymentResolution.Failure(hash, PaymentFailureReason.RETRIES_EXHAUSTED)
+            assertEquals(listOf<PendingPaymentResolution>(failure), resolutions, "Of Send: $isOfSend")
+            assertEquals(if (isOfSend) emptyList() else listOf("PendingPaymentFailedToast"), told)
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+        collected.cancel()
+    }
+
+    @Test
+    fun `a payment shown as sent stays so over a failure that the node can't confirm`() = test {
+        val told = stubPaymentMessages()
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        payInOpenSend("01") { null }
+        emitNodeEvent(succeeded("01"))
+        advanceUntilIdle()
+        assertTrue(SendEffect.PaymentSuccess in effects)
+        effects.clear()
+
+        whenever { lightningRepo.canNodeStillPay("01") }.thenReturn(true)
+        emitNodeEvent(failed("01"))
+        advanceUntilIdle()
+
+        assertEquals(emptyList(), effects)
+        assertEquals(emptyList(), told)
+        collected.cancel()
+    }
+
+    @Test
     fun `a failure that Spark couldn't confirm ends the payment once Spark is connected again`() = test {
         val pending = usePendingPayments()
         var found: Event? = null

@@ -779,6 +779,9 @@ class AppViewModel @Inject constructor(
 
     /** By payment hash, which a retry shares, the last attempt of Send to pay a Lightning invoice. */
     private val lightningAttempts = ConcurrentHashMap<String, LightningAttempt>()
+
+    /** By payment hash, the failure of a pending payment that the node couldn't confirm. It can be an earlier one's. */
+    private val unconfirmedFailures = ConcurrentHashMap<String, Event.PaymentFailed>()
     val usdtWallet = usdtRepo.state
     val isUsdtEnabled = usdtPreferences.enabled.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val isUsdtVisible = usdtPreferences.visible.stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -1757,8 +1760,16 @@ class AppViewModel @Inject constructor(
         if (paymentHash != null) {
             refreshPaymentActivity(paymentHash)
             // It can be an earlier attempt's, so Send itself tells the end of one it waited for then or made since.
-            if (isAwaited || eventHash?.let { lightningAttempts[it] } !== attempt) return
-            if (pendingPaymentRepo.isPending(paymentHash)) return failPending(paymentHash, event.reason)
+            if (isAwaited) return
+            val isUnconfirmed = lightningRepo.canNodeStillPay(paymentHash)
+            if (eventHash?.let { lightningAttempts[it] } !== attempt) return
+            val isPending = pendingPaymentRepo.isPending(paymentHash)
+            if (isUnconfirmed && (isPending || attempt != null)) {
+                // What may still go through stays pending, and how Send ended otherwise was told.
+                if (isPending) unconfirmedFailures[paymentHash] = event
+                return
+            }
+            if (isPending) return failPending(paymentHash, event.reason)
             if (outcome.sessionNotified) return
             if (closeActiveSendForFailedPayment(paymentHash, event.reason) || isQuickPayShown(outcome.requestId)) return
             // Paykit's answer tells the ones it made, but for an Allowance's one, which is left to its request. Send
@@ -1779,18 +1790,20 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Ends the payments that Send left pending although an event said that they failed, once the failure is confirmed.
-     * Without that the event can be an earlier attempt's, so a payment that may still go through stays pending.
+     * Ends the payments left pending although an event said that they failed, once the failure is confirmed. Without
+     * that the event can be an earlier attempt's, so a payment that may still go through stays pending.
      */
     private suspend fun endFailedPendingSends() = runSuspendCatching {
-        for ((paymentHash, attempt) in lightningAttempts.filterValues { it.failure != null }) {
+        unconfirmedFailures.keys.removeAll { !pendingPaymentRepo.isPending(it) }
+        for ((paymentHash, failure) in unconfirmedFailures) {
+            val attempt = lightningAttempts[paymentHash]
             val isLeftPending = {
-                lightningAttempts[paymentHash] === attempt && !attempt.isAwaited &&
+                lightningAttempts[paymentHash] === attempt && attempt?.isAwaited != true &&
                     pendingPaymentRepo.isPending(paymentHash)
             }
             if (!isLeftPending()) continue
             val isConfirmed = lightningRepo.settledSparkSendEvent(paymentHash) is Event.PaymentFailed
-            if (isConfirmed && isLeftPending()) failPending(paymentHash, attempt.failure?.reason)
+            if (isConfirmed && isLeftPending()) failPending(paymentHash, failure.reason)
         }
     }.onFailure { Logger.warn("Failed to end payments left pending", it, context = TAG) }
 
@@ -7342,6 +7355,7 @@ class AppViewModel @Inject constructor(
                 Logger.info("Lightning payment pending", context = TAG)
                 if (isFailureUntold) failedByEvent[paymentHash] = false
                 pendingPaymentRepo.track(pendingHash)
+                attempt.failure?.let { unconfirmedFailures[pendingHash] = it }
                 // A repeat of a pending payment shows what that payment sends, also when its amount was typed.
                 val pendingSats = earlierLightningSendSats(pendingHash) ?: displayAmountSats
                 val isReplaced = isSendReplaced(session)
