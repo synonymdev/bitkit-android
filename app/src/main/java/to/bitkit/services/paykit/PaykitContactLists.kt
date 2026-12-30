@@ -623,7 +623,7 @@ class PaykitContactLists internal constructor(
             activities = activitiesVersion()
             val lists = record().lists.filterKeys { it in contacts && it !in held }.filterValues { !it.isSent }
             val paid = paidLists(lists)
-            val funded = fundedLists(lists - paid.reasons.keys - paid.unchecked)
+            val funded = fundedLists(lists - paid.reasons.keys - paid.unchecked, areNew = true)
             held += paid.unchecked
             isChecked = isChecked && left.isEmpty() && paid.unchecked.isEmpty() && funded.unchecked.isEmpty()
             reasons = paid.reasons + funded.reasons
@@ -953,8 +953,9 @@ class PaykitContactLists internal constructor(
     }
 
     // The activities never show where a payment went whose event the app lost, as when it ended in that moment. The
-    // server does, with a request per address, so each is asked about once the app starts and then once a day.
-    private suspend fun fundedLists(lists: Map<String, PaykitContactList>): PaidLists {
+    // server does, with a request per address, so each is asked about once the app starts and then once a day. For lists
+    // that [areNew] it is asked however long ago the last sync was: no contact gets an address that holds money.
+    private suspend fun fundedLists(lists: Map<String, PaykitContactList>, areNew: Boolean = false): PaidLists {
         val nowMs = clock.nowMs()
         balanceChecks.keys.retainAll(record().lists.values.mapTo(mutableSetOf()) { it.address })
         val due = lists.values.map { it.address }.filter { address ->
@@ -962,7 +963,12 @@ class PaykitContactLists internal constructor(
                 it.isFunded || nowMs - it.atMs in 0 until BALANCE_MAX_AGE.inWholeMilliseconds
             } != true
         }
-        val unasked = due.chunked(BALANCES_AT_ONCE).dropWhile { askServer(it, nowMs) }.flatten()
+        val groups = due.chunked(BALANCES_AT_ONCE)
+        val unasked = if (areNew) {
+            groups.filterNot { askServer(it, nowMs) }
+        } else {
+            groups.dropWhile { isServerReachable() && askServer(it, nowMs) }
+        }.flatten()
         return PaidLists(
             reasons = lists.filterValues { balanceChecks[it.address]?.isFunded == true }.mapValues { ADDRESS_PAID },
             unchecked = lists.filterValues { it.address in unasked }.keys,
@@ -971,7 +977,6 @@ class PaykitContactLists internal constructor(
 
     // False when the server can't be reached. The node then says no for every address, after a long wait.
     private suspend fun askServer(addresses: List<String>, nowMs: Long): Boolean {
-        if (!isServerReachable()) return false
         val repo = addressReservationRepo.get()
         val answers = coroutineScope { addresses.map { async { it to repo.isFunded(it) } }.awaitAll() }
         val isReachable = isServerReachable()

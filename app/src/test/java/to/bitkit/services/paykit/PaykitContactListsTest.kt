@@ -1689,7 +1689,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `new lists wait once for a server that doesn't answer and go out all the same`() = test {
+    fun `new lists wait for a server that doesn't answer once for eight of them and go out all the same`() = test {
         val contacts = manyContacts()
         val syncedAt = now
         lastSync = { syncedAt }
@@ -1697,7 +1697,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         open()
 
-        assertEquals(List(8) { "bcrt1qaddress${it + 1}" }, askedAddresses)
+        assertEquals(List(contacts.size) { "bcrt1qaddress${it + 1}" }, askedAddresses)
         assertEquals(contacts, seen().map { it.first })
         askedAddresses.clear()
         answerTime = Duration.ZERO
@@ -1706,6 +1706,18 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         read()
 
         assertEquals(List(contacts.size) { "bcrt1qaddress${it + 1}" }, askedAddresses)
+    }
+
+    @Test
+    fun `a new address that holds money goes to nobody, however long ago the last sync was`() = test {
+        val syncedAt = now
+        lastSync = { syncedAt }
+        now += 61.seconds
+        fundedAddresses += "bcrt1qaddress1"
+
+        open()
+
+        assertEquals(listOf(ALICE to listOf(list(1).first(), onchain(2))), seen())
     }
 
     @Test
