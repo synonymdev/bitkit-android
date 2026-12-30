@@ -5626,6 +5626,71 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the node id of an earlier launch is known before the node runs`() = test {
+        val data = InMemoryDataStore(AppCacheData())
+        launchWithNodeId("test_node_id", data)
+
+        relaunch(data)
+
+        assertEquals("test_node_id", sut.awaitNodeId())
+        assertEquals("test_node_id", sut.getLastKnownNodeId())
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunning())
+    }
+
+    @Test
+    fun `a wipe forgets the node id kept for later launches`() = test {
+        val data = InMemoryDataStore(AppCacheData())
+        launchWithNodeId("test_node_id", data)
+        relaunch(data)
+        assertEquals("test_node_id", sut.awaitNodeId())
+        whenever(lightningService.stop()).thenReturn(Unit)
+
+        assertTrue(sut.wipeStorage(0).isSuccess)
+
+        assertNull(sut.getLastKnownNodeId())
+        relaunch(data)
+        assertNull(sut.awaitNodeId())
+    }
+
+    @Test
+    fun `a node id that is still being kept as the wallet is wiped isn't kept`() = test {
+        val data = InMemoryDataStore(AppCacheData())
+        val isKeeping = CompletableDeferred<Unit>()
+        val isWiped = CompletableDeferred<Unit>()
+        val slow = object : DataStore<AppCacheData> by data {
+            override suspend fun updateData(transform: suspend (AppCacheData) -> AppCacheData): AppCacheData {
+                val before = data.data.first()
+                if (transform(before).nodeId != before.nodeId) {
+                    isKeeping.complete(Unit)
+                    isWiped.await()
+                }
+                return data.updateData(transform)
+            }
+        }
+        launchWithNodeId("test_node_id", slow)
+        assertTrue(isKeeping.isCompleted)
+        whenever(lightningService.stop()).thenReturn(Unit)
+
+        assertTrue(sut.wipeStorage(0).isSuccess)
+        isWiped.complete(Unit)
+        runCurrent()
+
+        assertNull(data.data.first().nodeId)
+    }
+
+    private suspend fun launchWithNodeId(nodeId: String, data: DataStore<AppCacheData>) {
+        sut = repoWith(CacheStore(data))
+        whenever(lightningService.nodeId).thenReturn(nodeId)
+        startNodeForTesting()
+    }
+
+    /** The app launched again with the [data] it kept, while its node starts. */
+    private fun relaunch(data: DataStore<AppCacheData>) {
+        sut = repoWith(CacheStore(data))
+        sut.setInitNodeLifecycleState()
+    }
+
+    @Test
     fun `lastKnownChannels should keep channels after stop`() = test {
         val channels = listOf(createChannelDetails().copy(channelId = "channel_1"))
         startNodeForTesting()
