@@ -8,6 +8,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.notificationManager
 import to.bitkit.ext.nowMillis
 import to.bitkit.ui.EXTRA_PAYKIT_PAYMENT
+import to.bitkit.ui.ID_NOTIFICATION_SKIPPED
 import to.bitkit.ui.pushNotification
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -44,6 +45,14 @@ class PaykitRequestNotifications internal constructor(
             timeoutAfterMs = request.expiresAtMs?.let { (it - nowMillis()).coerceAtLeast(1) },
         )
     }
+
+    /**
+     * Posts another one for the signed-in identity, as of its Allowances, unless [isSignedIn] says that it left: a
+     * sign-out either clears it or gets here first and prevents it. Returns whether it was posted.
+     */
+    @Synchronized
+    fun post(title: String, text: String, isSignedIn: () -> Boolean): Boolean =
+        isSignedIn() && context.pushNotification(title, text, tag = IDENTITY_TAG) != ID_NOTIFICATION_SKIPPED
 
     /** The ids of those the user still has. */
     fun posted(): Set<Int> = if (isEnabled) posted(TAG) else emptySet()

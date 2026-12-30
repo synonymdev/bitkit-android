@@ -70,6 +70,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -364,10 +366,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val quickPayUnhandledFailures = MutableSharedFlow<Throwable>(extraBufferCapacity = 8)
     private val transferRepo = mock<TransferRepo>()
     private val sparkExitRepo = mock<SparkExitRepo>()
-    private val signInEnds = MutableSharedFlow<Unit>()
+    private val signInId = MutableStateFlow(1L)
     private val paykitAppsRepo = mock<PaykitAppsRepo> {
         on { untoldOutcomes } doReturn emptyFlow()
-        on { signInEnds } doReturn signInEnds
+        on { signInEnds } doReturn signInId.drop(1).map {}
     }
     private val migrationService = mock<MigrationService>()
     private val coreService = mock<CoreService>()
@@ -417,7 +419,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { payableCount } doReturn MutableStateFlow(0)
         on { expired } doReturn expiredRequests
     }
-    private val paykitWalletService = mock<PaykitWalletService>()
+    private val paykitWalletService = mock<PaykitWalletService> {
+        on { signInId } doReturn signInId
+        on { currentSignIn } doAnswer { signInId.value }
+    }
     private var readClock: () -> Instant = Clock.System::now
     private val paykitRequests = mock<PaykitWalletRequests> {
         on { isUsdtEnabled } doReturn { false }
@@ -438,7 +443,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val allowanceEvents = MutableSharedFlow<PaykitAllowanceEvent>()
     private val namedContacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
     private val automaticPayments = mock<PaykitAutomaticPayments> {
-        on { events } doReturn allowanceEvents.map { PaykitAllowanceNotice(signIn = 1, it) }
+        on { events } doReturn allowanceEvents.map { PaykitAllowanceNotice(signInId.value, it) }
     }
     private val isRestoringPubkySession = MutableStateFlow(false)
     private val sparkWithdrawalSettlements = MutableSharedFlow<SparkWithdrawalSettlement>(extraBufferCapacity = 8)
@@ -993,6 +998,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         paykitAppsRepo = paykitAppsRepo,
         walletAllowances = walletAllowances,
         automaticPayments = automaticPayments,
+        paykitNotifications = PaykitRequestNotifications(context, isEnabled = false),
         clock = object : Clock {
             override fun now() = readClock()
         },
@@ -10299,7 +10305,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             verify(toastManager).enqueue(argThat { testTag == tag })
         }
 
-        signInEnds.emit(Unit)
+        signInId.update { it + 1 }
         runCurrent()
         assertEquals(shown, toasts.currentToast.value)
         toasts.dismissCurrentToast()
@@ -10309,7 +10315,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setIsAuthenticated(false)
         allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a2", testPublicKey, 4_000uL))
         runCurrent()
-        signInEnds.emit(Unit)
+        signInId.update { it + 1 }
         sut.setIsAuthenticated(true)
         runCurrent()
         assertNull(toasts.currentToast.value)
@@ -10341,10 +10347,49 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(listOf(other), posted.allNotifications)
 
         // The next identity has its own.
+        signInId.update { it + 1 }
         allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a2", testPublicKey, 5_000uL))
         runCurrent()
         assertEquals(2, posted.size())
         verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `a message about an allowance whose sign-in ends while it is prepared is neither posted nor shown`() = test {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val posted = shadowOf(app.getSystemService(NotificationManager::class.java))
+        stubAllowanceToasts()
+        // The name is looked up right before the message is told.
+        val contacts = mock<StateFlow<List<PubkyProfile>>> {
+            on { value } doAnswer {
+                signInId.update { it + 1 }
+                emptyList()
+            }
+        }
+        bringToFront()
+        val toasts = showToasts()
+        for (isPermitted in listOf(true, false)) {
+            sut.viewModelScope.cancel()
+            whenever(pubkyRepo.namedContacts).thenReturn(namedContacts)
+            allowanceOffers.value = emptyList()
+            sut = createViewModel(context = if (isPermitted) app else context)
+            // Unlocked, a limit isn't told: its request already shows.
+            sut.setIsAuthenticated(!isPermitted)
+            runCurrent()
+
+            whenever(pubkyRepo.namedContacts).thenReturn(contacts)
+            allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
+            allowanceEvents.emit(PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL))
+            allowanceOffers.value = listOf(acceptedOffer())
+            runCurrent()
+
+            assertEquals(0, posted.size())
+            assertNull(toasts.currentToast.value)
+        }
+        verifyBlocking(automaticPayments, never()) { onPaidTold(any()) }
+        verify(automaticPayments, never()).tellLater(any())
+        verify(walletAllowances, never()).markOffersAnnounced(any())
     }
 
     @Test
@@ -15783,7 +15828,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         verify(toastManager, never()).dismissTagged(any())
 
-        signInEnds.emit(Unit)
+        signInId.update { it + 1 }
         runCurrent()
 
         verify(toastManager).dismissTagged("PaymentRequestUnconfirmedToast")

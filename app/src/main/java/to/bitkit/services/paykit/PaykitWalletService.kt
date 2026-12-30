@@ -561,6 +561,9 @@ class PaykitWalletService @Inject constructor(
     var hasSignedOut = false
         private set
 
+    /** The [signInId] of who is signed in, null from the start of a sign-out on. */
+    val currentSignIn: Long? get() = _signInId.value.takeUnless { hasSignedOut }
+
     private val isSignerRestoreAllowed = AtomicBoolean(false)
 
     /** Whether a store Paykit couldn't open made way since the app started. */

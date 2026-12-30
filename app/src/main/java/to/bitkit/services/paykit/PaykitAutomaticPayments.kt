@@ -236,7 +236,7 @@ class PaykitAutomaticPayments internal constructor(
         checks = { walletService.get().warnedPayments() },
         contactsNow = { contactLists.get().allowList(it).contacts() },
         isOpenHere = { walletService.get().isOpenHere(it) },
-        signIn = { walletService.get().run { signInId.value.takeUnless { hasSignedOut } } },
+        signIn = { walletService.get().currentSignIn },
     )
 
     private val openRequest = MutableStateFlow<String?>(null)
