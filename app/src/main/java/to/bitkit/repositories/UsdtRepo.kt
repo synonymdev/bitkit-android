@@ -173,7 +173,7 @@ class UsdtRepo @Inject constructor(
                     settlement.getOrThrow()
                 }.also {
                     if (it.exceptionOrNull() is UsdtException.RateLimited) {
-                        rateLimitedUntil.set(clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds)
+                        noteRateLimit(rateLimitedUntil)
                     }
                     nextRefresh = maxOf(
                         rateLimitedUntil.get(),
@@ -186,10 +186,13 @@ class UsdtRepo @Inject constructor(
         }
     }
 
-    /** Shows the [balance] that [read] brought, which has its number from [balanceReads]. */
+    /**
+     * Shows the [balance] that [read] brought, which has its number from [balanceReads]. A later read can know of a
+     * payment this one doesn't, so the balance stays out of date while that is under way or once it failed.
+     */
     private suspend fun showBalance(address: String, balance: ULong, read: Long) {
         shownBalanceRead = read
-        _state.update { it.copy(balance = balance, balanceIsStale = false) }
+        _state.update { it.copy(balance = balance, balanceIsStale = read != balanceReads) }
         runSuspendCatching {
             cacheStore.update {
                 it.copy(usdtDisplayBalance = CachedUsdtBalance(address, displayCacheNetwork, balance))
@@ -216,13 +219,13 @@ class UsdtRepo @Inject constructor(
 
     private fun readBalance(reason: String, onRead: () -> Unit = {}) {
         repoScope.launch {
+            var read = 0L
             runSuspendCatching {
-                var read = 0L
                 val (wallet, limitedUntil) = operation {
-                    if (isRateLimited()) return@operation null
                     read = ++balanceReads
+                    if (isRateLimited()) throw UsdtException.RateLimited()
                     wallet() to rateLimitedUntil
-                }.getOrThrow() ?: return@runSuspendCatching
+                }.getOrThrow()
                 val balance = notingRateLimit(limitedUntil) { wallet.balance() }
                 operation {
                     if (read > shownBalanceRead) {
@@ -230,7 +233,11 @@ class UsdtRepo @Inject constructor(
                         onRead()
                     }
                 }.getOrThrow()
-            }.onFailure { Logger.warn("Failed to read balance after $reason", it, context = TAG) }
+            }.onFailure {
+                Logger.warn("Failed to read balance after $reason", it, context = TAG)
+                // What shows is from before the payment, unless a later read did.
+                operation { if (read > shownBalanceRead) _state.update { it.copy(balanceIsStale = true) } }
+            }
         }
     }
 
@@ -318,7 +325,7 @@ class UsdtRepo @Inject constructor(
     fun hasStoredWallet(): Boolean = runCatching { service.hasStoredWallet }.getOrDefault(false)
 
     fun shouldRefresh(enabled: Boolean): Boolean = enabled || state.value.hasFundsOrPendingTransfers ||
-        (state.value.balance == null && hasStoredWallet())
+        (state.value.balanceIsStale && hasStoredWallet())
 
     fun backupSnapshot(): String? = service.backupSnapshot()
 
@@ -420,9 +427,15 @@ class UsdtRepo @Inject constructor(
         block: suspend () -> T,
     ): T = runSuspendCatching { block() }.onFailure {
         if (it is UsdtException.RateLimited) {
-            limitedUntil.set(clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds)
+            noteRateLimit(limitedUntil)
         }
     }.getOrThrow()
+
+    /** Two requests can end out of order, and the later end counts. */
+    private fun noteRateLimit(limitedUntil: AtomicLong) {
+        val until = clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds
+        limitedUntil.updateAndGet { maxOf(it, until) }
+    }
 
     suspend fun wipe(clearCredentials: suspend () -> Unit = {}) = withContext(ioDispatcher) {
         mutex.withLock {
@@ -430,6 +443,7 @@ class UsdtRepo @Inject constructor(
             clearCredentials()
             runSuspendCatching { service.wipe() }.also {
                 quotes.clear()
+                balanceReadFor.clear()
                 _state.update { UsdtWalletState() }
                 restoreReceiptsSince = null
                 nextRefresh = 0L

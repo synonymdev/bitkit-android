@@ -1181,6 +1181,7 @@ class UsdtRepoTest : BaseUnitTest() {
         reads[0].complete(4uL)
         runCurrent()
         assertEquals(3uL, repo.state.value.balance)
+        assertFalse(repo.state.value.balanceIsStale)
 
         repo.readBalanceAfterPayment("received")
         repo.wipe().getOrThrow()
@@ -1205,6 +1206,7 @@ class UsdtRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertEquals(5uL, repo.state.value.balance)
+        assertTrue(repo.state.value.balanceIsStale)
         verify(wallet, times(4)).balance()
     }
 
@@ -1227,6 +1229,64 @@ class UsdtRepoTest : BaseUnitTest() {
         doReturn(2uL).whenever(wallet).balance()
         repo.refresh(history = false, force = true).getOrThrow()
         assertEquals(2uL, repo.state.value.balance)
+
+        // Another wallet can be part of a payment the wiped one knew.
+        doReturn(3uL).whenever(wallet).balance()
+        repo.readBalanceAfterPayment("sent")
+        assertEquals(3uL, repo.state.value.balance)
+    }
+
+    @Test
+    fun `a stored wallet that is switched off is read again until its balance knows of a payment`() = test {
+        var now = Instant.fromEpochSeconds(1_800_000_000)
+        stubHistorySync()
+        whenever(service.hasStoredWallet).thenReturn(true)
+        whenever(wallet.history()).thenReturn(emptyList())
+        whenever(wallet.refreshTransfers()).thenReturn(emptyList())
+        whenever(wallet.balance()).thenReturn(0uL).thenThrow(UsdtException.RateLimited()).thenReturn(5uL)
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clockOf { now })
+        repo.refresh(history = false).getOrThrow()
+        assertFalse(repo.shouldRefresh(enabled = false))
+
+        // The second one isn't even asked about.
+        for (id in listOf("first", "second")) {
+            repo.readBalanceAfterPayment(id)
+            assertEquals(0uL, repo.state.value.balance)
+            assertTrue(repo.state.value.balanceIsStale, id)
+            assertTrue(repo.shouldRefresh(enabled = false), id)
+        }
+        verify(wallet, times(2)).balance()
+
+        now += 60.seconds
+        repo.refresh(history = false).getOrThrow()
+        assertEquals(5uL, repo.state.value.balance)
+        assertFalse(repo.state.value.balanceIsStale)
+    }
+
+    @Test
+    fun `a limit that ends sooner never shortens a longer one`() = test {
+        var now = Instant.fromEpochSeconds(1_800_000_000)
+        val reads = List(2) { CompletableDeferred<ULong>() }
+        var read = 0
+        whenever(service.wallet()).thenReturn(wallet)
+        whenever(wallet.balance()).doSuspendableAnswer { reads[read++].await() }
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher, clockOf { now })
+        listOf("first", "second").forEach(repo::readBalanceAfterPayment)
+
+        reads[0].completeExceptionally(UsdtException.RateLimited())
+        runCurrent()
+        now -= 30.seconds
+        reads[1].completeExceptionally(UsdtException.RateLimited())
+        runCurrent()
+
+        now += 70.seconds
+        assertTrue(repo.paymentOperation {}.exceptionOrNull() is UsdtException.RateLimited)
+        now += 20.seconds
+        repo.paymentOperation {}.getOrThrow()
+    }
+
+    private fun clockOf(time: () -> Instant) = object : Clock {
+        override fun now() = time()
     }
 
     private suspend fun syncedRepo(): UsdtRepo {
