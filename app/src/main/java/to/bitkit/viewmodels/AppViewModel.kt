@@ -10498,7 +10498,7 @@ class AppViewModel @Inject constructor(
     }
 
     fun toast(error: Throwable) {
-        if (error.isHwUserCancellation()) return
+        if (error.isHwUserCancellation() || error is WalletSessionEnded) return
         val description = if (error.isPaykitError()) {
             Logger.error("Paykit error shown as toast", error, context = TAG)
             context.getString(R.string.other__try_again)

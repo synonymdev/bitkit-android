@@ -171,7 +171,7 @@ class BoostTransactionViewModel @Inject constructor(
 
     private fun initializeFeeEstimates() {
         val origin = activity
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             runSuspendCatching {
                 val activityContent = origin?.v1 ?: run {
                     handleError("Activity value is null")
@@ -363,12 +363,12 @@ class BoostTransactionViewModel @Inject constructor(
 
         _uiState.update { it.copy(feeRate = newFeeRate) }
 
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             val result = lightningRepo.calculateTotalFee(
                 amountSats = origin.v1.value,
                 speed = TransactionSpeed.Custom(newFeeRate.toUInt()),
             )
-            if (activity !== origin || _uiState.value.feeLocked) return@launch
+            if (activity !== origin || _uiState.value.feeLocked) return@launchIn
             result.fold(
                 onSuccess = { newTotalFee ->
                     val currentFee = activity?.v1?.fee ?: 0u

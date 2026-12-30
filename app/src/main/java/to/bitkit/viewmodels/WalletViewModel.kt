@@ -1032,7 +1032,7 @@ class WalletViewModel @Inject constructor(
         lightningRepo.stopDebounced()
     }
 
-    fun refreshState() = viewModelScope.launch {
+    fun refreshState() = walletSessions.launchIn(viewModelScope) {
         walletRepo.syncNodeAndWallet()
             .onFailure {
                 Logger.error("Failed to refresh state: ${it.message}", it)
@@ -1083,7 +1083,7 @@ class WalletViewModel @Inject constructor(
     }
 
     fun disconnectPeer(peer: PeerDetails) {
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             lightningRepo.disconnectPeer(peer)
                 .onSuccess {
                     ToastEventBus.send(
@@ -1105,7 +1105,7 @@ class WalletViewModel @Inject constructor(
     fun updateBip21Invoice(
         amountSats: ULong? = walletState.value.bip21AmountSats,
         description: String = walletState.value.bip21Description,
-    ) = viewModelScope.launch {
+    ) = walletSessions.launchIn(viewModelScope) {
         walletRepo.updateBip21Invoice(amountSats, description).onFailure { error ->
             ToastEventBus.send(
                 type = Toast.ToastType.ERROR,
@@ -1115,7 +1115,7 @@ class WalletViewModel @Inject constructor(
         }
     }
 
-    fun updateOnchainBip21Amount(amountSats: ULong?) = viewModelScope.launch {
+    fun updateOnchainBip21Amount(amountSats: ULong?) = walletSessions.launchIn(viewModelScope) {
         walletRepo.updateOnchainBip21Amount(amountSats).onFailure { error ->
             ToastEventBus.send(
                 type = Toast.ToastType.ERROR,
@@ -1125,7 +1125,7 @@ class WalletViewModel @Inject constructor(
         }
     }
 
-    fun retryReceiveInvoice() = viewModelScope.launch {
+    fun retryReceiveInvoice() = walletSessions.launchIn(viewModelScope) {
         walletRepo.retryReceiveInvoice().onFailure { error ->
             ToastEventBus.send(
                 type = Toast.ToastType.ERROR,
@@ -1147,7 +1147,7 @@ class WalletViewModel @Inject constructor(
         return true
     }
 
-    fun refreshReceiveState() = viewModelScope.launch {
+    fun refreshReceiveState() = walletSessions.launchIn(viewModelScope) {
         launch { blocktankRepo.refreshInfo() }
         walletRepo.refreshReceiveState().onFailure { error ->
             ToastEventBus.send(

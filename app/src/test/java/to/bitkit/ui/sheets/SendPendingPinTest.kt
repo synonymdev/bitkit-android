@@ -26,6 +26,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
@@ -100,7 +101,7 @@ class SendPendingPinTest {
         whenever { proofRepo.onchainRequestHasEnded(any()) }.thenReturn(false)
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any(), any()) }
             .thenReturn(Result.failure(IllegalStateException("not found")))
-        viewModel = SendPendingViewModel(PendingPaymentRepo(), activityRepo, lightningRepo, proofRepo)
+        viewModel = SendPendingViewModel(PendingPaymentRepo(), activityRepo, lightningRepo, proofRepo, WalletSessions())
     }
 
     @After

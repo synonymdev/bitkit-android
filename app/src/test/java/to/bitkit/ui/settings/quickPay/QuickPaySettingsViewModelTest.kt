@@ -17,6 +17,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.models.Toast
 import to.bitkit.repositories.QuickPayAuthorization
 import to.bitkit.repositories.QuickPayChange
@@ -49,7 +50,7 @@ class QuickPaySettingsViewModelTest : BaseUnitTest() {
         whenever(quickPayRepo.pendingSettingsChange).thenReturn(pendingCheck)
         whenever(quickPayRepo.requestSettingsChange(any())).thenReturn(CompletableDeferred(Result.success(Unit)))
         whenever { quickPayRepo.applyAuthorizedSettingsChange(any()) }.thenReturn(Result.success(Unit))
-        sut = QuickPaySettingsViewModel(context, settingsStore, quickPayRepo)
+        sut = QuickPaySettingsViewModel(context, settingsStore, quickPayRepo, WalletSessions())
     }
 
     @Test

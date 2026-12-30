@@ -912,6 +912,7 @@ class LightningRepo @Inject constructor(
                 val paymentId = event.paymentId ?: event.paymentHash
                 runCatching { coreService.activity.handlePaymentEvent(paymentId) }
                     .onFailure {
+                        if (it is WalletSessionEnded) throw it
                         if (it is CancellationException) {
                             // Receipt admission can be revoked without cancelling the node listener.
                             currentCoroutineContext().ensureActive()
@@ -3213,9 +3214,9 @@ class LightningRepo @Inject constructor(
     override suspend fun originalCoinSpentElsewhere(attempt: OnchainSendAttempt): Boolean =
         lightningService.originalCoinSpentElsewhere(attempt)
 
-    override suspend fun prepareRelease(attempt: OnchainSendAttempt): PreparedOnchainSend {
+    override suspend fun prepareRelease(attempt: OnchainSendAttempt): PreparedOnchainSend = walletSessions.bound {
         requireWalletRestoreComplete()
-        return guardPreparedBroadcast(lightningService.prepareRelease(attempt))
+        guardPreparedBroadcast(lightningService.prepareRelease(attempt))
     }
 
     private fun guardPreparedBroadcast(prepared: PreparedOnchainSend): PreparedOnchainSend =

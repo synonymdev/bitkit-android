@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import to.bitkit.data.WalletSessions
 import to.bitkit.ext.rawId
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.WalletScope
@@ -44,6 +45,7 @@ class SendPendingViewModel @Inject constructor(
     private val activityRepo: ActivityRepo,
     private val lightningRepo: LightningRepo,
     private val paykitPaymentProofRepo: PaykitPaymentProofRepo,
+    private val walletSessions: WalletSessions,
 ) : ViewModel() {
 
     companion object {
@@ -152,7 +154,7 @@ class SendPendingViewModel @Inject constructor(
         }
         _uiState.update { it.copy(isRecovering = true, recoveryError = null, invalidFeeRate = false) }
         isNextApprovalDeclined = false
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             try {
                 val result = runSuspendCatching { retry(original, feeRateSatsPerVByte).getOrThrow() }
                 result.onSuccess { outcome ->
@@ -221,7 +223,7 @@ class SendPendingViewModel @Inject constructor(
         if (_uiState.value.isAbandoning) return
         _uiState.update { it.copy(isAbandoning = true, abandonError = null) }
         isNextApprovalDeclined = false
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             try {
                 releaseExpired(attempt, requiresPin, useBiometrics)
             } finally {

@@ -2,6 +2,7 @@ package to.bitkit.ui.shared.toast
 
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import to.bitkit.data.WalletSessionEnded
 import to.bitkit.models.Toast
 
 object ToastEventBus {
@@ -32,7 +33,9 @@ object ToastEventBus {
         )
     }
 
+    /** Shows [error], unless it only says that its wallet was wiped, which the next wallet must not hear about. */
     suspend fun send(error: Throwable) {
+        if (error is WalletSessionEnded) return
         _events.emit(
             Toast(
                 type = Toast.ToastType.ERROR,
