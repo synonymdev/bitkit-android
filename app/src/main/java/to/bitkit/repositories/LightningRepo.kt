@@ -2835,6 +2835,9 @@ class LightningRepo @Inject constructor(
     /** The node's record of paying [paymentHash], for the last check before a send, on the node's queue. */
     fun nodePayment(paymentHash: String): PaymentDetails? = lightningService.payment(paymentHash)
 
+    /** The node's payment of [paymentHash] if it went through, see [LightningService.paidSend]. */
+    suspend fun paidNodeSend(paymentHash: String): PaymentDetails? = lightningService.paidSend(paymentHash)
+
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
     }
@@ -4022,6 +4025,8 @@ class LightningRepo @Inject constructor(
         val ldkRecordsBefore = ldkSendRecordedAt[key] ?: 0L
         val sparkRecordsBefore = sparkRepo.sendRecordMark()
         val wasLive = isSendLive(paymentHash, key, ldkRecordsBefore)
+        // Asked alone first: the list of all payments waits for a wallet sync.
+        lightningService.paidSend(paymentHash)?.let { return it.toPaidEvent(it.kind as PaymentKind.Bolt11) }
         val payments = runSuspendCatching { lightningService.listPayments() }
             .onFailure { Logger.warn("Failed to list node payments", it, context = TAG) }
             .getOrNull()
@@ -4031,21 +4036,19 @@ class LightningRepo @Inject constructor(
         } ?: return null
         val kind = payment.kind as PaymentKind.Bolt11
         return when (payment.status) {
-            PaymentStatus.SUCCEEDED -> Event.PaymentSuccessful(
-                payment.id,
-                kind.hash,
-                kind.preimage,
-                payment.feePaidMsat,
-            )
+            PaymentStatus.SUCCEEDED -> payment.toPaidEvent(kind)
             PaymentStatus.FAILED -> {
                 // A failed row can be an earlier attempt's while a retry of it on either rail can still pay it.
                 val isLive = wasLive || isSendLive(paymentHash, key, ldkRecordsBefore) ||
-                    sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash)
+                    sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash) || !isLdkSend(paymentHash)
                 Event.PaymentFailed(payment.id, kind.hash, null).takeIf { includeFailure && !isLive }
             }
             PaymentStatus.PENDING -> null
         }
     }
+
+    private fun PaymentDetails.toPaidEvent(kind: PaymentKind.Bolt11) =
+        Event.PaymentSuccessful(id, kind.hash, kind.preimage, feePaidMsat)
 
     /**
      * Spark's record of the Lightning send with [paymentHash], for recovery after its completion event was missed. One
