@@ -139,8 +139,9 @@ class PaykitContactLists internal constructor(
          */
         const val CONTACTS_AT_ONCE = 8
 
-        /** More of the lists to send, as Paykit goes through all it has at each call. A removal waits as long. */
-        private const val LISTS_AT_ONCE = 64
+        /** How many lists are made and sent before the next ones: few at first, so that those go out soon. */
+        private const val FIRST_GROUP = 8
+        private const val LATER_GROUP = 24
     }
 
     @Inject
@@ -234,8 +235,8 @@ class PaykitContactLists internal constructor(
     @Volatile
     private var isMakingRoom = false
 
-    /** A contact being added in [wallet], and whether the save ended. */
-    private class AddedContact(val wallet: NativeWallet, val isSaved: Boolean)
+    /** A contact being added in [wallet], whether the save ended, and their [place] among those it is for. */
+    private class AddedContact(val wallet: NativeWallet, val isSaved: Boolean, val place: Int)
 
     // Until a pass sent their list, for which it needn't read the contacts.
     private val added = ConcurrentHashMap<String, AddedContact>()
@@ -307,14 +308,14 @@ class PaykitContactLists internal constructor(
      * the contact was saved. The list of one who wasn't stays for the next save.
      */
     fun contactsSaving(wallet: NativeWallet, contacts: List<String>) {
-        contacts.forEach { added[it] = AddedContact(wallet, isSaved = false) }
+        contacts.forEachIndexed { place, contact -> added[contact] = AddedContact(wallet, isSaved = false, place) }
         passes.update { it?.plus(1) }
     }
 
     /** One of the contacts of a save that goes on was saved. */
     fun contactSaved(wallet: NativeWallet, contact: String) {
         removedLater.remove(contact)
-        added[contact] = AddedContact(wallet, isSaved = true)
+        added[contact] = AddedContact(wallet, isSaved = true, place = added[contact]?.place ?: added.size)
     }
 
     /** A save of contacts ended, also when it failed. Those it saved hold no list yet. */
@@ -504,17 +505,28 @@ class PaykitContactLists internal constructor(
         val due = dueLists(open, contacts, checksPayments = activities != open.checkedActivities) {
             waitingContacts(open.native, it)
         }
-        // Contacts that changed on the way are read again by the next pass.
-        val renewal = renewLists(open, contacts, due.reasons) {
-            contactsVersion.get() == allowed.version && !isAdding(open)
+        val lists = record().lists
+        val owed = contacts.filter { it in due.reasons || lists[it]?.isSent == false }
+        val groups = owed.take(FIRST_GROUP).chunked(FIRST_GROUP) + owed.drop(FIRST_GROUP).chunked(LATER_GROUP)
+        var isChecked = due.isChecked
+        for (group in groups) {
+            // The next pass goes on with the rest.
+            if (isHalted() || isAdding(open)) {
+                isChecked = false
+                break
+            }
+            // Contacts that changed on the way are read again by the next pass.
+            val renewal = renewLists(open, group, due.reasons.filterKeys { it in group }) {
+                contactsVersion.get() == allowed.version && !isAdding(open)
+            }
+            isChecked = isChecked && renewal.isChecked
+            if (!isAdding(open)) send(open, renewal.ready, renewal.activities, areAdded = false)
         }
-        open.checkedActivities = activities.takeIf { due.isChecked && renewal.isChecked }
-        val hasSent = renewal.ready.chunked(LISTS_AT_ONCE).asSequence().takeWhile { !isAdding(open) }
-            .count { send(open, it, renewal.activities) } > 0
+        open.checkedActivities = activities.takeIf { isChecked }
         val hasWithdrawn = repeatWithdrawals(open, contacts)
         val hasTakenBack = takeBackFromRemoved(open, allowed.list.contacts())
         // Paykit only keeps them until it is told to send.
-        if (hasSent || hasWithdrawn || hasTakenBack) onQueued()
+        if (hasWithdrawn || hasTakenBack) onQueued()
     }
 
     // The other contacts' lists wait for the next pass, which begins with the added ones.
@@ -522,19 +534,30 @@ class PaykitContactLists internal constructor(
 
     /**
      * Gives the contacts just added here their list before anything else is read. One who isn't saved yet by the time
-     * the list is backed up gets it in the pass that follows the save.
+     * the list is backed up gets it once they are, or in the pass that follows the save.
      */
     private suspend fun sendFirstLists(open: OpenWallet) {
-        fun current() = added.filterValues { it.wallet === open.native }
-        val contacts = current().keys.toList()
-        if (contacts.isEmpty()) return
-        val due = dueLists(open, contacts, checksPayments = true) { emptyMap() }
-        val renewal = renewLists(open, contacts, due.reasons) { added.containsKey(it) }
-        val saved = current().filterValues { it.isSaved }.keys.intersect(contacts.toSet())
-        added.keys.removeAll(saved)
-        val sent = renewal.ready.filter { it in saved }.chunked(LISTS_AT_ONCE)
-            .count { send(open, it, renewal.activities) }
-        if (sent > 0) onQueued()
+        val made = mutableSetOf<String>()
+        var group = nextAdded(open, made)
+        while (group.isNotEmpty() && !isHalted()) {
+            val due = dueLists(open, group, checksPayments = true) { emptyMap() }
+            val renewal = renewLists(open, group, due.reasons) { added.containsKey(it) }
+            made += group
+            val saved = group.filter { added[it]?.run { wallet === open.native && isSaved } == true }
+            added.keys.removeAll(saved)
+            send(open, renewal.ready.filter { it in saved }, renewal.activities, areAdded = true)
+            group = nextAdded(open, made)
+        }
+    }
+
+    // The first of each save come first, so a contact the user adds alone doesn't wait for the rest of an import. The
+    // groups stay small while one goes on, as the lists already [made] only go out once their contacts are saved.
+    private fun nextAdded(open: OpenWallet, made: Set<String>): List<String> {
+        val next = added.entries.filter { (contact, one) ->
+            one.wallet === open.native && (one.isSaved || contact !in made)
+        }.sortedBy { it.value.place }
+        val size = if (next.all { it.value.isSaved }) LATER_GROUP else FIRST_GROUP
+        return next.takeWhile { it.value.place < FIRST_GROUP }.ifEmpty { next.take(size) }.map { it.key }
     }
 
     // Moves on after each write to the activities and to the transactions behind them.
@@ -651,24 +674,29 @@ class PaykitContactLists internal constructor(
     }
 
     /**
-     * Sends the lists of [contacts], and returns whether Paykit took any. Payments to them were looked up as of
-     * [activities]. If those moved on since, as while the backup went up, they are looked up again first. One that was
-     * paid is replaced in the pass that the change starts.
+     * Sends the lists of [contacts]. Making them takes long, and nothing here tells when another phone removes or
+     * blocks a contact. So the contacts are read again first, unless they [areAdded] right now. If that fails, the
+     * lists wait for the next pass. Payments to them were looked up as of [activities]. If those moved on since, as
+     * while the backup went up, they are looked up again. One that was paid is replaced in the pass that the change
+     * starts.
      */
-    private suspend fun send(open: OpenWallet, contacts: List<String>, activities: Long): Boolean {
+    private suspend fun send(open: OpenWallet, contacts: List<String>, activities: Long, areAdded: Boolean) {
         // Each by itself, as an invoice can take long and a removal or a sign-out waits for the lock.
         val before = contacts.mapNotNull { contact ->
             mutex.withLock { freshen(open, contact) }?.let { contact to it }
         }.toMap()
-        return mutex.withLock {
-            var left = before.keys
+        if (before.isEmpty()) return
+        mutex.withLock {
+            val current = if (areAdded) before.keys else readAllowList(open.native).list.contacts().toSet()
+            var left = before.keys.intersect(current)
             var lookedUpAsOf = activities
             while (lookedUpAsOf != activitiesVersion()) {
                 lookedUpAsOf = activitiesVersion()
                 val paid = paidLists(record().lists.filterKeys { it in left })
                 left = left - paid.reasons.keys - paid.unchecked
             }
-            sendGroup(open, before.filterKeys { it in left })
+            // Paykit only keeps them until it is told to send.
+            if (left.isNotEmpty() && sendGroup(open, before.filterKeys { it in left })) onQueued()
         }
     }
 
