@@ -3069,6 +3069,39 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertEquals(mapOf("old" to true, "new" to false), applied)
     }
 
+    @Test(timeout = 30_000)
+    fun `events of the scan of a restored wallet are from before it, whichever drain reads them`() = test {
+        val wallet = wallet()
+        stubOpen(wallet)
+        val facts = mutableListOf<OnchainRestoreFacts>()
+        val scanDrain = Hold()
+        var isHeld = false
+        whenever(pump.drain(any(), any(), any())).doSuspendableAnswer { call ->
+            if (isHeld) {
+                isHeld = false
+                scanDrain.pass()
+            }
+            call.getArgument<OnchainEventTurn>(2).take { facts.add(it) }
+            OnchainEventDrainResult()
+        }
+        sut.wipeForSeed(0, isRestored = true)
+        sut.open(0)
+        isHeld = true
+        facts.clear()
+        val scan = async { sut.runOwedScan() }
+        scanDrain.reached.await()
+        assertFalse(sut.facts().scanOwed)
+
+        sut.drainEvents()
+        assertEquals(listOf(true), facts.map { it.isScanOwed })
+
+        scanDrain.release()
+        assertTrue(scan.await())
+        facts.clear()
+        sut.drainEvents()
+        assertEquals(listOf(false), facts.map { it.isScanOwed })
+    }
+
     @Test
     fun `a drain of a wallet that was opened again goes on with no other wallet`() = test {
         val first = wallet()
