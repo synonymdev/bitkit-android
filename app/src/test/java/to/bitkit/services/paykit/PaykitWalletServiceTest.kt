@@ -16003,7 +16003,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             if (reads++ == 0) recurringRequestList() else awaitCancellation()
         }
 
-        assertEquals(PaykitWakeRead(emptyList(), hasAll = true), sut.openForWake { wallet })
+        assertEquals(PaykitWakeRead(emptyList(), hasAll = true), createSut(testDispatcher).openForWake { wallet })
         assertEquals(2, reads)
         verifyBlocking(wallet) { shutdown() }
     }
@@ -16027,7 +16027,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             PaykitListedAllowances(listOf(allowance("a")), hasAll = true)
         }
 
-        val read = sut.openForWake { wallet }
+        val read = createSut(testDispatcher).openForWake { wallet }
 
         assertEquals(listOf("allowance:a"), read?.offers?.allowances?.waiting?.map { it.key })
         assertEquals(true, read?.hasAll)
