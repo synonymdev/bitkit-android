@@ -9111,6 +9111,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceTimeBy(1.seconds)
 
         assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        verify(lightningRepo).awaitNodeId()
         verify(lightningRepo, never()).awaitFirstNodeRun()
     }
 
