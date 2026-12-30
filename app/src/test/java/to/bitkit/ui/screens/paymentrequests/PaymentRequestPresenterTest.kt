@@ -43,6 +43,7 @@ import to.bitkit.services.paykit.PaykitListedProposals
 import to.bitkit.services.paykit.PaykitOffer
 import to.bitkit.services.paykit.PaykitOfferList
 import to.bitkit.services.paykit.PaykitPaymentCheck
+import to.bitkit.services.paykit.PaykitReceivedRead
 import to.bitkit.services.paykit.PaykitRequestNotifications
 import to.bitkit.services.paykit.PaykitRequestsError
 import to.bitkit.services.paykit.PaykitSubscription
@@ -76,14 +77,21 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
 
     private val paying = MutableStateFlow(emptySet<String>())
     private var hasAllRecurring = true
+
+    // What the lists leave out, as of a blocked contact.
+    private var hidden = emptySet<String>()
     private val requests = mock<PaykitWalletRequests> {
         on { paying } doReturn paying
         onBlocking { destinations(any(), anyOrNull()) } doReturn emptyList()
         onBlocking { periodDestinations(any()) } doReturn emptyList()
         onBlocking { recurringRequests() } doReturn emptyList()
         onBlocking { incomingRequests() } doReturn emptyList()
+        onBlocking { incomingRead() } doSuspendableAnswer {
+            val read = PaykitReceivedRead((it.mock as PaykitWalletRequests).incomingRequests(), hasAll = true)
+            PaykitReceivedRead(read.requests, read.hasAll, read.listed + hidden)
+        }
         onBlocking { listedKeys() } doReturn emptySet()
-        stubRecurringForLists { hasAllRecurring }
+        stubRecurringForLists(hidden = { hidden }) { hasAllRecurring }
     }
     private var listedAsks = emptyList<PaykitAllowance>()
     private val allowances = mock<PaykitWalletAllowances> {
@@ -208,6 +216,24 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
 
         verify(notifications).removeSettled(setOf(due.key, due(2uL).key), listOf(due))
         verify(notifications, times(1)).removeSettled(any(), any())
+    }
+
+    @Test
+    fun `what a blocked contact asked for loses its notifications though other records can't be read`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.listedKeys()).thenReturn(null)
+        hasAllRecurring = false
+        val (request, proposal, subscribed) = listOf(payable(2), proposal(3), due(1uL))
+        hidden = setOf(request, proposal, subscribed).map { PaykitIncomingRequest.key(it.id) }.toSet()
+        posted = setOf(request.key, subscribed.key, "4")
+        postedOffers = setOf("subscription:${proposal.key}", "subscription:5")
+
+        presenter().presentNext({ true }) { _, _ -> }
+
+        verify(notifications).removeSettled(setOf(request.key), emptyList())
+        verify(notifications).removeSettled(setOf(subscribed.key), emptyList())
+        verify(notifications, times(2)).removeSettled(any(), any())
+        assertEquals(setOf("subscription:5"), postedOffers)
     }
 
     @Test

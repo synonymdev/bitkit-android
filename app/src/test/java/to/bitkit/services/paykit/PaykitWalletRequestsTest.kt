@@ -4444,7 +4444,9 @@ class PaykitWalletRequestsTest {
         )
         assertEquals(listOf(refusal, null), incoming.map { it.held })
         assertTrue(incoming.all { it.isPayable })
-        assertEquals(setOf(held, open, blocked).map { PaykitIncomingRequest.key(it.id) }.toSet(), sut.listedKeys())
+        val keys = setOf(held, open, blocked).map { PaykitIncomingRequest.key(it.id) }.toSet()
+        assertEquals(keys, sut.listedKeys())
+        assertEquals(keys, sut.incomingRead().listed)
     }
 
     @Test
@@ -4925,6 +4927,7 @@ class PaykitWalletRequestsTest {
         val read = sut.receivedRead()
         assertEquals(PaykitIncomingRequest.Status.DECLINED, read.requests.single().status)
         assertFalse(read.hasAll)
+        assertEquals(emptySet(), read.listed)
 
         whenever(wallet.requests()).thenReturn(requestList(rejected))
         sut.notifyChanged()

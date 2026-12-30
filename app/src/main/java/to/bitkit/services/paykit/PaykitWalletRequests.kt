@@ -836,12 +836,17 @@ class PaykitWalletRequests internal constructor(
      * Allowance pays now is being paid from the start until its payment ended, as the user has nothing to decide; one
      * it can't pay yet stays payable meanwhile.
      */
-    suspend fun incomingRequests(): List<PaykitIncomingRequest> = withContext(ioDispatcher) {
-        val received = withRails { receivedRequests() }
-        runSuspendCatching { withAutomaticPayments(received) }.getOrElse {
+    suspend fun incomingRequests(): List<PaykitIncomingRequest> = incomingRead().requests
+
+    /** What [incomingRequests] gives, with what that same read could open. */
+    suspend fun incomingRead(): PaykitReceivedRead = withContext(ioDispatcher) {
+        lateinit var read: PaykitReceivedRead
+        val received = withRails { receivedRead().also { read = it }.requests }
+        val requests = runSuspendCatching { withAutomaticPayments(received) }.getOrElse {
             Logger.warn("Failed to read which requests are paid automatically", it, context = TAG)
             received
         }
+        PaykitReceivedRead(requests, read.hasAll, read.listed)
     }
 
     private suspend fun withAutomaticPayments(requests: List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {
@@ -891,19 +896,27 @@ class PaykitWalletRequests internal constructor(
         val nowMs = clock.nowMs()
         val wallet = openWallet()
         var hasAll = false
+        var listed = emptySet<String>()
         val requests = readReceived(wallet, nowMs) {
             val read = if (isShared) {
                 oneTimeRead.timed(wallet)
             } else {
                 PaykitSharedRead.Timed(wallet.requests(), readTimeMs(nowMs, clock.nowMs()))
             }
-            read.also { hasAll = it.value.whole(wallet).leftOut == 0uL }
+            read.also {
+                hasAll = it.value.whole(wallet).leftOut == 0uL
+                listed = listedNow(it.value.entries.map(OneTimeRequest::id))
+            }
         }
         // One being paid is open again when its payment is never made, and the wallet may not list it anew by then.
         val open = requests.filter { it.isOpen || it.statusBeforePayment != null }
         incomingExpiry.schedule(open.mapNotNull { it.expiresAtMs }, minOf(nowMs, clock.nowMs()))
-        PaykitReceivedRead(requests, hasAll)
+        PaykitReceivedRead(requests, hasAll, listed)
     }
+
+    // While another phone goes on with the wallet, what is read here says nothing of now.
+    private fun listedNow(ids: List<RequestId>): Set<String> =
+        if (isWalletPaused) emptySet() else ids.map { PaykitIncomingRequest.key(it) }.toSet()
 
     /**
      * The one-time requests as [receivedRequests] tells them, with how each was paid, also while the list isn't
@@ -1058,7 +1071,12 @@ class PaykitWalletRequests internal constructor(
             dueChange.schedule(expiriesMs + proposalExpiriesMs + startsMs, nowMs)
         }
         // The clock can be set back since the read as well.
-        return PaykitRecurringRead(requests, minOf(read.atMs, nowMs), hasAll = read.value.leftOut == 0uL)
+        return PaykitRecurringRead(
+            requests = requests,
+            atMs = minOf(read.atMs, nowMs),
+            hasAll = read.value.leftOut == 0uL,
+            listed = listedNow(read.value.entries.map(RecurringRequest::id)),
+        )
     }
 
     /**
@@ -4510,7 +4528,8 @@ suspend fun PaykitWalletRequests.payRequest(
 
 private fun PaykitRecurringRead.withPaidWaysOf(last: PaykitRecurringRead?): PaykitRecurringRead {
     val known = last?.requests.orEmpty().associate { it.key to it.periodsPaidWith }
-    return PaykitRecurringRead(requests.map { it.copy(periodsPaidWith = known[it.key].orEmpty()) }, atMs, hasAll)
+    val shown = requests.map { it.copy(periodsPaidWith = known[it.key].orEmpty()) }
+    return PaykitRecurringRead(shown, atMs, hasAll, listed)
 }
 
 private object WithoutPaidWith : CoroutineContext.Element, CoroutineContext.Key<WithoutPaidWith> {

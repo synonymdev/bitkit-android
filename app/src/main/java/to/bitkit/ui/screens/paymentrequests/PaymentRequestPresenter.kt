@@ -291,7 +291,7 @@ class PaymentRequestPresenter internal constructor(
         canPresent: suspend () -> Boolean,
         present: (PaykitNextToOpen) -> Unit,
     ): Boolean {
-        val (incoming, unpaid) = runSuspendCatching { readIncoming(recurring.orEmpty()) }.getOrElse {
+        val (incoming, unpaid, listed) = runSuspendCatching { readIncoming(recurring.orEmpty()) }.getOrElse {
             if (it !is PaykitWalletClosedError) Logger.warn("Failed to load payment requests", it, context = TAG)
             return false
         }
@@ -313,7 +313,9 @@ class PaymentRequestPresenter internal constructor(
                 isSynced && presentUnshown(identity, started, unpaid, canPresent, present)
         // Only then, as what tidies up asks the wallet too, and the payment that opened needs it now.
         if (isSynced && !isOpened) {
-            removeSettledRequests(incoming, unpaid, notified)
+            // Each says itself whether it is settled, and one of a blocked contact waits for nothing.
+            val read = notified.intersect(listed)
+            if (read.isNotEmpty()) notifications.removeSettled(read, unpaid)
             // That goes by the subscriptions too.
             if (recurring != null) tidyUp(identity, started, incoming, unpaid, notified)
         }
@@ -350,28 +352,16 @@ class PaymentRequestPresenter internal constructor(
 
     // They go by their own subscription alone, so nothing that is read after those, or can't be, keeps a settled one.
     private suspend fun removeSettledReminders(notified: Set<String>, recurring: PaykitRecurringRead) {
-        fun isListed(key: String) =
-            recurring.requests.any { !it.isUnread && PaykitIncomingRequest.isOf(key, PaykitIncomingRequest.key(it.id)) }
-        val reminders = notified.filter { PaykitIncomingRequest.isPeriod(it) && (recurring.hasAll || isListed(it)) }
-            .toSet()
+        val reminders = notified.filter { key ->
+            PaykitIncomingRequest.isPeriod(key) &&
+                (recurring.hasAll || recurring.listed.any { PaykitIncomingRequest.isOf(key, it) })
+        }.toSet()
         if (reminders.isEmpty()) return
         val due = runSuspendCatching { withoutWarned(recurring.requests.allDuePayments()) }.getOrElse {
             if (it !is PaykitWalletClosedError) Logger.warn("Failed to read which reminders stay", it, context = TAG)
             return
         }
         notifications.removeSettled(reminders, due)
-    }
-
-    // Takes away the notifications of the listed requests that are settled, which each says itself, unless only an
-    // earlier read brought it.
-    private fun removeSettledRequests(
-        incoming: List<PaykitIncomingRequest>,
-        unpaid: List<PaykitIncomingRequest>,
-        notified: Set<String>,
-    ) {
-        val known = incoming.filterNot { it.isUnread }.map { it.key }.toSet().intersect(notified)
-            .filterNot(PaykitIncomingRequest::isPeriod).toSet()
-        if (known.isNotEmpty()) notifications.removeSettled(known, unpaid)
     }
 
     // Takes away the notifications of the requests the wallet lists no more, and forgets those of them that were shown.
@@ -391,7 +381,9 @@ class PaymentRequestPresenter internal constructor(
             Logger.warn("Failed to read which shown payment requests are left", it, context = TAG)
             return
         } ?: return
-        if (missing.isNotEmpty()) notifications.removeSettled(missing.toSet(), unpaid)
+        // One that can be read only by now is the next check's.
+        val settled = missing.filterNot { it in kept }.toSet()
+        if (settled.isNotEmpty()) notifications.removeSettled(settled, unpaid)
         // One of a blocked payee is off the list only until the user unblocks them, so it stays shown.
         val gone = unlisted.filterNot { key -> kept.any { PaykitIncomingRequest.isOf(key, it) } }
         if (gone.isNotEmpty()) updateShown(identity, started) { it - gone.toSet() }
@@ -400,7 +392,9 @@ class PaymentRequestPresenter internal constructor(
     // Takes away those of the [notified] offers that are subscriptions and wait no more.
     private fun removeSettledSubscriptions(notified: Set<String>, recurring: PaykitRecurringRead) {
         if (notified.isEmpty()) return
-        notifications.removeSettledOffers(notified, recurring.requests.toOfferList(clock.now(), recurring.hasAll))
+        val offers = recurring.requests.toOfferList(clock.now(), recurring.hasAll)
+        val listed = recurring.listed.map { PaykitOffer.key(PaykitOffer.Kind.SUBSCRIPTION, it) }.toSet()
+        notifications.removeSettledOffers(notified, offers.copy(listed = listed))
     }
 
     // Takes away those of the [notified] offers that are Allowances and wait no more.
@@ -437,15 +431,17 @@ class PaymentRequestPresenter internal constructor(
     }
 
     /**
-     * The incoming requests, and those of them that no payment may have gone out for. A saved warning holds a request
-     * back also when Paykit lists it as open, and none opens while the warnings can't be read.
+     * The incoming requests, those of them that no payment may have gone out for, and the keys of the one-time ones
+     * that were read, see [PaykitReceivedRead]. A saved warning holds a request back also when Paykit lists it as open,
+     * and none opens while the warnings can't be read.
      */
     private suspend fun readIncoming(
         recurring: List<PaykitIncomingRequest>,
-    ): Pair<List<PaykitIncomingRequest>, List<PaykitIncomingRequest>> {
+    ): Triple<List<PaykitIncomingRequest>, List<PaykitIncomingRequest>, Set<String>> {
         // Nothing here shows how one was paid.
-        val incoming = recurring.allDuePayments() + withoutPaidWith { requests.incomingRequests() }
-        return incoming to withoutWarned(incoming)
+        val read = withoutPaidWith { requests.incomingRead() }
+        val incoming = recurring.allDuePayments() + read.requests
+        return Triple(incoming, withoutWarned(incoming), read.listed)
     }
 
     private suspend fun withoutWarned(incoming: List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {

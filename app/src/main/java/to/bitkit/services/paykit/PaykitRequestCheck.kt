@@ -224,7 +224,7 @@ class PaykitRequestCheck @Inject constructor(
                 walletService.awaitWakeRead()
                 val received = requests.receivedRead()
                 walletService.unpaidOnWake(opened, received.requests, requests.triedRequests()).copy(
-                    listed = received.requests.filterNot { it.isUnread }.map { it.key }.toSet(),
+                    listed = received.listed,
                     hasAll = received.hasAll,
                 )
             },
