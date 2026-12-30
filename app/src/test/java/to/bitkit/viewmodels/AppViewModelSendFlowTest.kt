@@ -18442,8 +18442,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
         whenever(lightningRepo.isBeforeFirstNodeRun())
             .thenAnswer { isFirstRun && !state.value.nodeLifecycleState.isRunning() }
-        whenever(lightningRepo.awaitFirstNodeRun()).doSuspendableAnswer { awaitStart() }
-        whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer { awaitStart() }
+        // Stubbed this way round, as a second node in a test would else wait here for the first one's start.
+        doSuspendableAnswer { awaitStart() }.whenever(lightningRepo).awaitFirstNodeRun()
+        doSuspendableAnswer { awaitStart() }.whenever(lightningRepo).awaitPendingNodeStart()
         return nodeStarted
     }
 
