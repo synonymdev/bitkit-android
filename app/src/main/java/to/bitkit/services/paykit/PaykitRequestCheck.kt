@@ -221,11 +221,14 @@ class PaykitRequestCheck @Inject constructor(
     private suspend fun read(): PaykitWakeRead {
         val opened = walletService.nativeWallet
             ?: return checkNotNull(walletService.openForWake()) { "Paykit couldn't be opened" }
+        var hasAll = false
         val read = PaykitWakeRead.inTime(
             requests = {
                 // The store can still list requests that were paid or withdrawn since.
                 walletService.awaitWakeRead()
-                walletService.unpaidOnWake(opened, requests.receivedRequests(), requests.triedRequests())
+                val received = requests.receivedRead()
+                hasAll = received.hasAll
+                walletService.unpaidOnWake(opened, received.requests, requests.triedRequests())
             },
             offers = { walletService.offersOnWake(opened) },
         )
@@ -235,7 +238,8 @@ class PaykitRequestCheck @Inject constructor(
             runSuspendCatching { requests.listedKeys() }.getOrNull()
         }
         check(opened === walletService.nativeWallet) { "The wallet changed during the read" }
-        return read.copy(listed = listed)
+        // The keys can be of a later read than the requests, which lacked some then.
+        return read.copy(listed = listed.takeIf { hasAll })
     }
 
     private fun nameOf(publicKey: String): String =

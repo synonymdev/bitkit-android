@@ -126,7 +126,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     private val requests = mock<PaykitWalletRequests> {
-        on { receivedRequests(any()) } doAnswer { listed }
+        on { receivedRead(any()) } doAnswer { PaykitReceivedRead(listed, hasAllRequests) }
         on { triedRequests() } doReturn emptySet()
         on { listedKeys() } doAnswer { allKeys() }
     }
@@ -385,7 +385,14 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         assertTrue(sut(WAKE).isFailure)
         assertEquals(setOf(request(1).key), notifiedRequests.load(ALICE))
 
-        listed += request(2)
+        // The record can be read by the time the keys are asked for, but these requests lack it.
+        whenever(requests.listedKeys()).thenReturn(setOf(request(1).key, request(3).key))
+        listed = listOf(request(1).copy(isUnread = true))
+        assertTrue(sut(WAKE).isFailure)
+        assertEquals(1, notifications.size())
+
+        hasAllRequests = true
+        listed = listOf(request(1), request(2))
         whenever(requests.listedKeys()).doSuspendableAnswer { awaitCancellation() }
         assertTrue(sut(WAKE).isFailure)
         assertEquals(PaykitWakeRead.REST_TIMEOUT, testScheduler.currentTime.milliseconds)
@@ -406,9 +413,10 @@ class PaykitRequestCheckTest : BaseUnitTest() {
             assertEquals(first, notifications.allNotifications.map(::tapped).toSet())
             assertEquals(first, notifiedRequests.load(ALICE))
 
+            notificationManager.cancelAll()
             unsure = emptySet()
             assertTrue(sut(WAKE).isSuccess)
-            assertEquals(first + waiting.key, notifications.allNotifications.map(::tapped).toSet())
+            assertEquals(waiting.key, tapped(notifications.allNotifications.single()))
         }
     }
 
@@ -557,9 +565,9 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     fun `a wallet replaced under the same identity cannot post what the previous wallet read`() = test {
         openWallet = mock()
         val replacement = mock<NativeWallet>()
-        whenever(requests.receivedRequests(any())).thenAnswer {
+        whenever(requests.receivedRead(any())).thenAnswer {
             openWallet = replacement
-            listed
+            PaykitReceivedRead(listed, hasAll = true)
         }
 
         assertTrue(sut(WAKE).isFailure)
