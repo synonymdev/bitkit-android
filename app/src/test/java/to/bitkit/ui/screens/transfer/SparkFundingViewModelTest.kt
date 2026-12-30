@@ -452,7 +452,6 @@ class SparkFundingViewModelTest : BaseUnitTest() {
             paykitAttemptId = anyOrNull(),
         )
         verify(walletRepo).endSparkMove()
-        verify(sparkRepo).onDepositBroadcast("txid", 50_000uL)
         verify(sparkRepo).followDepositClaim("txid", SparkClaimSpeed.Later, 1_350uL)
         assertEquals("txid", sut.uiState.value.txid)
         assertTrue(sut.uiState.value.claim == SparkDepositClaim.Later)

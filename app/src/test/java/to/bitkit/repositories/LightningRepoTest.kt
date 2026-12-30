@@ -349,6 +349,64 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an accepted retry lists a spark funding's deposit before it returns, and no other send's`() = test {
+        val txid = "ab".repeat(32)
+        val send = pendingSendAttempt().copy(txid = txid, evidence = OnchainSendEvidence.Accepted)
+        whenever(coreService.activity).thenReturn(mock())
+        whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
+        startNodeForTesting()
+        // The send is read as it's retried, and again once it's accepted.
+        suspend fun retry(attempt: OnchainSendAttempt, kept: OnchainSendAttempt = attempt): Boolean {
+            whenever(onchainSendAttemptStore.current()).thenReturn(attempt, kept)
+            whenever(onchainSendAttemptStore.currentDurable()).thenReturn(kept)
+            return sut.retryOriginalOnchainSend(attempt.attemptId, attempt.walletId, 2uL) {}.isSuccess
+        }
+
+        assertTrue(retry(send))
+        verify(sparkRepo, never()).onDepositBroadcast(any(), any(), anyOrNull())
+
+        val funding = send.copy(isTransfer = true)
+        val laterFunding = funding.copy(attemptId = "attempt-2", txid = "cd".repeat(32), amountSats = 2_000uL)
+        assertFalse(retry(funding, kept = laterFunding))
+        verify(sparkRepo, never()).onDepositBroadcast(any(), any(), anyOrNull())
+
+        assertTrue(retry(funding))
+        verify(sparkRepo).onDepositBroadcast(txid, 1_000uL)
+
+        clearInvocations(sparkRepo)
+        whenever(onchainSendAttemptStore.current()).thenReturn(funding).thenThrow(IllegalStateException("closed"))
+        assertTrue(sut.retryOriginalOnchainSend(funding.attemptId, funding.walletId, 2uL) {}.isSuccess)
+        verify(sparkRepo).onDepositBroadcast(txid, 1_000uL)
+    }
+
+    @Test
+    fun `an accepted spark funding's deposit is listed though its caller leaves, and no other send's`() = test {
+        val txid = "ab".repeat(32)
+        whenever(coreService.activity).thenReturn(mock())
+        whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).doSuspendableAnswer { awaitCancellation() }
+        whenever(lightningService.prepareOnchainSend(any(), any(), any(), anyOrNull(), any(), any(), anyOrNull()))
+            .thenReturn(preparedOutcome(OnchainSendOutcome.Accepted(txid)))
+        // Leaves while the accepted send is still being finished here.
+        suspend fun sendAndLeave(attempt: OnchainSendAttempt) {
+            val repo = prepareGuardedSend(attempt)
+            whenever(onchainSendAttemptStore.recordOutcome(any(), any(), any()))
+                .thenReturn(attempt.copy(txid = txid, evidence = OnchainSendEvidence.Accepted))
+            clearInvocations(preActivityMetadataRepo)
+            val send = launch { repo.sendOnChain(attempt.address, attempt.amountSats, isTransfer = attempt.isTransfer) }
+            runCurrent()
+            verify(preActivityMetadataRepo).addPreActivityMetadata(any())
+            send.cancelAndJoin()
+        }
+
+        sendAndLeave(pendingSendAttempt())
+        sendAndLeave(pendingSendAttempt().copy(isTransfer = true, orderId = "order"))
+        verify(sparkRepo, never()).onDepositBroadcast(any(), any(), anyOrNull())
+
+        sendAndLeave(pendingSendAttempt().copy(isTransfer = true))
+        verify(sparkRepo).onDepositBroadcast(txid, 1_000uL)
+    }
+
+    @Test
     fun `a recovered spark funding keeps the claim the funding screen chose`() = test {
         val txid = "ab".repeat(32)
         val funding = pendingSendAttempt().copy(isTransfer = true, txid = txid, evidence = OnchainSendEvidence.Observed)
