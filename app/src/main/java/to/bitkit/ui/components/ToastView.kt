@@ -271,7 +271,11 @@ private fun ToastHost(
             ToastView(
                 toast = it,
                 paymentLabel = it.earlierPayment?.let(paymentLabel),
-                onDismiss = onDismiss,
+                onDismiss = {
+                    // Whoever swipes it away saw it, also while it slides in.
+                    onShown(it)
+                    onDismiss()
+                },
                 hazeState = hazeState,
                 onDragStart = onDragStart,
                 onDragEnd = onDragEnd

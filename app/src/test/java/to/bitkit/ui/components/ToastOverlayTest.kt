@@ -6,6 +6,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -83,13 +85,33 @@ class ToastOverlayTest {
         assertEquals(listOf(message), shown)
     }
 
+    @Test
+    fun `a message swiped away as it slides in counts as shown`() {
+        showOverlay()
+        val message = message(waitsForUnlock = true)
+        change { toast = message }
+        composeRule.mainClock.advanceTimeBy(150)
+        assertEquals(emptyList(), shown)
+
+        composeRule.onNodeWithText(TEXT).performTouchInput {
+            swipeUp(startY = centerY, endY = centerY - 300f, durationMillis = 50)
+        }
+        composeRule.mainClock.advanceTimeBy(1_000)
+
+        composeRule.onNodeWithText(TEXT).assertDoesNotExist()
+        assertEquals(listOf(message), shown)
+    }
+
     private fun showOverlay() {
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             AppThemeSurface {
                 ToastOverlay(
                     toast = toast,
-                    onDismiss = {},
+                    onDismiss = {
+                        toast = null
+                        Snapshot.sendApplyNotifications()
+                    },
                     canShow = { isUnlocked || !it.waitsForUnlock },
                     onShown = { shown += it },
                 )
