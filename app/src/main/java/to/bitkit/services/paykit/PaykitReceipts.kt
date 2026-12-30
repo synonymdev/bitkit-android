@@ -73,9 +73,8 @@ class PaykitReceipts internal constructor(
                 val statuses = mutableMapOf<String, PaykitReceiptStatus>()
                 for (receipt in receipts.filter { it.status != PaykitReceiptStatus.UNKNOWN }) {
                     for (payment in receipt.payments) {
-                        // One that was sent stays so beside a receipt still on its way.
-                        val isSent = statuses[payment] == PaykitReceiptStatus.SENT
-                        if (!isSent || receipt.status != PaykitReceiptStatus.SENDING) statuses[payment] = receipt.status
+                        // One that was sent stays so, whatever a receipt that also names it says.
+                        if (statuses[payment] != PaykitReceiptStatus.SENT) statuses[payment] = receipt.status
                     }
                 }
                 statuses.toMap()
