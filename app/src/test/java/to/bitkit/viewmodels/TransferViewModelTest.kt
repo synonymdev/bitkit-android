@@ -24,12 +24,14 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.WalletSessions
 import to.bitkit.ext.createChannelDetails
+import to.bitkit.models.Toast
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -49,6 +51,7 @@ class TransferViewModelTest : BaseUnitTest() {
     private val clock = mock<Clock>()
     private val sparkState = MutableStateFlow(SparkState())
     private val sparkRepo = mock<SparkRepo>()
+    private val walletSessions = WalletSessions()
 
     @Before
     fun setUp() {
@@ -65,9 +68,31 @@ class TransferViewModelTest : BaseUnitTest() {
             transferRepo = transferRepo,
             clock = clock,
             sparkRepo = sparkRepo,
-            walletSessions = WalletSessions(),
+            walletSessions = walletSessions,
         )
         sut.sharesNodeChain = { true }
+    }
+
+    @Test
+    fun `a force transfer stopped by a wipe reports nothing and stops loading`() = test {
+        val toasts = mutableListOf<Toast>()
+        val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        whenever(clock.now()).thenReturn(Clock.System.now())
+        whenever { lightningRepo.awaitPeerConnected() }.doSuspendableAnswer { awaitCancellation() }
+        whenever { lightningRepo.closeChannel(any(), any(), anyOrNull()) }.doSuspendableAnswer { awaitCancellation() }
+        sut.startCoopCloseRetries(listOf(createChannelDetails())) { error("A wiped wallet's close must not give up") }
+        var isCompleted = false
+        sut.forceTransfer { isCompleted = true }
+        runCurrent()
+        assertTrue(sut.isForceTransferLoading.value)
+
+        walletSessions.end()
+        advanceUntilIdle()
+        toastJob.cancel()
+
+        assertFalse(sut.isForceTransferLoading.value)
+        assertFalse(isCompleted)
+        assertEquals(emptyList(), toasts)
     }
 
     @Test

@@ -153,6 +153,7 @@ fun OnboardingSlidesScreen(
                     text = stringResource(R.string.onboarding__advanced_setup),
                     onClick = onAdvancedSetupClick,
                     size = ButtonSize.Small,
+                    enabled = !isOpeningWallet,
                     fullWidth = false,
                     modifier = Modifier
                         .testTag("Passphrase")

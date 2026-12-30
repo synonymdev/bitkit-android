@@ -449,6 +449,7 @@ class HwSendViewModel @Inject constructor(
         passphraseJob = walletSessions.launchIn(viewModelScope) {
             try {
                 hwWalletRepo.reconnectWithPassphrase(walletId, passphrase)
+                    .also { WalletSession.requireCallerActive() }
                     .onSuccess {
                         if (!_uiState.value.isPassphraseRequired) return@onSuccess
                         _uiState.update { it.copy(isPassphraseRequired = false) }

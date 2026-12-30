@@ -732,6 +732,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
         assertTrue(result.isFailure)
         assertFalse(walletSessions.current.isEnded)
+        verify(lightningRepo).resumeSpark()
         val inOrder = inOrder(backupRepo)
         inOrder.verify(backupRepo).setWiping(false)
         inOrder.verify(backupRepo).startObservingBackups()

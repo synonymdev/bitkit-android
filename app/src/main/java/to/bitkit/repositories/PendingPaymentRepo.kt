@@ -34,6 +34,7 @@ class PendingPaymentRepo @Inject constructor() {
     fun isPending(hash: String): Boolean = _state.value.pendingPayments.contains(hash)
 
     suspend fun resolve(resolution: PendingPaymentResolution) {
+        WalletSession.requireCallerActive()
         _state.update { it.copy(pendingPayments = it.pendingPayments - resolution.paymentHash) }
         lastResolutions.update { it + (resolution.paymentHash to resolution) }
         _resolution.emit(resolution)

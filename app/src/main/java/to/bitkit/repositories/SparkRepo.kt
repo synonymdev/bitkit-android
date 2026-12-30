@@ -331,10 +331,7 @@ class SparkRepo @Inject constructor(
 
     suspend fun start(walletIndex: Int): Result<Unit> = inSession {
         if (!sparkService.isSupported) return@inSession Result.success(Unit)
-        val session = WalletSession.ofCaller
-        // Work of the wiped wallet that ended after its wipe can have left its state here again.
-        if (startedSession != null && startedSession !== session) forgetWallet()
-        startedSession = session
+        adoptSession()
         this@SparkRepo.walletIndex = walletIndex
         // A retry reads as connecting until it fails again.
         _state.update { it.copy(hasStartFailed = false) }
@@ -366,6 +363,18 @@ class SparkRepo @Inject constructor(
             Logger.error("Failed to start Spark wallet", it, context = TAG)
             _state.update { it.copy(hasStartFailed = true) }
         }
+    }
+
+    /** Binds Spark to the wallet of a failed wipe again, which ended its session; nothing when Spark never started. */
+    suspend fun resumeAfterFailedWipe() {
+        if (startedSession != null) start(walletIndex)
+    }
+
+    /** Drops the state that work of a wiped wallet left here after its wipe, before the caller's wallet uses Spark. */
+    private suspend fun adoptSession() {
+        val session = WalletSession.ofCaller
+        if (startedSession != null && startedSession !== session) forgetWallet()
+        startedSession = session
     }
 
     /** Holds Spark's start off for the whole wallet wipe. */
@@ -2132,6 +2141,7 @@ class SparkRepo @Inject constructor(
     }
 
     private suspend fun connectForRestore(walletIndex: Int) {
+        adoptSession()
         // Spark's listener drops events no one collects, and the wallet's start collects them only after the restore.
         // The sends held before the restore are taken back first, so its events settle them.
         restoreUncertainSends()

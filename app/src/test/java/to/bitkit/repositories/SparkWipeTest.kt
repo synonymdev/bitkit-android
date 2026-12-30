@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -165,6 +166,49 @@ class SparkWipeTest : BaseUnitTest() {
         assertEquals(emptyMap(), cacheStore.data.first().sparkUncertainSends)
         assertEquals(emptySet(), cacheStore.data.first().sparkSendHashes.toSet())
         verify(nextWallet, never()).sendPayment(any())
+    }
+
+    @Test
+    fun `a wallet that a failed wipe left in place pays again`() = test {
+        whenever { nextWallet.sendPayment(any()) }
+            .doSuspendableAnswer { throw SdkException.SparkException("network error") }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+
+        walletSessions.end()
+        walletSessions.open()
+        sut.resumeAfterFailedWipe()
+        val sent = async { sut.payInvoice(INVOICE, 100uL) }
+        runCurrent()
+
+        verify(firstWallet).disconnect()
+        verify(nextWallet).sendPayment(any())
+        sent.cancel()
+    }
+
+    @Test
+    fun `a wallet still connecting when it is wiped is closed`() = test {
+        val isOpened = CompletableDeferred<Unit>()
+        var isClosed = false
+        whenever { sdkOpener.open(any(), anyOrNull(), any(), any(), any()) }.doSuspendableAnswer {
+            withContext(NonCancellable) { isOpened.await() }
+            OpenedSparkSdk(firstWallet, ByteArray(32) { 1 })
+        }
+        whenever { firstWallet.disconnect() }.doSuspendableAnswer {
+            yield()
+            isClosed = true
+        }
+        val sut = createSut()
+        val started = async { sut.start(0) }
+        runCurrent()
+
+        walletSessions.end()
+        isOpened.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(started.await().isFailure)
+        assertTrue(isClosed)
+        verify(firstWallet, never()).addEventListener(any())
     }
 
     // Opens the next wallet without the wait for the wiped one's work, which the binding must hold without.

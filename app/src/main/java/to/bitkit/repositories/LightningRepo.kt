@@ -999,6 +999,11 @@ class LightningRepo @Inject constructor(
         sparkRepo.setWiping(enabled)
     }
 
+    /** Connects Spark again for a wallet that a failed wipe left in place, unless a pending reset keeps it out. */
+    fun resumeSpark() {
+        scope.launch { if (isWalletAvailable()) sparkRepo.resumeAfterFailedWipe() }
+    }
+
     private fun isWipeGateUp(): Boolean = isWiping || keychain.isWipePendingOrUnreadable()
 
     fun setInitNodeLifecycleState() {

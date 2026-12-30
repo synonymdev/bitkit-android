@@ -14,6 +14,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -25,6 +26,7 @@ import to.bitkit.R
 import to.bitkit.data.WalletSessions
 import to.bitkit.env.Env
 import to.bitkit.ext.amountOnClose
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.Toast
 import to.bitkit.models.TransferType
 import to.bitkit.repositories.LightningRepo
@@ -294,6 +296,7 @@ class TransferViewModel @Inject constructor(
                 delay(RETRY_INTERVAL_MS)
             }
 
+            ensureActive()
             Logger.info("Giving up on coop close.", context = TAG)
             onGiveUp()
         }
@@ -301,7 +304,7 @@ class TransferViewModel @Inject constructor(
 
     fun forceTransfer(onComplete: () -> Unit) = walletSessions.launchIn(viewModelScope) {
         _isForceTransferLoading.value = true
-        runCatching {
+        runSuspendCatching {
             val failedChannels = forceCloseChannels(channelsToClose)
             channelsToClose = failedChannels
 
@@ -329,9 +332,8 @@ class TransferViewModel @Inject constructor(
                 description = context.getString(R.string.lightning__force_failed_msg)
             )
         }
-        _isForceTransferLoading.value = false
         onComplete()
-    }
+    }.also { job -> job.invokeOnCompletion { _isForceTransferLoading.value = false } }
 
     private suspend fun forceCloseChannels(channels: List<ChannelDetails>): List<ChannelDetails> {
         val channelsFailedToClose = coroutineScope {

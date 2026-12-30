@@ -162,6 +162,7 @@ class WipeWalletUseCase @Inject constructor(
                 if (!credentialsMayBeErased) walletSessions.open()
                 hwWalletRepo.setWiping(false)
                 lightningRepo.setWiping(false)
+                if (!credentialsMayBeErased) lightningRepo.resumeSpark()
                 backupRepo.setWiping(false)
                 if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) {
                     backupRepo.startObservingBackups()

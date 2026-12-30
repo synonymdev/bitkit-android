@@ -47,16 +47,17 @@ import breez_sdk_spark.SendPaymentOptions
 import breez_sdk_spark.SendPaymentRequest
 import breez_sdk_spark.SyncWalletRequest
 import breez_sdk_spark.parseSparkConfig
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.Network
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.WalletSession
-import to.bitkit.data.WalletSessionEnded
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.env.Env
@@ -249,18 +250,21 @@ class SparkService @Inject constructor(
         val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
         val opened = sdkOpener.open(mnemonic, passphrase, network, walletIndex, isExiting)
         val connected = opened.sdk
-        if (session.isEnded) {
-            runSuspendCatching { connected.disconnect() }
-                .onFailure { Logger.warn("Failed to disconnect the wiped Spark wallet", it, context = TAG) }
-            throw WalletSessionEnded()
+        listenerId = try {
+            session.requireActive()
+            connected.addEventListener(
+                object : EventListener {
+                    override suspend fun onEvent(event: SdkEvent) {
+                        _events.emit(SparkEvent(event, session))
+                    }
+                },
+            ).also { session.requireActive() }
+        } catch (e: Throwable) {
+            // A wipe cancels this caller too, and the SDK must still close before its storage is deleted.
+            withContext(NonCancellable) { runSuspendCatching { connected.disconnect() } }
+                .onFailure { Logger.warn("Failed to disconnect an unused Spark wallet", it, context = TAG) }
+            throw e
         }
-        listenerId = connected.addEventListener(
-            object : EventListener {
-                override suspend fun onEvent(event: SdkEvent) {
-                    _events.emit(SparkEvent(event, session))
-                }
-            },
-        )
         // The secret comes first, so a send that sees the wallet connected can derive its key.
         sendKeySecret = opened.sendKeySecret
         sdkSession = session

@@ -111,6 +111,7 @@ import to.bitkit.R
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
+import to.bitkit.data.WalletSessionEnded
 import to.bitkit.data.WalletSessions
 import to.bitkit.data.dto.AppUpdate
 import to.bitkit.data.keychain.Keychain
@@ -2936,7 +2937,7 @@ class AppViewModel @Inject constructor(
             context.isSettledBy(update) && _currentSheet.value === context.sheet
         }
 
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             runCatching {
                 when (event) {
                     is Event.BalanceChanged -> handleBalanceChanged()
@@ -2973,7 +2974,7 @@ class AppViewModel @Inject constructor(
                     is Event.SyncProgress -> Unit
                 }
             }.onFailure { e ->
-                if (e is CancellationException) throw e
+                if (e is CancellationException || e is WalletSessionEnded) throw e
                 Logger.error("LDK event handler error", e, context = TAG)
             }
         }
