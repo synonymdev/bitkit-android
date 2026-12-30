@@ -12,7 +12,6 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -170,13 +169,17 @@ class WalletRepo @Inject constructor(
             // Node start and Spark-ready skip their refresh during a restore, so it runs once the restore ends.
             backupRepo.restoreInProgress.drop(1).filter { !it }.collect {
                 val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
-                if (walletExists() && (isNodeRunning || sparkRepo.state.value.isReady)) refreshBip21()
+                if (walletExists() && (isNodeRunning || sparkRepo.state.value.isReady)) {
+                    walletSessions.runBound { refreshBip21() }
+                }
             }
         }
         repoScope.launch {
             sparkRepo.state.map { it.isReady }.distinctUntilChanged().collect { isReady ->
                 // An address revealed before the restore reads the backup leaves an unused index behind it.
-                if (isReady && walletExists() && !backupRepo.isRestoreInProgress()) refreshBip21()
+                if (isReady && walletExists() && !backupRepo.isRestoreInProgress()) {
+                    walletSessions.runBound { refreshBip21() }
+                }
             }
         }
         repoScope.launch {
@@ -195,7 +198,7 @@ class WalletRepo @Inject constructor(
             // refreshes Spending when the Spark and exit balances have not changed again.
             val hasWallet = walletState.map { it.walletExists }.distinctUntilChanged()
             combine(spark, exit, hasWallet) { _, _, exists -> exists }.collect { exists ->
-                if (exists) coroutineScope { launch { syncBalances() } }
+                if (exists) walletSessions.runBound { launch { syncBalances() } }
             }
         }
     }

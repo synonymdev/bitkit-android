@@ -23,6 +23,7 @@ import to.bitkit.appwidget.AppWidgetRefreshReason
 import to.bitkit.appwidget.AppWidgetRefreshScheduler
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
+import to.bitkit.data.WalletSession
 import to.bitkit.data.WalletSessions
 import to.bitkit.di.UiDispatcher
 import to.bitkit.domain.commands.NotifyPaymentReceived
@@ -92,11 +93,12 @@ class LightningNodeService : Service() {
         if (hasStartedNode) return
         hasStartedNode = true
 
+        val session = walletSessions.current
         serviceScope.launch {
             lightningRepo.start(
                 eventHandler = nodeEventHandler,
             ).onSuccess {
-                walletSessions.runBound {
+                walletSessions.runWithin(session) {
                     walletRepo.setWalletExistsState()
                     walletRepo.refreshBip21()
                     walletRepo.syncBalances()
@@ -129,6 +131,7 @@ class LightningNodeService : Service() {
         sheet: NewTransactionSheetDetails,
         notification: NotificationDetails,
     ) {
+        WalletSession.requireCallerActive()
         Logger.debug("Showing payment notification: ${notification.title}", context = TAG)
         walletSessions.launchIn(serviceScope) { cacheStore.setBackgroundReceive(sheet) }
         pushNotification(notification.title, notification.body)
@@ -143,6 +146,7 @@ class LightningNodeService : Service() {
                 Logger.debug("Skipping pending payment notification: activity is active", context = TAG)
                 return
             }
+            WalletSession.requireCallerActive()
             Logger.debug("Showing pending payment notification for '${command.paymentHash}'", context = TAG)
             pushNotification(it.notification.title, it.notification.body)
         }

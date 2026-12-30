@@ -2047,10 +2047,10 @@ class LightningRepo @Inject constructor(
         amountMsats: ULong,
         comment: String? = null,
     ): Result<LightningInvoice> {
-        return runCatching {
+        return runSuspendCatching {
             val bolt11 = coreService.getLnurlInvoiceForPayData(data, amountMsats, comment)
             val decoded = (coreService.decode(bolt11) as Scanner.Lightning).invoice
-            return@runCatching decoded
+            return@runSuspendCatching decoded
         }.recoverCatching {
             throw it.toLnurlPayInvoiceError()
         }.onFailure {
@@ -3694,7 +3694,7 @@ class LightningRepo @Inject constructor(
         satsPerVByte: ULong,
     ): Result<Txid> = executeWhenNodeRunning("bumpFeeByRbf") {
         requireWalletRestoreComplete()
-        runCatching {
+        runSuspendCatching {
             require(!originalTxId.isBlank()) { "originalTxId is null or empty: $originalTxId" }
             require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
 
@@ -3709,7 +3709,7 @@ class LightningRepo @Inject constructor(
                     "satsPerVByte: $satsPerVByte",
                 context = TAG,
             )
-            return@runCatching replacementTxId
+            return@runSuspendCatching replacementTxId
         }.onFailure {
             Logger.error(
                 "bumpFeeByRbf error originalTxId: $originalTxId, satsPerVByte: $satsPerVByte",
@@ -3725,7 +3725,7 @@ class LightningRepo @Inject constructor(
         destinationAddress: Address,
     ): Result<Txid> = executeWhenNodeRunning("accelerateByCpfp") {
         requireWalletRestoreComplete()
-        runCatching {
+        runSuspendCatching {
             require(!originalTxId.isBlank()) { "originalTxId is null or empty: $originalTxId" }
             require(!destinationAddress.isBlank()) { "destinationAddress is null or empty: $destinationAddress" }
             require(satsPerVByte > 0u) { "satsPerVByte invalid: $satsPerVByte" }
@@ -3742,7 +3742,7 @@ class LightningRepo @Inject constructor(
                     "satsPerVByte: $satsPerVByte " +
                     "destinationAddress: $destinationAddress"
             )
-            return@runCatching newDestinationTxId
+            return@runSuspendCatching newDestinationTxId
         }.onFailure {
             Logger.error(
                 "accelerateByCpfp error: " +
