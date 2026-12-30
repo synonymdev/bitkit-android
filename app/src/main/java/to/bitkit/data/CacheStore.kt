@@ -439,7 +439,8 @@ class CacheStore internal constructor(
 
     /** Keeps the node's ID, or forgets it with null, unless [isCurrent] says no, as after its wallet was wiped. */
     suspend fun setNodeId(nodeId: String?, isCurrent: () -> Boolean = { true }) {
-        if (store.data.first().nodeId == nodeId) return
+        // A null is always written, as an earlier write can still be on its way.
+        if (nodeId != null && store.data.first().nodeId == nodeId) return
         store.updateData { if (isCurrent()) it.copy(nodeId = nodeId) else it }
     }
 

@@ -5804,6 +5804,25 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wiped wallet's node id is gone before the wiped cache is read`() = test {
+        val kept = InMemoryDataStore(AppCacheData())
+        launchWithNodeId("test_node_id", kept)
+        val isRead = CompletableDeferred<Unit>()
+        relaunch(
+            object : DataStore<AppCacheData> by kept {
+                override val data = kept.data.onEach { if (it.nodeId == null) isRead.await() }
+            }
+        )
+        assertEquals("test_node_id", sut.getLastKnownNodeId())
+        whenever(lightningService.stop()).thenReturn(Unit)
+
+        assertTrue(sut.wipeStorage(0).isSuccess)
+
+        assertNull(sut.getLastKnownNodeId())
+        assertFalse(sut.isBeforeFirstNodeRun())
+    }
+
+    @Test
     fun `a node id that is still being kept as the wallet is wiped isn't kept`() = test {
         val data = InMemoryDataStore(AppCacheData())
         val isKeeping = CompletableDeferred<Unit>()
