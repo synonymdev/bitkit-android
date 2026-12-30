@@ -10164,8 +10164,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(walletAllowances.markOffersAnnounced(any())).thenAnswer { told.add("offers") }
         sut.setIsAuthenticated(false)
         runCurrent()
-        // Two payments with the same words.
+        // Two of each with the same words.
         for (event in listOf(
+            PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL),
             PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL),
             PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL),
             PaykitAllowanceEvent.PaidAutomatically("a2", testPublicKey, 4_000uL),
@@ -10185,7 +10186,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setIsAuthenticated(true)
         runCurrent()
         assertEquals("AllowanceLimitToast", toasts.currentToast.value?.testTag)
-        verify(toastManager, times(4)).enqueue(any())
+        verify(toastManager, times(5)).enqueue(any())
         sut.setIsAuthenticated(false)
         runCurrent()
         toasts.dismissCurrentToast()
@@ -10195,7 +10196,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         // Each counts as told once it shows.
         sut.setIsAuthenticated(true)
         runCurrent()
-        for (count in 1..3) {
+        assertEquals("AllowanceLimitToast", toasts.currentToast.value?.testTag)
+        for (count in 0..3) {
             assertEquals(count, told.size)
             toasts.dismissCurrentToast()
             runCurrent()
@@ -10222,6 +10224,57 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(automaticPayments).tellLater(PaykitAllowanceNotice(signIn = 1, event))
         verifyBlocking(automaticPayments, never()) { onPaidTold(any()) }
         verify(walletAllowances, never()).markOffersAnnounced(any())
+    }
+
+    @Test
+    fun `a notice about an allowance that shows as the screen closes counts as told`() = test {
+        stubAllowanceToasts()
+        bringToFront()
+        val toasts = showToasts()
+        val write = CompletableDeferred<Unit>()
+        val saved = mutableListOf<String>()
+        whenever { automaticPayments.onPaidTold(any()) }.doSuspendableAnswer {
+            write.await()
+            saved += it.getArgument<String>(0)
+        }
+        runCurrent()
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
+        runCurrent()
+        assertEquals("AllowancePaidToast", toasts.currentToast.value?.testTag)
+
+        sut.viewModelScope.cancel()
+        write.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf("a1"), saved)
+        verify(automaticPayments, never()).tellLater(any())
+    }
+
+    @Test
+    fun `an accepted offer that shows is told once, though another one comes before that is saved`() = test {
+        stubAllowanceToasts()
+        bringToFront()
+        val toasts = showToasts()
+        whenever(walletAllowances.markOffersAnnounced(any())).thenAnswer {
+            val told = it.getArgument<List<PaykitAllowance>>(0).toSet()
+            allowanceOffers.update { offers -> offers - told }
+        }
+        val first = acceptedOffer()
+        val second = first.copy(id = "second", counterparty = OTHER_PUBLIC_KEY)
+        backgroundScope.launch {
+            toasts.currentToast.first { it != null }
+            allowanceOffers.update { it + second }
+        }
+        runCurrent()
+
+        allowanceOffers.value = listOf(first)
+        runCurrent()
+        toasts.dismissCurrentToast()
+        runCurrent()
+
+        verify(toastManager, times(2)).enqueue(any())
+        verify(walletAllowances).markOffersAnnounced(listOf(first))
+        verify(walletAllowances).markOffersAnnounced(listOf(second))
     }
 
     @Test
