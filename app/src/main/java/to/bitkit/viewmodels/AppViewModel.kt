@@ -2380,7 +2380,11 @@ class AppViewModel @Inject constructor(
         val swiped = swipedSend
         val screen = sendScreen
         // A speed picked for a Lightning payment moves it to Savings.
-        if (staysOnLightning() || swiped !== swipedSend || screen != sendScreen) return
+        if (staysOnLightning()) return
+
+        // A payment swiped or a review left since the tap goes on instead.
+        fun isStillReviewed() = screen == sendScreen && swiped === swipedSend && !isSendApprovalPending.value
+        if (!isStillReviewed()) return
         if (_sendUiState.value.onchainFeeUi.estimates.isEmpty()) {
             val generation = sendStateGeneration
             val walletGeneration = connectionRecovery.currentGeneration()
@@ -2390,14 +2394,12 @@ class AppViewModel @Inject constructor(
                 refreshOnchainFeeUi(walletGeneration)
                 val refreshJob = currentCoroutineContext().job
                 setSendEffect(SendEffect.NavigateToFee) {
-                    // A payment swiped or a review left since the tap goes on instead.
-                    refreshJob.isActive && generation == sendStateGeneration && screen == sendScreen &&
-                        swiped === swipedSend && !isSendApprovalPending.value &&
+                    refreshJob.isActive && generation == sendStateGeneration && isStillReviewed() &&
                         connectionRecovery.isCurrentGeneration(walletGeneration)
                 }.join()
             }
         } else {
-            setSendEffect(SendEffect.NavigateToFee)
+            setSendEffect(SendEffect.NavigateToFee) { isStillReviewed() }
         }
     }
 
@@ -2734,12 +2736,13 @@ class AppViewModel @Inject constructor(
 
     /**
      * [replaysOpenQuickPay] is whether the invoice only replays a payment QuickPay still tracks, which needs neither
-     * the node nor its channels. It is asked first, since a payment in flight can outlast its invoice.
+     * the node nor its channels. It is asked first, since a payment in flight can outlast its invoice. [onKept] gets
+     * what [wasSentBefore] says of an invoice that can't be paid now and is kept for that.
      */
     private suspend fun extractViableLightningInvoice(
         params: Map<String, String>?,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
-        onSentBefore: () -> Unit = {},
+        onKept: (wasSentBefore: Boolean?) -> Unit = {},
         replaysOpenQuickPay: suspend (LightningInvoice) -> Boolean = { false },
     ): LightningInvoice? =
         decodeLightningParam(params).also { requireCurrentPaymentPreparation(walletGeneration) }
@@ -2747,7 +2750,7 @@ class AppViewModel @Inject constructor(
                 val isReplay = replaysOpenQuickPay(lnInv)
                 requireCurrentPaymentPreparation(walletGeneration)
                 if (isReplay) return@takeIf true
-                if (lnInv.isExpired) return@takeIf lnInv.isKeptAsSentBefore(walletGeneration, onSentBefore)
+                if (lnInv.isExpired) return@takeIf lnInv.isKeptUnpayable(walletGeneration, onKept)
                 val isOwnInvoice = lnInv.isOwnInvoice()
                 requireCurrentPaymentPreparation(walletGeneration)
                 if (isOwnInvoice) {
@@ -2761,7 +2764,7 @@ class AppViewModel @Inject constructor(
                 waitForUsableChannels(walletGeneration, lnInv.amountSatoshis.coerceAtLeast(1u))
                 // The waits can outlast the invoice
                 if (lnInv.hasExpiredByNow()) {
-                    return@takeIf lnInv.isKeptAsSentBefore(walletGeneration, onSentBefore)
+                    return@takeIf lnInv.isKeptUnpayable(walletGeneration, onKept)
                 }
                 val isOwnSparkInvoice = lnInv.isOwnSparkInvoice()
                 requireCurrentPaymentPreparation(walletGeneration)
@@ -2772,7 +2775,7 @@ class AppViewModel @Inject constructor(
                 val canSend = lightningRepo.canSend(lnInv.amountSatoshis.coerceAtLeast(1u))
                 if (!canSend) {
                     // An earlier payment of the invoice can hold or have spent what is missing
-                    if (lnInv.isKeptAsSentBefore(walletGeneration, onSentBefore)) return@takeIf true
+                    if (lnInv.isKeptUnpayable(walletGeneration, onKept)) return@takeIf true
                     val nodeState = lightningRepo.lightningState.value.nodeLifecycleState
                     if (nodeState is NodeLifecycleState.Stopped) {
                         Logger.debug(
@@ -2786,18 +2789,18 @@ class AppViewModel @Inject constructor(
             }
 
     /** Whether the invoice stays the way to pay its unified code though it can't be paid, as it may be sent before. */
-    private suspend fun LightningInvoice.isKeptAsSentBefore(
+    private suspend fun LightningInvoice.isKeptUnpayable(
         walletGeneration: Long?,
-        onSentBefore: () -> Unit,
+        onKept: (wasSentBefore: Boolean?) -> Unit,
     ): Boolean {
-        val mayBeSentBefore = mayBeSentBefore()
+        val wasSentBefore = wasSentBefore()
         requireCurrentPaymentPreparation(walletGeneration)
-        if (mayBeSentBefore) {
-            onSentBefore()
-        } else {
+        if (wasSentBefore == false) {
             Logger.debug("Unified invoice is expired or can't be paid using LN now", context = TAG)
+            return false
         }
-        return mayBeSentBefore
+        onKept(wasSentBefore)
+        return true
     }
 
     /**
@@ -5397,17 +5400,21 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Whether a unified code keeps being paid over Lightning, as its invoice may have been sent before: its swipe shows
-     * the earlier payment. Savings and hardware wallets are no longer offered then, as they could pay the code a second
-     * time. Also true when Send went on to another payment meanwhile.
+     * Whether a unified code keeps being paid over Lightning, as its invoice may have been sent before: Savings and
+     * hardware wallets could pay the code a second time. Once it is known as sent they are no longer offered, and its
+     * swipe shows the earlier payment. While that can't be told they stay, so the next tap asks again. Also true when
+     * Send went on to another payment meanwhile.
      */
     private suspend fun staysOnLightning(): Boolean {
         val state = _sendUiState.value
         val isUnified = activeContactPayment == null && state.address.isNotEmpty()
         val invoice = state.decodedInvoice?.takeIf { isUnified && state.payMethod == SendMethod.LIGHTNING }
-        if (invoice == null || !invoice.mayBeSentBefore()) return state.session != sendSession
-        _sendUiState.update { if (it.session == state.session) it.copy(address = "", isUnified = false) else it }
-        updateCanSwitchWallet()
+        val wasSentBefore = if (invoice != null) invoice.wasSentBefore() else false
+        if (wasSentBefore == false) return state.session != sendSession
+        if (wasSentBefore == true) {
+            _sendUiState.update { if (it.session == state.session) it.copy(address = "", isUnified = false) else it }
+            updateCanSwitchWallet()
+        }
         return true
     }
 
@@ -6258,12 +6265,12 @@ class AppViewModel @Inject constructor(
         )
 
         var hasOpenQuickPay = false
-        var mayBeSentBefore = false
+        var wasSentBefore: Boolean? = false
         val lnInvoice = if (hardwareWalletId == null) {
             extractViableLightningInvoice(
                 params = invoice.params,
                 walletGeneration = walletGeneration,
-                onSentBefore = { mayBeSentBefore = true },
+                onKept = { wasSentBefore = it },
             ) {
                 hasOpenQuickPay = it.amountSatoshis > 0uL && it.hasOpenQuickPay()
                 hasOpenQuickPay
@@ -6271,7 +6278,7 @@ class AppViewModel @Inject constructor(
         } else {
             null
         }
-        if (mayBeSentBefore && lnInvoice != null) {
+        if (wasSentBefore == true && lnInvoice != null) {
             // Its swipe shows the earlier payment. Savings is not offered: it could pay the code a second time.
             reviewLightningInvoice(lnInvoice, scanResult, fromMainScanner, walletGeneration)
             return
@@ -6328,7 +6335,8 @@ class AppViewModel @Inject constructor(
                 amountSats = lnAmountSats,
                 invoice = lnInvoice,
                 fromMainScanner = fromMainScanner,
-                suppressQuickPay = suppressQuickPay,
+                // An invoice kept only because nobody can tell of an earlier send can't be paid now
+                suppressQuickPay = suppressQuickPay || wasSentBefore == null,
                 walletGeneration = walletGeneration,
             )
             if (quickPayHandled) return
@@ -7875,14 +7883,28 @@ class AppViewModel @Inject constructor(
         return LightningRepeat(paymentHash, invoice.bolt11, earlierSentSats)
     }
 
-    /** Whether the invoice may have a Lightning payment that went through or still can. */
-    private suspend fun LightningInvoice.mayBeSentBefore(): Boolean {
+    /**
+     * Whether the invoice has a Lightning payment that went through or still can: null when that can't be told, also
+     * within [EARLIER_SEND_TIMEOUT].
+     */
+    private suspend fun LightningInvoice.wasSentBefore(): Boolean? {
+        // Left behind at the limit, as the node's list can't be stopped while it is read.
+        val asked = viewModelScope.async(bgDispatcher) { askSentBefore() }
+        return try {
+            withTimeoutOrNull(EARLIER_SEND_TIMEOUT) { asked.await() }
+        } finally {
+            asked.cancel()
+        }
+    }
+
+    private suspend fun LightningInvoice.askSentBefore(): Boolean? {
         val hash = paymentHash.toHex()
         val wasShownPaid = synchronized(processedPaymentsLock) { hash in processedPayments }
         if (wasShownPaid || pendingPaymentRepo.isPending(hash)) return true
-        val activity = activityRepo.getActivity(hash).getOrElse { return true }
-        val sent = (activity as? Activity.Lightning)?.v1?.takeIf { it.txType == PaymentType.SENT }
-        return sent != null && sent.status != PaymentState.FAILED || lightningRepo.mayHaveSent(bolt11, hash)
+        val activity = activityRepo.getActivity(hash)
+        val sent = (activity.getOrNull() as? Activity.Lightning)?.v1?.takeIf { it.txType == PaymentType.SENT }
+        if (sent != null && sent.status != PaymentState.FAILED) return true
+        return lightningRepo.hasEarlierSend(bolt11, hash).getOrNull()?.takeIf { it || activity.isSuccess }
     }
 
     private suspend fun earlierLightningSend(paymentHash: String): LightningActivity? =
@@ -10065,6 +10087,9 @@ class AppViewModel @Inject constructor(
         private const val RECOVERY_MODE_DEEPLINK = "recovery-mode"
 
         private const val USDT_ADDRESS_LENGTH = 42
+
+        /** How long a unified code waits to hear whether its invoice was sent before. */
+        private val EARLIER_SEND_TIMEOUT = 3.seconds
 
         /** How long the review of a request past its deadline waits for the list, which may say that it was paid. */
         private val EXPIRED_REQUEST_READ_TIMEOUT = 2.seconds
