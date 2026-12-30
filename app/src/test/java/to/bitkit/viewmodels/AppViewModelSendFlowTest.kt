@@ -11708,7 +11708,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a Spark funding tried again makes the balance forget Spark's part once it is approved`() = test {
+    fun `a Spark funding tried again makes the balance forget Spark's part right before it goes out`() = test {
         val funding = OnchainSendAttempt(
             walletId = WalletScope.default,
             attemptId = "spark-funding",
@@ -11733,10 +11733,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
         whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
             .thenReturn(Result.failure(Exception("USD unavailable")))
+        whenever { paykitSavingsRetry.submissionCheck(funding) }.thenReturn {}
+        var isWritten = false
         whenever(lightningRepo.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any()))
             .doSuspendableAnswer { invocation ->
                 invocation.getArgument<suspend (to.bitkit.repositories.OnchainPreparedReceipt) -> Unit>(4)(receipt)
                 invocation.getArgument<suspend (OnchainSendAttempt) -> Unit>(5)(funding)
+                verify(walletRepo, never()).beginSparkMove()
+                if (!isWritten) return@doSuspendableAnswer Result.failure(AppError("disk"))
+                invocation.getArgument<suspend () -> Unit>(3)()
                 // By now it is dispatched.
                 verify(walletRepo).beginSparkMove()
                 verify(walletRepo, never()).endSparkMove()
@@ -11746,8 +11751,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertFailsWith<CancellationException> {
             sut.retryOriginalOnchainSend(funding, 2uL) { _, _ -> throw CancellationException("Not approved") }
         }
+        assertTrue(sut.retryOriginalOnchainSend(funding, 2uL).isFailure)
         verify(walletRepo, never()).beginSparkMove()
+        verify(walletRepo, never()).endSparkMove()
 
+        isWritten = true
         assertFailsWith<CancellationException> { sut.retryOriginalOnchainSend(funding, 2uL) }
         verify(walletRepo).endSparkMove()
     }
