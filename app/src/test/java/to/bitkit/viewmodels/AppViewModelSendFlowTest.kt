@@ -8685,7 +8685,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             val bolt11 = "lnbcrt1ownsparkwait$isUnified"
             val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00002&lightning=$bolt11"
             stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 2_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
-            stubStartingNode(bolt11)
+            val nodeStarted = stubStartingNode(bolt11)
             whenever(lightningRepo.canSend(any())).thenAnswer { isSparkAloneReady.value }
             // Its Spark address tells it, which only a connected Spark can read.
             whenever(lightningRepo.isOwnSparkInvoice(bolt11, "010203")).thenAnswer { isSparkAloneReady.value }
@@ -8703,6 +8703,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertNull(sut.sendUiState.value.decodedInvoice, "Unified: $isUnified")
             assertEquals(if (isUnified) emptyList() else listOf("SelfPaymentToast"), told)
             assertEquals(if (isUnified) REGTEST_ADDRESS else "", sut.sendUiState.value.address)
+            nodeStarted.complete(Unit)
+            advanceUntilIdle()
         }
     }
 
