@@ -218,8 +218,10 @@ class PaykitWalletStore internal constructor(
             if (it is SQLiteDatabaseCorruptException) throw StorageException.Corrupt()
             throw StorageException.Unavailable()
         }
-        runCatching { db.endTransaction() }.onFailure { throw StorageException.Unknown() }
+        val end = runCatching { db.endTransaction() }
+        // Also one that may not have applied, as what was read before can be out of date.
         _writes.update { it + 1 }
+        end.onFailure { throw StorageException.Unknown() }
         return true
     }
 

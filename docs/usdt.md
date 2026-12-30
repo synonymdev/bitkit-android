@@ -23,7 +23,7 @@ USDT follows the existing UI → ViewModel → repository → Rust ownership. Th
 
 Protocol and recovery behavior belong to bitkit-core's USDT module documentation; provider deployment belongs to the service documentation.
 
-USDT amounts can be entered with up to six decimal places. Overview and review amounts display cents; formatting does not change the exact transfer amount.
+USDT amounts can be entered with up to six decimal places. Overview amounts, fees and totals display cents. The payment review shows the exact amount paid, and rounds what the recipient gets to cents only where it differs. Formatting does not change the exact transfer amount.
 
 MAX reserves the quoted USDT fee and reuses that funded quote for payment review. It requires the gateway to support Core's pinned USDT balance override during gas estimation. That override is not used for final authorization or transaction submission.
 

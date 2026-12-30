@@ -99,6 +99,7 @@ import to.bitkit.repositories.LightningState
 import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -142,7 +143,7 @@ class PaykitAutomaticPaymentsTest {
     private var allowances = mock<PaykitWalletAllowances> {
         onBlocking { current() } doAnswer { entries.value.orEmpty() }
         onBlocking { allowances() } doAnswer { entries.value.orEmpty() }
-        onBlocking { listed(any()) } doAnswer {
+        onBlocking { listed(any(), any()) } doAnswer {
             onListed()
             PaykitListedAllowances(entries.value.orEmpty(), hasAll = isListWhole)
         }
@@ -5156,6 +5157,24 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a wake goes by the allowances the wallet has by then, and leaves a tried request to the user`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        val covered = receive(1)
+        receive(2)
+        attempt(received.last().id, PaykitMethodAttempt.State.FAILED)
+        val shown = entries.value.orEmpty()
+        suspend fun onWake() = sut.coveredOnWake(nativeWallet, requests.receivedRequests(), requests.triedRequests())
+
+        // A read since the ones shown brought the allowance, or its end.
+        whenever(allowances.current()).thenReturn(emptyList())
+        assertEquals(setOf(covered), onWake())
+        whenever(allowances.current()).thenReturn(shown)
+        entries.value = emptyList()
+        assertTrue(onWake().isEmpty())
+    }
+
+    @Test
     fun `what a contact asked for by the look that has their new allowance wait is the user's at once`() = runTest {
         requests.onSynced()
         isListWhole = false
@@ -5583,6 +5602,9 @@ class PaykitAutomaticPaymentsTest {
         openWallet = { null }
         isOpenAside = true
         requests.receiveAside(nativeWallet)
+        // Nobody is told of the one that is paid once the app opens.
+        val incoming = received.map { PaykitIncomingRequest.from(it, PAYEE, nowMs) }
+        assertEquals(setOf(checkNotNull(together)), sut.coveredOnWake(nativeWallet, incoming))
         openWallet = { nativeWallet }
         isOpenAside = false
         restart()
@@ -5773,9 +5795,10 @@ class PaykitAutomaticPaymentsTest {
         val other = allowance(acceptedAtMs = nowMs).copy(id = "0505")
         nowMs += MINUTE
         val request = receive(1)
-        // They came together, and the list the payments go by was read before that.
+        // They came together, and the lists the payments and the looks before a read go by were read before that.
         entries.value = listOf(allowance(), other)
         whenever { allowances.current() } doReturn listOf(allowance())
+        whenever { allowances.listed(any(), eq(true)) } doReturn PaykitListedAllowances(listOf(allowance()), true)
         pay = {
             pay = { paidResult(it) }
             refused(WalletException.RetryLater(failure("allowance_limit")))
@@ -5791,6 +5814,23 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(listOf(request), paid.map { it.first }.distinct())
         assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
         assertEquals(emptyList(), events)
+    }
+
+    // The count stands still here, as if nothing told of what came.
+    @Test
+    fun `who a stored request is for is decided by allowances listed after it was read`() = runTest {
+        var listed = allowanceList()
+        whenever(nativeWallet.allowances()).doSuspendableAnswer { listed }
+        allowances = createAllowances(storeWrites = { 0L }) { nativeWallet }
+        allowances.refresh()
+        // Both came since that list.
+        onRequests = { listed = allowanceList(view()) }
+        val request = receive(1)
+
+        sut.onReading(nativeWallet) { true }
+
+        assertEquals(mapOf(request to setOf(ALLOWANCE)), journal.read().coveredBefore)
+        assertEquals(emptySet(), journal.read().manualRequests)
     }
 
     @Test
@@ -6918,13 +6958,17 @@ class PaykitAutomaticPaymentsTest {
         amount = PaykitBitcoin.amount(1_000uL),
     )
 
-    private fun createAllowances(wallet: () -> NativeWallet?) = PaykitWalletAllowances(
+    private fun createAllowances(
+        storeWrites: () -> Long = AtomicLong()::incrementAndGet,
+        wallet: () -> NativeWallet?,
+    ) = PaykitWalletAllowances(
         wallet = wallet,
         journal = journal,
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         ioDispatcher = Dispatchers.Unconfined,
         isEnabled = isEnabled,
         onEnding = { requests.closeAllowance(it) },
+        storeWrites = storeWrites,
     )
 
     private fun createSut(

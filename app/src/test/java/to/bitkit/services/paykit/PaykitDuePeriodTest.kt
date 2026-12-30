@@ -27,6 +27,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -52,14 +53,20 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.ext.nowMillis
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.memoryKeychain
+import to.bitkit.ui.screens.paymentrequests.PaykitShownRequests
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.time.TimeSource
 
-/** What reading the feed pays by itself, and does with a subscription period that is due, on the wallet's own parts. */
+/**
+ * What reading the feed pays by itself, does with a subscription period that is due, and asks the wallet for, on the
+ * wallet's own parts.
+ */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaykitDuePeriodTest : BaseUnitTest() {
     companion object {
@@ -86,6 +93,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         )
     }
     private val isAppOnScreen = MutableStateFlow(true)
+    private val storeWrites = MutableStateFlow(0L)
     private val workManager = mock<WorkManager>()
     private val settingsStore = mock<SettingsStore> {
         on { data } doReturn flowOf(SettingsData(notificationsGranted = true))
@@ -196,6 +204,50 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         verify(wallet, never()).payUnderAllowance(any(), any(), anyOrNull())
     }
 
+    @Test
+    fun `a read of the feed lists the allowances once for all that asks, and not at all if nothing came`() = test {
+        stubWallet()
+        var lists = 0
+        whenever(wallet.allowances()).doSuspendableAnswer {
+            lists++
+            allowanceList(activeAllowance())
+        }
+        var hasNews = true
+        whenever(wallet.receive()).doSuspendableAnswer {
+            if (hasNews) storeWrites.update { it + 1 }
+            report
+        }
+        whenever(wallet.payUnderAllowance(any(), any(), anyOrNull()))
+            .thenAnswer { throw WalletException.NotSent(mock()) }
+        lateinit var automaticPayments: PaykitAutomaticPayments
+        val requests = requests { wallet, isAlone -> automaticPayments.onReading(wallet, isAlone) }
+        val allowances = allowances()
+        automaticPayments = automaticPayments(requests, allowances)
+        val service = service(requests, allowances, automaticPayments)
+        val presenter = presenter(requests, allowances)
+        backgroundScope.launch { automaticPayments.follow() }
+        backgroundScope.launch { presenter.changes.collect { presenter.presentNext(true, { true }) {} } }
+        suspend fun listsInRead(): Int {
+            lists = 0
+            readOnce(service)
+            return lists
+        }
+        // The Allowance starts to pay with the first ones.
+        repeat(2) { readOnce(service) }
+
+        val withMessage = listsInRead()
+        hasNews = false
+        val withNothing = listsInRead()
+        hasNews = true
+        whenever(wallet.requests()).thenReturn(requestList(request(3)))
+        val withRequest = listsInRead()
+        // Before this one they are listed for the request as well, as both can have come together.
+        val afterRequest = listsInRead()
+
+        verify(wallet).payUnderAllowance(any(), any(), anyOrNull())
+        assertEquals(listOf(1, 0, 1, 2), listOf(withMessage, withNothing, withRequest, afterRequest))
+    }
+
     private suspend fun readOnce(service: PaykitWalletService) =
         service.readFeedOnce(wallet, PaykitSendPasses()) {
             service.followRead(wallet, it)
@@ -292,7 +344,9 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         totals = AllowanceTotals(paid = PaykitBitcoin.amount(0uL), reserved = PaykitBitcoin.amount(0uL)),
     )
 
-    private fun requests() = PaykitWalletRequests(
+    private fun requests(
+        onReading: suspend (NativeWallet, isAlone: () -> Boolean) -> Unit = { _, _ -> },
+    ) = PaykitWalletRequests(
         wallet = { wallet },
         orders = PaykitJsonFile(file("orders"), ListSerializer(PaykitSentRequest.serializer())) { emptyList() },
         journal = PaykitMethodJournal(
@@ -310,6 +364,19 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         receipts = mock(),
         rails = { mock() },
         ioDispatcher = testDispatcher,
+        storeWrites = storeWrites,
+        onReading = onReading,
+    )
+
+    private fun presenter(requests: PaykitWalletRequests, allowances: PaykitWalletAllowances) = PaymentRequestPresenter(
+        requests = requests,
+        allowances = allowances,
+        shownRequests = PaykitShownRequests(memoryKeychain(), testDispatcher),
+        walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
+        ioDispatcher = testDispatcher,
+        checks = { emptyList() },
+        notifications = mock { on { posted() } doReturn emptySet() },
+        identity = { PubkyPublicKeyFormat.fromBytes(ByteArray(32) { 5 }) },
     )
 
     private fun service(
@@ -336,6 +403,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         automaticPayments = Lazy { automaticPayments },
         requestPresenter = Lazy { mock() },
         reminders = Lazy { reminders },
+        requestNotifications = mock(),
         keepContactPaymentsOn = Lazy { mock() },
         locksReaders = Lazy { mock() },
         pushRegistration = Lazy { mock() },
@@ -382,6 +450,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         walletBackup = PaykitWalletBackupStore(memoryKeychain(), Json),
         ioDispatcher = testDispatcher,
         isEnabled = flowOf(true),
+        storeWrites = storeWrites::value,
     )
 
     private fun file(name: String) = File(folder.root, "$name.json")

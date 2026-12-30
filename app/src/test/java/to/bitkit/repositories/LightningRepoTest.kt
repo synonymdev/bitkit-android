@@ -3578,8 +3578,10 @@ class LightningRepoTest : BaseUnitTest() {
         val spark = MutableStateFlow(settled)
         whenever(sparkRepo.state).thenReturn(spark)
         launchWhileNodeStarts()
-        assertTrue(sut.isShortWithSparkAlone(1_000uL, "bolt11"))
-        assertFalse(sut.isShortWithSparkAlone(1uL, "bolt11"), "Spark covers it")
+        for (bolt11 in listOf("bolt11", null)) {
+            assertTrue(sut.isShortWithSparkAlone(1_000uL, bolt11), "$bolt11")
+            assertFalse(sut.isShortWithSparkAlone(1uL, bolt11), "Spark covers '$bolt11'")
+        }
 
         val deposit = SparkDeposit(txid = "deposit", amountSats = 5_000uL, isClaimed = false)
         val unsettled = mapOf(
@@ -5875,24 +5877,46 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a channel that is usable again after a start is known within a quarter of a second, without a sync`() = test {
+    fun `each channel usable again after a start is known within a quarter of a second, without a sync`() = test {
         val reconnecting = createChannelDetails().copy(isChannelReady = true, isUsable = false)
-        whenever(lightningService.channels).thenReturn(listOf(reconnecting))
+        val usable = reconnecting.copy(isUsable = true)
+        // Still waits for its funding, which no look makes usable.
+        val pending = createChannelDetails().copy(isChannelReady = false, isUsable = false)
+        whenever(lightningService.channels).thenReturn(listOf(reconnecting, reconnecting, pending))
         startNodeForTesting()
         runCurrent()
         clearInvocations(lightningService)
-        val usable = reconnecting.copy(isUsable = true)
-        whenever(lightningService.channels).thenReturn(listOf(usable))
 
-        testScheduler.advanceTimeBy(250.milliseconds)
-        assertEquals(listOf(reconnecting), sut.lightningState.value.channels)
-        runCurrent()
+        for (channels in listOf(listOf(usable, reconnecting, pending), listOf(usable, usable, pending))) {
+            val before = sut.lightningState.value.channels
+            whenever(lightningService.channels).thenReturn(channels)
+            testScheduler.advanceTimeBy(250.milliseconds)
+            assertEquals(before, sut.lightningState.value.channels)
+            runCurrent()
+            assertEquals(channels, sut.lightningState.value.channels)
+        }
 
-        assertEquals(listOf(usable), sut.lightningState.value.channels)
         verify(lightningService, never()).sync()
         verify(lightningService, never()).balances
         testScheduler.advanceTimeBy(CHANNELS_USABLE_TIMEOUT)
-        verify(lightningService, times(1)).channels
+        verify(lightningService, times(2)).channels
+    }
+
+    @Test
+    fun `the channels of a running node that is adopted are read, and looked at like those of a started one`() = test {
+        val reconnecting = createChannelDetails().copy(isChannelReady = true, isUsable = false)
+        val usable = reconnecting.copy(isUsable = true)
+        stubNodeStatus { true }
+        whenever(lightningService.node).thenReturn(mock())
+        whenever(lightningService.channels).thenReturn(listOf(reconnecting))
+
+        sut.start()
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertEquals(listOf(reconnecting), sut.lightningState.value.channels)
+
+        whenever(lightningService.channels).thenReturn(listOf(usable))
+        testScheduler.advanceTimeBy(251.milliseconds)
+        assertEquals(listOf(usable), sut.lightningState.value.channels)
     }
 
     @Test

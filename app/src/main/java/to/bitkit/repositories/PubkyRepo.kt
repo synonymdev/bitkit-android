@@ -3639,8 +3639,9 @@ class PubkyRepo @Inject constructor(
 
             // A sign-in that ended during the follows read never resolves its own profile.
             requireCurrent(signIn)
+            // The own profile, unlike a contact's, gets a second look after an empty answer too.
             val ownProfile = _profile.value?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, pk) }
-                ?: resolveContactProfile(pk, retry = true).getOrNull()
+                ?: runSuspendCatching { readRetryingOnce(pk) { resolveProfileOnce(pk) } }.getOrNull()
             // A sign-out, even back into the same identity, ends this preparation.
             val lookups = synchronized(contactsLock) {
                 requireCurrent(signIn)
@@ -4411,11 +4412,18 @@ class PubkyRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to clear pubky image disk cache", it, context = TAG) }
     }
 
-    private suspend fun <T : Any> readRetryingOnce(publicKey: String, read: suspend () -> T?): T? {
+    /** A failed read is tried once more, and so is an empty answer unless [retryEmpty] is false. */
+    private suspend fun <T : Any> readRetryingOnce(
+        publicKey: String,
+        retryEmpty: Boolean = true,
+        read: suspend () -> T?,
+    ): T? {
         var lastError: Throwable? = null
         repeat(2) { attempt ->
             val result = runSuspendCatching { read() }
-            if (result.isSuccess && (result.getOrNull() != null || attempt == 1)) return result.getOrNull()
+            if (result.isSuccess && (result.getOrNull() != null || !retryEmpty || attempt == 1)) {
+                return result.getOrNull()
+            }
             result.exceptionOrNull()?.let { lastError = it }
             if (attempt == 0) {
                 Logger.warn("Retrying profile read for '${redacted(publicKey)}'", lastError, context = TAG)
@@ -4897,7 +4905,8 @@ class PubkyRepo @Inject constructor(
             withContext(ioDispatcher) {
                 val prefixedKey = publicKey.ensurePubkyPrefix()
                 if (!retry) return@withContext resolveProfileOnce(prefixedKey)
-                readRetryingOnce(prefixedKey) { resolveProfileOnce(prefixedKey) }
+                // A contact without a profile is a final answer: only a failed read is tried again.
+                readRetryingOnce(prefixedKey, retryEmpty = false) { resolveProfileOnce(prefixedKey) }
             }
         }
 

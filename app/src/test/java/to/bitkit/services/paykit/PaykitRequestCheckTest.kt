@@ -21,7 +21,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
@@ -51,6 +50,7 @@ import to.bitkit.CurrentActivity
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.ext.nowMillis
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyIdentityReadiness
 import to.bitkit.repositories.PubkyRepo
@@ -64,6 +64,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -97,15 +98,12 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         on { nativeWallet } doAnswer { openWallet }
         on { canOpen() } doReturn true
         on { openForWake() } doAnswer { listed }
-        on { warnedPayments() } doReturn emptyList()
+        on { unpaidOnWake(any(), any(), any()) } doAnswer { it.getArgument(1) }
     }
 
-    private val changes = MutableSharedFlow<Unit>()
-    private var isSynced = true
     private val requests = mock<PaykitWalletRequests> {
-        on { changes } doReturn changes
-        on { isSynced } doAnswer { isSynced }
-        on { incomingRequests() } doAnswer { listed }
+        on { receivedRequests(any()) } doAnswer { listed }
+        on { triedRequests() } doReturn emptySet()
     }
 
     private val stored = mutableMapOf<String, String>()
@@ -235,9 +233,10 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
-    fun `leaving takes away every request's notification, and no other`() = test {
+    fun `leaving takes away every notification of the identity, and no other`() = test {
         listed = listOf(request(1), request(2))
         sut(WAKE)
+        context.pushNotification("Payment Sent", "", tag = PaykitRequestNotifications.IDENTITY_TAG)
         context.pushNotification(title = "Payment Received", text = "", id = requestNotificationId("another"))
 
         PaykitRequestNotifications(context, isEnabled = true).clear()
@@ -306,7 +305,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     fun `a wallet replaced under the same identity cannot post what the previous wallet read`() = test {
         openWallet = mock()
         val replacement = mock<NativeWallet>()
-        whenever(requests.incomingRequests()).thenAnswer {
+        whenever(requests.receivedRequests(any())).thenAnswer {
             openWallet = replacement
             listed
         }
@@ -317,40 +316,85 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an open wallet is not opened again, and what its feed brings notifies`() = test {
+    fun `a wake of an open wallet waits for a new read, which can bring the end of a request`() = test {
         openWallet = mock()
-        isSynced = false
-        val result = async { sut(WAKE) }
+        val read = CompletableDeferred<Unit>()
+        whenever(walletService.awaitWakeRead()).doSuspendableAnswer { read.await() }
+        val result = async { sut(0) }
         runCurrent()
+        assertFalse(result.isCompleted)
         assertTrue(notifications.allNotifications.isEmpty())
 
         listed = emptyList()
-        isSynced = true
-        changes.emit(Unit)
+        read.complete(Unit)
         runCurrent()
-        assertFalse(result.isCompleted)
-
-        listed = listOf(request(1))
-        changes.emit(Unit)
-
+        assertTrue(result.isCompleted)
         assertTrue(result.await().isSuccess)
-        assertEquals(1, notifications.size())
+        assertTrue(notifications.allNotifications.isEmpty())
+
+        listed = listOf(request(2))
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals(setOf(request(2).key), notifiedRequests.load(ALICE))
         verifyBlocking(walletService, never()) { openForWake() }
     }
 
     @Test
-    fun `an open wallet whose feed brings nothing new ends the check, one that read no feed fails it`() = test {
+    fun `a wake of an open wallet asks what an allowance pays once it has the requests`() = test {
+        val wallet = mock<NativeWallet>()
+        openWallet = wallet
+        listed = listOf(request(1), request(2))
+        val tried = setOf(request(2).key)
+        whenever(requests.triedRequests()).thenReturn(tried)
+        whenever(walletService.unpaidOnWake(wallet, listed, tried))
+            .thenReturn(listOf(request(1).copy(awaitsAutomaticPayment = true), request(2)))
+
+        assertTrue(sut(WAKE).isSuccess)
+
+        assertEquals(tried, notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `a wake of an open wallet that gets no new read fails and leaves the notifications alone`() = test {
+        assertTrue(sut(0).isSuccess)
         openWallet = mock()
         listed = emptyList()
-        val quiet = async { sut(0) }
+        whenever(walletService.awaitWakeRead()).doSuspendableAnswer { awaitCancellation() }
+        val result = async { sut(WAKE) }
         advanceTimeBy(PaykitRequestCheck.READ_TIMEOUT - 1.seconds)
-        assertFalse(quiet.isCompleted)
+        assertFalse(result.isCompleted)
         advanceTimeBy(2.seconds)
-        assertTrue(quiet.await().isSuccess)
 
-        isSynced = false
-        assertTrue(sut(WAKE).isFailure)
-        assertTrue(notifications.allNotifications.isEmpty())
+        assertTrue(result.await().isFailure)
+        assertEquals(1, notifications.size())
+        assertEquals(setOf(request(1).key), notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `while another phone goes on with the wallet a wake ends at once and leaves the notifications alone`() = test {
+        assertTrue(sut(0).isSuccess)
+        openWallet = mock()
+        listed = emptyList()
+        whenever(requests.isWalletPaused).thenReturn(true)
+        whenever(walletService.awaitWakeRead()).doSuspendableAnswer { awaitCancellation() }
+
+        val result = async { sut(WAKE) }
+        runCurrent()
+
+        assertTrue(result.isCompleted)
+        assertTrue(result.await().isSuccess)
+        assertEquals(1, notifications.size())
+    }
+
+    @Test
+    fun `the notification of a request goes by itself once the request expires`() = test {
+        val leftMs = 1.hours.inWholeMilliseconds
+        listed = listOf(request(1).copy(expiresAtMs = nowMillis() + leftMs), request(2))
+
+        sut(WAKE)
+
+        val timeouts = notifications.allNotifications.map { it.timeoutAfter }.sorted()
+        assertEquals(0L, timeouts.first())
+        assertTrue(timeouts.last() in 1..leftMs)
     }
 
     @Test
