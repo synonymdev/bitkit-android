@@ -162,8 +162,15 @@ class SettingsViewModel @Inject constructor(
     val hasSeenProfileIntro = settingsStore.data.map { it.hasSeenProfileIntro }
         .asStateFlow(initialValue = false)
 
-    val isPubkyProfileSetupPending = settingsStore.isPubkyProfileSetupPending
-        .asStateFlow(initialValue = false)
+    /**
+     * Whether the signed-in pubky has a profile to set up, which waits until its sign-in through Ring is decided. Null
+     * until the stored values are read.
+     */
+    val isPubkyProfileSetupPending: StateFlow<Boolean?> = combine<Boolean, Boolean, Boolean?>(
+        settingsStore.isPubkyProfileSetupPending,
+        settingsStore.isRingSignInUndecided,
+    ) { isPending, isUndecided -> isPending && !isUndecided }
+        .asStateFlow(initialValue = null)
 
     fun setHasSeenProfileIntro(value: Boolean) {
         viewModelScope.launch {
@@ -181,6 +188,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     val isPubkyAuthenticated = pubkyRepo.isAuthenticated
+    val pubkyPublicKey = pubkyRepo.publicKey
     val pubkyIdentityExists = pubkyRepo.identityExists
 
     val arePubkyContactsConfirmedEmpty = combine(

@@ -55,6 +55,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -177,7 +178,8 @@ class PaykitAutomaticPaymentsTest {
     /** The wallet is open without paying by itself, as for a push message alone. */
     private var isOpenAside = false
 
-    private var hasSignedOut = false
+    /** The number of the sign-in, null once it ended. */
+    private var signIn: Long? = 1
     private var keptPeer = KeptPeer.KEPT
 
     /** The contacts of whom a message waits to be judged. */
@@ -1891,18 +1893,35 @@ class PaykitAutomaticPaymentsTest {
         sut.onPaid("a1", PAYEE, 1_000uL)
         assertEquals(1, heard.size)
 
-        hasSignedOut = true
+        signIn = null
         sut.onPaid("a2", PAYEE, 2_000uL)
 
         assertEquals(1, heard.size)
 
         // The wallet closed, and the next identity's opens.
         sut.reset()
-        hasSignedOut = false
+        signIn = 2
         sut.onPaid("a3", PAYEE, 3_000uL)
 
         assertEquals(PaykitAllowanceEvent.PaidAutomatically("a3", PAYEE, 3_000uL), heard.last())
         assertEquals(2, heard.size)
+    }
+
+    @Test
+    fun `what a busy listener gets late is told only while its sign-in is still there`() = runTest {
+        val heard = mutableListOf<PaykitAllowanceEvent>()
+        backgroundScope.launch(StandardTestDispatcher(testScheduler)) { sut.events.collect { heard += it } }
+        runCurrent()
+
+        // Handed to the listener, who gets to it only after the next sign-in began.
+        sut.onPaid("a1", PAYEE, 1_000uL)
+        signIn = null
+        sut.reset()
+        signIn = 2
+        sut.onPaid("a2", PAYEE, 2_000uL)
+        runCurrent()
+
+        assertEquals(listOf<PaykitAllowanceEvent>(PaykitAllowanceEvent.PaidAutomatically("a2", PAYEE, 2_000uL)), heard)
     }
 
     @Test
@@ -7082,7 +7101,7 @@ class PaykitAutomaticPaymentsTest {
         isBeingDeleted = { it == leaving },
         checks = { checks() },
         isOpenHere = { isOpenAside || it === openWallet() },
-        hasSignedOut = { hasSignedOut },
+        signIn = { signIn },
         clock = clock,
     )
 
