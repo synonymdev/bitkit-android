@@ -277,6 +277,7 @@ import to.bitkit.services.paykit.current
 import to.bitkit.services.paykit.destinationsOf
 import to.bitkit.services.paykit.failureMessage
 import to.bitkit.services.paykit.payRequest
+import to.bitkit.ui.MainActivity
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.Sheet
@@ -4583,8 +4584,8 @@ class AppViewModel @Inject constructor(
             }
 
             is PaykitAllowanceEvent.LimitReached -> {
-                // Unlocked in the foreground, the request sheet already shows the request.
-                if (App.currentActivity?.value != null && _isAuthenticated.value) return
+                // Unlocked in the foreground, the request sheet already shows the request. Another activity has none.
+                if (App.currentActivity?.value is MainActivity && _isAuthenticated.value) return
                 notifyAllowanceEvent(
                     signIn = notice.signIn,
                     type = Toast.ToastType.WARNING,
@@ -4615,6 +4616,8 @@ class AppViewModel @Inject constructor(
             title = context.getString(R.string.subscriptions__allowance_offer_accepted_title),
             description = description,
             testTag = ALLOWANCE_OFFER_TOAST,
+            // Another one of the same contact has the same words.
+            replaceKey = offers.joinToString { it.id },
         ) { withContext(bgDispatcher) { walletAllowances.markOffersAnnounced(offers) } }
     }
 

@@ -10424,7 +10424,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `limit reached in the unlocked foreground posts nothing`() = test {
         turnNotificationsOff()
-        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<MainActivity>()) }
         sut.setIsAuthenticated(true)
         runCurrent()
         clearInvocations(toastManager)
@@ -10433,6 +10433,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
 
         verify(toastManager, never()).enqueue(argThat { testTag == "AllowanceLimitToast" })
+    }
+
+    @Test
+    fun `limit reached over the configuration of a widget is told once the app is back`() = test {
+        stubAllowanceToasts()
+        val app = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        App.currentActivity = app
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        allowanceEvents.emit(PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL))
+        runCurrent()
+        verify(toastManager, never()).enqueue(any())
+
+        app.onActivityStarted(mock<MainActivity>())
+        runCurrent()
+
+        verify(toastManager).enqueue(argThat { testTag == "AllowanceLimitToast" })
     }
 
     private fun stubAllowanceToasts() {
@@ -10481,6 +10498,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         perPaymentMaxSats = 1_000uL,
         monthlyLimitSats = 10_000uL,
     )
+
+    @Test
+    fun `another offer of the same contact is announced after the first, though in the same words`() = test {
+        stubAllowanceToasts()
+        bringToFront()
+        val toasts = showToasts()
+        val first = listOf(acceptedOffer())
+        val second = listOf(acceptedOffer().copy(id = "second"))
+        allowanceOffers.value = first
+        runCurrent()
+        verify(walletAllowances).markOffersAnnounced(first)
+
+        allowanceOffers.value = second
+        runCurrent()
+        verify(walletAllowances, never()).markOffersAnnounced(second)
+        toasts.dismissCurrentToast()
+        runCurrent()
+
+        assertEquals("AllowanceOfferAcceptedToast", toasts.currentToast.value?.testTag)
+        verify(walletAllowances).markOffersAnnounced(second)
+    }
 
     @Test
     fun `an offer accepted without asking is announced, then marked`() = test {
