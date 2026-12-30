@@ -7726,8 +7726,8 @@ class PaykitWalletRequestsTest {
 
     @Test
     fun `a list that is brought back keeps its order`() = runTest {
-        val first = PaykitSentRequest("2", PAYER, 1_500uL, "coffee", 0L, requestHash = HASH.toHex())
-        val second = first.copy(id = "3", requestHash = OTHER_HASH.toHex())
+        val first = PaykitSentRequest("2", PAYER, 1_500uL, "coffee", 0L, requestHash = OTHER_HASH.toHex())
+        val second = first.copy(id = "3", requestHash = HASH.toHex())
         val again = first.copy(id = "1")
         orders.save(emptyList())
 
