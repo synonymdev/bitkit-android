@@ -410,15 +410,8 @@ class QuickPayRepo @Inject constructor(
         op.requestId = session.requestId
         op.sessionId = session.id
         when {
-            op.emitted -> emitToSession(
-                session.id,
-                QuickPaySessionEvent.Pending(
-                    paymentHash = op.invoiceHash,
-                    amount = op.displaySats.toLong(),
-                    paymentRequest = op.paymentRequest,
-                ),
-            )
-            op.job?.isActive != true -> emitPendingLocked(op)
+            op.emitted -> emitToSession(session.id, toldSuccessOf(op) ?: pendingOf(op))
+            op.job?.isActive != true -> emitSentOrPendingLocked(op)
         }
     }
 
@@ -641,7 +634,7 @@ class QuickPayRepo @Inject constructor(
             op.settled.await()
         }
         mutex.withLock {
-            if (opsByKey[op.invoiceHash] === op) emitPendingLocked(op)
+            if (opsByKey[op.invoiceHash] === op) emitSentOrPendingLocked(op)
         }
     }
 
@@ -1073,23 +1066,33 @@ class QuickPayRepo @Inject constructor(
         val sessionId = op.sessionId ?: return
         op.emitted = true
         pendingPaymentRepo.track(op.invoiceHash)
-        emitToSession(
-            sessionId,
-            QuickPaySessionEvent.Pending(
-                paymentHash = op.invoiceHash,
-                amount = op.displaySats.toLong(),
-                paymentRequest = op.paymentRequest,
-            ),
-        )
+        emitToSession(sessionId, pendingOf(op))
         op.settled.complete(Unit)
     }
 
+    // Only shows it: what settles the payment is its event, which can still wait for its turn.
+    private fun emitSentOrPendingLocked(op: InFlightOp) {
+        val paid = lightningRepo.toldSparkSuccess(op.invoiceHash)
+        if (paid == null || op.emitted) emitPendingLocked(op) else emitSuccessLocked(op, paid.feePaidMsat)
+    }
+
+    private fun pendingOf(op: InFlightOp) = QuickPaySessionEvent.Pending(
+        paymentHash = op.invoiceHash,
+        amount = op.displaySats.toLong(),
+        paymentRequest = op.paymentRequest,
+    )
+
+    /** What [op] shows once Spark told it as paid, null until then. */
+    private fun toldSuccessOf(op: InFlightOp): QuickPaySessionEvent.Success? =
+        lightningRepo.toldSparkSuccess(op.invoiceHash)?.let { successOf(op, it.feePaidMsat) }
+
+    private fun successOf(op: InFlightOp, feePaidMsat: ULong?) = QuickPaySessionEvent.Success(
+        paymentHash = op.invoiceHash,
+        amountWithFee = (op.displaySats.safe() + msatFloorOf(feePaidMsat ?: 0u).safe()).toLong(),
+    )
+
     private fun emitSuccessLocked(op: InFlightOp, feePaidMsat: ULong?): Boolean {
-        val feeSats = msatFloorOf(feePaidMsat ?: 0u)
-        val success = QuickPaySessionEvent.Success(
-            paymentHash = op.invoiceHash,
-            amountWithFee = (op.displaySats.safe() + feeSats.safe()).toLong(),
-        )
+        val success = successOf(op, feePaidMsat)
         op.outcome = success
         if (op.emitted) {
             op.settled.complete(Unit)

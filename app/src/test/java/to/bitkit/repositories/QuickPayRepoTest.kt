@@ -1317,6 +1317,65 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment that takes long is shown as sent once spark told it as paid, and its event settles it`() = test {
+        val (bolt11, hash) = testInvoice()
+        val dispatched = stubAcceptedSend()
+        val session = QuickPaySession()
+
+        sut.attach(session).test {
+            backgroundScope.launch {
+                sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            }
+            dispatched.await()
+            stubToldPaid(hash)
+            advanceTimeBy(LightningRepo.SEND_LN_TIMEOUT)
+            assertEquals(QuickPaySessionEvent.Success(hash, amountWithFee = 503L), awaitItem())
+            assertEquals(1, cacheStore.data.first().quickPayLedger!!.records.size)
+
+            assertTrue(sut.signalCompletion(paymentId = "pid", paymentHash = hash, success = true).wasQuickPay)
+            expectNoEvents()
+        }
+        verify(pendingPaymentRepo, never()).track(any())
+        assertEquals(250L, spentCents())
+        assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
+    }
+
+    @Test
+    fun `a payment opened again is shown as sent once spark told it as paid`() = test {
+        val (bolt11, hash) = testInvoice()
+        val request = QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u)
+
+        // Its first screen showed it as pending, or closed before that.
+        val shown = listOf(false, true).map { isClosedEarly ->
+            whenever(lightningRepo.toldSparkSuccess(hash)).thenReturn(null)
+            val dispatched = stubAcceptedSend()
+            val first = QuickPaySession()
+            sut.attach(first).test {
+                backgroundScope.launch { sut.payNow(first, request) }
+                dispatched.await()
+                if (isClosedEarly) sut.detach(first)
+                advanceTimeBy(LightningRepo.SEND_LN_TIMEOUT)
+                runCurrent()
+                if (!isClosedEarly) assertIs<QuickPaySessionEvent.Pending>(awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+            stubToldPaid(hash)
+            val again = CompletableDeferred<QuickPaySessionEvent>()
+            val second = QuickPaySession()
+            sut.attach(second).test {
+                sut.payNow(second, request)
+                again.complete(awaitItem())
+            }
+            assertTrue(sut.signalCompletion(paymentId = "pid", paymentHash = hash, success = true).wasQuickPay)
+            again.await()
+        }
+
+        assertEquals(List(2) { QuickPaySessionEvent.Success(hash, amountWithFee = 503L) }, shown)
+        assertEquals(500L, spentCents(), "Each was sent once")
+        verify(lightningRepo, times(2)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
+    @Test
     fun `two screens of a request share one invoice and one payment`() = test {
         stubLnurlSends()
         val answer = holdLnurlInvoices()
@@ -2932,6 +2991,20 @@ class QuickPayRepoTest : BaseUnitTest() {
             val next = ledger.copy(records = ledger.records.toMutableList().also { it[index] = record })
             data.copy(quickPayLedger = next)
         }
+    }
+
+    /** Has the wallet accept the next send. Returns what completes once it went out. */
+    private suspend fun stubAcceptedSend(): CompletableDeferred<Unit> {
+        val dispatched = CompletableDeferred<Unit>()
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer { invocation ->
+            val onBeforeSend = invocation.getArgument<suspend () -> Boolean>(3)
+            if (!onBeforeSend()) return@doSuspendableAnswer Result.failure(PaymentAbortedBeforeSend())
+            dispatched.complete(Unit)
+            Result.success("pid")
+        }
+        return dispatched
     }
 
     private fun stubToldPaid(hash: String) {
