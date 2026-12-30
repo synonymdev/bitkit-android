@@ -12074,6 +12074,7 @@ class PubkyRepoTest : BaseUnitTest() {
             whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer {
                 if (hanging == "old addresses") awaitCancellation()
             }
+            whenever { pubkyService.ensureDispatchSession("secret") }.thenReturn(false)
             sut.createIdentity("Test", "", emptyList(), emptyList(), null).getOrThrow()
             val wallet = async { sut.ensureDispatchSession("secret") { true } }
             runCurrent()
