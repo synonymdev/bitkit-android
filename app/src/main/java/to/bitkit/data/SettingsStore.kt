@@ -402,7 +402,7 @@ fun SettingsData.withIndependentPaykitSharing(): SettingsData {
         hasIndependentPaykitSharing = true,
         hasConfirmedPublicPaykitEndpoints = false,
         sharesPublicPaykitEndpoints = false,
-        publicPaykitCleanupPending = publicPaykitCleanupPending || hadPublicState,
+        publicPaykitCleanupPending = isPublicPaykitWithdrawalOwed,
         legacyPublicAddressQuarantinePending = legacyPublicAddressQuarantinePending || hadPublicState,
     )
 }
@@ -412,7 +412,7 @@ fun SettingsData.withPublicSharingDisabledForRestore(): SettingsData {
     return migrated.copy(
         hasConfirmedPublicPaykitEndpoints = false,
         sharesPublicPaykitEndpoints = false,
-        publicPaykitCleanupPending = migrated.publicPaykitCleanupPending || hasPublicPaykitPublicationState(),
+        publicPaykitCleanupPending = isPublicPaykitWithdrawalOwed,
     )
 }
 
@@ -446,6 +446,13 @@ fun SettingsData.withRetiredElectrumServerReplaced(): SettingsData {
     val replaced = replaceRetiredElectrumServer(electrumServer)
     return if (replaced == electrumServer) this else copy(electrumServer = replaced)
 }
+
+/**
+ * Whether the user stopped sharing the Paykit v0.1 payment endpoints, as 3.2 kept it, and they couldn't be removed yet.
+ * While they are shared, a pending cleanup only means that they were about to change.
+ */
+val SettingsData.isPublicPaykitWithdrawalOwed: Boolean
+    get() = publicPaykitCleanupPending && !sharesPublicPaykitEndpoints
 
 fun SettingsData.hasPublicPaykitPublicationState(): Boolean =
     hasConfirmedPublicPaykitEndpoints ||

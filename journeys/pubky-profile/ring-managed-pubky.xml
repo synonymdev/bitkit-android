@@ -10,9 +10,8 @@
     needs a Ring build signed with this repository's app/debug.keystore. It holds two disposable
     identities with a published profile: &lt;managed-pubky&gt;, for which Ring already approved another app
     and so manages it, and &lt;free-pubky&gt;, never used with a Paykit v0.2 app. Without Pubky Ring, run
-    these steps as a manual test and name the missing capability in the PR. Bitkit is an onboarded
-    build with PaykitFeatureFlags.arePaymentsAvailable set to true, a running node and no Pubky
-    identity. Both are bare z32 keys without the "pubky" prefix.
+    these steps as a manual test and name the missing capability in the PR. Bitkit is
+    onboarded off mainnet, with a running node and no Pubky identity. Both are bare z32 keys without the "pubky" prefix.
 
     Android differs from iOS in identifiers and the relaunch commands: every Ring choice row carries
     the same testTag, so tell the rows apart by their key caption, and the import overview has no

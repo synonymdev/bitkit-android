@@ -1,6 +1,6 @@
 <journey name="Payment Request Summary">
   <description>
-    Verifies that the collapsed Payment Request confirmation shows who the request is from and what it is for, keeps the note in the details, shows "Not specified" in For when the request has no note, and that the requester's Sent receipt follows the request's status. Requires two Bitkit instances saved as each other's contacts, built with PaykitFeatureFlags.arePaymentsAvailable set to true, with the payer funded to cover 21,000 sats plus fees. Android uses a 320 dp wide screen for the layout check. See README.md.
+    Verifies that the collapsed Payment Request confirmation shows who the request is from and what it is for, keeps the note in the details, shows "Not specified" in For when the request has no note, and that the requester's Sent receipt follows the request's status. Requires two Bitkit instances saved as each other's contacts, with the payer funded to cover 21,000 sats plus fees. Android uses a 320 dp wide screen for the layout check. See README.md.
   </description>
   <actions>
     <action>On the requester, send the payer contact a Payment Request for 21,000 sats with the note "Lunch last week"</action>

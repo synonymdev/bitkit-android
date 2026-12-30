@@ -1,5 +1,5 @@
 <journey name="paykit amount layout">
-  <description>Use an onboarded wallet built with PaykitFeatureFlags.arePaymentsAvailable set to true, with USDT enabled, an existing test contact and a current BTC/USD rate. Verify the request amount layout without sending a request. On Paykit v0.2 a request is denominated in BTC or USDT; the denomination toggle shows only while USDT is enabled.</description>
+  <description>Use an onboarded wallet with USDT enabled, an existing test contact and a current BTC/USD rate. Verify the request amount layout without sending a request. On Paykit v0.2 a request is denominated in BTC or USDT; the denomination toggle shows only while USDT is enabled.</description>
   <actions>
     <action>Open the test contact and tap Request (testTag "ContactRequest") to open Amount (testTag "PaymentRequestAmount")</action>
     <action>Use the denomination toggle (testTag "PaymentRequestDenominationToggle") to select USDT and enter 1.50. Verify the layout matches the Send amount screen: the amount is leading-aligned near the header, spare space sits below it, and the trailing-aligned denomination toggle, the divider, the keypad and Continue sit at the same height and position as on Send.</action>

@@ -1,6 +1,6 @@
 <journey name="public node Lightning endpoint without route hints">
   <description>
-    Requires a regtest Lightning node with announced channels that appear in the network graph Bitkit syncs, and an issuer that can send a request whose only endpoint is a bolt11 invoice from that node with no route hints, so Bitkit must reach the payee through the public graph. Build with PaykitFeatureFlags.arePaymentsAvailable set to true. Report this journey as blocked if that node or issuer is unavailable. The flow stops before paying.
+    Requires a regtest Lightning node with announced channels that appear in the network graph Bitkit syncs, and an issuer that can send a request whose only endpoint is a bolt11 invoice from that node with no route hints, so Bitkit must reach the payee through the public graph. Report this journey as blocked if that node or issuer is unavailable. The flow stops before paying.
   </description>
   <actions>
     <action>Launch Bitkit with the issuer saved as a contact and the Lightning node running with usable spending balance</action>

@@ -1,7 +1,7 @@
 <journey name="link contact after resume">
   <description>
-    Requires two disposable Bitkit identities and a build with PaykitFeatureFlags.arePaymentsAvailable
-    set to true. On the second device, save the first identity as a contact and keep Bitkit open. The
+    Requires two disposable Bitkit identities. On the second device, save the first identity as a
+    contact and keep Bitkit open. The
     first device must not already have the second identity saved. No payment or request is sent.
   </description>
   <actions>

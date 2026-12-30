@@ -1,8 +1,7 @@
 <journey name="definite pre-broadcast payment request failure can retry">
   <description>
     Verifies that a Payment Request remains payable after its first send fails before Lightning
-    dispatch. Requires a build with PaykitFeatureFlags.arePaymentsAvailable set to true, a funded
-    regtest Lightning wallet, a Paykit v0.2 client as the issuer, saved as a contact, whose only
+    dispatch. Requires a funded regtest Lightning wallet, a Paykit v0.2 client as the issuer, saved as a contact, whose only
     endpoint for the payer is an LNURL-pay one, and the local LNURL server. Keep the same Paykit
     payment list for both attempts. Report this journey as blocked if that issuer is unavailable.
   </description>

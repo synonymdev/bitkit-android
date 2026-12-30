@@ -219,13 +219,14 @@ class SettingsStoreTest : BaseUnitTest() {
 
     @Test
     fun `restoring legacy or explicit public settings requires a new opt in and preserves private sharing`() = test {
-        for (independentSharing in listOf(false, true)) {
+        for ((independentSharing, wasShared) in listOf(false to true, true to true, true to false)) {
             val backup = SettingsBackupV1(
                 createdAt = 0L,
                 settings = SettingsData(
                     hasIndependentPaykitSharing = independentSharing,
-                    hasConfirmedPublicPaykitEndpoints = true,
-                    sharesPublicPaykitEndpoints = true,
+                    hasConfirmedPublicPaykitEndpoints = wasShared,
+                    sharesPublicPaykitEndpoints = wasShared,
+                    publicPaykitCleanupPending = true,
                     sharesPrivatePaykitEndpoints = true,
                 ),
             )
@@ -234,7 +235,8 @@ class SettingsStoreTest : BaseUnitTest() {
             assertFalse(restored.sharesPublicPaykitEndpoints)
             assertFalse(restored.hasConfirmedPublicPaykitEndpoints)
             assertTrue(restored.sharesPrivatePaykitEndpoints)
-            assertTrue(restored.publicPaykitCleanupPending)
+            // Only once they were no longer shared had the user asked to remove them.
+            assertEquals(!wasShared, restored.isPublicPaykitWithdrawalOwed)
             assertEquals(!independentSharing, restored.legacyPublicAddressQuarantinePending)
             assertTrue(restored.hasIndependentPaykitSharing)
         }

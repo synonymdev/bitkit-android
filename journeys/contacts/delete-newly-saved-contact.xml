@@ -1,7 +1,7 @@
 <journey name="delete newly saved contact">
   <description>
-    Requires an authenticated disposable identity, a valid contact not already saved and a build with
-    PaykitFeatureFlags.arePaymentsAvailable set to true. No payment is sent.
+    Requires an authenticated disposable identity and a valid contact not already saved. No
+    payment is sent.
   </description>
   <actions>
     <action>Open Contacts and add the contact by its Pubky key</action>

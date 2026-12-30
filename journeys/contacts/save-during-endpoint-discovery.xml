@@ -1,8 +1,8 @@
 <journey name="save contact during endpoint discovery">
   <description>
-    Requires a disposable authenticated Bitkit identity, an unsaved peer with a readable profile that
-    never had this identity saved, and a build with PaykitFeatureFlags.arePaymentsAvailable set to true.
-    Pay on Add Contact needs PaykitFeatureFlags.canPayWithoutRequest set to true as well; with it off,
+    Requires a disposable authenticated Bitkit identity and an unsaved peer with a readable profile that
+    never had this identity saved. Pay on Add Contact needs
+    PaykitFeatureFlags.canPayWithoutRequest set to true; with it off,
     Add Contact never looks up public endpoints and shows no Pay. Delay only the peer's public
     payment-endpoint lookup after its profile has loaded; leave contact writes available. A complete
     service journey needs a compatible homeserver fault fixture and must be reported unrun without it.

@@ -1,6 +1,6 @@
 <journey name="minimum onchain payment request amount">
   <description>
-    Verifies that a Payment Request offers Savings (on-chain) only from 547 sats, the least a payer can send on-chain. Requires a requester with a saved contact, a build with PaykitFeatureFlags.arePaymentsAvailable set to true, and, for the second half, no way to receive over Lightning. No request needs to be paid.
+    Verifies that a Payment Request offers Savings (on-chain) only from 547 sats, the least a payer can send on-chain. Requires a requester with a saved contact and, for the second half, no way to receive over Lightning. No request needs to be paid.
   </description>
   <actions>
     <action>Set the Bitcoin display unit to sats in Settings</action>
