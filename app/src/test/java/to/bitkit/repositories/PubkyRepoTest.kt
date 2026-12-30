@@ -30,6 +30,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -12622,6 +12623,43 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a creation that ends late leaves the copy of a newer one still to come`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val uploads = listOf(Held(), Held())
+        var started = 0
+        fun create(): Deferred<Result<Unit>> {
+            profileSetupPending.value = true
+            stubPubkyApp(mutableListOf())
+            whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.doSuspendableAnswer {
+                val upload = uploads[started++]
+                upload.started.complete(Unit)
+                upload.release.await()
+                throw TestAppError("offline")
+            }
+            return async { sut.createIdentity("Test", "", emptyList(), emptyList(), byteArrayOf(1)) }
+        }
+        val first = create()
+        uploads[0].started.await()
+        assertTrue(sut.signOut().isSuccess)
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val second = create()
+        uploads[1].started.await()
+
+        uploads[0].release.complete(Unit)
+        assertEquals(PubkyContactError.SignInChanged, first.await().exceptionOrNull())
+        runCurrent()
+
+        // An earlier profile's copy is still there while the newer one's photo goes out.
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY))
+            .thenReturn(PubkyProfileData(name = "Test", bio = "", tags = listOf("old")))
+        sut.loadProfile()
+        assertEquals(emptyList(), sut.profile.value?.tags)
+
+        uploads[1].release.complete(Unit)
+        second.await().getOrThrow()
+    }
+
+    @Test
     fun `an edit opened while a new profile's copy is missing keeps the tags another phone saved`() = test {
         listOf(
             "after the creation",
@@ -12666,6 +12704,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
             if (isCleaning) copy = other
             if ("after a load" in opened) sut.loadProfile()
+            if (isCleaning) assertEquals(other.tags, sut.profile.value?.tags)
             val form = sut.profileEditBase()
             copy = other
             if ("another load" in opened) sut.loadProfile()

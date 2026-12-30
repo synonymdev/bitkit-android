@@ -254,6 +254,18 @@ private class IdentityCreation {
 
     /** Bitkit's copy without the photo that is to follow, written only if that one doesn't. */
     var copyWithoutPhoto: PubkyProfileData? = null
+
+    /** The note that this creation's copy is missing, if it is. */
+    var missingCopy: MissingCopy? = null
+}
+
+/** A new [profile] as it was saved, until a copy of it was written, and the copy it was [restored] from, if any. */
+private class MissingCopy(val profile: PubkyProfileData, val restored: PubkyProfileData?) {
+    /** Whether the creation is done with writing it, so it only comes with a later load or save. */
+    @Volatile
+    var isTried = false
+
+    fun isMissingIn(stored: PubkyProfileData?) = stored == null || stored == restored
 }
 
 private class StoredCopy(val tags: List<String>?, val image: String?)
@@ -1892,13 +1904,17 @@ class PubkyRepo @Inject constructor(
             creation.signIn?.let {
                 // The wallet waits for none that failed or was cancelled.
                 if (!isComplete) unfinishedCreation.compareAndSet(it, null)
-                finishIdentityCreation(it, creation.copyWithoutPhoto)
+                finishIdentityCreation(it, creation.copyWithoutPhoto, creation.missingCopy)
             }
         }
     }
 
     // However the creation ended, once its sign-in has begun.
-    private fun finishIdentityCreation(signIn: PubkySignIn, copyWithoutPhoto: PubkyProfileData?) {
+    private fun finishIdentityCreation(
+        signIn: PubkySignIn,
+        copyWithoutPhoto: PubkyProfileData?,
+        missingCopy: MissingCopy?,
+    ) {
         scope.launch {
             try {
                 // The wallet waits for both, and only each single request ends by itself.
@@ -1906,8 +1922,9 @@ class PubkyRepo @Inject constructor(
                     profileWrites(signIn.publicKey).run { copyOrder.withLock { pendingCopy } }?.join()
                     // An edit made meanwhile has a copy of its own.
                     copyWithoutPhoto?.let { launchProfileCopy(it, signIn, onlyIfMissing = true) }?.join()
-                    // From here on a load or an edit reads the stored copy, also while the removal goes on.
-                    profileWrites(signIn.publicKey).missingCopy?.isTried = true
+                    // From here on a load or an edit reads the stored copy, also while the removal goes on. A newer
+                    // creation of the same pubky has a missing copy of its own, which stays to come.
+                    missingCopy?.isTried = true
                     // A later restore finds the identity signed in and loads nothing, so the removal runs here. It
                     // stays owed until it succeeds, and no public address goes out before.
                     removeLegacyPaymentEndpointsIfPending(signIn)
@@ -2094,6 +2111,7 @@ class PubkyRepo @Inject constructor(
         val createdProfile = saved.profile
         startSignIn(publicKey, isCreated = true)
         creation.signIn = unfinishedCreation.value
+        creation.missingCopy = profileWrites(publicKey).missingCopy
         val signIn = currentSignIn()
         if (saved.isNew && hasPhoto) {
             // The save of the photo writes the copy with it, and would wait for this one.
@@ -3035,15 +3053,6 @@ class PubkyRepo @Inject constructor(
 
         @Volatile
         var missingCopy: MissingCopy? = null
-    }
-
-    /** A new [profile] as it was saved, until a copy of it was written, and the copy it was [restored] from, if any. */
-    private class MissingCopy(val profile: PubkyProfileData, val restored: PubkyProfileData?) {
-        /** Whether the creation is done with writing it, so it only comes with a later load or save. */
-        @Volatile
-        var isTried = false
-
-        fun isMissingIn(stored: PubkyProfileData?) = stored == null || stored == restored
     }
 
     private fun profileWrites(publicKey: String) = profileWrites.getOrPut(publicKey) { ProfileWrites() }
