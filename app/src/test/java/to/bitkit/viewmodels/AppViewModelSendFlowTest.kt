@@ -11592,14 +11592,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a Spark funding tried again makes the balance forget Spark's part once it is approved`() = test {
         val funding = OnchainSendAttempt(
-            walletId = WalletScope.default, attemptId = "spark-funding", requestId = null, orderId = null,
-            address = "bcrt1qspark", amountSats = 50_000uL, isMaxAmount = false,
-            feeRateSatsPerVByte = 1uL, isTransfer = true, channelId = null, tags = emptyList(),
+            walletId = WalletScope.default,
+            attemptId = "spark-funding",
+            requestId = null,
+            orderId = null,
+            address = "bcrt1qspark",
+            amountSats = 50_000uL,
+            isMaxAmount = false,
+            feeRateSatsPerVByte = 1uL,
+            isTransfer = true,
+            channelId = null,
+            tags = emptyList(),
             evidence = OnchainSendEvidence.Unknown,
         )
         val receipt = to.bitkit.repositories.OnchainPreparedReceipt(
-            txid = "ab".repeat(32), inputs = emptyList(), address = funding.address,
-            amountSats = funding.amountSats, feeRateSatsPerVByte = 2uL, miningFeeSats = 600uL,
+            txid = "ab".repeat(32),
+            inputs = emptyList(),
+            address = funding.address,
+            amountSats = funding.amountSats,
+            feeRateSatsPerVByte = 2uL,
+            miningFeeSats = 600uL,
         )
         whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
             .thenReturn(Result.failure(Exception("USD unavailable")))

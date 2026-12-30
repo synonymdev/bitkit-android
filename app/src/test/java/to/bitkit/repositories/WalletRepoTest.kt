@@ -897,7 +897,7 @@ class WalletRepoTest : BaseUnitTest() {
         val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
         whenever(lightningRepo.lightningState).thenReturn(node)
         var read = balanceWithSpark
-        whenever(deriveBalanceStateUseCase.invoke()).thenAnswer { Result.success(read) }
+        doSuspendableAnswer { Result.success(read) }.whenever(deriveBalanceStateUseCase).invoke()
         sut.syncBalances()
         // Returns what is shown while the node syncs.
         suspend fun sync(
