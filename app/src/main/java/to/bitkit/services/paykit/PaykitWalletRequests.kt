@@ -188,6 +188,8 @@ class PaykitWalletRequests internal constructor(
     private val markDeclined: suspend (PaykitIncomingRequest) -> Unit = {},
     /** Changes with each thing Paykit writes, so that one of its calls that takes long is seen to go on. */
     private val storeWrites: StateFlow<Long> = MutableStateFlow(0L),
+    /** Answers from the call on whether the wallet open then still is, also when it opened again since. */
+    private val openCheck: () -> () -> Boolean = { { true } },
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -456,10 +458,22 @@ class PaykitWalletRequests internal constructor(
         leaveToUser = { key, canWrite -> automaticPayments.get().leaveToUser(key, canWrite) },
         markDeclined = { requestPresenter.get().markDeclined(it) },
         storeWrites = store.writes,
+        openCheck = { walletService.get().openCheck() },
     )
 
     /** Whether another phone goes on with the wallet: its requests are shown here, and wait for no answer. */
     val isWalletPaused: Boolean get() = isPaused()
+
+    /**
+     * Answers from now on whether the wallet whose lists are read now is still open, and is still the same one: nothing
+     * tells of the end of a request once it closed. One that is closing already counts as open until it closed.
+     */
+    fun walletCheck(): () -> Boolean {
+        val store = storeVersion.value
+        val isOpen = openCheck()
+        val listed = listedWallet()
+        return { listed != null && listedWallet() === listed && storeVersion.value == store && isOpen() }
+    }
 
     /** Whether a wallet that is closed now still opens for the signed-in identity, so that its lists are to come. */
     suspend fun isWalletExpected(): Boolean = isExpected()
@@ -4389,6 +4403,9 @@ class PaykitWalletRequests internal constructor(
             if (isChanged) save(current, changed) { orders.load().any { it.id == order.id } }
         }
     }
+
+    /** Moves on with [expireReads], so what was read while it did may be out of date. */
+    val timesExpired: Long get() = news.get()
 
     /** What was read before may be out of date, so who asks next reads it anew. No list reloads for that. */
     fun expireReads() {
