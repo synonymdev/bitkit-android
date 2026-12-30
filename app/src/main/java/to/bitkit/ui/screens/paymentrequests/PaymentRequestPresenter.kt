@@ -188,6 +188,7 @@ class PaymentRequestPresenter internal constructor(
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load subscriptions", it, context = TAG)
                 return
             }
+            if (isSynced) removeSettledReminders(notified, recurring)
             if (proposals?.presentSubscription(recurring.requests) == true) return
             val isOpened = presentRequest(identity, started, isSynced, recurring, notified, canPresent, present)
             if (isSynced && !isOpened && unread == null) removeSettledOffers(notifiedOffers, recurring, areAllowancesOn)
@@ -291,7 +292,7 @@ class PaymentRequestPresenter internal constructor(
                 // Until the feed was read, the store may still hold requests paid or withdrawn since.
                 isSynced && presentUnshown(identity, started, unpaid, canPresent, present)
         // Only then, as what tidies up asks the wallet too, and the payment that opened needs it now.
-        if (isSynced && !isOpened) tidyUp(identity, started, incoming, unpaid, notified, recurring.hasAll)
+        if (isSynced && !isOpened) tidyUp(identity, started, incoming, unpaid, notified)
         return isOpened
     }
 
@@ -321,26 +322,34 @@ class PaymentRequestPresenter internal constructor(
         return false
     }
 
-    // Takes away the notifications of what is settled, and forgets the shown requests the wallet lists no more.
+    // They go by the subscriptions alone, so nothing that is read after those, or can't be, keeps a settled one.
+    private suspend fun removeSettledReminders(notified: Set<String>, recurring: PaykitRecurringRead) {
+        val reminders = notified.filter(PaykitIncomingRequest::isPeriod).toSet()
+        if (reminders.isEmpty() || !recurring.hasAll) return
+        val due = runSuspendCatching { withoutWarned(recurring.requests.allDuePayments()) }.getOrElse {
+            if (it !is PaykitWalletClosedError) Logger.warn("Failed to read which reminders stay", it, context = TAG)
+            return
+        }
+        notifications.removeSettled(reminders, due)
+    }
+
+    // Takes away the notifications of settled requests, and forgets the shown ones the wallet lists no more.
     private suspend fun tidyUp(
         identity: String,
         started: Int,
         incoming: List<PaykitIncomingRequest>,
         unpaid: List<PaykitIncomingRequest>,
         notified: Set<String>,
-        hasAllRecurring: Boolean,
     ) {
         val listed = incoming.mapTo(mutableSetOf()) { it.key }
         val unlisted = loadShown(identity, started).orEmpty().filterNot { it in listed }
-        val (reminders, others) = notified.partition(PaykitIncomingRequest::isPeriod)
-        // They go by the subscriptions alone: a one-time request that can't be opened says nothing of them.
-        if (reminders.isNotEmpty() && hasAllRecurring) notifications.removeSettled(reminders.toSet(), unpaid)
-        if (others.isEmpty() && unlisted.isEmpty()) return
+        val told = notified.filterNot(PaykitIncomingRequest::isPeriod).toSet()
+        if (told.isEmpty() && unlisted.isEmpty()) return
         val kept = runSuspendCatching { requests.listedKeys() }.getOrElse {
             Logger.warn("Failed to read which shown payment requests are left", it, context = TAG)
             return
         } ?: return
-        if (others.isNotEmpty()) notifications.removeSettled(others.toSet(), unpaid)
+        if (told.isNotEmpty()) notifications.removeSettled(told, unpaid)
         // One of a blocked payee is off the list only until the user unblocks them, so it stays shown.
         val gone = unlisted.filterNot { key -> kept.any { PaykitIncomingRequest.isOf(key, it) } }
         if (gone.isNotEmpty()) updateShown(identity, started) { it - gone.toSet() }
@@ -393,8 +402,12 @@ class PaymentRequestPresenter internal constructor(
     ): Pair<List<PaykitIncomingRequest>, List<PaykitIncomingRequest>> {
         // Nothing here shows how one was paid.
         val incoming = recurring.allDuePayments() + withoutPaidWith { requests.incomingRequests() }
+        return incoming to withoutWarned(incoming)
+    }
+
+    private suspend fun withoutWarned(incoming: List<PaykitIncomingRequest>): List<PaykitIncomingRequest> {
         val open = checks()
-        return incoming to incoming.filterNot { request -> open.any { it.isFor(request) } }
+        return incoming.filterNot { request -> open.any { it.isFor(request) } }
     }
 
     /** What contacts proposed, of one check: each opens once, and none while another one the user tapped does. */

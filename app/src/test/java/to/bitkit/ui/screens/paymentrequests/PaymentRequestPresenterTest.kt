@@ -152,9 +152,27 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             posted = setOf("2", reminder)
             sut.presentNext({ false }) { _, _ -> }
         }
-        verify(notifications).removeSettled(setOf(reminder), incoming)
+        verify(notifications).removeSettled(setOf(reminder), emptyList())
         verify(notifications, times(1)).removeSettled(any(), any())
     }
+
+    @Test
+    fun `the reminder of a settled payment goes though the requests can't be read, and one of a due one stays`() =
+        test {
+            whenever(requests.isSynced).thenReturn(true)
+            whenever(requests.incomingRequests()).thenAnswer { throw PaykitRequestsError.RecordsNotListed() }
+            val due = due(1uL)
+            // A payment may have gone out for this one, though Paykit lists it as due.
+            val warned = due(2uL)
+            whenever(requests.recurringRequests()).thenAnswer { listOf(subscribed(due, warned)) }
+            checks = listOf(check(warned))
+            posted = setOf(due.key, warned.key, due(3uL).key, "1")
+
+            presenter().presentNext({ true }) { _, _ -> }
+
+            verify(notifications).removeSettled(setOf(due.key, warned.key, due(3uL).key), listOf(due))
+            verify(notifications, times(1)).removeSettled(any(), any())
+        }
 
     @Test
     fun `each read takes away the notifications of answered offers, unless one of them can't be read`() = test {
@@ -298,7 +316,8 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
 
         sut.presentNext({ true }) { request, _ -> shown += request.key }
         assertEquals(1, shown.size)
-        verify(notifications, times(2)).removeSettled(any(), any())
+        // The reminder with each look, the request with the second one.
+        verify(notifications, times(3)).removeSettled(any(), any())
         assertEquals(setOf(payable().key), PaykitShownRequests(keychain, testDispatcher).load(ALICE))
     }
 
