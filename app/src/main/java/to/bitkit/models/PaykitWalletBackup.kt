@@ -416,7 +416,15 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
             get(STATUS)?.text in UNANSWERED && other[STATUS]?.text in UNPAYABLE -> setOf(STATUS)
             else -> emptySet()
         }
-        return JsonObject(this + other.filterKeys { it in known })
+        // Its receipt names another transfer than its own: that one is left, as this one can be the named one.
+        val taken = if (other.has(RECEIPT) && !other.namesItsTransfer()) known - USDT_RECEIVED else known
+        return JsonObject(this + other.filterKeys { it in taken })
+    }
+
+    private fun JsonObject.namesItsTransfer(): Boolean {
+        val payments = (get(RECEIPT) as? JsonObject)?.get(PAYMENTS) as? JsonArray
+        val transfer = (get(USDT_RECEIVED) as? JsonObject)?.get(TRANSFER)
+        return transfer != null && payments?.contains(transfer) == true
     }
 
     // The status alone doesn't say so: the iOS app keeps a payment without a proof beside it.
