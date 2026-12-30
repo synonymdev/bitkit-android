@@ -26,6 +26,7 @@ fun PaykitReceiptStatusView(
                 PaykitReceiptStatus.SENDING -> R.string.wallet__receipt_sending
                 PaykitReceiptStatus.SENT -> R.string.wallet__receipt_sent
                 PaykitReceiptStatus.FAILED -> R.string.wallet__receipt_failed
+                PaykitReceiptStatus.UNKNOWN -> return
             }
         ),
         color = if (status == PaykitReceiptStatus.FAILED) Colors.Red else Colors.White64,

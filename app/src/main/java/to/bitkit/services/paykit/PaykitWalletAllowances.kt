@@ -40,6 +40,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
+import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
@@ -47,6 +48,7 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.utils.Logger
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -123,6 +125,12 @@ class PaykitWalletAllowances internal constructor(
     private val onEnding: (String) -> Unit = {},
     /** Paykit answered what the user did about the Allowance with this ID. */
     private val onAnswered: suspend (String) -> Unit = {},
+    /**
+     * Counts what Paykit writes to its store. Without a count each ask is new. The list can also change without a
+     * write, but only in what Bitkit doesn't go by in a shared one: `blocked`, `resumeNeeded` for a payment method
+     * whose history survives a restore, and whether an Allowance with an end date still has to be confirmed.
+     */
+    private val storeWrites: () -> Long = AtomicLong()::incrementAndGet,
 ) {
     companion object {
         private const val TAG = "PaykitWalletAllowances"
@@ -186,6 +194,7 @@ class PaykitWalletAllowances internal constructor(
         walletBackup: PaykitWalletBackupStore,
         settingsStore: SettingsStore,
         underWay: PaykitActionsUnderWay,
+        store: PaykitWalletStore,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().listedWallet },
@@ -203,6 +212,7 @@ class PaykitWalletAllowances internal constructor(
         isWalletExpected = { walletService.get().isWalletExpected() },
         onEnding = { requests.get().closeAllowance(it) },
         onAnswered = { underWay.onAnswered(PaykitActionsUnderWay.Subject.Allowance(it)) },
+        storeWrites = store.writes::value,
     )
 
     private val scope = CoroutineScope(ioDispatcher + SupervisorJob())
@@ -264,6 +274,10 @@ class PaykitWalletAllowances internal constructor(
     /** Offers accepted without asking that the user wasn't told about yet, until [markOffersAnnounced]. */
     val offersToAnnounce: StateFlow<List<PaykitAllowance>> = _offersToAnnounce.asStateFlow()
 
+    // The last list with all this wallet can open, for who may get it again, see [list].
+    @Volatile
+    private var lastListed: Listed? = null
+
     // One read at a time, so one that read earlier never shows over one that read later.
     private val readMutex = Mutex()
 
@@ -273,8 +287,9 @@ class PaykitWalletAllowances internal constructor(
     // Held while what the user got to see is noted, which the next try goes by.
     private val shownMutex = Mutex()
 
-    /** Reads the Allowances, which [entries] then shows. */
-    suspend fun allowances(): List<PaykitAllowance> = withContext(ioDispatcher) { read(openWallet()) }
+    /** Reads the Allowances, which [entries] then shows. With [isShared] it can go by the last list, see [list]. */
+    suspend fun allowances(isShared: Boolean = false): List<PaykitAllowance> =
+        withContext(ioDispatcher) { read(openWallet(), isShared = isShared) }
 
     /** The Allowances as last read from the open wallet, read now when none were yet. */
     suspend fun current(): List<PaykitAllowance> = synchronized(lock) {
@@ -283,9 +298,10 @@ class PaykitWalletAllowances internal constructor(
 
     /**
      * The Allowances [wallet] has right now. It is for a look that shows nothing: the last read can lack a new one.
+     * With [isShared] it can go by the last list, see [list].
      */
-    suspend fun listed(wallet: NativeWallet): PaykitListedAllowances {
-        val list = wallet.allowances().whole(wallet)
+    suspend fun listed(wallet: NativeWallet, isShared: Boolean = false): PaykitListedAllowances {
+        val list = list(wallet, isShared).whole(wallet)
         val appId = ownAppId(list.entries, wallet)
         val kept = journal.load()
         val listed = list.entries.mapNotNull {
@@ -302,6 +318,9 @@ class PaykitWalletAllowances internal constructor(
             isWhole = list.leftOut == 0uL,
         )
     }
+
+    /** The Allowances the open wallet has right now, also for a look that shows nothing. */
+    suspend fun listed(): PaykitListedAllowances = withContext(ioDispatcher) { listed(openWallet()) }
 
     /** The ID of this wallet's app, null while no app pays under one of [views]. */
     private suspend fun ownAppId(views: List<AllowanceView>, wallet: NativeWallet): ByteArray? =
@@ -332,12 +351,37 @@ class PaykitWalletAllowances internal constructor(
         }
     }
 
+    /** What [wallet] listed once its store had [writes]. */
+    private class Listed(val wallet: NativeWallet, val writes: Long, val list: AllowanceList)
+
+    /**
+     * What Paykit lists. With [isShared] it is the last list again while nothing was written to its store since, see
+     * [storeWrites]. A look that decides about a payment for good, or goes by requests read just before, always asks
+     * for a new one, which others then get again.
+     */
+    private suspend fun list(wallet: NativeWallet, isShared: Boolean): AllowanceList {
+        if (isShared && stillListed(wallet) != null) {
+            // The wallet makes one call at a time: once it answers this short one, none from before can still write.
+            wallet.ledgerAlarm()
+            stillListed(wallet)?.let { return it }
+        }
+        // Counted before the read, so what is written during it makes the list out of date.
+        val writes = storeWrites()
+        return wallet.allowances().also {
+            if (it.complete && it.leftOut == it.neverOpen) lastListed = Listed(wallet, writes, it)
+        }
+    }
+
+    private fun stillListed(wallet: NativeWallet): AllowanceList? =
+        lastListed?.takeIf { it.wallet === wallet && it.writes == storeWrites() }?.list
+
     private suspend fun read(
         wallet: NativeWallet,
         gone: PaykitGoneContacts = PaykitGoneContacts(),
+        isShared: Boolean = false,
         onViews: (List<AllowanceView>) -> Unit = {},
     ): List<PaykitAllowance> = readMutex.withLock {
-        val list = wallet.allowances().also { onViews(it.entries) }
+        val list = list(wallet, isShared).also { onViews(it.entries) }
         val appId = ownAppId(list.entries, wallet)
         val paused = if (list.complete) paused(list.entries, wallet) else emptyList()
         publish(wallet, list, paused, appId, pickedLimits(list.entries, wallet), gone).also { list.whole(wallet) }
@@ -854,7 +898,7 @@ class PaykitWalletAllowances internal constructor(
         gone: PaykitGoneContacts = PaykitGoneContacts(),
     ) {
         var views = emptyList<AllowanceView>()
-        val allowances = runSuspendCatching { read(wallet, gone) { views = it } }.getOrElse {
+        val allowances = runSuspendCatching { read(wallet, gone, isShared = true) { views = it } }.getOrElse {
             Logger.warn("Failed to read allowances: '${PaykitWalletService.describe(it)}'", context = TAG)
             return
         }
@@ -1016,6 +1060,7 @@ class PaykitWalletAllowances internal constructor(
                 isKept = keepsEntries && (isKept || readFrom != null)
                 if (!isKept) _entries.update { if (isExpected) null else emptyList() }
                 readFrom = null
+                lastListed = null
                 _offersToAnnounce.update { emptyList() }
                 _automaticPaymentPause.update { null }
                 _hasLedgerAlarm.update { false }

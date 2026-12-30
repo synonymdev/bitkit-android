@@ -63,6 +63,31 @@ class PaykitReceiptsTest {
         sut.refresh(wallet)
 
         assertEquals(mapOf("one" to PaykitReceiptStatus.FAILED), sut.statuses.first())
+        // It stays for the backup, as nothing says that it wasn't sent.
+        assertEquals(listOf(PaykitReceipt(listOf("two"), "forgotten", PaykitReceiptStatus.UNKNOWN)), createSut().sent())
+    }
+
+    @Test
+    fun `a restored unknown receipt whose payment the backup lists as sent is sent at once`() = runTest {
+        sut.restore(listOf("one"), listOf(PaykitReceipt(listOf("one"), "msg", PaykitReceiptStatus.UNKNOWN)))
+
+        assertEquals(PaykitReceiptStatus.SENT, sut.status("one"))
+    }
+
+    @Test
+    fun `a backup that knows an unknown receipt as sent shows it as sent`() = runTest {
+        sut.add("by-message", listOf("one"))
+        sut.add("by-payment", listOf("two"))
+        sut.add("unheard", listOf("three"))
+        whenever(wallet.messageDelivery(any())).thenReturn(null)
+        sut.refresh(wallet)
+
+        sut.restore(listOf("TWO"), listOf(PaykitReceipt(listOf("one"), "by-message", PaykitReceiptStatus.SENT)))
+
+        assertEquals(
+            mapOf("one" to PaykitReceiptStatus.SENT, "two" to PaykitReceiptStatus.SENT),
+            sut.statuses.first(),
+        )
     }
 
     @Test

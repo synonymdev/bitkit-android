@@ -267,7 +267,7 @@ class SendConfirmScreenTest {
         composeTestRule.onNodeWithTag("SendConfirmToggleDetails").performClick()
         composeTestRule.onNodeWithTag("CommentInput").performScrollTo().performTextInput("Thanks")
         composeTestRule.runOnIdle {
-            assertEquals(SendEvent.CommentChange("Thanks"), commentEvent)
+            assertEquals(SendEvent.CommentChange("Thanks", session = 0L), commentEvent)
             state.value = state.value.copy(lnurl = LnurlParams.LnurlPay(lnurl.copy(commentAllowed = 0u)))
         }
         composeTestRule.onNodeWithTag("CommentInput").assertDoesNotExist()

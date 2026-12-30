@@ -34,6 +34,9 @@ class PaykitSubscriptionReminderWorkerTest {
     private val context = ApplicationProvider.getApplicationContext<Application>()
     private val notifications = shadowOf(context.getSystemService(NotificationManager::class.java))
 
+    // Reminders come without the push relay as well.
+    private val reminders = PaykitRequestNotifications(context, isEnabled = false)
+
     @Test
     fun `worker defers a reminder when clock is before the billing period`() = runTest {
         val worker = worker(dueAtMs = nowMillis() + 7.days.inWholeMilliseconds)
@@ -50,6 +53,7 @@ class PaykitSubscriptionReminderWorkerTest {
 
         val tap = shadowOf(notifications.allNotifications.single().contentIntent).savedIntent
         assertEquals(PAYMENT, tap.getStringExtra(EXTRA_PAYKIT_PAYMENT))
+        assertEquals(setOf(PAYMENT), reminders.posted())
         // It leaves with the identity it is for.
         PaykitRequestNotifications(context, isEnabled = true).clear()
         assertTrue(notifications.allNotifications.isEmpty())
@@ -103,5 +107,6 @@ class PaykitSubscriptionReminderWorkerTest {
             on { data } doReturn flowOf(SettingsData(notificationsGranted = isGranted))
             on { isPaykitSwitchOn } doReturn flowOf(isSwitchOn)
         },
+        notifications = reminders,
     )
 }

@@ -138,6 +138,24 @@ class PaykitUsdtLiveRailTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a transfer proven to have arrived reads the balance once`() = test {
+        val transfer = UsdtVerifiedPayment("id", "transfer", "0xaa", OWN_ADDRESS, 1_000_000uL, 9uL)
+        val repo = UsdtRepo(service, mock<CacheStore>(), testDispatcher)
+        val sut = PaykitUsdtLiveRail(repo)
+        whenever(service.wallet()).thenReturn(wallet)
+        whenever(wallet.receiveAddress()).thenReturn(OWN_ADDRESS)
+        whenever(wallet.balance()).thenReturn(1_000_000uL)
+        doReturn(null, transfer, transfer).whenever(wallet).verifyPaymentProof(any(), any())
+
+        assertNull(sut.verify(PAYER, PAYEE, PROOF))
+        verify(wallet, never()).balance()
+        repeat(2) { assertEquals("transfer", sut.verify(PAYER, PAYEE, PROOF)?.transferId) }
+
+        assertEquals(1_000_000uL, repo.state.value.balance)
+        verify(wallet, times(1)).balance()
+    }
+
+    @Test
     fun `a payment made is signed for the payer and the payee`() = test {
         val signed = UsdtPaymentProof(PROOF.chainId, PROOF.transactionHash, PROOF.receiptLogIndex, PROOF.signature)
         whenever(service.paymentProof("transfer", BINDING)).thenReturn(signed)

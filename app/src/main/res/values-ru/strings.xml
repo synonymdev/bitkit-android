@@ -480,6 +480,8 @@
     <string name="migration__status_error">Статус переноса кошелька недоступен. Повторите попытку, прежде чем продолжить.</string>
     <string name="migration__title">МИГРАЦИЯ
 &lt;accent&gt;КОШЕЛЬКА&lt;/accent&gt;</string>
+    <string name="notification__allowance_offer__body">%1$s просит бюджет. Откройте Bitkit, чтобы проверить его.</string>
+    <string name="notification__allowance_offer__title">Новый запрос бюджета</string>
     <string name="notification__channel_node__body">Канал уведомлений для фоновой службы Lightning ноды</string>
     <string name="notification__channel_node__name">Уведомление Lightning ноды</string>
     <string name="notification__payment_request__body">%1$s запрашивает платёж. Откройте Bitkit, чтобы оплатить его.</string>
@@ -488,6 +490,8 @@
     <string name="notification__received__title">Платёж получен</string>
     <string name="notification__service__body">Bitkit работает в фоновом режиме, чтобы вы могли получать платежи и запросы</string>
     <string name="notification__service__stop">Остановить приложение</string>
+    <string name="notification__subscription_offer__body">%1$s предлагает подписку. Откройте Bitkit, чтобы проверить её.</string>
+    <string name="notification__subscription_offer__title">Новый запрос на подписку</string>
     <string name="onboarding__advanced">Дополнительно</string>
     <string name="onboarding__advanced_setup">Дополнительно</string>
     <string name="onboarding__connection_saved">Сохранено. Повторите попытку, чтобы продолжить восстановление.</string>

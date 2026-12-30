@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -315,6 +316,9 @@ class PubkyRepo @Inject constructor(
 
         /** Delay after a deferred restore before another attempt may begin. */
         private val DEFERRED_RESTORE_INTERVAL = 5.seconds
+
+        /** Delay before the first of those attempts, as what defers a restore is often gone within a second. */
+        private val DEFERRED_RESTORE_FIRST_DELAY = 1.seconds
 
         /** Longest a sign-out waits for the network, all in all, before it ends on this phone alone. */
         private val SIGN_OUT_NETWORK_TIMEOUT = 5.seconds
@@ -928,11 +932,11 @@ class PubkyRepo @Inject constructor(
     suspend fun retryDeferredSessionRestoration() = withContext(ioDispatcher) {
         deferredRestoreMutex.withLock {
             awaitInitialization()
-            repeat(DEFERRED_RESTORE_ATTEMPTS) {
+            repeat(DEFERRED_RESTORE_ATTEMPTS) { attempt ->
                 val generation = initializeMutex.withLock {
                     deferredRestoreGeneration?.takeIf { it == signInGeneration.get() }
                 } ?: return@withLock
-                delay(DEFERRED_RESTORE_INTERVAL)
+                delay(if (attempt == 0) DEFERRED_RESTORE_FIRST_DELAY else DEFERRED_RESTORE_INTERVAL)
                 if (restoreSession(expectedGeneration = generation)) {
                     paykitWalletService.startIfInUse()
                     loadIdentityData()
@@ -2185,7 +2189,8 @@ class PubkyRepo @Inject constructor(
 
     // One within another counts for itself.
     private suspend fun <T> whileDeletingProfile(signIn: PubkySignIn?, delete: suspend () -> T): T {
-        profileDeletions.update { it.plusElement(signIn) }
+        val isFirst = profileDeletions.getAndUpdate { it.plusElement(signIn) }.isEmpty()
+        if (isFirst) paykitWalletService.allowDeletionSend()
         return try {
             delete()
         } finally {
