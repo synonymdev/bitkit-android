@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
@@ -65,8 +66,15 @@ private val GrabSize = 120.dp
 private val InvisibleBorder = (GrabSize - CircleSize) / 2
 private val Padding = 8.dp
 
+/** The part of the track a swipe has to be dragged over to count. */
+private const val RELEASE_DISTANCE = 0.8f
+
 private fun contentAlpha(isLookingOn: Boolean, isShowingProgress: Boolean) =
     if (isLookingOn || isShowingProgress) 1f else 0.5f
+
+private suspend fun AwaitPointerEventScope.awaitAllPointersUp() {
+    while (currentEvent.changes.any { it.pressed }) awaitPointerEvent()
+}
 
 /**
  * Calls [onRelease] as a full swipe is released, before its animation ends and [onConfirm] runs. If it returns false,
@@ -114,8 +122,10 @@ fun SwipeToConfirm(
     var isConfirming by remember { mutableStateOf(false) }
     var isTouching by remember { mutableStateOf(false) }
     var touchedConfirms by remember { mutableStateOf<Any?>(null) }
-    // No swipe runs under this finger, or what it came down on is no longer shown
-    val isTouchSpent = isTouching && !isConfirming && (!isSwiping || touchedConfirms != confirms)
+    // The drag began too far along, on a circle caught on its way back, for the rest of the track to complete it
+    var isOutOfReach by remember { mutableStateOf(false) }
+    // No swipe this finger can complete runs, or what it came down on is no longer shown
+    val isTouchSpent = isTouching && !isConfirming && (!isSwiping || isOutOfReach || touchedConfirms != confirms)
     val startedConfirmed = remember { confirmed }
     val loadingOpacity = remember { Animatable(0f) }
     val contentAlpha = contentAlpha(isLookingOn = enabled && !isTouchSpent, isShowingProgress = loading || confirmed)
@@ -202,10 +212,11 @@ fun SwipeToConfirm(
                             try {
                                 if (!currentIsReady || isSwiping || isConfirming) {
                                     // Kept until it lifts, so the button doesn't look ready under it
-                                    while (awaitPointerEvent().changes.any { it.pressed }) Unit
+                                    awaitAllPointersUp()
                                     return@awaitEachGesture
                                 }
                                 isSwiping = true
+                                isOutOfReach = false
                                 val touched = currentConfirms
                                 touchedConfirms = touched
                                 // Touched on its way back, the circle has still to be swiped all the way from there
@@ -219,6 +230,7 @@ fun SwipeToConfirm(
                                 val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
                                     change.consume()
                                     startX = panX.value
+                                    isOutOfReach = currentMaxPanX - startX <= currentMaxPanX * RELEASE_DISTANCE
                                     move(overSlop)
                                 }
                                 val isReleased = drag != null && horizontalDrag(drag.id) {
@@ -232,7 +244,8 @@ fun SwipeToConfirm(
                                 scope.launch {
                                     if (!isSwiping) return@launch
                                     isSwiping = false
-                                    if (isSame && panX.value - startX > currentMaxPanX * 0.8f && release()) {
+                                    val isFarEnough = panX.value - startX > currentMaxPanX * RELEASE_DISTANCE
+                                    if (isSame && isFarEnough && release()) {
                                         isConfirming = true
                                         panX.animateTo(currentMaxPanX, spring())
                                         confirm()
@@ -241,6 +254,8 @@ fun SwipeToConfirm(
                                         panX.animateTo(0f, spring())
                                     }
                                 }
+                                // A drag another gesture took over leaves its finger down
+                                awaitAllPointersUp()
                             } finally {
                                 isTouching = false
                             }

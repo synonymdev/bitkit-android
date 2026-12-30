@@ -1,5 +1,6 @@
 package to.bitkit.ui.components
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -9,6 +10,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -44,6 +47,9 @@ class SwipeToConfirmTest {
     private var isLoading by mutableStateOf(false)
     private var isConfirmed by mutableStateOf(false)
     private var confirms by mutableStateOf<Any?>(null)
+
+    /** Another gesture, as of the sheet around the button, takes the pointer over. */
+    private var isTakenOver = false
 
     @Test
     fun `a released swipe is reported before its animation confirms it`() {
@@ -224,6 +230,7 @@ class SwipeToConfirmTest {
     fun `a circle caught on its way back has to be swiped all the way again`() {
         confirms = "10 to Ann"
         render(isAccepted = true)
+        val ready = circleColor()
         drag()
         confirms = "20 to Ann"
         composeRule.waitForIdle()
@@ -238,9 +245,12 @@ class SwipeToConfirmTest {
             down(center)
             moveBy(Offset(x = viewConfiguration.touchSlop + 1f, y = 0f))
             repeat(5) { moveBy(Offset(x = rest.toPx() / 5, y = 0f)) }
-            up()
         }
         composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        // The rest of the track can no longer complete the swipe
+        assertNotEquals(ready, circleColor(at = progress.floatValue))
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
         composeRule.waitForIdle()
         assertEquals(emptyList(), calls)
         assertEquals(0f, progress.floatValue)
@@ -253,6 +263,7 @@ class SwipeToConfirmTest {
     @Test
     fun `a circle left at the end goes back at the next touch and confirms nothing`() {
         render(isAccepted = true)
+        val ready = circleColor()
         swipe()
         composeRule.waitForIdle()
         assertEquals(1f, progress.floatValue)
@@ -260,8 +271,10 @@ class SwipeToConfirmTest {
         composeRule.onNodeWithTag("GRAB").performTouchInput {
             down(center)
             repeat(3) { moveBy(Offset(x = -10.dp.toPx(), y = 0f)) }
-            up()
         }
+        composeRule.waitForIdle()
+        assertNotEquals(ready, circleColor(at = progress.floatValue))
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
         composeRule.waitForIdle()
 
         assertEquals(listOf("release", "confirm"), calls)
@@ -321,10 +334,28 @@ class SwipeToConfirmTest {
         assertEquals(emptyList(), calls)
     }
 
-    /** The circle at its start, below the icon. */
-    private fun circleColor(): Color {
+    @Test
+    fun `the button stays off under a finger whose drag is taken over`() {
+        render(isAccepted = true)
+        val ready = circleColor()
+        drag()
+
+        isTakenOver = true
+        composeRule.onNodeWithTag("GRAB").performTouchInput { moveBy(Offset(x = 10.dp.toPx(), y = 0f)) }
+        composeRule.waitForIdle()
+        assertEquals(0f, progress.floatValue)
+        assertNotEquals(ready, circleColor())
+
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+        composeRule.waitForIdle()
+        assertEquals(ready, circleColor())
+        assertEquals(emptyList(), calls)
+    }
+
+    /** The circle below the icon, [at] that part of its way. */
+    private fun circleColor(at: Float = 0f): Color {
         val pixels = composeRule.onNodeWithTag("SWIPE").captureToImage().toPixelMap()
-        val x = with(composeRule.density) { 38.dp.roundToPx() }
+        val x = with(composeRule.density) { (38.dp + TRACK * at).roundToPx() }
         val y = with(composeRule.density) { 56.dp.roundToPx() }
         return pixels[x, y]
     }
@@ -351,21 +382,32 @@ class SwipeToConfirmTest {
     private fun render(isAccepted: Boolean) {
         composeRule.setContent {
             AppThemeSurface {
-                SwipeToConfirm(
-                    onConfirm = { calls += "confirm" },
-                    modifier = Modifier
-                        .width(WIDTH)
-                        .testTag("SWIPE"),
-                    onRelease = {
-                        calls += "release"
-                        isAccepted
-                    },
-                    enabled = isEnabled,
-                    loading = isLoading,
-                    confirmed = isConfirmed,
-                    confirms = confirms,
-                    progress = progress,
-                )
+                Box(
+                    modifier = Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (isTakenOver) event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                ) {
+                    SwipeToConfirm(
+                        onConfirm = { calls += "confirm" },
+                        modifier = Modifier
+                            .width(WIDTH)
+                            .testTag("SWIPE"),
+                        onRelease = {
+                            calls += "release"
+                            isAccepted
+                        },
+                        enabled = isEnabled,
+                        loading = isLoading,
+                        confirmed = isConfirmed,
+                        confirms = confirms,
+                        progress = progress,
+                    )
+                }
             }
         }
     }
