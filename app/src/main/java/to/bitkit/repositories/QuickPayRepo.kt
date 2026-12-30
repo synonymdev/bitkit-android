@@ -11,12 +11,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -95,10 +94,12 @@ class QuickPayRepo @Inject constructor(
     private val unackedFailures = ConcurrentHashMap<String, Throwable>()
     private val settingsCommands = Channel<Pair<SettingsCommand, WalletSession>>(Channel.UNLIMITED)
 
-    private val _unhandledFailures = MutableSharedFlow<Throwable>(extraBufferCapacity = 8)
+    private val _unhandledFailures = MutableSharedFlow<Pair<Throwable, WalletSession>>(extraBufferCapacity = 8)
 
-    /** Failures delivered to a session but never handled by its UI before detach. */
-    val unhandledFailures: SharedFlow<Throwable> = _unhandledFailures.asSharedFlow()
+    /** Failures delivered to a session but never handled by its UI before detach, none of a wiped wallet's. */
+    val unhandledFailures: Flow<Throwable> = _unhandledFailures
+        .filterNot { (_, session) -> session.isEnded }
+        .map { (failure, _) -> failure }
 
     private val _pendingSettingsChange = MutableStateFlow<QuickPayAuthorization?>(null)
 
@@ -803,9 +804,10 @@ class QuickPayRepo @Inject constructor(
     }
 
     private suspend fun detachSession(sessionId: String) {
+        val session = WalletSession.ofCaller ?: walletSessions.current
         mutex.withLock {
             sessionFlows.remove(sessionId)
-            unackedFailures.remove(sessionId)?.let { _unhandledFailures.tryEmit(it) }
+            unackedFailures.remove(sessionId)?.let { _unhandledFailures.tryEmit(it to session) }
             val op = opsByKey.values.firstOrNull { it.sessionId == sessionId } ?: return@withLock
             if (op.sessionId != sessionId) return@withLock
             op.sessionId = null
