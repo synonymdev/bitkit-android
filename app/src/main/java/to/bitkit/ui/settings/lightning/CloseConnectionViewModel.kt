@@ -82,7 +82,7 @@ class CloseConnectionViewModel @Inject constructor(
                     _uiState.update { it.copy(isLoading = false) }
                 }
             )
-        }
+        }.invokeOnCompletion { _uiState.update { it.copy(isLoading = false) } }
     }
 }
 

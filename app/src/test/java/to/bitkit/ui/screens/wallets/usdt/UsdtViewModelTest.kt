@@ -198,6 +198,26 @@ class UsdtViewModelTest : BaseUnitTest() {
         assertEquals(UsdtSendState(), viewModel.state.value)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a quote still loading when its wallet is wiped shows nothing`() = test {
+        val viewModel = createViewModel(walletState = UsdtWalletState(address = "sender"))
+        val loaded = CompletableDeferred<Unit>()
+        whenever { repo.quote(any(), any(), any(), anyOrNull()) }.doSuspendableAnswer {
+            loaded.await()
+            Result.success(quote)
+        }
+        viewModel.quote(quote.recipient, "1", quote.destination)
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.busy)
+
+        walletSessions.end()
+        loaded.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(UsdtSendState(), viewModel.state.value)
+    }
+
     @Test
     fun `settled payment rejects replacement quotes until explicitly edited`() = test {
         val viewModel = createViewModel(walletState = UsdtWalletState(address = "sender"))

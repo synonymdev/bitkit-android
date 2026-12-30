@@ -361,6 +361,7 @@ class SparkRepo @Inject constructor(
                 if (syncActivities(settleJournal = synced)) hasSyncedActivities = true
             }
         }.onFailure {
+            if (it is WalletSessionEnded) throw it
             Logger.error("Failed to start Spark wallet", it, context = TAG)
             _state.update { it.copy(hasStartFailed = true) }
         }
@@ -860,6 +861,7 @@ class SparkRepo @Inject constructor(
                 }
             }
         }.onFailure {
+            if (it is WalletSessionEnded) throw it
             if (it is PaymentAbortedBeforeSend || it is ServiceError.PaymentStoppedAtSubmission) {
                 Logger.debug("Aborted Spark invoice pay before send", context = TAG)
             } else {
@@ -1744,6 +1746,7 @@ class SparkRepo @Inject constructor(
                 isSendingUsdt.set(false)
             }
         }.onFailure {
+            if (it is WalletSessionEnded) throw it
             Logger.error("Failed to send USDT from Spending", it, context = TAG)
         }
     }

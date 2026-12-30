@@ -63,7 +63,6 @@ import kotlin.time.Instant
 /** What a wallet started, over the real [SparkService], once it was wiped and the next wallet connected. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SparkWipeTest : BaseUnitTest() {
-    private val walletSessions = WalletSessions()
     private companion object {
         const val INVOICE = "lnbc1old"
         val PAYMENT_HASH = "ab".repeat(32)
@@ -73,6 +72,8 @@ class SparkWipeTest : BaseUnitTest() {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    private val walletSessions = WalletSessions()
 
     private val now = Instant.fromEpochSeconds(1_800_000_000)
     private val clock = object : Clock {

@@ -264,6 +264,7 @@ class SparkExitRepo @Inject constructor(
         for (entry in watched) {
             val utxos = runSuspendCatching { chain.utxos(entry.address) }.getOrNull() ?: continue
             val sats = utxos.fold(0uL) { sum, utxo -> sum.safe() + utxo.value.safe() }
+            WalletSession.requireCallerActive()
             runCatching { earlierAddressStore.updateSats(entry.address, sats) }
                 .onSuccess { listed -> _state.update { it.copy(earlierAddresses = listed) } }
         }
@@ -1526,6 +1527,7 @@ class SparkExitRepo @Inject constructor(
             val sats = chain.utxos(address).fold(0uL) { sum, utxo -> sum.safe() + utxo.value.safe() }
             if (sats == 0uL) continue
             val path = SparkExitFundingKey.path(index.toInt(), Env.network)
+            WalletSession.requireCallerActive()
             // A failed write throws here, so the restore stays pending and the address is looked for again.
             val listedNow = earlierAddressStore.add(
                 SparkExitEarlierAddress(address, path, SparkExitEarlierAddress.Kind.KEPT_CHANGE, sats, clock.nowMs())

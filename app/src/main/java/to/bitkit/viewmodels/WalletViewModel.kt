@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.PeerDetails
@@ -38,6 +39,7 @@ import to.bitkit.data.ConnectionRecoveryOwnerChanged
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WalletResetRecovery
+import to.bitkit.data.WalletSessions
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.nowTimestamp
@@ -94,11 +96,9 @@ class WalletViewModel @Inject constructor(
     private val wipeCoordinator: WipeCoordinator,
     private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
     private val nodeServiceFgState: NodeServiceFgState,
+    private val walletSessions: WalletSessions,
     sparkRepo: SparkRepo,
 ) : ViewModel() {
-    /** Ends every process-wide job, for work of a wiped wallet that does not stop. */
-    internal var relaunchApp: () -> Unit = { context.relaunchApp() }
-
     companion object {
         private const val TAG = "WalletViewModel"
         private val TIMEOUT_RESTORE_WAIT = 30.seconds
@@ -108,6 +108,9 @@ class WalletViewModel @Inject constructor(
         private val START_RETRY_BACKOFF_MAX = 1.minutes
         private const val START_RETRY_BACKOFF_MAX_DOUBLINGS = 5
     }
+
+    /** Ends every process-wide job, for work of a wiped wallet that does not stop. */
+    internal var relaunchApp: () -> Unit = { context.relaunchApp() }
 
     val lightningState = lightningRepo.lightningState
     val sparkState = sparkRepo.state
@@ -660,28 +663,30 @@ class WalletViewModel @Inject constructor(
         if (!pubkySwapsRouteRepo.isEnabled) return
         // One restore watches the contacts at a time; a wipe ends it.
         pubkySwapsRestoreJob?.cancel()
-        pubkySwapsRestoreJob = viewModelScope.launch(bgDispatcher) {
-            pubkySwapsRouteRepo.restoredSwaps().collect { swaps ->
-                Logger.info(
-                    "Restored '${swaps.restored.size}' Pubky Swaps routes, '${swaps.known.size}' known",
-                    context = TAG,
-                )
-                // A known swap keeps the destination it was committed with, such as the contact, so it is driven
-                // silently.
-                swaps.known.forEach { launch { pubkySwapsRouteRepo.awaitClaim(it) } }
-                swaps.restored.forEach { swapId ->
-                    launch {
-                        pubkySwapsRouteRepo.awaitClaim(swapId).onSuccess {
-                            // The claim also opens the received sheet above the toasts: stay until dismissed, with
-                            // later toasts waiting behind, so the user still sees why the money came back once that
-                            // sheet closes.
-                            ToastEventBus.send(
-                                type = Toast.ToastType.INFO,
-                                title = context.getString(R.string.wallet__swap_route_restored_title),
-                                description = context.getString(R.string.wallet__swap_route_restored_text),
-                                autoHide = false,
-                                interruptible = false,
-                            )
+        pubkySwapsRestoreJob = walletSessions.launchIn(viewModelScope) {
+            withContext(bgDispatcher) {
+                pubkySwapsRouteRepo.restoredSwaps().collect { swaps ->
+                    Logger.info(
+                        "Restored '${swaps.restored.size}' Pubky Swaps routes, '${swaps.known.size}' known",
+                        context = TAG,
+                    )
+                    // A known swap keeps the destination it was committed with, such as the contact, so it is driven
+                    // silently.
+                    swaps.known.forEach { launch { pubkySwapsRouteRepo.awaitClaim(it) } }
+                    swaps.restored.forEach { swapId ->
+                        launch {
+                            pubkySwapsRouteRepo.awaitClaim(swapId).onSuccess {
+                                // The claim also opens the received sheet above the toasts: stay until dismissed, with
+                                // later toasts waiting behind, so the user still sees why the money came back once that
+                                // sheet closes.
+                                ToastEventBus.send(
+                                    type = Toast.ToastType.INFO,
+                                    title = context.getString(R.string.wallet__swap_route_restored_title),
+                                    description = context.getString(R.string.wallet__swap_route_restored_text),
+                                    autoHide = false,
+                                    interruptible = false,
+                                )
+                            }
                         }
                     }
                 }

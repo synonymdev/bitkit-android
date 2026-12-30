@@ -26,10 +26,10 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNot
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -37,6 +37,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentStatus
+import to.bitkit.data.WalletSession
 import to.bitkit.data.WalletSessions
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
@@ -238,8 +239,11 @@ class PaykitAllowanceExecutor @Inject constructor(
 
     /** Requests whose live attempt already sent its acceptance on failure, so autoPay does not send it again. */
     private val acceptanceSentRequestIds = ConcurrentHashMap.newKeySet<PaykitPaymentRequestId>()
-    private val _events = MutableSharedFlow<PaykitAllowanceEvent>(extraBufferCapacity = 16)
-    val events: SharedFlow<PaykitAllowanceEvent> = _events.asSharedFlow()
+    private val _events = MutableSharedFlow<Pair<PaykitAllowanceEvent, WalletSession>>(extraBufferCapacity = 16)
+
+    /** Leaves out what a wallet wiped meanwhile still announced. */
+    val events: Flow<PaykitAllowanceEvent> = _events.filterNot { (_, session) -> session.isEnded }.map { it.first }
+
     private val _spendBackups = Channel<Unit>(Channel.CONFLATED)
 
     /** Fires when an automatic payment is about to leave the wallet. Conflated, so a busy collector never loses one. */
@@ -650,11 +654,15 @@ class PaykitAllowanceExecutor @Inject constructor(
             PaymentOutcome.UNKNOWN -> Stage.UNKNOWN
         }
         val before = applyJournalStage(attemptId, stage, identity)
-        _events.tryEmit(PaykitAllowanceEvent.LedgerChanged)
+        announce(PaykitAllowanceEvent.LedgerChanged)
         if (outcome == PaymentOutcome.FAILED && before?.isAutomatic == true) {
             sendQueuedAcceptance(before)
             if (attemptId in liveAttemptIds) acceptanceSentRequestIds.add(before.requestId)
         }
+    }
+
+    private fun announce(event: PaykitAllowanceEvent) {
+        _events.tryEmit(event to (WalletSession.ofCaller ?: walletSessions.current))
     }
 
     /**
@@ -695,7 +703,7 @@ class PaykitAllowanceExecutor @Inject constructor(
         if (entry.isPaidAutomaticallyBy(stage)) {
             val paymentId = entry.paymentHash?.lowercase() ?: entry.transactionId
             if (paymentId != null) {
-                _events.tryEmit(
+                announce(
                     PaykitAllowanceEvent.PaidAutomatically(entry.requestId.counterparty, entry.amountSats, paymentId),
                 )
             }
@@ -1358,7 +1366,7 @@ class PaykitAllowanceExecutor @Inject constructor(
             isNew = request.paymentRequestId !in state.notifiedRequestIds
             state.copy(notifiedRequestIds = state.notifiedRequestIds + request.paymentRequestId)
         }
-        if (isNew) _events.tryEmit(PaykitAllowanceEvent.LimitReached(request.counterparty, request.amount.atomic))
+        if (isNew) announce(PaykitAllowanceEvent.LimitReached(request.counterparty, request.amount.atomic))
     }
 
     // endregion

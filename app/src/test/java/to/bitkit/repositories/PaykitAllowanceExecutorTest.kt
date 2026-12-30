@@ -113,6 +113,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
     private val nodeStatuses = mutableMapOf<String, PaymentStatus>()
     private var nodeListsPayments = true
     private val events = mutableListOf<PaykitAllowanceEvent>()
+    private val walletSessions = WalletSessions()
     private lateinit var sut: PaykitAllowanceExecutor
 
     @Before
@@ -127,7 +128,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             store = PaykitAllowanceStore(keychain),
             payer = payer,
             clock = clock,
-            walletSessions = WalletSessions(),
+            walletSessions = walletSessions,
             accountingAmount = { _, _ -> amount },
         )
     }
@@ -585,6 +586,28 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             listOf<PaykitAllowanceEvent>(PaykitAllowanceEvent.LimitReached(fixtures.counterpartyKey, 1_000uL)),
             events
         )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a notice still queued when its wallet is wiped is never shown`() = test {
+        val shown = CompletableDeferred<Unit>()
+        backgroundScope.launch {
+            sut.events.collect {
+                events += it
+                shown.await()
+            }
+        }
+        candidates = listOf(candidate(blocked = AllowanceAccountingBlock.SharedRule("amount_outside_range")))
+        val allowances = listOf(fixtures.allowance(perPaymentMaxSats = 500uL))
+        sut.autoPay(fixtures.paymentRequest(), allowances, identity)
+        sut.autoPay(fixtures.paymentRequest(id = "queued"), allowances, identity)
+
+        walletSessions.end()
+        shown.complete(Unit)
+        runCurrent()
+
+        assertEquals(1, events.size)
     }
 
     @Test

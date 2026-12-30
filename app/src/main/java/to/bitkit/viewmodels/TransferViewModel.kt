@@ -19,7 +19,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.ChannelDetails
 import to.bitkit.R
@@ -113,7 +112,7 @@ class TransferViewModel @Inject constructor(
         _sparkWithdrawFeeSats.update { null }
         _isSparkWithdrawTooSmall.update { false }
         _isSparkFeePricing.update { true }
-        val job = viewModelScope.launch {
+        val job = walletSessions.launchIn(viewModelScope) {
             val address = sparkWithdrawAddress()
             val result = address?.let {
                 withTimeoutOrNull(SPARK_FEE_TIMEOUT) { sparkRepo.estimateWithdrawAllFeeSats(it) }

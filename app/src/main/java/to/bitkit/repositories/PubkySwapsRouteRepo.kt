@@ -39,6 +39,7 @@ import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
+import to.bitkit.data.WalletSession
 import to.bitkit.data.WalletSessions
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
@@ -376,9 +377,10 @@ class PubkySwapsRouteRepo @Inject constructor(
 
     private fun advanceInBackground(swapId: String) {
         if (advancing.containsKey(swapId) || swapId in dropped) return
+        val session = WalletSession.ofCaller ?: walletSessions.current
         val loop = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                walletSessions.runBound { awaitConfirmation(swapId) }
+                walletSessions.runWithin(session) { awaitConfirmation(swapId) }
             } finally {
                 advancing.remove(swapId, coroutineContext.job)
             }

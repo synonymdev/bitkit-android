@@ -11,7 +11,6 @@ import com.synonym.paykit.PaymentOutcome
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -192,7 +191,7 @@ class PaykitAllowanceRepo @Inject constructor(
      */
     val automaticPaymentPause: StateFlow<PaykitAllowancePause?> = _automaticPaymentPause.asStateFlow()
 
-    val events: SharedFlow<PaykitAllowanceEvent> = executor.events
+    val events: Flow<PaykitAllowanceEvent> = executor.events
 
     private val _offersToAnnounce = MutableStateFlow<List<PaykitAllowanceEntry>>(emptyList())
     private val announcedOfferKeys = ConcurrentHashMap.newKeySet<String>()

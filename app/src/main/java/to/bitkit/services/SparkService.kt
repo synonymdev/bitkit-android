@@ -213,7 +213,8 @@ class SparkService @Inject constructor(
             else -> false
         }
 
-    val isConnected: Boolean get() = sdk != null
+    /** Whether a wallet is connected whose session goes on; after a failed wipe the next connect binds it again. */
+    val isConnected: Boolean get() = sdk != null && sdkSession?.isEnded == false
 
     /** Cross-chain sends run where [configure] registers their provider: on mainnet. */
     val isCrossChainEnabled: Boolean get() = sparkNetwork() == SparkNetwork.MAINNET

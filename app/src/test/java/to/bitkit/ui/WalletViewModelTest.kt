@@ -46,6 +46,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WalletResetRecovery
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.hasPendingWalletRestore
@@ -121,6 +122,7 @@ class WalletViewModelTest : BaseUnitTest() {
 
     private val activity = mock<Activity>()
     private val nodeServiceFgState = NodeServiceFgState()
+    private val walletSessions = WalletSessions()
 
     @After
     fun tearDown() {
@@ -168,6 +170,7 @@ class WalletViewModelTest : BaseUnitTest() {
         wipeCoordinator = wipeCoordinator,
         pubkySwapsRouteRepo = pubkySwapsRouteRepo,
         nodeServiceFgState = nodeServiceFgState,
+        walletSessions = walletSessions,
         sparkRepo = sparkRepo,
     )
 
@@ -534,6 +537,7 @@ class WalletViewModelTest : BaseUnitTest() {
             wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
+            walletSessions = walletSessions,
             sparkRepo = sparkRepo,
         )
         advanceUntilIdle()
@@ -565,6 +569,7 @@ class WalletViewModelTest : BaseUnitTest() {
             wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
+            walletSessions = walletSessions,
             sparkRepo = sparkRepo,
         )
 
@@ -2101,6 +2106,7 @@ class WalletViewModelTest : BaseUnitTest() {
             wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
+            walletSessions = walletSessions,
             sparkRepo = sparkRepo,
         )
 
@@ -2175,6 +2181,7 @@ class WalletViewModelTest : BaseUnitTest() {
             wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
+            walletSessions = walletSessions,
             sparkRepo = sparkRepo,
         )
 
@@ -2236,6 +2243,7 @@ class WalletViewModelTest : BaseUnitTest() {
             wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
+            walletSessions = walletSessions,
             sparkRepo = sparkRepo,
         )
 
@@ -2279,6 +2287,7 @@ class WalletViewModelTest : BaseUnitTest() {
             wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
+            walletSessions = walletSessions,
             sparkRepo = sparkRepo,
         )
 
@@ -2374,6 +2383,7 @@ class WalletViewModelTest : BaseUnitTest() {
             wipeCoordinator = wipeCoordinator,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             nodeServiceFgState = nodeServiceFgState,
+            walletSessions = walletSessions,
             sparkRepo = sparkRepo,
         )
         advanceUntilIdle()
@@ -2410,6 +2420,7 @@ class WalletViewModelTest : BaseUnitTest() {
         wipeCoordinator = wipeCoordinator,
         pubkySwapsRouteRepo = pubkySwapsRouteRepo,
         nodeServiceFgState = nodeServiceFgState,
+        walletSessions = walletSessions,
         sparkRepo = sparkRepo,
     )
 
