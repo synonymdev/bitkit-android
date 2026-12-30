@@ -282,6 +282,7 @@ class PaykitWalletRequestsTest {
         underWay: PaykitActionsUnderWay = PaykitActionsUnderWay(),
         storeWrites: StateFlow<Long> = MutableStateFlow(0L),
         readContacts: suspend () -> List<String> = { savedContacts },
+        openCheck: () -> () -> Boolean = { { true } },
     ) = PaykitWalletRequests(
         wallet = openWallet,
         orders = orders,
@@ -315,6 +316,7 @@ class PaykitWalletRequestsTest {
         isReconciledSinceLoss = isReconciledSinceLoss,
         underWay = underWay,
         storeWrites = storeWrites,
+        openCheck = openCheck,
     )
 
     private suspend fun PaykitWalletRequests.pay(id: RequestId, plan: PaykitPaymentPlan): PaykitPayResult =
@@ -2929,6 +2931,24 @@ class PaykitWalletRequestsTest {
         sut.onRead(wallet, receiveReport())
         sut.afterReceive(wallet)
         assertFailsWith<OnchainSendBlockedError> { checkMadeBefore() }
+    }
+
+    @Test
+    fun `a payment waiting for the node stays here once its wallet closed, also when it kept its store`() = runTest {
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        var closes = 0
+        sut = createSut(openCheck = { closes.let { before -> { closes == before } } })
+        val retry = PaykitSavingsRetry(sut, mock(), mock(), Clock.System)
+        paysInDoubt(request(1, OneTimeRequestStatus.MAY_BE_PAID))
+        val ends = mapOf<String, () -> Unit>("kept" to { closes++ }, "replaced" to { sut.onStoreReplaced() })
+        for ((store, end) in ends) {
+            val check = retry.submissionCheck(refusedPaykitSend("attempt"))
+            check()
+
+            end()
+
+            assertFailsWith<OnchainSendBlockedError>(store) { check() }
+        }
     }
 
     @Test

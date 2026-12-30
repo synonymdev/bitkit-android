@@ -3184,7 +3184,6 @@ class PaykitWalletService @Inject constructor(
     internal fun paymentMethod(
         usdt: PaykitUsdtRail? = usdtRail.get().takeIf { Env.isUsdtEnabled },
     ): PaykitWalletPaymentMethod {
-        val closesBefore = closes.get()
         return PaykitWalletPaymentMethod(
             rails = rails.get(),
             usdt = usdt,
@@ -3197,9 +3196,18 @@ class PaykitWalletService @Inject constructor(
                     ?.let { usdtContacts.get().set(received.transfer, it, proof.payee) }
             },
             onVerified = { attemptId, payments, usdt -> requests.get().onPaymentVerified(attemptId, payments, usdt) },
-            // One that is no longer in use can stay open for a while, as for the store's last backup.
-            isWalletOpen = { isInUse && closes.get() == closesBefore },
+            isWalletOpen = openCheck(),
         )
+    }
+
+    /**
+     * Answers from now on whether a payment of the wallet that is open now, or opens next, may still go out: until
+     * a stop begins, also one that lets the wallet open again, and only while it is in use. One that is no longer in
+     * use can stay open for a while, as for the store's last backup.
+     */
+    fun openCheck(): () -> Boolean {
+        val closesBefore = closes.get()
+        return { isInUse && closes.get() == closesBefore }
     }
 
     // The session Ring granted the app of the open wallet, once the identity's own took its place.
