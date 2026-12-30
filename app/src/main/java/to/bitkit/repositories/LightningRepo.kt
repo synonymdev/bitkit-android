@@ -3898,6 +3898,9 @@ class LightningRepo @Inject constructor(
     /** Waits while the balance that a completed Spark send left is still being read. */
     suspend fun awaitSparkBalanceAfterSend() = sparkRepo.awaitBalanceAfterSend()
 
+    /** Whether [awaitSparkBalanceAfterSend] would wait now. */
+    fun isReadingSparkBalanceAfterSend(): Boolean = sparkRepo.isReadingBalanceAfterSend()
+
     /** Whether Spark can receive, which it does without the node. */
     fun canReceiveWithSpark(): Boolean = sparkRepo.canReceive()
 

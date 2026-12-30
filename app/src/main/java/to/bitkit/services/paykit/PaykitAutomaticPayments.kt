@@ -150,7 +150,10 @@ class PaykitAutomaticPayments internal constructor(
         fun isReady(sats: ULong): Boolean
         fun canSend(sats: ULong): Boolean
 
-        /** Waits while what the last payment left isn't read yet, so that [canSend] goes by it. */
+        /** Whether what the last payment left is still being read, so that [canSend] doesn't go by it yet. */
+        fun isReadingBalance(): Boolean
+
+        /** Returns once [isReadingBalance] is over, however long that takes. */
         suspend fun awaitBalance()
     }
 
@@ -198,6 +201,8 @@ class PaykitAutomaticPayments internal constructor(
             lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()
 
         override fun canSend(sats: ULong): Boolean = lightningRepo.get().canSend(sats)
+
+        override fun isReadingBalance(): Boolean = lightningRepo.get().isReadingSparkBalanceAfterSend()
 
         override suspend fun awaitBalance() = lightningRepo.get().awaitSparkBalanceAfterSend()
 
@@ -1114,8 +1119,16 @@ class PaykitAutomaticPayments internal constructor(
         }
         val (ready, notReady) = fitting.partition { it.isReadyToPay }
         for (allowance in ready) {
-            val result = requests().payUnderAllowance(request, allowance.id, sats, isAppOnScreen) {
-                stillPays(allowance, request, sats, it)
+            var isBalanceOld = false
+            val result = requests().payUnderAllowance(request, allowance.id, sats, isAppOnScreen) { payer ->
+                val isStillPaid = stillPays(allowance, request, sats, payer)
+                isBalanceOld = isStillPaid == null
+                isStillPaid == true
+            }
+            if (isBalanceOld) {
+                // Only now that it gave up its turn, for which every other payment and preview waits.
+                lightning.awaitBalance()
+                return payUnderFirst(request, sats, fitting)
             }
             if (result != PaykitAutomaticPayResult.LIMIT_REACHED) return result
         }
@@ -1126,20 +1139,21 @@ class PaykitAutomaticPayments internal constructor(
     // rest has waited for the wallet, as a read can bring its removal meanwhile, and then the sign-in and the screen,
     // as Pubky Ring can end the one, and the user leave the other, while that takes. What doesn't wait comes last:
     // whether they were removed, or the user began to delete them or signed out, by the time of the answers, and what
-    // a payment by hand left, as one can have ended since.
+    // a payment by hand left, as one can have ended since. Null while that is still being read, which isn't waited for
+    // here: whatever else pays or previews waits for this answer.
     private suspend fun stillPays(
         allowance: PaykitAllowance,
         request: PaykitIncomingRequest,
         sats: ULong,
         wallet: NativeWallet,
-    ): Boolean {
-        // First, so that all that is asked here is asked after it.
-        lightning.awaitBalance()
+    ): Boolean? {
         val paying = payingAllowances()
-        return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
-            wallet.isContactNow(allowance.counterparty) == true && !isSessionRefused() && isAppOnScreen.first() &&
-            journal.read().covers(allowance, request) && !isLeaving(allowance.counterparty) && wallet === wallet() &&
-            canPay(sats) && isReconciled(wallet)
+        val isStillCovered = paying.any { it.id == allowance.id && it.isReadyToPay } &&
+            isStillUnanswered(request, paying) && wallet.isContactNow(allowance.counterparty) == true &&
+            !isSessionRefused() && isAppOnScreen.first() && journal.read().covers(allowance, request) &&
+            !isLeaving(allowance.counterparty) && wallet === wallet()
+        if (isStillCovered && lightning.isReadingBalance()) return null
+        return isStillCovered && canPay(sats) && isReconciled(wallet)
     }
 
     // For good: a limit that frees up later never pays a request the user was asked about.

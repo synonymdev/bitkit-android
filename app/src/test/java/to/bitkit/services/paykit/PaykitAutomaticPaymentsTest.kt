@@ -229,8 +229,13 @@ class PaykitAutomaticPaymentsTest {
         override fun isNodeRunning() = nodeRuns
         override fun isReady(sats: ULong) = isReady
         override fun canSend(sats: ULong) = sats <= funds
-        var onAwaitBalance: suspend () -> Unit = {}
-        override suspend fun awaitBalance() = onAwaitBalance()
+        var isReading = false
+        var onRead: suspend () -> Unit = {}
+        override fun isReadingBalance() = isReading
+        override suspend fun awaitBalance() {
+            if (isReading) onRead()
+            isReading = false
+        }
     }
 
     @After
@@ -4003,10 +4008,10 @@ class PaykitAutomaticPaymentsTest {
         val changes = listOf<Pair<() -> Unit, () -> Unit>>(
             { payingWallet.funds = 10uL } to { payingWallet.funds = 1_000_000uL },
             // What it left is read only after its end.
-            { payingWallet.onAwaitBalance = { payingWallet.funds = 10uL } } to {
-                payingWallet.onAwaitBalance = {}
-                payingWallet.funds = 1_000_000uL
-            },
+            {
+                payingWallet.isReading = true
+                payingWallet.onRead = { payingWallet.funds = 10uL }
+            } to { payingWallet.funds = 1_000_000uL },
             { isReconciled = false } to { isReconciled = true },
         )
         changes.forEachIndexed { index, (change, undo) ->
@@ -4031,6 +4036,41 @@ class PaykitAutomaticPaymentsTest {
             paid.clear()
             received.clear()
         }
+    }
+
+    @Test
+    fun `previews and payments by hand don't wait for the balance that an automatic payment waits for`() = runTest {
+        val balance = CompletableDeferred<Unit>()
+        payingWallet.onRead = { balance.await() }
+        var hasBegun = false
+        // Another payment ends as this one is asked for the last time, which is once its plan is staged.
+        val isOnScreen = flow {
+            if (!hasBegun && plans.current != null) {
+                hasBegun = true
+                payingWallet.isReading = true
+            }
+            emit(true)
+        }
+        running = Running { createSut(isAppOnScreen = isOnScreen) }
+        startPaying()
+        val request = receive(1)
+
+        val pass = startPass()
+        val isWaiting = hasBegun && pass.isActive
+        val preview = launchNow { plans.previewing(PaykitPreview()) {} }
+        val byHand = payOtherByHand {}
+        val arePast = listOf(preview, byHand).map { it.isCompleted }
+        // A sign-out waits for a payment without an answer.
+        val holdsSignOut = requests.hasUnansweredPayment
+        val paidBefore = paid.toList()
+        balance.complete(Unit)
+        pass.join()
+
+        assertTrue(isWaiting)
+        assertEquals(listOf(true, true), arePast)
+        assertFalse(holdsSignOut)
+        assertEquals(emptyList(), paidBefore)
+        assertEquals(listOf(request), paid.map { it.first })
     }
 
     @Test

@@ -627,7 +627,10 @@ class SparkRepo @Inject constructor(
 
     fun canSend(amountSats: ULong): Boolean = _state.value.canSend(amountSats)
 
-    /** Waits while the balance that a completed send left is still being read, also when that read then fails. */
+    /** Whether the balance that a completed send left is still being read. */
+    fun isReadingBalanceAfterSend(): Boolean = isReadingAfterSend.value
+
+    /** Waits while [isReadingBalanceAfterSend], also when that read then fails. */
     suspend fun awaitBalanceAfterSend() {
         isReadingAfterSend.first { !it }
     }

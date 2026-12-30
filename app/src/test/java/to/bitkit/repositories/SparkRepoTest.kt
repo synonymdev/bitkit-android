@@ -3595,6 +3595,7 @@ class SparkRepoTest : BaseUnitTest() {
         runCurrent()
         val next = launch { sut.awaitBalanceAfterSend() }
         runCurrent()
+                assertEquals("told", steps.last())
         assertTrue(next.isCompleted)
     }
 
