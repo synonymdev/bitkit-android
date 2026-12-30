@@ -62,6 +62,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -5328,8 +5329,27 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(PaykitCoveredOnWake(mayCover = setOf(covered, other.key)), onWake())
         onListed = { throw PaykitRequestsError.WalletPaused() }
         assertFailsWith<PaykitRequestsError.WalletPaused> { onWake() }
+        onListed = {}
+        whenever(allowances.listed(any(), any())).doSuspendableAnswer { awaitCancellation() }
+        val startedAt = currentTime
+        val held = withTimeoutOrNull(1.minutes) { onWake() }
+        assertEquals(PaykitCoveredOnWake(mayCover = setOf(covered, other.key)), held)
+        assertEquals(PaykitWakeRead.REST_TIMEOUT, (currentTime - startedAt).milliseconds)
         isEnabled.value = false
         assertEquals(PaykitCoveredOnWake(), onWake())
+    }
+
+    @Test
+    fun `a push message is read only once the look before it is done, however long that takes`() = runTest {
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler)
+        openWallet = { null }
+        isOpenAside = true
+        whenever(allowances.listed(any(), any())).doSuspendableAnswer { awaitCancellation() }
+
+        assertNull(withTimeoutOrNull(PaykitWakeRead.TIMEOUT) { requests.receiveAside(nativeWallet) })
+
+        verify(nativeWallet, never()).receive()
+        assertTrue(journal.read().hasMissedLook)
     }
 
     @Test

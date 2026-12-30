@@ -182,6 +182,7 @@ import to.bitkit.models.msatFloorOf
 import to.bitkit.models.safe
 import to.bitkit.models.sanitizedDeeplinkLogValue
 import to.bitkit.models.sanitizedQrLogValue
+import to.bitkit.models.satsToMsat
 import to.bitkit.models.toActivityFilter
 import to.bitkit.models.toLdkNetwork
 import to.bitkit.models.toTxType
@@ -247,6 +248,7 @@ import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceEvent
 import to.bitkit.services.paykit.PaykitAllowanceNotice
 import to.bitkit.services.paykit.PaykitAutomaticPayments
+import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitContactPayment
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitFirstPayment
@@ -3574,6 +3576,7 @@ class AppViewModel @Inject constructor(
             ?.takeIf { it > 0uL && payment.request == null }
         return PaykitRouteUi(
             lightningSats = contactSats ?: lightning?.sats?.takeIf { invoice != null || lnurl != null },
+            requestMsats = lightning?.takeIf { payment.request != null }?.let { PaykitBitcoin.msats(it.amount) },
             onchainSats = destination(PaykitMethodAttempt.Rail.ONCHAIN)?.sats,
             usdtUnits = destination(PaykitMethodAttempt.Rail.USDT)?.usdtUnits,
             invoice = invoice,
@@ -3850,8 +3853,7 @@ class AppViewModel @Inject constructor(
         val asked = route.lightningSats ?: route.onchainSats ?: 0uL
         val isBalanceShort = quote is PaykitSpendingQuote.BalanceShort || !canSpendingCover(route, asked)
         val lnurl = route.lnurl
-        if (!isBalanceShort && lnurl != null && !lnurl.accepts(asked)) {
-            validateLnurlAmount(lnurl, asked)
+        if (!isBalanceShort && lnurl != null && !validateLnurlAmount(lnurl, route.requestMsats ?: satsToMsat(asked))) {
             return
         }
         val isSettling = quote is PaykitSpendingQuote.WithdrawalSettling
@@ -5316,7 +5318,7 @@ class AppViewModel @Inject constructor(
         // Spending may still reach a contact on-chain when its LNURL refuses the amount, so its route decides.
         if (activeContactPayment == null &&
             payLnurl is LnurlParams.LnurlPay && _sendUiState.value.payMethod == SendMethod.LIGHTNING &&
-            !validateLnurlAmount(payLnurl, _sendUiState.value.amount)
+            !validateLnurlAmount(payLnurl, satsToMsat(_sendUiState.value.amount))
         ) {
             return
         }
@@ -5353,20 +5355,19 @@ class AppViewModel @Inject constructor(
         return !state.isAmountlessLightningInvoice || (!state.awaitsSparkMaxFee && validateAmount(state.amount))
     }
 
-    /** Shows [lnurl]'s too-low or too-high toast when [amount] is outside its limits; true when it accepts it. */
-    private suspend fun validateLnurlAmount(lnurl: LnurlParams.LnurlPay, amount: ULong): Boolean {
-        val minSendable = lnurl.data.minSendableSat()
-        if (amount < minSendable) {
+    /** Shows [lnurl]'s too-low or too-high toast when [msats] are outside its limits; true when it accepts them. */
+    private suspend fun validateLnurlAmount(lnurl: LnurlParams.LnurlPay, msats: ULong): Boolean {
+        if (msats < lnurl.data.minSendable) {
             toast(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(R.string.wallet__lnurl_pay__error_min__title),
                 description = context.getString(R.string.wallet__lnurl_pay__error_min__description)
-                    .replace("{amount}", formatMoneyValue(minSendable)),
+                    .replace("{amount}", formatMoneyValue(lnurl.data.minSendableSat())),
                 testTag = "LnurlPayAmountTooLowToast",
             )
             return false
         }
-        if (amount > lnurl.data.maxSendableSat()) {
+        if (msats > lnurl.data.maxSendable) {
             toast(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(R.string.wallet__lnurl_pay__error_max__title),
@@ -7248,8 +7249,7 @@ class AppViewModel @Inject constructor(
         if (original.requestId != null) return Result.failure(PaykitRequestRetryUnavailableError())
         val recheckBeforeSubmission = runSuspendCatching { paykitSavingsRetry.submissionCheck(original) }
             .getOrElse { return Result.failure(it) }
-        // It moves money from Savings to Spark, as when it was sent first.
-        if (original.isSparkFunding) walletRepo.forgetSparkSplit()
+        var isMovingToSpark = false
         val result = try {
             lightningRepo.retryOriginalOnchainSend(
                 original.attemptId,
@@ -7275,9 +7275,14 @@ class AppViewModel @Inject constructor(
                 // it.
                 sparkExitRepo.authorizePayAgain(attempt)
                 paykitSavingsRetry.authorize(attempt)
+                // It moves money from Savings to Spark, as when it was sent first.
+                if (original.isSparkFunding) {
+                    isMovingToSpark = true
+                    walletRepo.beginSparkMove()
+                }
             }
         } finally {
-            if (original.isSparkFunding) walletRepo.forgetSparkSplit()
+            if (isMovingToSpark) walletRepo.endSparkMove()
         }
         if (result.getOrNull() is OnchainSendOutcome.Accepted) {
             runSuspendCatching {

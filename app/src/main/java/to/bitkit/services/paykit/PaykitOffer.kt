@@ -10,6 +10,8 @@ data class PaykitOffer(
     val counterparty: String,
     /** By when it has to be answered; null when it says nothing of that. */
     val expiresAt: Instant? = null,
+    /** Whether the contact may have withdrawn it, see [PaykitSubscription.isHeldAfterRestore]. It isn't told as new. */
+    val isHeld: Boolean = false,
 ) {
     enum class Kind { SUBSCRIPTION, ALLOWANCE }
 
@@ -29,6 +31,7 @@ fun PaykitSubscription.toOffer() = PaykitOffer(
     id = id,
     counterparty = counterparty,
     expiresAt = listOfNotNull(proposalExpiresAt, endsAt).minOrNull(),
+    isHeld = isHeldAfterRestore,
 )
 
 fun PaykitAllowance.toOffer() = PaykitOffer(PaykitOffer.Kind.ALLOWANCE, id, counterparty)

@@ -54,24 +54,19 @@ data class PaykitWakeRead(
     val isSure: Boolean = true,
 ) {
     companion object {
-        /** How long a wallet may take to read the message a wake is for. */
+        /** How long a wallet may take to read the message a wake is for, and then the offers. */
         val TIMEOUT = 20.seconds
 
         /** How long each read may take that the requests can be told without. */
         val REST_TIMEOUT = 5.seconds
 
-        /** Reads both in time, null without the [requests]. The [offers] never cost those. */
+        /** Reads both, each in its own time, null without the [requests]. The [offers] never cost those. */
         suspend fun inTime(
             requests: suspend () -> PaykitWakeRead?,
             offers: suspend () -> PaykitWakeOffers?,
         ): PaykitWakeRead? {
-            var read: PaykitWakeRead? = null
-            withTimeoutOrNull(TIMEOUT) {
-                val found = requests() ?: return@withTimeoutOrNull
-                read = found
-                read = found.copy(offers = offers())
-            }
-            return read
+            val read = withTimeoutOrNull(TIMEOUT) { requests() } ?: return null
+            return read.copy(offers = withTimeoutOrNull(TIMEOUT) { offers() })
         }
     }
 }
@@ -182,7 +177,7 @@ class PaykitRequestCheck @Inject constructor(
             val new = PaymentRequestPresenter.unshown(incoming, known)
             val offerLists = offers?.let { listOf(it.subscriptions, allowances) }.orEmpty()
             val newOffers = offerLists.flatMap { it.waiting }
-                .filter { it.key !in notified && it.key !in reviewed.orEmpty() }
+                .filter { !it.isHeld && it.key !in notified && it.key !in reviewed.orEmpty() }
             // A sign-out either clears these posts or gets here first and prevents them.
             synchronized(notifications) {
                 if (session != notifications.generation) return

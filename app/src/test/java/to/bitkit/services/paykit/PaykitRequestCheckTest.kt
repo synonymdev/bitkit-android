@@ -357,6 +357,20 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
+    fun `what a contact may have withdrawn keeps its notification, and gets no new one`() = test {
+        offers = listOf(subscription("a"))
+        sut(WAKE)
+
+        listed = listOf(1, 2).map { request(it).copy(status = PaykitIncomingRequest.Status.HELD) }
+        offers = listOf("a", "b").map { subscription(it).copy(isHeld = true) }
+        assertTrue(check()(WAKE).isSuccess)
+
+        val told = setOf(request(1).key, "subscription:a")
+        assertEquals(told, notifications.allNotifications.map(::tapped).toSet())
+        assertEquals(told, notifiedRequests.load(ALICE))
+    }
+
+    @Test
     fun `offers that can't be read hold up no request, keep what they had and are looked for again`() = test {
         listed = emptyList()
         offers = listOf(subscription("a"))
@@ -665,7 +679,8 @@ class PaykitRequestCheckTest : BaseUnitTest() {
 
             assertTrue(sut(WAKE).isFailure)
 
-            assertEquals(PaykitWakeRead.TIMEOUT, (testScheduler.currentTime - startedAtMs).milliseconds)
+            // They have a time of their own.
+            assertEquals(readTakes + PaykitWakeRead.TIMEOUT, (testScheduler.currentTime - startedAtMs).milliseconds)
             assertTrue(request(seed).key in notifications.allNotifications.map(::tapped))
             assertTrue(request(seed).key in notifiedRequests.load(ALICE))
         }

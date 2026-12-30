@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import to.bitkit.App
 import to.bitkit.async.appScope
@@ -447,7 +448,7 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * A wake cannot promise the user needs to pay while an existing Allowance could cover the request. [tried] are the
-     * ones a payment was already begun for.
+     * ones a payment was already begun for. Allowances that take too long count as not read.
      */
     suspend fun coveredOnWake(
         wallet: NativeWallet,
@@ -456,11 +457,13 @@ class PaykitAutomaticPayments internal constructor(
     ): PaykitCoveredOnWake {
         if (!isEnabled.first()) return PaykitCoveredOnWake()
         val kept = journal.read()
-        val listed = runSuspendCatching { allowances.listed(wallet) }.getOrElse {
+        val listed = runSuspendCatching {
+            withTimeoutOrNull(PaykitWakeRead.REST_TIMEOUT) { allowances.listed(wallet) }
+        }.getOrElse {
             if (PaykitWalletService.isFromPause(it)) throw it
             Logger.warn("Failed to read Allowances for a wake: '${PaykitWalletService.describe(it)}'", context = TAG)
-            PaykitListedAllowances(emptyList(), hasAll = false)
-        }
+            null
+        } ?: PaykitListedAllowances(emptyList(), hasAll = false)
         // Also a new one, which pays from its acceptance on once the app opens.
         val covering = activeWhileEnabled(wallet, listed.entries).orEmpty().filter { kept.startOf(it) != null }
         val since = enabledAtMs.first()
