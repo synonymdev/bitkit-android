@@ -466,12 +466,13 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Answers from now on whether the wallet whose lists are read now is still open, and is still the same one: nothing
-     * tells of the end of a request once it closed.
+     * tells of the end of a request once it closed. One that is closing already counts as open until it closed.
      */
     fun walletCheck(): () -> Boolean {
         val store = storeVersion.value
         val isOpen = openCheck()
-        return { storeVersion.value == store && isOpen() }
+        val listed = listedWallet()
+        return { listed != null && listedWallet() === listed && storeVersion.value == store && isOpen() }
     }
 
     /** Whether a wallet that is closed now still opens for the signed-in identity, so that its lists are to come. */

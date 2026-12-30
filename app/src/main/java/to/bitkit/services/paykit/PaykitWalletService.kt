@@ -3184,6 +3184,7 @@ class PaykitWalletService @Inject constructor(
     internal fun paymentMethod(
         usdt: PaykitUsdtRail? = usdtRail.get().takeIf { Env.isUsdtEnabled },
     ): PaykitWalletPaymentMethod {
+        val isWalletOpen = openCheck()
         return PaykitWalletPaymentMethod(
             rails = rails.get(),
             usdt = usdt,
@@ -3196,7 +3197,7 @@ class PaykitWalletService @Inject constructor(
                     ?.let { usdtContacts.get().set(received.transfer, it, proof.payee) }
             },
             onVerified = { attemptId, payments, usdt -> requests.get().onPaymentVerified(attemptId, payments, usdt) },
-            isWalletOpen = openCheck(),
+            isWalletOpen = isWalletOpen,
         )
     }
 

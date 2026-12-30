@@ -52,9 +52,9 @@ class PaykitSavingsRetry @Inject constructor(
      */
     suspend fun submissionCheck(attempt: OnchainSendAttempt): suspend () -> Unit {
         val attemptId = attempt.paykitAttemptId ?: return {}
-        val payment = requests.journal.attempt(attemptId) ?: throw OnchainSendBlockedError(attempt)
-        // Before the request is read, so a wallet that closes meanwhile counts too.
+        // First, so a wallet that closes while the payment and its request are read counts too.
         val isWalletOpen = requests.walletCheck()
+        val payment = requests.journal.attempt(attemptId) ?: throw OnchainSendBlockedError(attempt)
         val reviewed = payment.paysFor?.let {
             requests.review(request(it, isLastCheck = true) ?: throw OnchainSendBlockedError(attempt))
         }
