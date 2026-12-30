@@ -1258,6 +1258,7 @@ class AppViewModel @Inject constructor(
         observePayScreen()
         observeOpenRequest()
         observeLdkNodeEvents()
+        observeLightningUsableChannels()
         observePaymentsEndedByPaykit()
         observePubkySessionConnectivity()
         observeSendEvents()
@@ -1287,6 +1288,17 @@ class AppViewModel @Inject constructor(
                     }
                 }
             }
+        }
+    }
+
+    /** A channel can become usable long after it is ready, as with a slow peer or a reconnect. */
+    private fun observeLightningUsableChannels() {
+        viewModelScope.launch {
+            lightningRepo.lightningState
+                .map { state -> state.channels.any { it.isUsable } }
+                .distinctUntilChanged()
+                .filter { it }
+                .collect { settleTransfersAndReadBalances() }
         }
     }
 
@@ -1516,7 +1528,17 @@ class AppViewModel @Inject constructor(
         transferRepo.syncTransferStates()
     }
 
-    private suspend fun handleChannelReady() = notifyChannelReady()
+    private suspend fun handleChannelReady() {
+        settleTransfersAndReadBalances()
+        notifyChannelReady()
+        delay(CHANNEL_USABILITY_REFRESH_DELAY_MS)
+        settleTransfersAndReadBalances()
+    }
+
+    private suspend fun settleTransfersAndReadBalances() {
+        transferRepo.syncTransferStates()
+        walletRepo.syncBalances()
+    }
 
     private suspend fun handleChannelPending() = transferRepo.syncTransferStates()
 
@@ -9970,6 +9992,9 @@ class AppViewModel @Inject constructor(
         private const val HW_SEND_FALLBACK_SATS_PER_VBYTE = 3uL
         private val SCREEN_TRANSITION_DELAY = TRANSITION_SCREEN_MS.milliseconds
         private const val MIGRATION_LOADING_TIMEOUT_MS = 120_000L
+
+        /** A new channel can take a moment to become usable. */
+        private const val CHANNEL_USABILITY_REFRESH_DELAY_MS = 5_000L
         private const val POST_RESTORE_PRUNE_DELAY_MS = 30_000L
         private const val MIGRATION_AUTH_RESET_DELAY_MS = 500L
         private const val REMOTE_RESTORE_NODE_RESTART_DELAY_MS = 500L
