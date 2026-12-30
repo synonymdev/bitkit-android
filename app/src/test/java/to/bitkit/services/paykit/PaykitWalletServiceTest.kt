@@ -14874,6 +14874,27 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wake whose read ends because another phone goes on finds the pause, so nobody tries again`() = test {
+        stubWakeEnrollment()
+        val stopped = report(stopped = true)
+        val reads = listOf<Pair<WalletPause?, () -> WalletReceiveReport>>(
+            WalletPause(1uL, 2uL) to { stopped },
+            null to { throw refusal("paused") },
+        )
+        for ((pause, read) in reads) {
+            val service = createSut(testDispatcher)
+            val wallet = mock<NativeWallet>()
+            whenever(wallet.paused()).thenReturn(pause)
+            whenever(wallet.receive()).thenAnswer { read() }
+
+            assertNull(service.openForWake { wallet })
+
+            assertTrue(service.isPaused.value)
+            verifyBlocking(wallet, never()) { requests() }
+        }
+    }
+
+    @Test
     fun `going on here without a newer backup of this app fails and leaves the wallet open and paused`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = pausedWallet()

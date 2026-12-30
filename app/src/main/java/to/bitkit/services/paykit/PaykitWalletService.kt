@@ -1526,9 +1526,9 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun payableOnWake(wallet: NativeWallet): List<PaykitIncomingRequest>? =
         runSuspendCatching {
-            if (!receiveForWake(wallet)) return@runSuspendCatching null
-            // Its requests are the other phone's to answer.
-            if (checkPause(wallet)) return@runSuspendCatching null
+            val isRead = receiveForWake(wallet)
+            // Its requests are the other phone's to answer. A read that ended early may be due to that, too.
+            if (checkPause(wallet) || !isRead) return@runSuspendCatching null
             removeEndedReminders(wallet)
             val blocked = blockedOn(wallet)
             val nowMs = nowMillis()
@@ -1538,7 +1538,10 @@ class PaykitWalletService @Inject constructor(
                 PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
             }.filter { it.status == PaykitIncomingRequest.Status.PAYABLE && it.payee !in blocked }
             unpaidOnWake(wallet, incoming)
-        }.onFailure { Logger.warn("Failed to read Paykit for a wake: '${describe(it)}'", context = TAG) }.getOrNull()
+        }.onFailure {
+            if (isFromPause(it)) pause()
+            Logger.warn("Failed to read Paykit for a wake: '${describe(it)}'", context = TAG)
+        }.getOrNull()
 
     /**
      * The [incoming] requests of [wallet] without those a payment may have gone out for, and with which of them an
