@@ -12060,6 +12060,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(wallet).removeKeptPeer(ALICE_BYTES)
         verify(wallet, never()).removeReply(any())
         verify(wallet, never()).removeKeptPeer(BOB_BYTES)
+        // It reads the lists anew, which would be once for each of them.
+        verify(requests, never()).activeSubscriptions()
     }
 
     @Test

@@ -5102,7 +5102,7 @@ class PaykitWalletRequestsTest {
         assertEquals(6, reads)
     }
 
-    /** The change that came due has them all read again at once only one more time. */
+    /** The change that came due has them all read again at once only one more time for each of the two lists. */
     @Test
     fun `a list that fails after a change came due doesn't have the others read on and on`() = runTest {
         val clock = object : Clock {
@@ -5118,7 +5118,8 @@ class PaykitWalletRequestsTest {
             }
         }
         runCurrent()
-        // Each time the lists are told, the first two reads fail and the third one works.
+        // Each time the lists are told, the first two reads fail and the third one works, first for the recurring
+        // requests and then for the one-time ones.
         var walletReads = 0
         doAnswer {
             walletReads++
@@ -5128,9 +5129,9 @@ class PaykitWalletRequestsTest {
         }.whenever(wallet).requestLists()
 
         advanceTimeBy(61.seconds)
-        assertEquals(6, walletReads)
-        advanceTimeBy(30.seconds)
         assertEquals(9, walletReads)
+        advanceTimeBy(30.seconds)
+        assertEquals(12, walletReads)
     }
 
     @Test

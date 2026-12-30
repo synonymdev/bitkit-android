@@ -124,8 +124,8 @@ class PaykitAutomaticPaymentsTest {
         private const val PER_PAYMENT = 5_000uL
         private const val MINUTE = 60_000L
 
-        /** The calls of the wallet that wait for a payment under an Allowance. */
-        private val REST = setOf("payments", "resumePayments")
+        /** The calls of the wallet that wait for a payment under an Allowance, and the list a screen gets by one. */
+        private val REST = setOf("recurringForLists", "payments", "resumePayments")
     }
 
     @get:Rule
@@ -3505,12 +3505,13 @@ class PaykitAutomaticPaymentsTest {
         calls.clear()
         val request = receive(1, isTold = false)
 
+        arriveInPart(report(message()))
+        val waiting = askForTheRest(calls)
         launchNow {
-            arrive()
+            showArrived()
             requests.readLists(nativeWallet)
             sut.onReceived(isAtEnd = true, mayStart = true)
         }
-        val waiting = askForTheRest()
         assertEquals(emptyList(), calls)
         turn.unlock()
         waiting.joinAll()
@@ -3529,7 +3530,7 @@ class PaykitAutomaticPaymentsTest {
         val request = receive(1, isTold = false)
 
         arriveInPart(report(message(), more = true))
-        val waiting = askForTheRest()
+        val waiting = askForTheRest(calls)
         repeat(2) { arriveInPart(report(more = true)) }
         arrive(report())
         assertEquals(emptySet(), REST.intersect(calls.toSet()))
@@ -6553,9 +6554,15 @@ class PaykitAutomaticPaymentsTest {
         ),
     )
 
-    /** Asks for the [REST] of what the wallet does, which goes after a payment under an Allowance. */
-    private fun TestScope.askForTheRest() = listOf(
-        launchNow { readingForList { requests.recurringForLists() } },
+    /**
+     * Asks for the [REST] of what the wallet does, which goes after a payment under an Allowance. The payment asks for
+     * the lists too, so [calls] tells when the screen has its own.
+     */
+    private fun TestScope.askForTheRest(calls: MutableList<String>) = listOf(
+        launchNow {
+            readingForList { requests.recurringForLists() }
+            calls += "recurringForLists"
+        },
         launchNow { readingForList { requests.incomingRequests() } },
         launchNow {
             requests.awaitAutomaticPayment()
@@ -6579,6 +6586,10 @@ class PaykitAutomaticPaymentsTest {
     /** The end of the feed, by default with a message of the payee, up to where the lists are read. */
     private suspend fun arrive(report: WalletReceiveReport = report(message())) {
         arriveInPart(report)
+        showArrived()
+    }
+
+    private suspend fun showArrived() {
         requests.showRead(nativeWallet, hasEvents = true)
         sut.onListed(follows = true)
     }

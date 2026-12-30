@@ -1234,12 +1234,14 @@ class PaykitWalletRequests internal constructor(
     /**
      * The other side of each subscription still running, whichever side pays it. Only one the Subscriptions screen
      * shows counts, as the user can end no other: not one of a blocked contact, nor one without an order here. One the
-     * user is just subscribing to counts as well.
+     * user is just subscribing to counts as well. The lists are read anew: a read of the feed still under way can have
+     * brought one since the last time.
      */
     suspend fun activeSubscriptions(): Set<String> {
         // Before the lists, which show one whose acceptance is over by then.
         val accepting = underWay.accepting().mapNotNull(PaykitIncomingRequest::payee)
-        return (shownActive().map { it.counterparty } + accepting).toSet()
+        expireReads()
+        return (withoutPaidWith { shownActive() }.map { it.counterparty } + accepting).toSet()
     }
 
     private suspend fun shownActive(): List<PaykitSubscription> {
@@ -4314,7 +4316,7 @@ class PaykitWalletRequests internal constructor(
 
     /** The closed wallet's store goes or is replaced. Called before [onReset], which has the lists read again. */
     fun onStoreReplaced() {
-        (listReads + activityRead + requestsRead).forEach { it.forget() }
+        (listReads + activityRead).forEach { it.forget() }
         _storeVersion.update { it + 1 }
     }
 

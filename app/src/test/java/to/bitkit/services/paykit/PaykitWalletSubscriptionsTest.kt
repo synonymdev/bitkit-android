@@ -732,6 +732,38 @@ class PaykitWalletSubscriptionsTest {
     }
 
     @Test
+    fun `a subscription that a feed read still under way brought is active, whatever was read before`() = runTest {
+        withDays {
+            for (clockMoves in listOf(0L, -1L, 1L)) {
+                nowMs = DAY / 2
+                var subscriptions = recurringRequestList()
+                whenever(wallet.recurringRequests()).thenAnswer { subscriptions }
+                sut.notifyChanged()
+                assertTrue(sut.receivedRequests().isEmpty())
+                assertTrue(sut.recurringRequests().isEmpty())
+                val answer = CompletableDeferred<Unit>()
+                whenever(wallet.receive()).doSuspendableAnswer {
+                    subscriptions = recurringRequestList(subscription())
+                    answer.await()
+                    mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+                }
+                val receive = launch(Dispatchers.Unconfined) { sut.receive(wallet) }
+                nowMs += clockMoves
+                clearInvocations(wallet)
+
+                assertEquals(setOf(PAYER), sut.activeSubscriptions(), "$clockMoves")
+                assertTrue(receive.isActive)
+                sut.receivedRequests()
+                verify(wallet).requestLists()
+                verify(wallet, never()).payments()
+
+                answer.complete(Unit)
+                receive.join()
+            }
+        }
+    }
+
+    @Test
     fun `a subscription of a blocked payer, which the list leaves out, isn't active`() = runTest {
         orders.save(listOf(created()))
         whenever(wallet.payeeActivity()).thenReturn(activityList(payee(PayeeStatus.ACCEPTED)))

@@ -160,7 +160,74 @@ class PaykitSharedReadTest : BaseUnitTest() {
         assertFalse(second.wasRead)
         error = null
         repeat(2) { assertEquals(2 to 3L, second.timed(wallet).let { it.value to it.atMs }) }
-        assertEquals(1, first.of(wallet))
+        assertEquals(2, first.of(wallet), "Both go by the read made last")
+    }
+
+    @Test
+    fun `who gives up while another list of the same read is read starts none of its own`() = test {
+        for (fails in listOf(true, false)) {
+            val under = ReadUnderWay(fails)
+            val second = launch { under.second.of(under.wallet) }
+            runCurrent()
+
+            second.cancel()
+            under.end()
+
+            assertEquals(1, under.reads, "fails: $fails")
+            assertEquals(2, under.first.of(under.wallet))
+        }
+    }
+
+    @Test
+    fun `a payment that begins while another list of the same read is read goes before what waits for that`() = test {
+        for (fails in listOf(true, false)) {
+            val under = ReadUnderWay(fails)
+            val screen = async { readingForList { under.second.of(under.wallet) } }
+            val prepared = async { under.second.prepare(under.wallet) }
+            runCurrent()
+            val answer = CompletableDeferred<Unit>()
+            val payment = launch { awaited.during(isShown = { true }) { answer.await() } }
+            runCurrent()
+
+            under.end()
+
+            assertEquals(1, under.reads, "fails: $fails")
+            assertTrue(screen.isActive)
+            assertTrue(prepared.isCompleted)
+            assertEquals(2, under.first.of(under.wallet), "Who decides something gets its turn meanwhile")
+            assertTrue(screen.isActive)
+
+            answer.complete(Unit)
+            payment.join()
+            assertEquals(2, screen.await())
+            assertEquals(2, under.reads)
+        }
+    }
+
+    /** One read of two lists, begun for the [first]. It fails or, if it doesn't, more news comes during it. */
+    private inner class ReadUnderWay(private val fails: Boolean) {
+        val wallet = mock<NativeWallet>()
+        var reads = 0
+            private set
+        private var news = 0L
+        private val answer = CompletableDeferred<Unit>()
+        private val both = read({ news }) {
+            val read = ++reads
+            answer.await()
+            if (fails && read == 1) throw AppError("no answer")
+            read
+        }
+        val first = both.part({ emptyList() }) { it }
+        val second = both.part({ emptyList() }) { it }
+
+        private val asked = CoroutineScope(testDispatcher + SupervisorJob()).async { first.of(wallet) }
+
+        suspend fun end() {
+            if (!fails) news++
+            answer.complete(Unit)
+            asked.join()
+            testDispatcher.scheduler.runCurrent()
+        }
     }
 
     @Test
