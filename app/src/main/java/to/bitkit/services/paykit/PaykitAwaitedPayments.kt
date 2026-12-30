@@ -68,6 +68,9 @@ internal class PaykitAwaitedPayments(private val scope: CoroutineScope) {
         count.first { it == 0 }
     }
 
+    /** Whether [awaitNoneByHandOrOpen] would wait now. */
+    val isAnyByHandOrOpen: Boolean get() = count.value > 0 || openCount.value > 0
+
     suspend fun awaitNoneByHandOrOpen() {
         combine(count, openCount) { paying, open -> paying == 0 && open == 0 }.first { it }
     }
