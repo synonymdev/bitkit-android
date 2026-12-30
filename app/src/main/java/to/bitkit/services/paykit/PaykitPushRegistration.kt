@@ -30,6 +30,7 @@ import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.ui.areNotificationsEnabled
 import to.bitkit.utils.Logger
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
@@ -88,6 +89,8 @@ class PaykitPushRegistration internal constructor(
 
     private data class Registration(val owner: String, val token: String)
 
+    private enum class Call { REGISTER, WITHDRAW }
+
     private data class Pause(val owner: String, val length: Duration, val sinceMs: Long)
 
     // A sign-out may start before a cancelled registration finishes. Serialize changes to the relay and its record.
@@ -106,9 +109,9 @@ class PaykitPushRegistration internal constructor(
     @Volatile
     private var lastGeneration: ULong? = null
 
-    // After a failed call. Kept across the openings of the same app, as each such call can have held up its wallet.
-    @Volatile
-    private var pause: Pause? = null
+    // After a failed call, for the next of its kind alone: a relay that registers nobody now can still withdraw. Kept
+    // across the openings of the same app, as each such call can have held up its wallet.
+    private val pauses = ConcurrentHashMap<Call, Pause>()
 
     // The keychain keeps only identity:appId and whether a withdrawal is owed. Never persist the Firebase token.
     private fun registrations(): Map<String, Boolean> =
@@ -170,7 +173,7 @@ class PaykitPushRegistration internal constructor(
             // Retry a failed withdrawal only once the same signed-in wallet is open again, never on its own.
             if (!allowed || registrations()[owner] == true) {
                 if (owner in registrations()) {
-                    awaitPause(owner)
+                    awaitPause(Call.WITHDRAW, owner)
                     awaitPayments()
                 }
                 runSuspendCatching { unregister(wallet) }.getOrElse {
@@ -198,9 +201,9 @@ class PaykitPushRegistration internal constructor(
             // The other phone now uses this app id. Unregistering here would end its pushes too.
             if (wallet.paused() != null) return
             runSuspendCatching { requests.get().editingRecord(wallet) { wallet.unregisterPush() } }
-                .onFailure { pauseAfter(it, owner) }
+                .onFailure { pauseAfter(Call.WITHDRAW, it, owner) }
                 .getOrThrow()
-            pause = null
+            pauses -= Call.WITHDRAW
             save(records - owner)
         }
     }
@@ -213,7 +216,7 @@ class PaykitPushRegistration internal constructor(
         token: suspend () -> String?,
     ) {
         while (true) {
-            awaitPause(owner)
+            awaitPause(Call.REGISTER, owner)
             awaitPayments()
             if (wallet.paused() != null) return
             val registration = Registration(owner, token() ?: return)
@@ -229,7 +232,7 @@ class PaykitPushRegistration internal constructor(
                     .onSuccess {
                         registered = registration
                         registeredAtMs = nowMs()
-                        pause = null
+                        pauses -= Call.REGISTER
                     }
                     .exceptionOrNull()
             }
@@ -241,21 +244,21 @@ class PaykitPushRegistration internal constructor(
                 "Failed to register for Paykit pushes: '${PaykitWalletService.describe(error)}'",
                 context = TAG,
             )
-            if (!pauseAfter(error, owner)) return
+            if (!pauseAfter(Call.REGISTER, error, owner)) return
         }
     }
 
-    private suspend fun awaitPause(owner: String) {
-        val pause = pause?.takeIf { it.owner == owner } ?: return
+    private suspend fun awaitPause(call: Call, owner: String) {
+        val pause = pauses[call]?.takeIf { it.owner == owner } ?: return
         val length = pause.length.inWholeMilliseconds
         // A clock that was set back never makes it longer.
         delay((pause.sinceMs + length - nowMs()).coerceIn(0, length))
     }
 
-    /** Whether the call of [owner] that failed with [error] may pass later. The next one then waits. */
-    private fun pauseAfter(error: Throwable, owner: String): Boolean {
-        val last = pause?.takeIf { it.owner == owner }?.length ?: Duration.ZERO
-        pause = Pause(owner, nextRetryPause(error, last) ?: return false, nowMs())
+    /** Whether the [call] of [owner] that failed with [error] may pass later. The next one then waits. */
+    private fun pauseAfter(call: Call, error: Throwable, owner: String): Boolean {
+        val last = pauses[call]?.takeIf { it.owner == owner }?.length ?: Duration.ZERO
+        pauses[call] = Pause(owner, nextRetryPause(error, last) ?: return false, nowMs())
         return true
     }
 

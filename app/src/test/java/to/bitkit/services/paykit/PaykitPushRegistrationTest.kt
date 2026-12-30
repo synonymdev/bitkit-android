@@ -376,6 +376,37 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `turning notifications off waits for no registration's pause, which still holds the next registration`() =
+        test {
+            val unavailable = WalletException.RetryLater(failure("push_relay_unavailable", retryAfter = 1.hours))
+            val expected = mutableListOf("register $HOOK token")
+            fun turn(isOn: Boolean) = settings.update { it.copy(notificationsGranted = isOn) }.also { runCurrent() }
+            failures += unavailable
+            follow(createSut(), wallet())
+
+            turn(isOn = false)
+            expected += "unregister"
+            assertEquals(expected, calls)
+            turn(isOn = true)
+            advanceTimeBy(1.hours)
+            assertEquals(expected, calls)
+            runCurrent()
+            expected += "register $HOOK token"
+            assertEquals(expected, calls)
+
+            // One that failed holds the next withdrawal in turn.
+            failures += unavailable
+            turn(isOn = false)
+            expected += "unregister"
+            turn(isOn = true)
+            turn(isOn = false)
+            advanceTimeBy(1.hours)
+            assertEquals(expected, calls)
+            runCurrent()
+            assertEquals(expected + "unregister", calls)
+        }
+
+    @Test
     fun `a relay that names a long time is asked after an hour`() = test {
         failures += WalletException.RetryLater(failure("push_relay_unavailable", retryAfter = 9.days))
         follow(createSut(), wallet())
