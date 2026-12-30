@@ -22,14 +22,12 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.ChannelDataMigration
-import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.PeerDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.clearInvocations
-import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
@@ -50,6 +48,7 @@ import to.bitkit.data.WalletResetRecovery
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.hasPendingWalletRestore
+import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.of
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BalanceState
@@ -174,23 +173,32 @@ class WalletViewModelTest : BaseUnitTest() {
     )
 
     @Test
-    fun `the send limit follows a channel that is usable again before the first sync`() = test {
-        fun channel(isBack: Boolean) = mock<ChannelDetails> { on { isUsable } doReturn isBack }
-        fun running(isBack: Boolean) = LightningState(
+    fun `the send limit follows each channel that is usable again before the first sync`() = test {
+        fun running(usableSats: List<ULong> = emptyList()) = LightningState(
             nodeLifecycleState = NodeLifecycleState.Running,
-            channels = listOf(channel(isBack)).toImmutableList(),
+            channels = listOf(0uL, 500uL, 50_000uL).map {
+                createChannelDetails().copy(isUsable = it in usableSats, nextOutboundHtlcLimitMsat = it * 1_000u)
+            }.toImmutableList(),
         )
-        lightningState.value = running(isBack = false)
+        lightningState.value = running()
         val following = launch { sut.followUsableChannels() }
         verify(walletRepo, never()).refreshMaxSendLightning()
 
-        lightningState.value = running(isBack = true)
+        lightningState.value = running(listOf(500uL))
         verify(walletRepo).refreshMaxSendLightning()
+        lightningState.value = running(listOf(500uL, 50_000uL))
+        verify(walletRepo, times(2)).refreshMaxSendLightning()
 
         // Found before Send opened: it refreshes the limit as it opens.
         following.cancel()
         val reopened = launch { sut.followUsableChannels() }
-        verify(walletRepo, times(2)).refreshMaxSendLightning()
+        verify(walletRepo, times(3)).refreshMaxSendLightning()
+
+        // Its peer may be back soon, maybe with nothing left to send.
+        lightningState.value = running()
+        verify(walletRepo, times(3)).refreshMaxSendLightning()
+        lightningState.value = running(listOf(0uL))
+        verify(walletRepo, times(4)).refreshMaxSendLightning()
         reopened.cancel()
     }
 
