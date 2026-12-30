@@ -9196,12 +9196,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         enableQuickPay()
         whenever(lightningRepo.canSend(any())).thenReturn(true)
         sut.setIsAuthenticated(true)
+
+        assertSavingsPaysOnlyCodesNotSentBefore { lightningInvoice(it, 2_000u).copy(isExpired = true) }
+    }
+
+    @Test
+    fun `a unified code Lightning can't pay is offered from savings only if it wasn't sent before`() = test {
+        // A stopped node would keep the invoice without checking it
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
+            ),
+        )
+        sut = createViewModel()
+        enableQuickPay()
+        whenever(lightningRepo.canSend(any())).thenReturn(false)
+        sut.setIsAuthenticated(true)
+
+        assertSavingsPaysOnlyCodesNotSentBefore { lightningInvoice(it, 2_000u) }
+    }
+
+    private suspend fun TestScope.assertSavingsPaysOnlyCodesNotSentBefore(invoiceOf: (String) -> LightningInvoice) {
         for (earlier in EarlierLightningSend.entries + null) {
-            val bolt11 = "lnbcrt1expiredbefore$earlier"
+            val bolt11 = "lnbcrt1savingsonly$earlier"
             val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00003&lightning=$bolt11"
             stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 3_000u, payeeNodeId = null)
-            val expired = lightningInvoice(bolt11, 2_000u).copy(isExpired = true)
-            whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(expired))
+            whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(invoiceOf(bolt11)))
             earlier.stub(bolt11)
 
             sut.onScannerSheetResult(uri)
@@ -9218,6 +9238,51 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.hideSheet()
             advanceUntilIdle()
         }
+    }
+
+    @Test
+    fun `the review of a unified code sent over Lightning before doesn't move it to savings`() = test {
+        val bolt11 = "lnbcrt1switchedbefore"
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        advanceUntilIdle()
+        val moves = listOf(
+            SendEvent.PaymentMethodSelect(SendFundingSource.Savings),
+            SendEvent.PaymentMethodSelect(SendFundingSource.Hardware(HARDWARE_WALLET_ID)),
+            SendEvent.SpeedAndFee,
+        )
+        for (move in moves) {
+            for (earlier in EarlierLightningSend.entries) {
+                earlier.stub(bolt11)
+                setUnifiedState(amount = 2_000u)
+                setSendState(sut.sendUiState.value.copy(decodedInvoice = lightningInvoice(bolt11, 2_000u)))
+
+                sut.sendEffect.test {
+                    sut.setSendEvent(move)
+                    advanceUntilIdle()
+                    expectNoEvents()
+                }
+
+                assertOffersOnlyLightning(bolt11, "$move, $earlier")
+                assertFalse(sut.sendUiState.value.canSwitchWallet, "$move, $earlier")
+            }
+        }
+    }
+
+    @Test
+    fun `the review of a unified code not sent before still moves it to savings`() = test {
+        val bolt11 = "lnbcrt1switchedfirst"
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        setUnifiedState(amount = 2_000u)
+        setSendState(sut.sendUiState.value.copy(decodedInvoice = lightningInvoice(bolt11, 2_000u)))
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertEquals("bcrt1qtest", sut.sendUiState.value.address)
+        assertTrue(sut.sendUiState.value.canSwitchFundingSource)
     }
 
     /** What knows of an earlier send of an invoice, which was paid or is still pending. */
