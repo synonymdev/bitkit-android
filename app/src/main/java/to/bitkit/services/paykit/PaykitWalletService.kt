@@ -169,7 +169,16 @@ class PaykitWalletService @Inject constructor(
         private const val READ_OWED_CODE = "record_read_owed"
 
         // Of a call that sent nothing, these are for what it asked: made again as it was, it gets the same answer.
-        private val REFUSED_CODES = setOf("usage", "client_usage", "invalid_input", "dispatch_not_admitted")
+        private val REFUSED_CODES = setOf(
+            "usage",
+            "client_usage",
+            "invalid_input",
+            "message_too_large",
+            "body_over_cap",
+            "transport_invalid_request",
+            "dispatch_too_large",
+            "dispatch_not_admitted",
+        )
 
         // A wake reads a few pages at most; the app's open reads the rest.
         private const val WAKE_READS = 5

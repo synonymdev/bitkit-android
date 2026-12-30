@@ -2368,7 +2368,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         val wallet = wallet()
         open(wallet = wallet)
 
-        for (code in listOf("kept_batches_ahead", "dispatch_unavailable", "dispatch_stale_epoch")) {
+        for (code in listOf("kept_batches_ahead", "dispatch_unavailable", "dispatch_stale_epoch", "unpinned")) {
             withdrawalRefusals += code
             val error = assertFailsWith<WalletException.NotSent> {
                 sut.whileDeletingAll { sut.takeAllBack(wallet, listOf(ALICE)) { it() } }
@@ -2412,6 +2412,28 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         verify(wallet).withdrawListFrom(ALICE_BYTES)
         verify(wallet).withdrawListFrom(BOB_BYTES)
+    }
+
+    @Test
+    fun `what paykit refuses for what it was asked ends no deletion of all contacts`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        val codes = listOf(
+            "usage",
+            "client_usage",
+            "invalid_input",
+            "message_too_large",
+            "body_over_cap",
+            "transport_invalid_request",
+            "dispatch_too_large",
+        )
+
+        for (code in codes) {
+            withdrawalRefusals += code
+            sut.whileDeletingAll { sut.takeAllBack(wallet, listOf(ALICE)) { it() } }
+        }
+
+        verify(wallet, times(codes.size)).withdrawListFrom(ALICE_BYTES)
     }
 
     @Test
