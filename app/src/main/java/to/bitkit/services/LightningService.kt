@@ -18,7 +18,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -706,7 +705,7 @@ class LightningService internal constructor(
         isStartTried = false
         stoppingNode = node
         try {
-            balanceLookups.toList().joinAll()
+            for (lookup in balanceLookups) lookup.join()
             offLdkQueueLock.withLock {
                 ServiceQueue.LDK.background(ldkQueue) {
                     runSuspendCatching { node.stop() }
@@ -1739,7 +1738,8 @@ class LightningService internal constructor(
         balanceLookups += lookup
         try {
             withContext(ioDispatcher) {
-                if (this@LightningService.node !== node || stoppingNode === node) throw ServiceError.NodeNotSetup()
+                // In this order, as a stop clears the node first.
+                if (stoppingNode === node || this@LightningService.node !== node) throw ServiceError.NodeNotSetup()
                 runCatching {
                     node.getAddressBalance(addressStr = address)
                 }.onFailure {
