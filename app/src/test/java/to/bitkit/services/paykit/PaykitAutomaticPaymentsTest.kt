@@ -229,6 +229,8 @@ class PaykitAutomaticPaymentsTest {
         override fun isNodeRunning() = nodeRuns
         override fun isReady(sats: ULong) = isReady
         override fun canSend(sats: ULong) = sats <= funds
+        var onAwaitBalance: suspend () -> Unit = {}
+        override suspend fun awaitBalance() = onAwaitBalance()
     }
 
     @After
@@ -1996,6 +1998,36 @@ class PaykitAutomaticPaymentsTest {
 
         assertEquals(listOf(request), paid.map { it.first })
         assertEquals(PaykitIncomingRequest.Status.PAID, status(request))
+    }
+
+    @Test
+    fun `the next payment waits until the balance that the one before it left is read, and goes by that`() = runTest {
+        val contactLists = mock<PaykitContactLists> { onBlocking { contacts(any()) } doReturn listOf(PAYEE) }
+        whenever(nativeWallet.identity()).thenReturn(ByteArray(32) { 3 })
+        var funds = 1_000uL
+        val read = CompletableDeferred<Unit>()
+        val awaitBalance: suspend () -> Unit = {
+            if (paid.isNotEmpty()) {
+                read.await()
+                funds = 10uL
+            }
+        }
+        running = Running { createInjected(contactLists, awaitBalance = awaitBalance, covers = { it <= funds }) }
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock()) }
+        startPaying()
+        nowMs += MINUTE
+        val covered = listOf(receive(1), receive(2))
+
+        val pass = launchNow { sut.afterReceive() }
+        val isWaiting = pass.isActive
+        val isNextBegun = requests.isPayingAutomatically(covered.last())
+        read.complete(Unit)
+        pass.join()
+
+        assertTrue(isWaiting)
+        assertFalse(isNextBegun)
+        assertEquals(covered.take(1), paid.map { it.first })
+        assertAwaited(covered.last())
     }
 
     @Test
@@ -3970,6 +4002,11 @@ class PaykitAutomaticPaymentsTest {
     fun `a request whose payment waits for a read goes by what a payment by hand meanwhile left`() = runTest {
         val changes = listOf<Pair<() -> Unit, () -> Unit>>(
             { payingWallet.funds = 10uL } to { payingWallet.funds = 1_000_000uL },
+            // What it left is read only after its end.
+            { payingWallet.onAwaitBalance = { payingWallet.funds = 10uL } } to {
+                payingWallet.onAwaitBalance = {}
+                payingWallet.funds = 1_000_000uL
+            },
             { isReconciled = false } to { isReconciled = true },
         )
         changes.forEachIndexed { index, (change, undo) ->
@@ -6934,8 +6971,10 @@ class PaykitAutomaticPaymentsTest {
         paysAlone: Boolean = true,
         sparkChanges: Flow<Unit> = merge(node.map {}, spark.map {}),
         isNodeRunning: () -> Boolean = { node.value.nodeLifecycleState.isRunning() },
+        awaitBalance: suspend () -> Unit = {},
         covers: (ULong) -> Boolean = { true },
     ): LightningRepo = mock {
+        onBlocking { awaitSparkBalanceAfterSend() } doSuspendableAnswer { awaitBalance() }
         on { lightningState } doReturn node
         on { canSend(any()) } doAnswer { covers(it.getArgument<Long>(0).toULong()) }
         on { sparkAloneChanges } doReturn sparkChanges
@@ -6956,10 +6995,11 @@ class PaykitAutomaticPaymentsTest {
             MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)),
         spark: MutableStateFlow<ULong> = MutableStateFlow(0uL),
         paysAlone: Boolean = true,
+        awaitBalance: suspend () -> Unit = {},
         covers: (ULong) -> Boolean = { true },
         stored: () -> PubkyStoreData = { PubkyStoreData() },
     ): PaykitAutomaticPayments {
-        val lightning = lightning(node, spark, paysAlone, covers = covers)
+        val lightning = lightning(node, spark, paysAlone, awaitBalance = awaitBalance, covers = covers)
         return PaykitAutomaticPayments(
             walletService = Lazy {
                 mock {

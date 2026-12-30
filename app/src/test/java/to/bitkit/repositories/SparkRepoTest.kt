@@ -2714,6 +2714,34 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the activity of a withdrawal that is a contact's or marked already is read once in a refresh`() = test {
+        val activity = OnchainActivity.create(
+            id = "withdrawal",
+            txType = ActivityPaymentType.SENT,
+            txId = "withdrawal",
+            value = 20_000uL,
+            fee = 500uL,
+            address = "bcrt1qcontact",
+            timestamp = 1uL,
+        )
+        whenever { sparkService.listPayments() }.thenReturn(listOf(contactWithdrawal()))
+        val sut = journaledSpark()
+        val arrival = activity.copy(txType = ActivityPaymentType.RECEIVED)
+        for ((stored, looks) in mapOf(activity to 0, arrival.copy(isTransfer = true) to 0, arrival to 1, null to 1)) {
+            whenever { activityRepo.getActivity(eq("withdrawal"), any()) }
+                .thenReturn(Result.success(stored?.let { Activity.Onchain(it) }))
+            // By the second look a contact's send can have been recorded.
+            whenever { activityRepo.getOnchainActivityByTxId(eq("withdrawal"), any()) }.thenReturn(activity)
+            clearInvocations(activityRepo)
+
+            sut.refreshState().getOrThrow()
+
+            verifyBlocking(activityRepo, times(looks)) { getOnchainActivityByTxId(eq("withdrawal"), any()) }
+            verifyBlocking(activityRepo, never()) { updateActivity(any(), any(), any()) }
+        }
+    }
+
+    @Test
     fun `lists a withdrawal to a contact with the sends, not as a transfer to savings`() = test {
         val sent = OnchainActivity.create(
             id = "withdrawal",
@@ -3422,6 +3450,68 @@ class SparkRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertEquals("hash", assertIs<Event.PaymentSuccessful>(events.single()).paymentHash)
+    }
+
+    @Test
+    fun `a completed send is told before its balance is read, and only what goes by that balance waits`() = test {
+        val sut = readySpark(balanceSats = 50_000uL)
+        val steps = mutableListOf<String>()
+        doSuspendableAnswer { Result.success(Unit).also { steps += "recorded" } }
+            .whenever(activityRepo).upsertActivity(any())
+        doSuspendableAnswer { steps += "hold ended" }.whenever(cacheStore).removeSparkUncertainSend(any())
+        backgroundScope.launch { sut.nodeEvents.collect { steps += "told" } }
+        // Of the payments, whether the balance is read first.
+        for ((payment, isReadFirst) in mapOf(
+            sentPayment(fees = 1) to false,
+            receivedPayment() to true,
+        )) {
+            steps.clear()
+            val read = CompletableDeferred<Unit>()
+            doSuspendableAnswer {
+                read.await()
+                info(40_000uL)
+            }.whenever(sparkService).getInfo()
+
+            sparkEvents.emit(SdkEvent.PaymentSucceeded(payment))
+            runCurrent()
+            val told = steps.toList()
+            val next = launch {
+                sut.awaitBalanceAfterSend()
+                steps += "next at ${sut.state.value.balanceSats}"
+            }
+            runCurrent()
+            val isWaiting = next.isActive
+            read.complete(Unit)
+            next.join()
+            runCurrent()
+
+            if (isReadFirst) {
+                assertEquals(emptyList(), told)
+            } else {
+                assertEquals(listOf("recorded", "hold ended", "told"), told)
+                assertEquals("next at 40000", steps.last())
+            }
+            assertEquals(!isReadFirst, isWaiting)
+        }
+    }
+
+    @Test
+    fun `the balance is read after a completed send also when its settling fails, and whoever waits goes on`() = test {
+        val sut = readySpark(balanceSats = 50_000uL)
+        doSuspendableAnswer<Result<Activity?>> { throw IOException("disk") }
+            .whenever(activityRepo).getActivity(any(), any())
+        whenever { sparkService.getInfo() }.thenReturn(info(40_000uL))
+
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 1)))
+        runCurrent()
+
+        assertEquals(40_000uL, sut.state.value.balanceSats)
+        whenever { sparkService.getInfo() }.thenAnswer { throw SdkException.Generic("offline") }
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 1).copy(id = "next")))
+        runCurrent()
+        val next = launch { sut.awaitBalanceAfterSend() }
+        runCurrent()
+        assertTrue(next.isCompleted)
     }
 
     @Test

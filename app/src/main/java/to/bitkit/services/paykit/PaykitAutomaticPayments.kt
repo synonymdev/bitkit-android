@@ -149,6 +149,9 @@ class PaykitAutomaticPayments internal constructor(
         /** Whether a payment sent now can go out: a node that just started reconnects its channels first. */
         fun isReady(sats: ULong): Boolean
         fun canSend(sats: ULong): Boolean
+
+        /** Waits while what the last payment left isn't read yet, so that [canSend] goes by it. */
+        suspend fun awaitBalance()
     }
 
     internal class LightningPayingWallet(private val lightningRepo: Lazy<LightningRepo>) : PayingWallet {
@@ -195,6 +198,8 @@ class PaykitAutomaticPayments internal constructor(
             lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()
 
         override fun canSend(sats: ULong): Boolean = lightningRepo.get().canSend(sats)
+
+        override suspend fun awaitBalance() = lightningRepo.get().awaitSparkBalanceAfterSend()
 
         private fun canNodePay(state: LightningState): Boolean = state.nodeLifecycleState.isRunning() &&
             (state.channels.isEmpty() || state.channels.any { it.isUsable })
@@ -954,6 +959,7 @@ class PaykitAutomaticPayments internal constructor(
     // All of that is asked again right before a payment goes out, see [stillPays].
     private suspend fun canPayNext(sats: ULong): Boolean {
         requests().awaitPaymentsByHand()
+        lightning.awaitBalance()
         return canPay(sats) && wallet()?.let(isReconciled) == true
     }
 
@@ -1127,6 +1133,8 @@ class PaykitAutomaticPayments internal constructor(
         sats: ULong,
         wallet: NativeWallet,
     ): Boolean {
+        // First, so that all that is asked here is asked after it.
+        lightning.awaitBalance()
         val paying = payingAllowances()
         return paying.any { it.id == allowance.id && it.isReadyToPay } && isStillUnanswered(request, paying) &&
             wallet.isContactNow(allowance.counterparty) == true && !isSessionRefused() && isAppOnScreen.first() &&
