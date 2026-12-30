@@ -883,21 +883,26 @@ class PaykitWalletRequests internal constructor(
      * wallet itself, not [isShared]: what a feed read still under way has brought counts for it too. So does an
      * automatic payment just before it, for its request alone, see [receivedRequest].
      */
-    suspend fun receivedRequests(isShared: Boolean = true): List<PaykitIncomingRequest> = incomingExpiry.reading {
+    suspend fun receivedRequests(isShared: Boolean = true): List<PaykitIncomingRequest> =
+        receivedRead(isShared).requests
+
+    /** What [receivedRequests] gives, with whether that same read could open every record. */
+    suspend fun receivedRead(isShared: Boolean = true): PaykitReceivedRead = incomingExpiry.reading {
         val nowMs = clock.nowMs()
         val wallet = openWallet()
+        var hasAll = false
         val requests = readReceived(wallet, nowMs) {
             val read = if (isShared) {
                 oneTimeRead.timed(wallet)
             } else {
                 PaykitSharedRead.Timed(wallet.requests(), readTimeMs(nowMs, clock.nowMs()))
             }
-            read.also { it.value.whole(wallet) }
+            read.also { hasAll = it.value.whole(wallet).leftOut == 0uL }
         }
         // One being paid is open again when its payment is never made, and the wallet may not list it anew by then.
         val open = requests.filter { it.isOpen || it.statusBeforePayment != null }
         incomingExpiry.schedule(open.mapNotNull { it.expiresAtMs }, minOf(nowMs, clock.nowMs()))
-        requests
+        PaykitReceivedRead(requests, hasAll)
     }
 
     /**
@@ -1026,7 +1031,11 @@ class PaykitWalletRequests internal constructor(
         val requests = list.entries.filterNot { isBlocked(it, blocked) }.mapNotNull { request ->
             PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
         }
-        PaykitListedProposals(requests.toProposals(clock.now()), isWhole = list.leftOut == 0uL)
+        PaykitListedProposals(
+            entries = requests.toProposals(clock.now()),
+            isWhole = list.leftOut == 0uL,
+            listed = list.entries.map { PaykitIncomingRequest.key(it.id) }.toSet(),
+        )
     }
 
     private suspend fun readRecurringRequests(): PaykitRecurringRead {

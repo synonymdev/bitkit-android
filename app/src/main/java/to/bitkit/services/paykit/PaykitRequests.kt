@@ -731,6 +731,9 @@ enum class PaykitFeedReadEnd {
 /** The sent [requests] as read from [atMs] on: only what expired before then can count as expired. */
 class PaykitSentRead(val requests: List<PaykitSentRequest>, val atMs: Long)
 
+/** One-time [requests] as one read told them. With [hasAll] it left out none that Paykit couldn't open then. */
+class PaykitReceivedRead(val requests: List<PaykitIncomingRequest>, val hasAll: Boolean)
+
 /**
  * Recurring [requests] as read at [atMs], which says the proposals that count as expired. With [hasAll] none is
  * missing because Paykit couldn't open it then.
