@@ -244,7 +244,6 @@ import to.bitkit.services.SparkError
 import to.bitkit.services.paykit.PaykitAccountLoss
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceEvent
-import to.bitkit.services.paykit.PaykitAllowanceNotice
 import to.bitkit.services.paykit.PaykitAutomaticPayments
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitContactPayment
@@ -403,7 +402,6 @@ class AppViewModel @Inject constructor(
     private val paykitAppsRepo: PaykitAppsRepo,
     private val walletAllowances: PaykitWalletAllowances,
     private val automaticPayments: PaykitAutomaticPayments,
-    private val requestNotifications: PaykitRequestNotifications,
     private val clock: Clock,
 ) : ViewModel() {
     val healthState = healthRepo.healthState
@@ -4580,26 +4578,24 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch { automaticPayments.events.collect(::handlePaykitAllowanceEvent) }
         viewModelScope.launch {
             walletAllowances.offersToAnnounce.filter { it.isNotEmpty() }.collect { offers ->
-                if (!announceAcceptedAllowanceOffers(offers)) return@collect
+                announceAcceptedAllowanceOffers(offers)
                 withContext(bgDispatcher) { walletAllowances.markOffersAnnounced(offers) }
             }
         }
     }
 
-    private suspend fun handlePaykitAllowanceEvent(notice: PaykitAllowanceNotice) {
-        val isCurrent = { automaticPayments.isCurrent(notice) }
-        when (val event = notice.event) {
+    private suspend fun handlePaykitAllowanceEvent(event: PaykitAllowanceEvent) {
+        when (event) {
             is PaykitAllowanceEvent.PaidAutomatically -> {
-                val isTold = notifyAllowanceEvent(
+                notifyAllowanceEvent(
                     type = Toast.ToastType.LIGHTNING,
                     title = context.getString(R.string.subscriptions__allowance_executed_title),
                     description = context.getString(R.string.subscriptions__allowance_executed_description)
                         .replace("{amount}", allowanceFiatAmount(event.amountSats))
                         .replace("{name}", allowanceContactName(event.counterparty)),
                     testTag = ALLOWANCE_PAID_TOAST,
-                    isCurrent = isCurrent,
                 )
-                if (isTold) automaticPayments.onPaidTold(event.attemptId)
+                automaticPayments.onPaidTold(event.attemptId)
             }
 
             is PaykitAllowanceEvent.LimitReached -> {
@@ -4612,53 +4608,39 @@ class AppViewModel @Inject constructor(
                         .replace("{amount}", allowanceFiatAmount(event.amountSats))
                         .replace("{name}", allowanceContactName(event.counterparty)),
                     testTag = ALLOWANCE_LIMIT_TOAST,
-                    isCurrent = isCurrent,
                 )
             }
         }
     }
 
-    private fun announceAcceptedAllowanceOffers(offers: List<PaykitAllowance>): Boolean {
+    private fun announceAcceptedAllowanceOffers(offers: List<PaykitAllowance>) {
         // Several offers accepted in one pass are announced together, so no toast replaces another.
         val description = allowanceOffersAcceptedDescription(
             names = offers.map { it.counterparty }.distinct().map(::allowanceContactName),
             single = context.getString(R.string.subscriptions__allowance_offer_accepted_description),
             several = context.getString(R.string.subscriptions__allowance_offers_accepted_description),
             formatNames = { ListFormatter.getInstance().format(it) },
-        ) ?: return false
-        return notifyAllowanceEvent(
+        ) ?: return
+        notifyAllowanceEvent(
             type = Toast.ToastType.SUCCESS,
             title = context.getString(R.string.subscriptions__allowance_offer_accepted_title),
             description = description,
             testTag = ALLOWANCE_OFFER_TOAST,
-            // The list empties before the next sign-in.
-            isCurrent = {
-                !paykitWalletService.hasSignedOut && walletAllowances.offersToAnnounce.value.containsAll(offers)
-            },
         )
     }
 
     /**
      * Posts a system notification when allowed: the request sheet that opens right after a limit is reached would cover
-     * a toast. When notifications are off it falls back to one. Returns whether the user was told, which they aren't
-     * once it is no longer [isCurrent], as after a switch to another profile.
+     * a toast. When notifications are off it falls back to one.
      */
-    private fun notifyAllowanceEvent(
-        type: Toast.ToastType,
-        title: String,
-        description: String,
-        testTag: String,
-        isCurrent: () -> Boolean,
-    ): Boolean = synchronized(requestNotifications) {
-        // A sign-out either clears this post or gets here first and prevents it.
-        if (!isCurrent()) return false
+    private fun notifyAllowanceEvent(type: Toast.ToastType, title: String, description: String, testTag: String) {
         val isPosted = NotificationManagerCompat.from(context).areNotificationsEnabled() && context.pushNotification(
             title,
             description,
             tag = PaykitRequestNotifications.IDENTITY_TAG,
         ) != ID_NOTIFICATION_SKIPPED
-        if (!isPosted) toast(type = type, title = title, description = description, testTag = testTag)
-        true
+        if (isPosted) return
+        toast(type = type, title = title, description = description, testTag = testTag)
     }
 
     private fun allowanceFiatAmount(sats: ULong): String =
