@@ -559,6 +559,10 @@ class AppViewModel @Inject constructor(
     private var amountResets = 0L
     private var fundingSourceSwitchPending = false
 
+    /** Reads the USDT balance a switch to USDT waits for; see [waitForUsdtBalance]. */
+    @Volatile
+    private var usdtSwitchWait: Job? = null
+
     /** What a contact payment waits for before its review can be swiped; see [quoteContact]. */
     private var contactQuoteJob: Job? = null
     private var onchainSendRefreshJob: Job? = null
@@ -620,11 +624,12 @@ class AppViewModel @Inject constructor(
     fun onAmountLeft() {
         amountResets++
         contactQuoteJob?.cancel()
+        endUsdtSwitchWait()
     }
 
-    /** Another amount or balance was picked, so a contact's quote and the Continue that waits for it end. */
+    /** Another amount or balance was picked, so a contact's quote and the Continue that waits end. */
     private fun endContactQuote() {
-        if (activeContactPayment != null) onAmountLeft()
+        if (activeContactPayment != null || contactQuoteJob != null) onAmountLeft()
     }
 
     private fun isNewAmount(amount: ULong): Boolean =
@@ -651,8 +656,11 @@ class AppViewModel @Inject constructor(
             // Read at the swipe itself, whose event waits for a balance that is still being switched.
             is SendEvent.SwipeToPay -> if (event.session == sendSession) keepSwipedContactWay()
 
-            // Applied at once: behind an event that takes long, it could reach the next send.
+            // Applied at once: behind an event that takes long, these could reach the next send, or start a payment
+            // after Send was closed.
             is SendEvent.CommentChange -> return onCommentChange(event)
+            SendEvent.Paste -> return onPasteClick()
+            is SendEvent.AddressContinue -> return onAddressContinue(event)
 
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitchPending) return
@@ -2142,12 +2150,10 @@ class AppViewModel @Inject constructor(
                 try {
                     when (it) {
                         SendEvent.EnterManually -> onEnterManuallyClick()
-                        SendEvent.Paste -> onPasteClick()
                         SendEvent.Scan -> onScanClick()
 
                         is SendEvent.AddressChange -> onAddressChange(it.value)
                         SendEvent.AddressReset -> resetAddressInput()
-                        is SendEvent.AddressContinue -> onAddressContinue(it)
 
                         is SendEvent.AmountChange -> onAmountChange(it.amount)
                         is SendEvent.AmountMax -> onAmountMax(it.amount)
@@ -2157,16 +2163,20 @@ class AppViewModel @Inject constructor(
                         } finally {
                             amountContinuePending = false
                         }
-                        SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> try {
-                            onPaymentMethodSwitch((it as? SendEvent.PaymentMethodSelect)?.source)
-                        } finally {
-                            fundingSourceSwitchPending = false
-                            _sendUiState.update { state -> state.copy(isFundingSourceLoading = false) }
+                        SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
+                            val requested = (it as? SendEvent.PaymentMethodSelect)?.source
+                            if (!waitForUsdtBalance(requested)) onPaymentMethodSwitch(requested)
+                        }
+
+                        is SendEvent.UsdtBalanceRead -> if (usdtSwitchWait === it.wait) {
+                            usdtSwitchWait = null
+                            onPaymentMethodSwitch(SendFundingSource.Usdt)
                         }
 
                         is SendEvent.CoinSelectionContinue -> onCoinSelectionContinue(it.utxos)
 
-                        is SendEvent.CommentChange -> Unit // Applied in setSendEvent
+                        // Applied in setSendEvent
+                        SendEvent.Paste, is SendEvent.AddressContinue, is SendEvent.CommentChange -> Unit
 
                         SendEvent.SpeedAndFee -> {
                             if (_sendUiState.value.isRetainedHardwarePayment) return@collect
@@ -3836,8 +3846,9 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Runs [block], which asks where the active contact payment goes and what that costs, and ends it with null once
-     * the user leaves or changes the payment, or did since [resets] was read. Only for what comes before a swipe.
+     * Runs [block], which asks where the active contact payment goes and what that costs, or loads the fee rates of
+     * another one, and ends it with null once the user leaves or changes the payment, or did since [resets] was read.
+     * Only for what comes before a swipe.
      */
     private suspend fun <T : Any> quoteContact(resets: Long, block: suspend () -> T): T? = coroutineScope {
         if (resets != amountResets) return@coroutineScope null
@@ -4990,14 +5001,53 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private suspend fun onPaymentMethodSwitch(requested: SendFundingSource? = null) {
-        val resets = amountResets
-        if (nextFundingSource(_sendUiState.value, requested) == SendFundingSource.Usdt) {
-            _sendUiState.update { it.copy(isFundingSourceLoading = true) }
-            awaitUsdtBalance()
-            // The user went back or on to another amount meanwhile.
-            if (resets != amountResets) return
+    /**
+     * Reads the current USDT balance before the payment switches to USDT, and is false for any other switch. It runs
+     * beside the other send events, so nothing the user does meanwhile waits behind it, and ends when the user leaves
+     * the payment or its amount.
+     */
+    private fun waitForUsdtBalance(requested: SendFundingSource?): Boolean {
+        val state = _sendUiState.value
+        if (state.isRetainedHardwarePayment || isSendApprovalPending.value) return false
+        val isUsdt = nextFundingSource(state, requested) == SendFundingSource.Usdt
+        if (!isUsdt || !usdtRepo.shouldRefresh(isUsdtEnabled.value)) return false
+        _sendUiState.update {
+            it.copy(
+                isFundingSourceLoading = true,
+                // A first payment never goes out by itself from the balance the user is leaving.
+                initialSubscriptionPaymentNeedsConfirmation = it.isInitialSubscriptionPayment,
+            )
         }
+        val wait = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            awaitUsdtBalance()
+            sendEvents.emit(SendEvent.UsdtBalanceRead(currentCoroutineContext().job))
+        }
+        usdtSwitchWait = wait
+        wait.invokeOnCompletion { cause -> if (cause != null && usdtSwitchWait === wait) endUsdtSwitchWait() }
+        wait.start()
+        return true
+    }
+
+    private fun endUsdtSwitchWait() {
+        val wait = usdtSwitchWait ?: return
+        usdtSwitchWait = null
+        wait.cancel()
+        endFundingSourceSwitch()
+    }
+
+    private fun endFundingSourceSwitch() {
+        fundingSourceSwitchPending = false
+        _sendUiState.update { it.copy(isFundingSourceLoading = false) }
+    }
+
+    private suspend fun onPaymentMethodSwitch(requested: SendFundingSource?) = try {
+        switchFundingSource(requested)
+    } finally {
+        endFundingSourceSwitch()
+    }
+
+    private suspend fun switchFundingSource(requested: SendFundingSource?) {
+        val resets = amountResets
         val current = _sendUiState.value
         if (current.isRetainedHardwarePayment || isSendApprovalPending.value) return
         val nextSource = nextFundingSource(current, requested) ?: return
@@ -5377,6 +5427,7 @@ class AppViewModel @Inject constructor(
     private suspend fun prepareCoinSelection(session: Long): Boolean {
         val state = _sendUiState.value
         val generation = sendStateGeneration
+        val resets = amountResets
         val sheet = currentSheet.value
         if (
             state.hardwareWalletId != null ||
@@ -5387,6 +5438,14 @@ class AppViewModel @Inject constructor(
         }
 
         val coinSelectAuto = settingsStore.data.first().coinSelectAuto
+        if (!coinSelectAuto && state.feeRates == null) {
+            // The review opens on the coins picked next, so its fee rates load before those can be changed.
+            quoteContact(resets) {
+                _sendUiState.update { it.copy(isLoading = true) }
+                loadFeeRates()
+                _sendUiState.update { it.copy(isLoading = false) }
+            } ?: return false
+        }
         val current = _sendUiState.value
         val paymentChanged = current.selectedFundingSource() != state.selectedFundingSource() ||
             current.address != state.address || current.amount != state.amount
@@ -8255,6 +8314,7 @@ class AppViewModel @Inject constructor(
     private fun endSendSession() {
         sendSessions.update { it + 1 }
         contactQuoteJob?.cancel()
+        endUsdtSwitchWait()
         refreshSendSwipeRunning()
         usdtPayment?.let { (attemptId, _) ->
             // Its screen showed what the transfer says, which can end before Paykit asks for it.
@@ -10026,6 +10086,9 @@ sealed interface SendEvent {
     data object SpeedAndFee : SendEvent
     data object PaymentMethodSwitch : SendEvent
     data class PaymentMethodSelect(val source: SendFundingSource) : SendEvent
+
+    /** The balance a switch to USDT waited for was read by [wait]. */
+    data class UsdtBalanceRead(val wait: Job) : SendEvent
     data class ConfirmAmountWarning(val warning: SanityWarning) : SendEvent
     data class EstimateMaxRoutingFee(val bolt11: String, val maxSendSats: ULong) : SendEvent
     data object DismissAmountWarning : SendEvent
