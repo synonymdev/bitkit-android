@@ -125,7 +125,11 @@ class PaykitWalletAllowances internal constructor(
     private val onEnding: (String) -> Unit = {},
     /** Paykit answered what the user did about the Allowance with this ID. */
     private val onAnswered: suspend (String) -> Unit = {},
-    /** Counts what Paykit writes to its store, which alone says what it lists. Without a count each ask is new. */
+    /**
+     * Counts what Paykit writes to its store. Without a count each ask is new. The list can also change without a
+     * write, but only in what Bitkit doesn't go by: `blocked`, `resumeNeeded` for a payment method whose history
+     * survives a restore, and whether an Allowance with an end date still has to be confirmed.
+     */
     private val storeWrites: () -> Long = AtomicLong()::incrementAndGet,
 ) {
     companion object {
@@ -348,9 +352,9 @@ class PaykitWalletAllowances internal constructor(
     private class Listed(val wallet: NativeWallet, val writes: Long, val list: AllowanceList)
 
     /**
-     * What Paykit lists, which its store alone says. With [isShared] it is the last list again while nothing was
-     * written there since. A look that decides about a payment for good, or goes by requests read just before, always
-     * asks for a new one, which others then get again.
+     * What Paykit lists. With [isShared] it is the last list again while nothing was written to its store since, see
+     * [storeWrites]. A look that decides about a payment for good, or goes by requests read just before, always asks
+     * for a new one, which others then get again.
      */
     private suspend fun list(wallet: NativeWallet, isShared: Boolean): AllowanceList {
         if (isShared && stillListed(wallet) != null) {
