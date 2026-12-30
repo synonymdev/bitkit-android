@@ -12062,6 +12062,12 @@ class PubkyRepoTest : BaseUnitTest() {
             authenticateForTesting(publicKey = VALID_SELF_KEY)
             profileSetupPending.value = true
             stubPubkyApp(mutableListOf())
+            val stored = MutableStateFlow(PubkyStoreData())
+            whenever(pubkyStore.data).thenReturn(stored)
+            whenever { pubkyStore.update(any()) }.thenAnswer {
+                stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+                Unit
+            }
             whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
                 if (hanging == "copy") awaitCancellation()
             }
@@ -12076,6 +12082,9 @@ class PubkyRepoTest : BaseUnitTest() {
             advanceTimeBy(31.seconds)
 
             assertTrue(wallet.isCompleted)
+            assertTrue(wallet.await().isSuccess)
+            verifyBlocking(pubkyService) { ensureDispatchSession("secret") }
+            assertEquals(emptySet(), stored.value.legacyPaykitEndpointsRemoved, "Still owed")
         }
     }
 
