@@ -2847,6 +2847,15 @@ class SparkRepoTest : BaseUnitTest() {
             verifyBlocking(activityRepo, times(looks)) { getOnchainActivityByTxId(eq("withdrawal"), any()) }
             verifyBlocking(activityRepo, never()) { updateActivity(any(), any(), any()) }
         }
+
+        // A look that fails ends no refresh and is made again.
+        var looks = 0
+        doSuspendableAnswer {
+            if (looks++ == 0) throw AppError("busy")
+            activity
+        }.whenever(activityRepo).getOnchainActivityByTxId(eq("withdrawal"), any())
+        sut.refreshState().getOrThrow()
+        assertEquals(2, looks)
     }
 
     @Test
