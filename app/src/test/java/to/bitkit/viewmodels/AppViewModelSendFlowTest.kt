@@ -11590,23 +11590,35 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a Spark funding tried again makes the balance forget Spark's part before and after`() = test {
+    fun `a Spark funding tried again makes the balance forget Spark's part once it is approved`() = test {
         val funding = OnchainSendAttempt(
             walletId = WalletScope.default, attemptId = "spark-funding", requestId = null, orderId = null,
             address = "bcrt1qspark", amountSats = 50_000uL, isMaxAmount = false,
             feeRateSatsPerVByte = 1uL, isTransfer = true, channelId = null, tags = emptyList(),
             evidence = OnchainSendEvidence.Unknown,
         )
+        val receipt = to.bitkit.repositories.OnchainPreparedReceipt(
+            txid = "ab".repeat(32), inputs = emptyList(), address = funding.address,
+            amountSats = funding.amountSats, feeRateSatsPerVByte = 2uL, miningFeeSats = 600uL,
+        )
+        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
+            .thenReturn(Result.failure(Exception("USD unavailable")))
         whenever(lightningRepo.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any()))
-            .doSuspendableAnswer { throw CancellationException("The screen closed") }
+            .doSuspendableAnswer { invocation ->
+                invocation.getArgument<suspend (to.bitkit.repositories.OnchainPreparedReceipt) -> Unit>(4)(receipt)
+                invocation.getArgument<suspend (OnchainSendAttempt) -> Unit>(5)(funding)
+                // By now it is dispatched.
+                verify(walletRepo).forgetSparkSplit()
+                throw CancellationException("The screen closed")
+            }
+
+        assertFailsWith<CancellationException> {
+            sut.retryOriginalOnchainSend(funding, 2uL) { _, _ -> throw CancellationException("Not approved") }
+        }
+        verify(walletRepo, never()).forgetSparkSplit()
 
         assertFailsWith<CancellationException> { sut.retryOriginalOnchainSend(funding, 2uL) }
-
-        inOrder(walletRepo, lightningRepo) {
-            verify(walletRepo).forgetSparkSplit()
-            verify(lightningRepo).retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any())
-            verify(walletRepo).forgetSparkSplit()
-        }
+        verify(walletRepo, times(2)).forgetSparkSplit()
     }
 
     @Test

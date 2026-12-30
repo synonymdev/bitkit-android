@@ -7106,8 +7106,7 @@ class AppViewModel @Inject constructor(
         if (original.requestId != null) return Result.failure(PaykitRequestRetryUnavailableError())
         val recheckBeforeSubmission = runSuspendCatching { paykitSavingsRetry.submissionCheck(original) }
             .getOrElse { return Result.failure(it) }
-        // It moves money from Savings to Spark, as when it was sent first.
-        if (original.isSparkFunding) walletRepo.forgetSparkSplit()
+        var isMovingToSpark = false
         val result = try {
             lightningRepo.retryOriginalOnchainSend(
                 original.attemptId,
@@ -7133,9 +7132,14 @@ class AppViewModel @Inject constructor(
                 // it.
                 sparkExitRepo.authorizePayAgain(attempt)
                 paykitSavingsRetry.authorize(attempt)
+                // It moves money from Savings to Spark, as when it was sent first.
+                if (original.isSparkFunding) {
+                    isMovingToSpark = true
+                    walletRepo.forgetSparkSplit()
+                }
             }
         } finally {
-            if (original.isSparkFunding) walletRepo.forgetSparkSplit()
+            if (isMovingToSpark) walletRepo.forgetSparkSplit()
         }
         if (result.getOrNull() is OnchainSendOutcome.Accepted) {
             runSuspendCatching {
