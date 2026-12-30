@@ -88,6 +88,19 @@ class BlocktankFeeFallbackTest : BaseUnitTest() {
     }
 
     @Test
+    fun `saved rates are told from fresh ones`() = test {
+        doReturn(infoWithRates()).whenever(service).info(false)
+        doReturn(infoWithRates()).whenever(service).info(true)
+        assertEquals(FetchedFeeRates(rates, isFresh = true), service.fetchFees().getOrThrow())
+
+        doReturn(null).whenever(service).info(true)
+        assertEquals(FetchedFeeRates(rates, isFresh = false), service.fetchFees().getOrThrow())
+
+        doThrow(badGateway()).whenever(service).info(true)
+        assertEquals(FetchedFeeRates(rates, isFresh = false), service.fetchFees().getOrThrow())
+    }
+
+    @Test
     fun `missing cache preserves the original gateway failure`() = test {
         val error = badGateway()
         doThrow(error).whenever(service).info(true)
