@@ -299,7 +299,7 @@ class PaymentRequestPresenter internal constructor(
             val asked = runSuspendCatching { allowances.allowances(isShared = true) }.getOrElse {
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load Allowances", it, context = TAG)
                 return false
-            }.filter { it.isAnswerable && it.isAllower }
+            }.filter { it.waitsForUser }
             return presentUnseen(asked, PaykitWalletBackup::presentedAllowances, { it.id }, PaykitNextToOpen::Allowance)
         }
 

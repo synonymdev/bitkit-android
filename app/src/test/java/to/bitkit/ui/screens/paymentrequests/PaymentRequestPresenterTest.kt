@@ -852,8 +852,9 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         val offer = allowance("1", PaykitAllowance.Role.ALLOWEE)
         val answered = allowance("2", lifecycle = AllowanceStatus.ACCEPTED)
         val sent = allowance("3").copy(isProposedByMe = true)
+        val blocked = allowance("5").copy(isBlocked = true)
         val ask = allowance("4")
-        whenever(allowances.allowances(any())).thenReturn(listOf(offer, answered, sent, ask))
+        whenever(allowances.allowances(any())).thenReturn(listOf(offer, answered, sent, blocked, ask))
         val shown = mutableListOf<PaykitAllowance>()
         val sut = presenter()
 
