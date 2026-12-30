@@ -497,14 +497,24 @@ class PaykitPaymentOutcomesTest {
             allowance = "0303",
         )
         val payee = ByteArray(32) { 2 }
-        val payment = mock<PaymentEntry> { on { this.payee } doReturn payee }
+        // Of a request in another currency.
+        val payment = mock<PaymentEntry> {
+            on { this.payee } doReturn payee
+            on { allowance } doReturn ByteArray(2) { 3 }
+            on { amount } doReturn Amount("usd", "1")
+            on { this.paid } doReturn PaykitBitcoin.amount(1_000uL)
+        }
 
-        effects.apply(PaymentOutcome.Failed("a1", "no route"), payment = payment, attempt = attempt)
-        assertEquals(emptyList(), paid)
-        effects.apply(PaymentOutcome.Paid("a1", "proof"), payment = payment, attempt = attempt)
+        // Also while the journal can't be read.
+        for (known in listOf(attempt, null)) {
+            paid.clear()
+            effects.apply(PaymentOutcome.Failed("a1", "no route"), payment = payment, attempt = known)
+            assertEquals(emptyList(), paid)
+            effects.apply(PaymentOutcome.Paid("a1", "proof"), payment = payment, attempt = known)
 
-        assertEquals(listOf(PubkyPublicKeyFormat.fromBytes(payee) to 1_000uL), paid)
-        assertEquals(emptyList(), notices)
+            assertEquals(listOf(PubkyPublicKeyFormat.fromBytes(payee) to 1_000uL), paid, "Read: ${known != null}")
+            assertEquals(emptyList(), notices, "Read: ${known != null}")
+        }
     }
 
     @Test
