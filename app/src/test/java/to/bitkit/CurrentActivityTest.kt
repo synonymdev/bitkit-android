@@ -5,7 +5,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Test
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import to.bitkit.ui.MainActivity
@@ -18,6 +20,11 @@ import kotlin.test.assertTrue
 class CurrentActivityTest {
     private val sut = CurrentActivity()
     private val activity = mock<Activity>()
+
+    @After
+    fun tearDown() {
+        App.currentActivity = null
+    }
 
     @Test
     fun `foreground callback runs once each time the first activity becomes visible`() {
@@ -97,7 +104,10 @@ class CurrentActivityTest {
 
     @Test
     fun `toasts show only while the main activity is in front`() = runTest(UnconfinedTestDispatcher()) {
-        val main = mock<MainActivity>()
+        App.currentActivity = sut
+        val (main, replacing) = List(2) {
+            mock<MainActivity> { on { onWindowFocusChanged(any()) }.thenCallRealMethod() }
+        }
         val seen = mutableListOf<Boolean>()
         backgroundScope.launch { sut.showsToasts.collect { seen += it } }
 
@@ -108,15 +118,29 @@ class CurrentActivityTest {
         sut.onActivityPaused(activity)
         sut.onActivityResumed(main)
         sut.onActivityStopped(activity)
+        assertEquals(listOf(false), seen)
+        main.onWindowFocusChanged(true)
         assertEquals(listOf(false, true), seen)
 
         // Another window can cover it.
         sut.onActivityPaused(main)
         assertEquals(listOf(false, true, false), seen)
         sut.onActivityResumed(main)
+        // So can a dialog.
+        main.onWindowFocusChanged(false)
+        main.onWindowFocusChanged(true)
+        assertEquals(listOf(false, true, false, true, false, true), seen)
+
+        // The one that replaces it gets the focus by itself, and keeps it when this one loses it only then.
         sut.onActivityPaused(main)
         sut.onActivityStopped(main)
-        assertEquals(listOf(false, true, false, true, false), seen)
+        sut.onActivityStarted(replacing)
+        sut.onActivityResumed(replacing)
+        assertEquals(listOf(false, true, false, true, false, true, false), seen)
+        replacing.onWindowFocusChanged(true)
+        main.onWindowFocusChanged(false)
+        sut.onActivityDestroyed(main)
+        assertEquals(listOf(false, true, false, true, false, true, false, true), seen)
     }
 
     @Test

@@ -1019,7 +1019,8 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     fun `a tapped payment that Paykit can open only after the lists were read opens`() = test {
         whenever(requests.isSynced).thenReturn(true)
         hasAllRecurring = false
-        for (tapped in listOf(payable(), due(1uL))) {
+        val cases = listOf(payable(), due(1uL)).flatMap { tapped -> listOf(tapped to true, tapped to false) }
+        for ((tapped, hasAll) in cases) {
             var isLeftOut = true
             whenever(requests.incomingRequests()).thenAnswer {
                 listOfNotNull(tapped.takeUnless { it.isDuePeriod || isLeftOut })
@@ -1029,14 +1030,15 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             }
             whenever(requests.listedKeys()).thenAnswer {
                 isLeftOut = false
-                setOf(tapped.key)
+                setOf(tapped.key).takeIf { hasAll }
             }
             val opened = mutableListOf<PaykitNextToOpen>()
             val sut = presenter().apply { open(tapped.key) }
 
             sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
 
-            assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Request(tapped, null)), opened, tapped.key)
+            val expected = listOf<PaykitNextToOpen>(PaykitNextToOpen.Request(tapped, null))
+            assertEquals(expected, opened, "${tapped.key} $hasAll")
         }
     }
 
@@ -1046,11 +1048,11 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         hasAllRecurring = false
         for (tapped in listOf(payable(), due(1uL))) {
             // Paykit can open it with the first read, or only by the next one.
-            for (isReadLate in listOf(false, true)) {
+            for ((isReadLate, hasAll) in listOf(false to false, true to false, true to true)) {
                 val blocked = setOf(PaykitIncomingRequest.key(tapped.id))
                 doAnswer {
                     hidden = blocked
-                    setOf(tapped.key).takeIf { isReadLate }
+                    setOf(tapped.key).takeIf { hasAll }
                 }.whenever(requests).listedKeys()
                 hidden = if (isReadLate) emptySet() else blocked
                 val opened = mutableListOf<PaykitNextToOpen>()
@@ -1058,7 +1060,8 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
 
                 sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
 
-                assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Gone(null)), opened, "${tapped.key} $isReadLate")
+                val case = "${tapped.key} $isReadLate $hasAll"
+                assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Gone(null)), opened, case)
             }
         }
     }

@@ -44,6 +44,7 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import to.bitkit.App
 import to.bitkit.R
 import to.bitkit.androidServices.LightningNodeService
 import to.bitkit.androidServices.LightningNodeService.Companion.ACTION_START_SERVICE
@@ -416,6 +417,11 @@ class MainActivity : FragmentActivity() {
         appViewModel.onAppResumed()
         // A permission dialog launched from a sheet that has since closed loses its result callback.
         settingsViewModel.setNotificationPreference(areNotificationsEnabled())
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        App.currentActivity?.onFocusChanged(this, hasFocus)
     }
 
     override fun onStop() {

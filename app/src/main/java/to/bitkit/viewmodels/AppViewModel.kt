@@ -4916,6 +4916,8 @@ class AppViewModel @Inject constructor(
             isUnlocked && isInFront && !isSplashVisible && !areDisabled
         }.transformLatest { canRead ->
             if (canRead && !isTold && paykitWalletService.currentSignIn == signIn) {
+                // It can have shown just as the last try was cut short.
+                shownToast.update { shown -> shown.takeUnless { it == toast } }
                 showQueued(toast, shownToast)
                 isTold = true
                 withContext(NonCancellable) { onTold() }
