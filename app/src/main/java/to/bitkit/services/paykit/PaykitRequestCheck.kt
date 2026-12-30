@@ -177,7 +177,7 @@ class PaykitRequestCheck @Inject constructor(
             val new = PaymentRequestPresenter.unshown(incoming, known)
             val offerLists = offers?.let { listOf(it.subscriptions, allowances) }.orEmpty()
             val newOffers = offerLists.flatMap { it.waiting }
-                .filter { it.key !in notified && it.key !in reviewed.orEmpty() }
+                .filter { !it.isHeld && it.key !in notified && it.key !in reviewed.orEmpty() }
             // A sign-out either clears these posts or gets here first and prevents them.
             synchronized(notifications) {
                 if (session != notifications.generation) return

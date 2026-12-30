@@ -1566,7 +1566,7 @@ class PaykitWalletService @Inject constructor(
             val list = wallet.requests().whole(wallet)
             val incoming = list.entries.mapNotNull { request ->
                 PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
-            }.filter { it.status == PaykitIncomingRequest.Status.PAYABLE && it.payee !in blocked }
+            }.filter { it.isOpen && it.payee !in blocked }
             unpaidOnWake(wallet, incoming).copy(
                 listed = list.entries.map { PaykitIncomingRequest.key(it.id) }.toSet(),
                 hasAll = list.leftOut == 0uL,
@@ -1611,10 +1611,7 @@ class PaykitWalletService @Inject constructor(
         val nowMs = nowMillis()
         val received = recurring?.received(nowMs).orEmpty()
         val now = Instant.fromEpochMilliseconds(nowMs)
-        val subscriptions = received.toOfferList(now, isWhole = recurring?.leftOut == 0uL) {
-            // One a restore left open is told in its review only, as with the requests.
-            it.status == PaykitIncomingRequest.Status.PAYABLE && it.payee !in blocked
-        }
+        val subscriptions = received.toOfferList(now, isWhole = recurring?.leftOut == 0uL) { it.payee !in blocked }
         // Paykit doesn't say what became of a blocked contact's proposal.
         val heldBack = received.filter { it.payee in blocked }
             .map { PaykitOffer.key(PaykitOffer.Kind.SUBSCRIPTION, it.key) }
