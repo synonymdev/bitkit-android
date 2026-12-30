@@ -1227,7 +1227,7 @@ class QuickPayRepoTest : BaseUnitTest() {
 
             // a replayed failure event for an older same-hash attempt lands mid-dispatch
             val stale = sut.signalCompletion(paymentId = hash, paymentHash = hash, success = false)
-            assertEquals(QuickPayCompletionKind.NONE, stale.kind)
+            assertEquals(QuickPayCompletionOutcome(requestId = session.requestId), stale)
             assertEquals(250L, spentCents())
             expectNoEvents()
 
@@ -2203,7 +2203,7 @@ class QuickPayRepoTest : BaseUnitTest() {
             dispatched.await()
             answer.complete(Unit)
 
-            assertFalse(failed.await().wasQuickPay)
+            assertEquals(QuickPayCompletionOutcome(requestId = session.requestId), failed.await())
             expectNoEvents()
         }
         assertEquals(250L, spentCents(), "The one under way still counts against the daily limit")

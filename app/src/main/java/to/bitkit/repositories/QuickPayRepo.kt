@@ -295,7 +295,11 @@ class QuickPayRepo @Inject constructor(
         val rows = failed?.let { loadPaymentRows() }
         mutex.withLock {
             // It can end while the payments are read, and its failure says nothing of the next payment of its invoice.
-            if (!success && openPaymentLocked(keys) != failed) return@withLock QuickPayCompletionOutcome.None
+            if (!success && openPaymentLocked(keys) != failed) {
+                return@withLock QuickPayCompletionOutcome(
+                    requestId = keys.firstNotNullOfOrNull { opsByKey[it] }?.requestId,
+                )
+            }
             signalCompletionLocked(
                 paymentId = paymentId,
                 paymentHash = paymentHash,
@@ -894,10 +898,10 @@ class QuickPayRepo @Inject constructor(
         if (unsentRefunds[record.invoicePaymentHash]?.reservation == record) return QuickPayCompletionOutcome.None
         val op = opsByKey[record.invoicePaymentHash] ?: record.paymentId?.let { opsByKey[it] }
         if (!success && isFailureContradicted(record, rows)) {
-            return QuickPayCompletionOutcome.None
+            return QuickPayCompletionOutcome(requestId = op?.requestId)
         }
         if (!success && !isAttributedFailure(record, op, paymentId, paymentHash)) {
-            return QuickPayCompletionOutcome.None
+            return QuickPayCompletionOutcome(requestId = op?.requestId)
         }
         if (success && op != null && !op.dispatched) {
             // QuickPay sent nothing yet, so the success is an earlier send's: the invoice is paid, and not by QuickPay.
@@ -1338,7 +1342,10 @@ data class QuickPayCompletionOutcome(
     val kind: QuickPayCompletionKind = QuickPayCompletionKind.NONE,
     val invoicePaymentHash: String? = null,
     val sessionNotified: Boolean = false,
-    /** The request that the payment belongs to, if it's known here. */
+    /**
+     * The request that the payment belongs to, if it's known here. With [QuickPayCompletionKind.NONE] it is the one of
+     * the payment that goes on, as the failure was an earlier one's of its invoice.
+     */
     val requestId: String? = null,
 ) {
     val wasQuickPay: Boolean get() = kind != QuickPayCompletionKind.NONE

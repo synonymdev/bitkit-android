@@ -15706,6 +15706,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `an earlier failure of its invoice leaves the QuickPay that Send shows as it is`() = test {
+        val told = stubPaymentMessages()
+        openLightningSend(TestSend(isLink = false, isQuickPay = true), hash = "01", sats = 1_000u)
+        val ignored = QuickPayCompletionOutcome(requestId = assertNotNull(sut.quickPayData.value).id)
+        whenever { quickPayRepo.signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull()) }
+            .thenReturn(ignored)
+
+        sut.sendEffect.test {
+            emitNodeEvent(failed("01"))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        assertEquals(emptyList(), told)
+    }
+
     /** A Lightning send, of an invoice or of a link with a fixed amount. */
     private data class TestSend(val isLink: Boolean, val isQuickPay: Boolean = false)
 

@@ -1894,8 +1894,9 @@ class AppViewModel @Inject constructor(
                 return
             }
             if (isPending) return failPending(paymentHash, event.reason)
-            if (outcome.sessionNotified) return
-            if (closeActiveSendForFailedPayment(paymentHash, event.reason) || isQuickPayShown(outcome.requestId)) return
+            // Before Send's error, as the failure can be an earlier payment's of the invoice that QuickPay still pays.
+            if (outcome.sessionNotified || isQuickPayShown(outcome.requestId)) return
+            if (closeActiveSendForFailedPayment(paymentHash, event.reason)) return
             // Paykit's answer tells the ones it made, but for an Allowance's one, which is left to its request. Send
             // can have paid the invoice of one that failed before.
             val isTold = !isOfSend && (
