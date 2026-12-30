@@ -3127,7 +3127,7 @@ class PaykitWalletService @Inject constructor(
         // Paykit only keeps the lists until it is told to send, like a payment's proof or a request made just before.
         // No feed read follows, and a deletion takes the store.
         { sendFor(sendLimit, wallet) },
-        // Last, as nobody can pay through it, and one without an answer holds up the wallet's other calls.
+        // Last, as nobody can pay through it.
         { pushRegistration.get().unregister(wallet) },
     )
 
