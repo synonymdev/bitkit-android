@@ -15,8 +15,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -33,6 +35,8 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitRingSignIn
@@ -49,6 +53,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RingSignInRepoTest : BaseUnitTest() {
@@ -377,6 +382,45 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a removal by ring found only after the wallet was refused signs out, also once the keychain works again`() =
+        test {
+            isRefused.value = true
+            whenever(paykitWalletService.start()).thenReturn(false)
+            var reads = 0
+            whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenAnswer {
+                if (++reads == 1) throw KeychainError.FailedToLoad(Keychain.Key.PAYKIT_ENROLLMENT.name)
+                true
+            }
+            restartUndecided()
+            signIn.value = adopted
+            runCurrent()
+            assertTrue(isUndecided.value, "Nothing told yet")
+            verify(pubkyRepo, never()).abandonRingIdentity(any())
+
+            advanceTimeBy(1.minutes)
+
+            assertFalse(isUndecided.value)
+            verify(pubkyRepo).abandonRingIdentity(adopted)
+            verify(pubkyRepo, never()).completeRingAdoption()
+        }
+
+    @Test
+    fun `a damaged record of the app leaves a sign-in the app was closed during undecided until the next launch`() =
+        test {
+            isRefused.value = true
+            whenever(paykitWalletService.start()).thenReturn(false)
+            whenever(paykitWalletService.isRemovedByRing(anyOrNull()))
+                .thenAnswer { throw SerializationException("damaged") }
+            restartUndecided()
+            signIn.value = adopted
+            advanceTimeBy(10.minutes)
+
+            assertTrue(isUndecided.value)
+            verify(paykitWalletService).start()
+            verify(pubkyRepo, never()).completeRingAdoption()
+        }
+
+    @Test
     fun `a retry of the wallet leaves a sign-in the app was closed during to be decided`() = test {
         restartUndecided()
         assertTrue(sut.retryPaykitWallet().isSuccess)
@@ -388,6 +432,20 @@ class RingSignInRepoTest : BaseUnitTest() {
 
         assertFalse(isUndecided.value)
         verify(pubkyRepo).abandonRingIdentity(adopted)
+    }
+
+    @Test
+    fun `choosing a pubky while another is still being restored leaves that one's sign-in to be decided`() = test {
+        whenever(pubkyRepo.hasIdentity()).thenReturn(true)
+        isUndecided.value = true
+        for (isOwn in listOf(true, false)) {
+            whenever(pubkyRepo.isSeedPubky(PUBKY)).thenReturn(isOwn)
+
+            assertTrue(sut.signIn(PUBKY).isFailure)
+
+            assertTrue(isUndecided.value, "The wallet's own: $isOwn")
+        }
+        verify(pubkyRepo, never()).adoptRingIdentity(any(), any())
     }
 
     /** As when Android ended the app while [RingSignInRepo.signIn] asked who manages the identity. */

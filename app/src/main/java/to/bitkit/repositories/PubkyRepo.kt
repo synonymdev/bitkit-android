@@ -121,7 +121,7 @@ import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.services.paykit.RingApproval
 import to.bitkit.services.paykit.RingApprovalUnanswered
-import to.bitkit.services.paykit.leavesMessage
+import to.bitkit.services.paykit.mayHaveApplied
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.io.ByteArrayOutputStream
@@ -175,7 +175,10 @@ sealed class PubkyContactError(message: String, cause: Throwable? = null) : AppE
     /** Subscriptions still run that deleting the profile would end, which the user wasn't told. */
     data object SubscriptionsToEnd : PubkyContactError("The profile has active subscriptions")
 
-    /** Paykit's server gave no answer so far. The change goes on, or Paykit sends it later, so it may go through. */
+    /**
+     * Paykit's server gave no answer so far, or nothing tells whether the wallet made the change. It goes on, Paykit
+     * sends it later, or it is made already, so it may go through.
+     */
     class Unconfirmed(cause: Throwable? = null) :
         PubkyContactError("Paykit hasn't confirmed the change of the contact", cause)
 }
@@ -2542,7 +2545,9 @@ class PubkyRepo @Inject constructor(
                 ?: throw PaykitRequestsError.DeletionTimeout()
         }
         whileDeleting(contacts) {
-            notingDeletion(signIn) { note -> whileSignedIn(signIn) { paykitWalletService.deleteAllContacts(note) } }
+            notingDeletion(signIn) { note, noteStaying ->
+                whileSignedIn(signIn) { paykitWalletService.deleteAllContacts(note, noteStaying) }
+            }
         }
     }
 
@@ -3196,9 +3201,7 @@ class PubkyRepo @Inject constructor(
             paykitWalletService.importContacts(withoutDeleted(signIn, publicKeys))
         }
 
-        override suspend fun reload() {
-            loadContactRecords()
-        }
+        override suspend fun reload(): Boolean = loadContactRecords()
     }
 
     /**
@@ -3571,7 +3574,7 @@ class PubkyRepo @Inject constructor(
                     // A look at the wallet before the save can leave a message too, but none with the contact.
                     var isSaving = false
                     runSuspendCatching { keepContacts(signIn, listOf(profile)) { isSaving = true } }.onFailure {
-                        throw if (isSaving && it.leavesMessage()) PubkyContactError.Unconfirmed(it) else it
+                        throw if (isSaving && it.mayHaveApplied()) PubkyContactError.Unconfirmed(it) else it
                     }
                     synchronized(contactsLock) {
                         requireCurrent(signIn)
@@ -3720,17 +3723,17 @@ class PubkyRepo @Inject constructor(
                 // A sign-out closes the wallet under the removal, which then fails as closed: that is the sign-out's.
                 var isBegun = false
                 runSuspendCatching {
-                    notingDeletion(signIn) { note ->
+                    notingDeletion(signIn) { note, _ ->
                         // Again, as another identity's wallet can be open by now.
                         requireCurrent(signIn)
                         paykitWalletService.deleteContact(prefixedKey) {
-                            note(it)
+                            note(listOf(it))
                             isBegun = true
                         }
                     }
                 }.onFailure {
                     requireCurrentAfterFailure(signIn)
-                    throw if (isBegun && it.leavesMessage()) PubkyContactError.Unconfirmed(it) else it
+                    throw if (isBegun && it.mayHaveApplied()) PubkyContactError.Unconfirmed(it) else it
                 }
             }
             requireCurrent(signIn)
@@ -5203,7 +5206,7 @@ class PubkyRepo @Inject constructor(
         return if (deleted.isEmpty()) deletedContacts else deletedContacts + (key to deleted)
     }
 
-    // Under contactWriteMutex, after requireContactWritable. Calls [onSaving] before the wallet saves each contact.
+    // Under contactWriteMutex, after requireContactWritable. Calls [onSaving] before the wallet saves them.
     private suspend fun keepContacts(
         signIn: PubkySignIn,
         profiles: List<PubkyProfile>,
@@ -5222,16 +5225,18 @@ class PubkyRepo @Inject constructor(
         if (added.isNotEmpty()) paykitLegacyImport.forget(key, added)
         // Again, as another identity's wallet can be open by now.
         requireCurrent(signIn)
-        var saving: String? = null
+        var saving = emptySet<String>()
+        var saved = emptySet<String>()
         runSuspendCatching {
-            paykitWalletService.keepContacts(profiles.map { it.publicKey }) {
-                saving = it
+            paykitWalletService.keepContacts(profiles.map { it.publicKey }) { maySave, kept ->
+                saving = maySave
+                saved = kept
                 onSaving()
             }
         }.onFailure {
             // Whom the wallet surely doesn't have keeps the name from 3.2. A save that Paykit still sends can arrive
             // after any look at the wallet.
-            val mayArrive = if (it.leavesMessage()) setOfNotNull(saving) else emptySet()
+            val mayArrive = if (it.mayHaveApplied()) saving else emptySet()
             val unsaved = if (mayArrive.containsAll(added)) {
                 emptySet()
             } else {
@@ -5240,13 +5245,18 @@ class PubkyRepo @Inject constructor(
             }
             // Once the sign-in ended, the wallet asked can be the next identity's.
             if (unsaved.isNotEmpty() && isCurrent(signIn)) paykitLegacyImport.remember(key, unsaved)
+            noteSaved(signIn, saved)
             // A sign-out closes the wallet under the write, which then fails as closed: that is the sign-out's.
             requireCurrentAfterFailure(signIn)
             throw it
         }
-        // Only now, as no Allowance may pay a deleted contact whom the wallet didn't keep. One still noted is a contact
-        // all the same, so the save never fails for it.
-        runSuspendCatching { noteNotDeleted(signIn, chosen) }
+        noteSaved(signIn, chosen)
+    }
+
+    // Only once they are saved, as no Allowance may pay a deleted contact whom the wallet didn't keep. One still noted
+    // is a contact all the same, so the save never fails for it.
+    private suspend fun noteSaved(signIn: PubkySignIn, publicKeys: Set<String>) {
+        runSuspendCatching { noteNotDeleted(signIn, publicKeys) }
             .onFailure { Logger.warn("Failed to note contacts added again", it, context = TAG) }
     }
 
@@ -5313,39 +5323,48 @@ class PubkyRepo @Inject constructor(
     }
 
     /**
-     * Runs [delete], which notes each contact as deleted right before the wallet's call that removes them, so a
+     * Runs [delete], which notes contacts as deleted right before the wallet's call that removes them, so a
      * deletion the app doesn't see end is known all the same. Nobody is deleted who can't be noted. Once [delete]
      * fails, whom the wallet still has is no longer noted, unless the removal may still arrive after any look at the
-     * wallet's contacts: as Paykit sends it again later, or its server gave no answer in time.
+     * wallet's contacts: as Paykit sends it again later, its server gave no answer in time, or nothing tells how it
+     * ended. Those it surely kept are told by the second function [delete] gets.
      */
     private suspend fun notingDeletion(
         signIn: PubkySignIn,
-        delete: suspend (note: suspend (String) -> Unit) -> Unit,
+        delete: suspend (
+            note: suspend (List<String>) -> Unit,
+            noteStaying: suspend (Set<String>) -> Unit,
+        ) -> Unit,
     ) {
         val identity = ringKey(signIn.publicKey)
         val noted = mutableSetOf<String>()
-        runSuspendCatching {
-            delete { publicKey ->
-                var isNew = false
-                updateStoreWhile(signIn) {
-                    isNew = publicKey !in it.deletedContacts[identity].orEmpty()
-                    it.copy(deletedContacts = it.withDeleted(signIn, listOf(publicKey)))
-                }
-                // Once the sign-in ended nothing was noted.
-                requireCurrent(signIn)
-                if (isNew) noted += publicKey
-                // At once, as a deletion that fails can still arrive later: a restored phone has to know of it too.
-                // Also one known as deleted here already: another phone that saved them again since made the last
-                // backup without them.
-                notifyBackupStateChanged()
+        val note: suspend (List<String>) -> Unit = { publicKeys ->
+            var new = emptyList<String>()
+            updateStoreWhile(signIn) {
+                new = publicKeys - it.deletedContacts[identity].orEmpty().toSet()
+                it.copy(deletedContacts = it.withDeleted(signIn, publicKeys))
             }
-        }.onFailure { error ->
-            if (noted.isEmpty() || error.leavesMessage() || error is PaykitRequestsError.DeletionTimeout) throw error
+            // Once the sign-in ended nothing was noted.
+            requireCurrent(signIn)
+            noted += new
+            // At once, as a deletion that fails can still arrive later: a restored phone has to know of it too. Also
+            // one known as deleted here already: another phone that saved them again since made the last backup
+            // without them.
+            notifyBackupStateChanged()
+        }
+        val noteStaying: suspend (Set<String>) -> Unit = { publicKeys ->
+            runSuspendCatching { noteNotDeleted(signIn, noted intersect publicKeys) }
+                .onFailure { Logger.warn("Failed to note contacts that weren't deleted", it, context = TAG) }
+            noted -= publicKeys
+        }
+        runSuspendCatching { delete(note, noteStaying) }.onFailure { error ->
+            // Told by the error, as the wallet can't be asked any more.
+            if (error is PaykitWalletClosedError) noteStaying(error.staying)
+            if (noted.isEmpty() || error.mayHaveApplied()) throw error
             val contacts = withTimeoutOrNull(CONTACTS_WALLET_OPEN_TIMEOUT) {
                 runSuspendCatching { paykitWalletService.contacts() }.getOrDefault(emptyList())
             } ?: throw PaykitRequestsError.DeletionTimeout(error)
-            runSuspendCatching { noteNotDeleted(signIn, noted intersect contacts) }
-                .onFailure { Logger.warn("Failed to note contacts that weren't deleted", it, context = TAG) }
+            noteStaying(contacts.toSet())
             throw error
         }
     }

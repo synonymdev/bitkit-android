@@ -21,6 +21,11 @@ class PaykitSavingsRetry @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val clock: Clock,
 ) {
+    companion object {
+        /** How many times a last check reads the request: no other send can start, nor the user cancel, meanwhile. */
+        private const val MAX_READS = 3
+    }
+
     fun isPaykitSend(attempt: OnchainSendAttempt): Boolean = attempt.paykitAttemptId != null
 
     /** The key of the request or period that [attempt] pays, null for another send or one that can't be read. */
@@ -93,18 +98,18 @@ class PaykitSavingsRetry @Inject constructor(
      * The request, or the due Billing Period of one, that [paysFor] names, unless Paykit pays nothing of it: it is
      * over, its record contradicts itself or can't be read now, or its payee is blocked. The lists keep those a payment
      * may have gone out for. They are read anew for the [isLastCheck] before it goes out: a read of the feed still
-     * under way can have brought its end since the last time, and brings it between two calls of this read as well. The
-     * offer, checked again and again, goes by what was read last.
+     * under way can have brought its end since the last time, and brings it between two calls of this read as well. One
+     * that is out of date each time counts as not read. The offer, checked again and again, goes by what was read last.
      */
     private suspend fun request(paysFor: String, isLastCheck: Boolean): PaykitIncomingRequest? = runSuspendCatching {
         if (!isLastCheck) return@runSuspendCatching listed(paysFor)
-        var request: PaykitIncomingRequest?
-        do {
+        repeat(MAX_READS) {
             requests.expireReads()
             val asked = requests.timesExpired
-            request = listed(paysFor)
-        } while (requests.timesExpired != asked)
-        request
+            val request = listed(paysFor)
+            if (requests.timesExpired == asked) return@runSuspendCatching request
+        }
+        null
     }.getOrNull()
 
     private suspend fun listed(paysFor: String): PaykitIncomingRequest? {

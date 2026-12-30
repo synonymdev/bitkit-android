@@ -7,6 +7,8 @@ import com.synonym.bitkitcore.PaymentType
 import com.synonym.paykit.AllowList
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.KeptPeer
+import com.synonym.paykit.ListAnswer
+import com.synonym.paykit.ListCall
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.ListWaitReason
 import com.synonym.paykit.ListWaitingForEndpoints
@@ -16,11 +18,13 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import dagger.Lazy
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -37,6 +41,7 @@ import org.lightningdevkit.ldknode.RouteHintHop
 import org.lightningdevkit.ldknode.RoutingFees
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argThat
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
@@ -155,6 +160,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     /** A list Paykit kept although it can't send it: it refuses another with the same address or invoice. */
     private var held: List<PrivateListEndpoint>? = null
+
+    // Whether the app ends while Paykit is asked for the one it holds.
+    private var isHeldCutShort = false
     private val withdrawalRefusals = ArrayDeque<String?>()
     private var addresses = 0
     private var invoices = 0
@@ -279,25 +287,51 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             onAllowList()
             AllowList(peers = peers.toList(), deny = denied.toList(), flagged = emptyList(), inviteCodes = emptyList())
         }
-        whenever(wallet.publishListTo(any(), any())).thenAnswer {
-            refusals.removeFirstOrNull()?.let(::refuse)
-            val endpoints = it.getArgument<List<PrivateListEndpoint>>(1)
-            if (endpoints == held) refuse("transport")
-            if (endpoints.any { endpoint -> endpoint in held.orEmpty() }) refuse("endpoint_reused")
-            steps += "send"
-            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to endpoints
-        }
-        whenever(wallet.withdrawListFrom(any())).thenAnswer {
-            steps += "withdraw"
-            withdrawalRefusals.removeFirstOrNull()?.let(::refuse)
-            Unit
-        }
+        whenever(wallet.queueLists(any())).thenAnswer { queue(it.getArgument(0)) }
         whenever(wallet.listsWaitingForEndpoints()).thenAnswer {
             waiting.map { (contact, reason) ->
                 ListWaitingForEndpoints(checkNotNull(PubkyPublicKeyFormat.toBytes(contact)), reason)
             }
         }
         return wallet
+    }
+
+    private fun queue(calls: List<ListCall>) = calls.map { call ->
+        when (call) {
+            is ListCall.Publish -> answer(call.recipient) {
+                refusals.removeFirstOrNull()?.let(::refuse)
+                val endpoints = call.endpoints
+                if (endpoints == held && isHeldCutShort) throw CancellationException()
+                if (endpoints == held) refuse("transport")
+                if (endpoints.any { it in held.orEmpty() }) refuse("endpoint_reused")
+                steps += "send"
+                sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(call.recipient)) to endpoints
+            }
+            is ListCall.Withdraw -> answer(call.recipient) {
+                steps += "withdraw"
+                withdrawalRefusals.removeFirstOrNull()?.let(::refuse)
+            }
+        }
+    }
+
+    private fun answer(recipient: ByteArray, send: () -> Unit): ListAnswer {
+        val error = runCatching(send).exceptionOrNull()
+        return ListAnswer(recipient, null, error?.let { it as? WalletException ?: throw it })
+    }
+
+    private fun publishing(contacts: List<String>) = argThat<List<ListCall>> {
+        map { (it as? ListCall.Publish)?.recipient?.let(PubkyPublicKeyFormat::fromBytes) } == contacts
+    }
+
+    private fun withdrawing(vararg contacts: String) = argThat<List<ListCall>> {
+        map { (it as? ListCall.Withdraw)?.recipient?.let(PubkyPublicKeyFormat::fromBytes) } == contacts.toList()
+    }
+
+    // Alice goes in the first call, Bob in the next. Carol can still be added.
+    private fun twoGroups(): List<String> {
+        peers += (4..10).map { n -> AllowedPeer(ByteArray(32) { n.toByte() }, kept = true, reply = null) }
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        return peers.map { checkNotNull(PubkyPublicKeyFormat.fromBytes(it.pubky)) }
     }
 
     private fun refuse(code: String): Nothing =
@@ -371,6 +405,143 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         steps.clear()
         read()
         assertEquals(emptyList(), steps)
+    }
+
+    @Test
+    fun `lists go out and come back eight at a time`() = test {
+        val contacts = twoGroups()
+        val wallet = wallet()
+
+        close(open(wallet = wallet))
+        assertEquals(contacts, seen().map { it.first })
+        sut.whileDeletingAll { sut.takeAllBack(wallet, contacts) { it() } }
+
+        inOrder(wallet) {
+            verify(wallet).queueLists(publishing(contacts.take(8)))
+            verify(wallet).queueLists(publishing(listOf(BOB)))
+            contacts.chunked(8).forEach { verify(wallet).queueLists(withdrawing(*it.toTypedArray())) }
+        }
+        verify(wallet, times(2 + 2)).queueLists(any())
+    }
+
+    @Test
+    fun `one refused list holds up no other in the call and only that one is tried again`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        refusals += "transport"
+
+        open(wallet = wallet)
+
+        verify(wallet).queueLists(publishing(listOf(ALICE, BOB)))
+        assertEquals(listOf(BOB to list(2)), seen())
+        assertEquals(1, queued)
+        now += 1.minutes
+        read()
+
+        verify(wallet).queueLists(publishing(listOf(ALICE)))
+        verify(wallet, times(2)).queueLists(any())
+        assertEquals(listOf(ALICE to list(1)), seen())
+    }
+
+    @Test
+    fun `lists count as sent only once paykit answered for each of the call`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        doAnswer { queue(it.getArgument(0)).take(1) }.whenever(wallet).queueLists(publishing(listOf(ALICE, BOB)))
+        open(wallet = wallet)
+        doAnswer { queue(it.getArgument(0)) }.whenever(wallet).queueLists(publishing(listOf(ALICE, BOB)))
+
+        now += 1.minutes
+        read()
+        read()
+
+        verify(wallet, times(2)).queueLists(publishing(listOf(ALICE, BOB)))
+        verify(wallet, times(2)).queueLists(any())
+    }
+
+    @Test
+    fun `a list paykit took isn't sent again when the second try of another one is cut short`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        refusals += listOf("transport", "transport")
+        val job = open()
+        held = list(2)
+        isHeldCutShort = true
+        now += 1.days + 1.seconds
+        read()
+        close(job)
+        assertEquals(listOf(ALICE to listOf(list(3).first(), onchain(1))), seen())
+        held = null
+
+        open(createSut())
+
+        assertEquals(listOf(BOB to list(2)), seen())
+    }
+
+    @Test
+    fun `no list goes out any more once a sign-out took all back while an invoice was made`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        refusals += listOf("transport", "transport")
+        close(open(wallet = wallet))
+        now += 1.days + 1.seconds
+        val invoice = CompletableDeferred<Result<String>>()
+        whenever(lightningRepo.createInvoice(anyOrNull(), eq(""), eq(EXPIRY_SECONDS.toUInt()), eq(true)))
+            .doSuspendableAnswer { invoice.await() }
+        open(wallet = wallet)
+
+        sut.withdrawAll(wallet)
+        invoice.complete(Result.success("invoice3"))
+        runCurrent()
+
+        assertEquals(emptyList(), seen())
+        verify(wallet, never()).queueLists(withdrawing(ALICE, BOB))
+        assertTrue(sut.hasListsToWithdraw("01"), "The next sign-in takes them back")
+        sut.withdrawAll(wallet)
+        verify(wallet).queueLists(withdrawing(ALICE, BOB))
+        assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
+    fun `a list paykit refused isn't tried again as it was once a sign-out took all back`() = test {
+        val wallet = wallet()
+        refusals += "transport"
+        close(open(wallet = wallet))
+        now += 1.days + 1.seconds
+        held = list(1)
+        val answer = CompletableDeferred<Unit>()
+        doSuspendableAnswer {
+            answer.await()
+            queue(it.getArgument(0))
+        }.whenever(wallet).queueLists(publishing(listOf(ALICE)))
+        clearInvocations(wallet)
+        open(wallet = wallet)
+
+        sut.withdrawAll(wallet)
+        answer.complete(Unit)
+        runCurrent()
+
+        verify(wallet).queueLists(any())
+        sut.withdrawAll(wallet)
+        verify(wallet).queueLists(withdrawing(ALICE))
+        assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
+    fun `only the contact whose endpoint was reused gets a new address`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        refusals += "endpoint_reused"
+
+        open(wallet = wallet)
+
+        verify(wallet).queueLists(publishing(listOf(ALICE, BOB)))
+        assertEquals(listOf(BOB to list(2)), seen())
+        now += 1.minutes
+        read()
+
+        verify(wallet).queueLists(publishing(listOf(ALICE)))
+        assertEquals(listOf(ALICE to list(3)), seen())
+        assertEquals(3, addresses)
     }
 
     @Test
@@ -671,7 +842,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         inOrder(addressReservationRepo, wallet) {
             verify(addressReservationRepo).startSending(ALICE, "bcrt1qaddress1", isBackedUp = false)
-            verify(wallet).publishListTo(any(), any())
+            verify(wallet).queueLists(publishing(listOf(ALICE)))
         }
     }
 
@@ -794,17 +965,18 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `lists in one backup all count as backed up before the first of them goes out`() = test {
-        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val contacts = twoGroups()
         val wallet = wallet()
-        whenever(wallet.publishListTo(any(), any())).thenAnswer {
-            // The backup comes back through the other phone, which so counts both addresses as reserved.
-            reservedElsewhere += listOf("bcrt1qaddress1", "bcrt1qaddress2")
-            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to it.getArgument(1)
-        }
+        doAnswer {
+            // The backup comes back through the other phone, which so counts all addresses as reserved.
+            reservedElsewhere += List(contacts.size) { n -> "bcrt1qaddress${n + 1}" }
+            queue(it.getArgument(0))
+        }.whenever(wallet).queueLists(publishing(contacts.take(8)))
 
         open(wallet = wallet)
 
-        assertEquals(listOf(ALICE to list(1), BOB to list(2)), seen())
+        verify(wallet).queueLists(publishing(listOf(BOB)))
+        assertEquals(contacts.mapIndexed { n, contact -> contact to list(n + 1) }, seen())
     }
 
     @Test
@@ -846,6 +1018,16 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(listOf(onchain(1)), seen().single().second.drop(1))
         assertEquals(2, addresses)
+    }
+
+    @Test
+    fun `a list with an address Paykit doesn't name keeps no other contact from theirs`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        whenever(addressReservationRepo.newContactAddress(eq(ALICE), eq(true))).thenReturn(Result.success("unknown"))
+
+        open()
+
+        assertEquals(listOf(BOB), seen().map { it.first })
     }
 
     // Paykit counts the 30 days of a list from when it takes it.
@@ -1508,7 +1690,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `a contact removed in another app keeps no list the app ended on while sending it`() = test {
         val wallet = wallet()
-        whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer { awaitCancellation() }
+        doSuspendableAnswer { awaitCancellation() }.whenever(wallet).queueLists(publishing(listOf(ALICE)))
         close(open(wallet = wallet))
         peers.clear()
         keptPeer = { KeptPeer.NOT_KEPT }
@@ -1619,7 +1801,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             read()
             assertEquals(emptyList(), seen())
         }
-        verify(wallet, times(2)).withdrawListFrom(BOB_BYTES)
+        verify(wallet, times(2)).queueLists(withdrawing(BOB))
     }
 
     @Test
@@ -1645,15 +1827,15 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `a contact added while the others get new lists goes before the rest of them`() = test {
-        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val contacts = twoGroups()
         val wallet = wallet()
         open(wallet = wallet)
-        assertEquals(2, seen().size)
+        assertEquals(contacts, seen().map { it.first })
         val answer = CompletableDeferred<Unit>()
-        whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer {
+        doSuspendableAnswer {
             answer.await()
-            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to it.getArgument(1)
-        }
+            queue(it.getArgument(0))
+        }.whenever(wallet).queueLists(publishing(contacts.take(8)))
 
         channels = listOf("other")
         read()
@@ -1662,7 +1844,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         answer.complete(Unit)
         runCurrent()
 
-        assertEquals(listOf(ALICE, CAROL, BOB), seen().map { it.first })
+        assertEquals(contacts.take(8) + CAROL + BOB, seen().map { it.first })
     }
 
     @Test
@@ -1918,6 +2100,26 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         }
 
     @Test
+    fun `only contacts whose removal may still arrive are pending after a deletion of all that failed`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        sut.onRead(sut.onReading(), hasSentAll = true)
+
+        // It failed before the wallet was asked.
+        assertFailsWith<AppError> { sut.removingAll(wallet, listOf(ALICE, BOB)) { throw AppError("full") } }
+        assertFalse(sut.hasPendingRemoval())
+
+        val refused = WalletException.NotSent(mock<WalletFailure>())
+        val unknown = AppError("unknown")
+        val failures = sut.removingAll(wallet, listOf(ALICE, BOB)) { mapOf(ALICE to refused, BOB to unknown) }
+
+        assertEquals(mapOf(ALICE to refused, BOB to unknown), failures)
+        assertTrue(sut.hasPendingRemoval())
+        assertFalse(sut.isLeaving(wallet, ALICE))
+        assertTrue(sut.isLeaving(wallet, BOB))
+    }
+
+    @Test
     fun `feed reads leave the list of contacts as read once everything kept was sent`() = test {
         val wallet = wallet()
         // A removal from before the start can still arrive with the first one.
@@ -1987,7 +2189,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertIs<PaykitWalletClosedError>(stale.await().exceptionOrNull())
         assertFalse("remove" in steps)
-        verify(closed, never()).withdrawListFrom(ALICE_BYTES)
+        verify(closed, never()).queueLists(withdrawing(ALICE))
         // The next wallet still knows the list, so the contact gets no other.
         open(wallet = next)
         assertEquals(emptyList(), seen())
@@ -2121,7 +2323,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         val wallet = wallet()
         open(wallet = wallet)
         seen()
-        whenever(wallet.withdrawListFrom(any())).doSuspendableAnswer { awaitCancellation() }
+        doSuspendableAnswer { awaitCancellation() }.whenever(wallet).queueLists(withdrawing(ALICE))
 
         assertNull(withTimeoutOrNull(3.seconds) { sut.removing(wallet, ALICE) {} })
         read()
@@ -2150,10 +2352,10 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         val wallet = wallet()
         close(open(wallet = wallet))
         seen()
-        whenever(wallet.withdrawListFrom(any())).doSuspendableAnswer { awaitCancellation() }
+        doSuspendableAnswer { awaitCancellation() }.whenever(wallet).queueLists(withdrawing(ALICE))
 
         assertTrue(sut.hasListsToWithdraw("01"))
-        assertNull(withTimeoutOrNull(3.seconds) { sut.withdrawAll(wallet) })
+        assertEquals(Unit, withTimeoutOrNull(3.seconds) { sut.withdrawAll(wallet) })
         assertTrue(sut.hasListsToWithdraw("01"))
         open()
 
@@ -2200,27 +2402,25 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `no list goes out while a call the user waits for has the wallet, and all go after it`() = test {
-        val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
-        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val contacts = twoGroups()
         val wallet = wallet()
-        val publishing = CompletableDeferred<Unit>()
-        var isFirst = true
-        whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer {
-            if (isFirst) publishing.also { isFirst = false }.await()
-            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to it.getArgument(1)
-        }
+        val answer = CompletableDeferred<Unit>()
+        doSuspendableAnswer {
+            answer.await()
+            queue(it.getArgument(0))
+        }.whenever(wallet).queueLists(publishing(contacts.take(8)))
         open(wallet = wallet)
 
         val duringCall = sut.withoutLists {
-            publishing.complete(Unit)
+            answer.complete(Unit)
             runCurrent()
             read()
             seen().map { it.first }
         }
 
-        assertEquals(listOf(ALICE), duringCall, "Only the one already on its way")
+        assertEquals(contacts.take(8), duringCall, "Only those already on their way")
         runCurrent()
-        assertEquals(listOf(bob), seen().map { it.first })
+        assertEquals(listOf(BOB), seen().map { it.first })
     }
 
     @Test
@@ -2243,7 +2443,11 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             sut.onDeletionBegins(listOf(ALICE))
             sut.onDeletionEnded(listOf(ALICE))
             read()
-            listOf(ALICE, bob).forEach { contact -> sut.removing(wallet, contact) { steps += "remove" } }
+            sut.removingAll(wallet, listOf(ALICE, bob)) {
+                peers.forEach { steps += "remove" }
+                peers.clear()
+                emptyMap()
+            }
         }
 
         assertEquals(listOf("withdraw", "withdraw", "remove", "remove"), steps)
@@ -2251,31 +2455,51 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a pass under way sends no list once a deletion of all contacts began`() = test {
-        val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
-        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+    fun `lists that take over three seconds each are all taken back, each step within its thirty seconds`() = test {
+        val contacts = twoGroups()
         val wallet = wallet()
-        // Alice's list is on its way out while the deletion begins, and Bob's comes after it.
-        val answer = CompletableDeferred<Unit>()
-        whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer {
-            answer.await()
-            val endpoints = it.getArgument<List<PrivateListEndpoint>>(1)
-            steps += "arrive"
-            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to endpoints
+        doSuspendableAnswer {
+            delay(3.5.seconds * it.getArgument<List<ListCall>>(0).size)
+            queue(it.getArgument(0))
+        }.whenever(wallet).queueLists(any())
+
+        sut.whileDeletingAll {
+            sut.takeAllBack(wallet, contacts) { step -> withTimeoutOrNull(30.seconds) { step() } ?: error("silent") }
         }
+
+        assertEquals(List(contacts.size) { "withdraw" }, steps)
+    }
+
+    @Test
+    fun `a pass under way sends no list once a deletion of all contacts began`() = test {
+        val contacts = twoGroups()
+        val wallet = wallet()
+        // The first call is on its way out while the deletion begins, and Bob's comes after it.
+        val answer = CompletableDeferred<Unit>()
+        doSuspendableAnswer {
+            answer.await()
+            steps += "arrive"
+            queue(it.getArgument(0))
+        }.whenever(wallet).queueLists(publishing(contacts.take(8)))
         open(wallet = wallet)
         val deletion = launch {
             sut.whileDeletingAll {
-                sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() }
-                listOf(ALICE, bob).forEach { contact -> sut.removing(wallet, contact) { peers.removeAt(0) } }
+                sut.takeAllBack(wallet, contacts) { it() }
+                contacts.chunked(8).forEach { group ->
+                    sut.removingAll(wallet, group) {
+                        peers.subList(0, group.size).clear()
+                        emptyMap()
+                    }
+                }
             }
         }
         runCurrent()
         answer.complete(Unit)
         deletion.join()
 
-        assertEquals(listOf(ALICE), seen().map { it.first })
-        assertEquals(listOf("arrive", "withdraw", "withdraw"), steps.filter { it == "arrive" || it == "withdraw" })
+        assertEquals(contacts.take(8), seen().map { it.first })
+        val arrivals = steps.filter { it == "arrive" || it == "withdraw" }
+        assertEquals(listOf("arrive") + List(contacts.size) { "withdraw" }, arrivals)
     }
 
     @Test
@@ -2364,6 +2588,24 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `taking all lists back fails with what can pass and forgets the one refused for good`() = test {
+        val wallet = wallet()
+        withdrawalRefusals += listOf("transport", "dispatch_not_admitted")
+
+        val error = assertFailsWith<WalletException.NotSent> {
+            sut.whileDeletingAll { sut.takeAllBack(wallet, listOf(ALICE, BOB)) { it() } }
+        }
+
+        assertEquals("transport", error.failure.code())
+        verify(wallet).queueLists(withdrawing(ALICE, BOB))
+        assertTrue(sut.hasListsToWithdraw("01"))
+        sut.takeAllBack(wallet, emptyList()) { it() }
+        verify(wallet).queueLists(withdrawing(ALICE))
+        verify(wallet, times(2)).queueLists(any())
+        assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
     fun `a deletion of all contacts ends while an earlier write still has to go before a withdrawal`() = test {
         val wallet = wallet()
         open(wallet = wallet)
@@ -2380,7 +2622,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `a deletion of all contacts that gives up waits for no list still on its way out`() = test {
         val wallet = wallet()
-        whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer { awaitCancellation() }
+        doSuspendableAnswer { awaitCancellation() }.whenever(wallet).queueLists(publishing(listOf(ALICE)))
         open(wallet = wallet)
 
         val deletion = async {
@@ -2405,13 +2647,16 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.whileDeletingAll {
             sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() }
             // Nor is it tried again at the removal or later, after all was sent.
-            sut.removing(wallet, ALICE) { peers.removeAt(0) }
+            sut.removingAll(wallet, listOf(ALICE)) {
+                peers.removeAt(0)
+                emptyMap()
+            }
         }
         now += 1.hours
         read()
 
-        verify(wallet).withdrawListFrom(ALICE_BYTES)
-        verify(wallet).withdrawListFrom(BOB_BYTES)
+        verify(wallet).queueLists(withdrawing(ALICE, BOB))
+        assertEquals(2, steps.count { it == "withdraw" })
     }
 
     @Test
@@ -2433,7 +2678,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             sut.whileDeletingAll { sut.takeAllBack(wallet, listOf(ALICE)) { it() } }
         }
 
-        verify(wallet, times(codes.size)).withdrawListFrom(ALICE_BYTES)
+        verify(wallet, times(codes.size)).queueLists(withdrawing(ALICE))
     }
 
     @Test
@@ -2458,7 +2703,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         sut.forgetAll()
 
-        verifyBlocking(wallet, never()) { withdrawListFrom(any()) }
+        verifyBlocking(wallet, never()) { queueLists(argThat { any { it is ListCall.Withdraw } }) }
         assertEquals("hash1", sut.contactsByPaymentHash().keys.single())
         open()
         assertEquals(listOf(ALICE to list(2)), seen())
@@ -2485,26 +2730,30 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `no further list is withdrawn as the identity leaves once only the time to send the others is left`() = test {
+    fun `withdrawing all lists as the identity leaves gives the rest of the time to sending them`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
         val wallet = wallet()
         close(open(wallet = wallet))
-        whenever(wallet.appId()).thenAnswer {
-            now += 1.seconds
-            appId
-        }
-        whenever(wallet.withdrawListFrom(any())).thenAnswer {
-            now += 1.seconds
-            Unit
+        var answers = false
+        doSuspendableAnswer {
+            if (!answers) awaitCancellation()
+            queue(it.getArgument(0))
+        }.whenever(wallet).queueLists(withdrawing(ALICE, BOB))
+
+        val start = testScheduler.currentTime
+        val sentInTime = withTimeoutOrNull(3.seconds) {
+            sut.withdrawAll(wallet)
+            assertEquals(2.seconds.inWholeMilliseconds, testScheduler.currentTime - start)
+            delay(900L)
         }
 
-        sut.withdrawAll(wallet)
-
-        verify(wallet).withdrawListFrom(any())
-        // The next sign-in withdraws the other one.
+        assertEquals(Unit, sentInTime)
+        verify(wallet).queueLists(withdrawing(ALICE, BOB))
+        // Neither had an answer. The next sign-in takes both back.
         assertTrue(sut.hasListsToWithdraw("01"))
+        answers = true
         sut.withdrawAll(wallet)
-        verify(wallet, times(2)).withdrawListFrom(any())
+        verify(wallet, times(2)).queueLists(withdrawing(ALICE, BOB))
         assertFalse(sut.hasListsToWithdraw("01"))
     }
 
@@ -2517,12 +2766,12 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         sut.withdrawAll(wallet)
 
-        verify(wallet).withdrawListFrom(ALICE_BYTES)
-        verify(wallet).withdrawListFrom(BOB_BYTES)
+        verify(wallet).queueLists(withdrawing(ALICE, BOB))
         assertTrue(sut.hasListsToWithdraw("01"))
         // Only the one that failed is still owed.
         sut.withdrawAll(wallet)
-        verify(wallet, times(3)).withdrawListFrom(any())
+        verify(wallet).queueLists(withdrawing(ALICE))
+        assertEquals(3, steps.count { it == "withdraw" })
         assertFalse(sut.hasListsToWithdraw("01"))
     }
 

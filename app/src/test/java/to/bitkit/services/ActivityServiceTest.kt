@@ -35,12 +35,14 @@ import to.bitkit.data.CacheStore
 import to.bitkit.ext.create
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.WalletScope
+import to.bitkit.repositories.ActivityRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 import com.synonym.bitkitcore.TransactionDetails as CoreTransactionDetails
 import org.lightningdevkit.ldknode.TransactionDetails as LdkTransactionDetails
 
@@ -397,6 +399,46 @@ class ActivityServiceTest : BaseUnitTest() {
             assertEquals("recipient", activity.address)
             assertEquals(209uL, activity.fee)
             assertTrue(activity.confirmed)
+        }
+    }
+
+    @Test
+    fun `a row whose wallet is wiped while it is checked isn't written for the next wallet`() = test {
+        val recovery = connectionRecoveryFixture(mock())
+        whenever(coreService.activity).thenReturn(sut)
+        val checking = CompletableDeferred<Unit>()
+        val resumeCheck = CompletableDeferred<Unit>()
+        whenever(cacheStore.data).thenReturn(
+            flow {
+                checking.complete(Unit)
+                resumeCheck.await()
+                emit(AppCacheData())
+            },
+        )
+        val repo = ActivityRepo(
+            bgDispatcher = testDispatcher,
+            ioDispatcher = testDispatcher,
+            coreService = coreService,
+            lightningRepo = mock(),
+            blocktankRepo = mock(),
+            cacheStore = cacheStore,
+            hwWalletStore = mock(),
+            transferRepo = mock(),
+            connectionRecovery = recovery,
+            clock = Clock.System,
+        )
+        withOnchainActivities(ACTIVITY_ID) { saved ->
+            val saving = async { repo.upsertActivity(activity()) }
+            checking.await()
+            recovery.withIdentityChange { }
+            resumeCheck.complete(Unit)
+
+            assertTrue(saving.await().isFailure)
+            assertTrue(saved.isEmpty())
+
+            // A migration saves its rows while it sets the wallet up.
+            recovery.withIdentityChange { repo.upsertActivity(activity()).getOrThrow() }
+            assertEquals(setOf(ACTIVITY_ID), saved.keys)
         }
     }
 
