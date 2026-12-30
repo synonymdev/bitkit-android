@@ -554,6 +554,27 @@ class RingSignInRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-in the user left goes on when the app comes back without ring returning`() = test {
+        whenever(paykitWalletService.start()).thenReturn(true)
+        val left = async { sut.signIn(PUBKY) }
+        runCurrent()
+        whenever(ringSignIn.identity()).thenReturn(PUBKY)
+        sut.onForeground()
+        runCurrent()
+        verify(ringSignIn, times(1)).await()
+
+        left.cancelAndJoin()
+        repeat(2) { sut.onForeground() }
+        runCurrent()
+        verify(ringSignIn, times(2)).await()
+        approval.complete(PaykitRingSignInResult.Approved("session"))
+        runCurrent()
+
+        verify(pubkyRepo, times(2)).adoptRingIdentity(eq(PUBKY), any())
+        verify(sharedPubkyClient, times(1)).openRing(LINK)
+    }
+
+    @Test
     fun `a restart leaves an approved identity to its wallet and ends the sign-in another replaced`() = test {
         identityExists.value = true
 

@@ -291,13 +291,21 @@ class RingSignInRepo @Inject constructor(
         scope.launch { pubkyRepo.ringReturns.collect { launchGoOn() } }
     }
 
+    /** Goes on as when Ring returns, as the user can come back to the app without Ring returning. */
+    fun onForeground() = launchGoOn()
+
     private fun launchGoOn() {
-        if (resuming?.isActive == true || !signInMutex.tryLock()) return
-        resuming = scope.launch {
-            runSuspendCatching { goOn() }
-                .onFailure { Logger.warn("Failed to go on with a Ring sign-in", it, context = TAG) }
+        if (!signInMutex.tryLock()) return
+        try {
+            // Under the lock, as Ring's return and the app coming to the front can come together.
+            if (resuming?.isActive == true) return
+            resuming = scope.launch {
+                runSuspendCatching { goOn() }
+                    .onFailure { Logger.warn("Failed to go on with a Ring sign-in", it, context = TAG) }
+            }
+        } finally {
+            signInMutex.unlock()
         }
-        signInMutex.unlock()
     }
 
     private suspend fun goOn() {
