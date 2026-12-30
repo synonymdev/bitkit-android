@@ -493,9 +493,12 @@ class QuickPayRepo @Inject constructor(
     }
 
     private suspend fun settleRecovered(invoiceHash: String) {
+        // A recovered payment has no job here. One that has is a new payment of the invoice, made since that one ended.
+        val op = mutex.withLock { opsByKey[invoiceHash]?.takeIf { it.job == null } } ?: return
         val rows = loadPaymentRows()
         mutex.withLock {
-            val op = opsByKey[invoiceHash] ?: return@withLock
+            // It can end while the payments are read, and they say nothing of the next payment of its invoice.
+            if (opsByKey[invoiceHash] !== op) return@withLock
             val record = spend.matching(invoiceHash) ?: run {
                 emitPendingLocked(op)
                 return@withLock

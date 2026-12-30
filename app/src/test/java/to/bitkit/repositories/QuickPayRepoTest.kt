@@ -2128,6 +2128,44 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment that ends while it is looked up leaves the next one of its invoice as it is`() = test {
+        val (bolt11, hash) = testInvoice()
+        val request = QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u)
+        assertNotNull(sut.reserveBound(hash, 500u).getOrThrow())
+        val lookup = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        val reloaded = repo(
+            paymentLookup = QuickPayPaymentLookup {
+                // Only the first one takes long.
+                if (lookup.complete(Unit)) answer.await()
+                listOf(failedRow(hash))
+            },
+        )
+        val dispatched = stubAcceptedSend()
+        val first = QuickPaySession()
+        reloaded.attach(first).test {
+            val lookedUp = backgroundScope.launch { reloaded.payNow(first, request) }
+            lookup.await()
+            assertTrue(reloaded.signalCompletion(paymentId = "pid", paymentHash = hash, success = false).wasQuickPay)
+            assertIs<QuickPaySessionEvent.Error>(awaitItem())
+
+            val second = QuickPaySession()
+            reloaded.attach(second).test {
+                backgroundScope.launch { reloaded.payNow(second, request) }
+                dispatched.await()
+                answer.complete(Unit)
+                lookedUp.join()
+
+                expectNoEvents()
+                assertEquals(250L, spentCents(), "The one under way still counts against the daily limit")
+                assertTrue(reloaded.signalCompletion(paymentId = "pid", paymentHash = hash, success = true).wasQuickPay)
+                assertIs<QuickPaySessionEvent.Success>(awaitItem())
+            }
+        }
+        assertEquals(250L, spentCents())
+    }
+
+    @Test
     fun `recovered hash that ldk already succeeded emits success`() = test {
         val (bolt11, hash) = testInvoice()
         assertNotNull(sut.reserveBound(hash, 500u).getOrThrow())
