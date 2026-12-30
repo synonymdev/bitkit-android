@@ -42,7 +42,7 @@ data class PaykitBackedUpRequest(
     val paidAt: Long? = null,
     val paidWith: Rail? = null,
     val usdtReceived: UsdtReceived? = null,
-    /** The receipt for its payment, once the payer has it. */
+    /** The receipt for its payment, once the payer has it or may have it. */
     val receipt: Receipt? = null,
 ) {
     companion object {
@@ -68,7 +68,9 @@ data class PaykitBackedUpRequest(
                 paidAt = order.paidAtMs,
                 paidWith = order.paidWith?.let { Rail.valueOf(it.name) },
                 usdtReceived = order.usdtReceived?.let { UsdtReceived(it.transfer, it.units, it.receivedAtMs) },
-                receipt = receipt?.msgId?.let { Receipt(it, receipt.payments) },
+                receipt = receipt?.msgId?.let {
+                    Receipt(it, receipt.payments, deliveryUnknown = receipt.status == PaykitReceiptStatus.UNKNOWN)
+                },
             )
         }
     }
@@ -117,8 +119,17 @@ data class PaykitBackedUpRequest(
 
     /** The message that carries the receipt, and what its payment is known by, as [PaykitReceipt] has them. */
     @Serializable
-    data class Receipt(val msgId: String, val payments: List<String>) {
-        fun toSent() = PaykitReceipt(payments.map { it.lowercase() }, msgId, PaykitReceiptStatus.SENT)
+    data class Receipt(
+        val msgId: String,
+        val payments: List<String>,
+        /** True once Paykit kept nothing of its delivery, so nobody can tell whether it was sent. */
+        val deliveryUnknown: Boolean = false,
+    ) {
+        fun toReceipt() = PaykitReceipt(
+            payments.map { it.lowercase() },
+            msgId,
+            if (deliveryUnknown) PaykitReceiptStatus.UNKNOWN else PaykitReceiptStatus.SENT,
+        )
     }
 
     /**
@@ -210,9 +221,15 @@ class PaykitBackedUpRecords @Inject constructor(
             .mapNotNull { (id, request) -> request(request)?.let { id to it } }
         decoded("USDT contacts") { usdtContacts.get().restore(backup.usdtContacts) }
         decoded("receipts") {
-            receipts.get().restore(backup.receipts, sent.mapNotNull { (_, request) -> request.receipt?.toSent() })
+            receipts.get().restore(backup.receipts, sent.mapNotNull { (_, request) -> request.receipt?.toReceipt() })
         }
-        requests.get().restore(sent.mapNotNull { (id, request) -> request.toOrder(id) }, wallet)
+        requests.get().restore(
+            sent.mapNotNull { (id, request) -> request.toOrder(id) },
+            wallet,
+            transfers = sent.mapNotNull { (_, request) ->
+                request.usdtReceived?.let { PaykitUsdtReceived(it.transfer, it.units, it.receivedAt) }
+            },
+        )
     }
 
     // Throws, and the backup is made again, when another identity took the store over meanwhile: nothing tells then
@@ -222,7 +239,11 @@ class PaykitBackedUpRecords @Inject constructor(
         val sentReceipts = decoded("receipts") { receipts.get().sent() }.orEmpty()
         val own = PaykitWalletBackup.of(
             usdtContacts = decoded("USDT contacts") { usdtContacts.get().backup() }.orEmpty(),
-            receipts = sentReceipts.flatMap { it.payments }.distinct().sorted(),
+            // This list says that a receipt was sent.
+            receipts = sentReceipts.filter { it.status == PaykitReceiptStatus.SENT }
+                .flatMap { it.payments }
+                .distinct()
+                .sorted(),
             sentRequests = decoded("sent requests") { requests.get().backup(sentReceipts) }.orEmpty()
                 .mapValues { requestJson.encodeToJsonElement(it.value) },
             identity = identity,
