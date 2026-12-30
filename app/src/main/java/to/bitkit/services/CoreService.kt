@@ -499,7 +499,9 @@ class ActivityService(
         insertActivity(activity)
     }
 
-    suspend fun upsert(activity: Activity) = ServiceQueue.CORE.background {
+    /** Writes [activity] if [isCurrent] still holds right before that, on the queue where a wipe clears the rows. */
+    suspend fun upsert(activity: Activity, isCurrent: () -> Boolean = { true }) = ServiceQueue.CORE.background {
+        check(isCurrent()) { "The wallet of the activity was wiped" }
         invalidatePaykitContactBackfill()
         upsertActivity(activity)
     }

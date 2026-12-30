@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
@@ -99,7 +100,7 @@ class RingSignInRepo @Inject constructor(
                 if (pubkyRepo.isSeedPubky(pubky)) {
                     if (!ringSignIn.isOpenFor(pubky)) ringSignIn.cancel()
                     // What an earlier sign-in left to decide could sign this one out.
-                    settingsStore.setRingSignInUndecided(false)
+                    startUndecided(false)
                     return@inTurn pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow().also {
                         pubkyRepo.completeRingAdoption()
                         isOwn = true
@@ -109,7 +110,7 @@ class RingSignInRepo @Inject constructor(
                 if (!ringSignIn.isOpenFor(pubky) && !paykitWalletService.needsApproval(pubky)) {
                     ringSignIn.cancel()
                     // Before the session is saved, so a restart goes on with it, see [decideInterrupted].
-                    settingsStore.setRingSignInUndecided(true)
+                    startUndecided(true)
                     val (hasProfile, isLeftToRing) = try {
                         pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow() to leaveToRing()
                     } finally {
@@ -361,9 +362,32 @@ class RingSignInRepo @Inject constructor(
             // Ring's approval.
             paykitWalletService.nativeWallet == null && !paykitWalletService.isRefused.value &&
                 paykitWalletService.mayGetRingKey() -> return@withContext
-            else -> pubkyRepo.completeRingAdoption()
+            else -> {
+                // Looked at once more, as Ring can have removed Bitkit since that start. One whose record of the app is
+                // damaged is refused too, but told nothing: this throws then, which leaves it to the next launch, as
+                // another start would find the same. A keychain that fails is asked again.
+                val isRemoved = runSuspendCatching {
+                    paykitWalletService.isRefused.value && paykitWalletService.isRemovedByRing()
+                }.getOrElse {
+                    if (it !is KeychainError) throw it
+                    Logger.warn("Failed to read whether Ring removed Bitkit", it, context = TAG)
+                    return@withContext
+                }
+                if (isRemoved) {
+                    pubkyRepo.abandonRingIdentity(signIn).getOrThrow()
+                } else {
+                    pubkyRepo.completeRingAdoption()
+                }
+            }
         }
         endUndecided()
+    }
+
+    // Not over an identity that is there, as one whose session is still being restored: adopting another one fails, and
+    // what is left to decide is about the one that is there.
+    private suspend fun startUndecided(isUndecided: Boolean) {
+        check(!pubkyRepo.hasIdentity()) { "Sign out before signing in with another pubky" }
+        settingsStore.setRingSignInUndecided(isUndecided)
     }
 
     private suspend fun endUndecided() = withContext(NonCancellable) {

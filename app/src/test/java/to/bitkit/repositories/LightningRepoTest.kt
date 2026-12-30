@@ -26,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -160,7 +161,9 @@ import java.io.File
 import java.io.IOException
 import java.math.BigInteger
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -5744,6 +5747,104 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the node id of an earlier launch is known before the node runs`() = test {
+        val data = InMemoryDataStore(AppCacheData())
+        launchWithNodeId("test_node_id", data)
+
+        relaunch(data)
+
+        assertEquals("test_node_id", sut.awaitNodeId())
+        assertEquals("test_node_id", sut.getLastKnownNodeId())
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunning())
+    }
+
+    @Test
+    fun `the first run of the node is awaited only on a launch after the one that saw its id`() = test {
+        val data = InMemoryDataStore(AppCacheData())
+        relaunch(data)
+        assertFalse(sut.isBeforeFirstNodeRun())
+        launchWithNodeId("test_node_id", data)
+        relaunch(data)
+        assertEquals("test_node_id", sut.awaitNodeId())
+        assertTrue(sut.isBeforeFirstNodeRun())
+
+        val firstRun = async { sut.awaitFirstNodeRun() }
+        runCurrent()
+        assertFalse(firstRun.isCompleted)
+        startNodeForTesting()
+        runCurrent()
+        assertTrue(firstRun.isCompleted)
+        assertFalse(sut.isBeforeFirstNodeRun())
+
+        whenever(lightningService.stop()).thenReturn(Unit)
+        sut.stop()
+        assertFalse(sut.isBeforeFirstNodeRun())
+    }
+
+    @Test
+    fun `a node that doesn't start in time ends the wait for its first run`() = test {
+        sut.setInitNodeLifecycleState()
+
+        val firstRun = async { sut.awaitFirstNodeRun() }
+        advanceTimeBy(1.minutes)
+
+        assertTrue(firstRun.isCompleted)
+    }
+
+    @Test
+    fun `a wipe forgets the node id kept for later launches`() = test {
+        val data = InMemoryDataStore(AppCacheData())
+        launchWithNodeId("test_node_id", data)
+        relaunch(data)
+        assertEquals("test_node_id", sut.awaitNodeId())
+        whenever(lightningService.stop()).thenReturn(Unit)
+
+        assertTrue(sut.wipeStorage(0).isSuccess)
+
+        assertNull(sut.getLastKnownNodeId())
+        relaunch(data)
+        assertNull(sut.awaitNodeId())
+    }
+
+    @Test
+    fun `a node id that is still being kept as the wallet is wiped isn't kept`() = test {
+        val data = InMemoryDataStore(AppCacheData())
+        val isKeeping = CompletableDeferred<Unit>()
+        val isWiped = CompletableDeferred<Unit>()
+        val slow = object : DataStore<AppCacheData> by data {
+            override suspend fun updateData(transform: suspend (AppCacheData) -> AppCacheData): AppCacheData {
+                val before = data.data.first()
+                if (transform(before).nodeId != before.nodeId) {
+                    isKeeping.complete(Unit)
+                    isWiped.await()
+                }
+                return data.updateData(transform)
+            }
+        }
+        launchWithNodeId("test_node_id", slow)
+        assertTrue(isKeeping.isCompleted)
+        whenever(lightningService.stop()).thenReturn(Unit)
+
+        assertTrue(sut.wipeStorage(0).isSuccess)
+        isWiped.complete(Unit)
+        runCurrent()
+
+        assertNull(data.data.first().nodeId)
+    }
+
+    private suspend fun launchWithNodeId(nodeId: String, data: DataStore<AppCacheData>) {
+        sut = repoWith(CacheStore(data))
+        whenever(lightningService.nodeId).thenReturn(nodeId)
+        startNodeForTesting()
+    }
+
+    /** The app launched again with the [data] it kept, while its node starts. */
+    private fun relaunch(data: DataStore<AppCacheData>) {
+        sut = repoWith(CacheStore(data))
+        sut.setInitNodeLifecycleState()
+    }
+
+    @Test
     fun `lastKnownChannels should keep channels after stop`() = test {
         val channels = listOf(createChannelDetails().copy(channelId = "channel_1"))
         startNodeForTesting()
@@ -6457,6 +6558,56 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertEquals(2, syncCalls)
         assertNull(sut.lightningState.value.lastSyncError)
+    }
+
+    @Test
+    fun `each run of a sync counts as it begins, and as succeeded only when it did`() = test {
+        // Offline keeps the retry loop from adding runs.
+        whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.DISCONNECTED))
+        startNodeForTesting()
+        val before = sut.syncRuns.value.began
+        assertEquals(LightningRepo.SyncRuns(before, before), sut.syncRuns.value)
+        val ends = List(2) { CompletableDeferred<Unit>() }
+        var calls = 0
+        whenever(lightningService.sync()).doSuspendableAnswer { ends[calls++].await() }
+
+        val syncing = async { sut.sync() }
+        runCurrent()
+        assertEquals(LightningRepo.SyncRuns(before + 1, before), sut.syncRuns.value)
+        // Left to the one in progress, which runs once more for it.
+        sut.sync()
+        assertEquals(LightningRepo.SyncRuns(before + 1, before), sut.syncRuns.value)
+        ends[0].complete(Unit)
+        advanceUntilIdle()
+        assertEquals(LightningRepo.SyncRuns(before + 2, before + 1), sut.syncRuns.value)
+        ends[1].completeExceptionally(RuntimeException("Sync failed"))
+        advanceUntilIdle()
+
+        assertTrue(syncing.await().isFailure)
+        assertEquals(LightningRepo.SyncRuns(before + 2, before + 1), sut.syncRuns.value)
+    }
+
+    @Test
+    fun `a sync requested as another one ends still runs`() = test {
+        startNodeForTesting()
+        val before = sut.syncRuns.value.began
+        val end = CompletableDeferred<Unit>()
+        whenever(lightningService.sync()).doSuspendableAnswer { end.await() }
+        val syncing = async { sut.sync() }
+        runCurrent()
+
+        // Runs as the state says that the sync ended, which is before the next one can begin.
+        var requested: LightningRepo.SyncRun? = null
+        launch(Executor { it.run() }.asCoroutineDispatcher()) {
+            sut.lightningState.first { !it.isSyncingWallet }
+            thread { runBlocking { requested = sut.sync().getOrThrow() } }.join()
+        }
+        end.complete(Unit)
+        syncing.await().getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(LightningRepo.SyncRun.Deferred, requested)
+        assertEquals(LightningRepo.SyncRuns(before + 2, before + 2), sut.syncRuns.value)
     }
 
     @Test

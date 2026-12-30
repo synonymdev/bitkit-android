@@ -14,6 +14,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.SavedStateHandle
 import kotlinx.collections.immutable.persistentListOf
@@ -27,6 +29,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowBiometricManager
+import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.ui.LocalAppViewModel
 import to.bitkit.ui.LocalSettingsViewModel
 import to.bitkit.ui.theme.AppThemeSurface
@@ -37,6 +40,8 @@ import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.SettingsViewModel
 import kotlin.test.assertEquals
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
@@ -58,6 +63,7 @@ class SendConfirmApprovalTest {
     private val events = mutableListOf<SendEvent>()
     private var isLocked = false
     private var onEvent: () -> Unit = {}
+    private var addTagClicks = 0
 
     @Test
     fun `a node stop during a released swipe ends its approval`() {
@@ -68,6 +74,21 @@ class SendConfirmApprovalTest {
         composeRule.waitForIdle()
 
         assertEquals(false, approvals.last())
+    }
+
+    @Test
+    fun `a released swipe opens no Add Tag while it ends`() {
+        renderSend()
+        click("SendConfirmToggleDetails")
+        composeRule.onNodeWithTag("TagsAddSend").performScrollTo()
+        click("TagsAddSend")
+        assertEquals(1, addTagClicks)
+
+        releaseSwipeOnScreen()
+        click("TagsAddSend")
+
+        assertEquals(1, addTagClicks)
+        assertEquals(emptyList(), events, "The swipe is still ending")
     }
 
     @Test
@@ -368,8 +389,18 @@ class SendConfirmApprovalTest {
         assertEquals(true, isLocked)
     }
 
+    private fun click(tag: String) {
+        // Past the click debounce, which reads the system clock
+        ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+        composeRule.onNodeWithTag(tag).performClick()
+    }
+
     private fun releaseSwipe() {
         renderSend()
+        releaseSwipeOnScreen()
+    }
+
+    private fun releaseSwipeOnScreen() {
         composeRule.mainClock.autoAdvance = false
         dragPastThreshold()
         composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
@@ -414,7 +445,7 @@ class SendConfirmApprovalTest {
                             events += it
                             onEvent()
                         },
-                        onClickAddTag = {},
+                        onClickAddTag = { addTagClicks++ },
                         onClickTag = {},
                         onNavigateToPin = {},
                         onLockChange = { isLocked = it },

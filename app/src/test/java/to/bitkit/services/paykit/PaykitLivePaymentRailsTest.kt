@@ -287,6 +287,7 @@ class PaykitLivePaymentRailsTest {
         val data = lnurl(1_000uL, 2_000_000uL, commentAllowed = 5u)
 
         assertEquals("Thank", PaykitLivePaymentRails.acceptedComment(data, "Thanks a lot"))
+        assertEquals("abcd", PaykitLivePaymentRails.acceptedComment(data, "abcd😀"), "Half an emoji is no character")
         assertNull(PaykitLivePaymentRails.acceptedComment(data, "     "))
         assertNull(PaykitLivePaymentRails.acceptedComment(data, null))
         assertNull(PaykitLivePaymentRails.acceptedComment(lnurl(1_000uL, 2_000_000uL), "Thanks a lot"))
