@@ -77,9 +77,11 @@ class PaykitReceipts internal constructor(
         )
     }
 
-    /** What the payment of the receipt [msgId] is known by; none when there is no such receipt or it can't be read. */
-    fun payments(msgId: String): List<String> = synchronized(lock) {
-        runCatching { file.load() }.getOrDefault(emptyList()).firstOrNull { it.msgId == msgId }?.payments.orEmpty()
+    /** What each receipt's payment is known by, by the receipt's message; none when the receipts can't be read. */
+    fun paymentsByMessage(): Map<String, List<String>> = synchronized(lock) {
+        runCatching { file.load() }.getOrDefault(emptyList())
+            .mapNotNull { receipt -> receipt.msgId?.let { it to receipt.payments } }
+            .toMap()
     }
 
     /** Keeps the receipt Paykit sent with [msgId] for the payment known by any of [payments]. */
