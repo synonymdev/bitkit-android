@@ -8658,6 +8658,47 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice opened before spark is ready goes on once spark alone can pay it`() = test {
+        val bolt11 = "lnbcrt1sparkaloneinvoice"
+        stubStartingNode(bolt11)
+        sut.setIsAuthenticated(true)
+        sut.onScanResult(bolt11)
+        advanceTimeBy(1.seconds)
+        assertNull(sut.currentSheet.value)
+        assertTrue(sut.isSendWaitingForNode.value)
+
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        isSparkAloneReady.value = true
+        advanceTimeBy(1.seconds)
+
+        assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertFalse(sut.isSendWaitingForNode.value)
+        verify(lightningRepo, atLeastOnce()).canPayWithSparkAlone(2_000u)
+    }
+
+    @Test
+    fun `an invoice waits for the node in a wallet that may have a channel, also as spark covers it`() = test {
+        val bolt11 = "lnbcrt1sparkandchannel"
+        val nodeStarted = stubStartingNode(bolt11)
+        val spark = MutableStateFlow(0)
+        doReturn(spark.map {}).whenever(lightningRepo).sparkAloneChanges
+        sut.setIsAuthenticated(true)
+        sut.onScanResult(bolt11)
+        advanceTimeBy(1.seconds)
+
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        spark.value = 1
+        advanceTimeBy(1.minutes)
+        assertNull(sut.currentSheet.value)
+
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+    }
+
+    @Test
     fun `lightning scan skips QuickPay for an amount spending cannot send`() = test {
         val bolt11 = "lnbcrt1quickpayshort"
         enableQuickPay()
