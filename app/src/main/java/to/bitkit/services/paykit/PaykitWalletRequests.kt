@@ -3400,7 +3400,8 @@ class PaykitWalletRequests internal constructor(
             }
             if (!isReplaced) give(held, index)
         }
-        // Then what the backup holds, a request with a receipt first and then one that a copy knows is paid.
+        // Then what the backup holds, a request with a receipt first and then one that a copy knows is paid. A receipt
+        // that doesn't name the transfer takes it from a copy with the same receipt only.
         copies.sortedWith(
             compareBy<Pair<Int, PaykitSentRequest>>(
                 { result[it.first].receiptMsgId == null },
@@ -3408,7 +3409,13 @@ class PaykitWalletRequests internal constructor(
                 { result[it.first].requestHash ?: result[it.first].id },
                 { it.second.usdtReceived?.transfer.orEmpty() },
             )
-        ).forEach { (index, copy) -> give(copy.usdtReceived, index) }
+        ).forEach { (index, copy) ->
+            val receipted = result[index]
+            val id = copy.usdtReceived?.transfer?.lowercase()
+            val mayTake = receipted.receiptMsgId == null || receipted.receiptMsgId == copy.receiptMsgId ||
+                id in namedBy(receipted)
+            if (mayTake) give(copy.usdtReceived, index)
+        }
         return result
     }
 

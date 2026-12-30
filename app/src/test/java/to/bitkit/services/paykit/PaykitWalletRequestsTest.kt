@@ -9011,6 +9011,8 @@ class PaykitWalletRequestsTest {
             fun restored(known: PaykitSentRequest): PaykitSentRequest {
                 val receipt = known.receiptMsgId
                     ?.let { PaykitReceipt(listOf(usdt.transfer), it, PaykitReceiptStatus.SENT) }
+                // A backup's receipts are restored before its requests.
+                receipt?.let { receipts.add(checkNotNull(it.msgId), it.payments) }
                 sut.restore(listOf(checkNotNull(PaykitBackedUpRequest.of(known, receipt)?.toOrder(id))), wallet)
                 return orders.load().last()
             }
