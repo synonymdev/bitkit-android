@@ -18,10 +18,11 @@ object SparkExitFundingRelease {
 
     /** Whether [attempt] pays the funding address of the exit in [exit]'s record or of an earlier exit. */
     fun isExitFunding(attempt: OnchainSendAttempt, exit: Exit): Boolean =
-        attempt.mayFundSparkExit && (
-            exit.record?.funding?.firstOrNull()?.address == attempt.address ||
-                exit.earlier.any { it.address == attempt.address }
-            )
+        attempt.mayFundSparkExit && isFundingAddress(attempt.address, exit)
+
+    /** Whether [address] is the funding address of the exit in [exit]'s record or of an earlier exit. */
+    fun isFundingAddress(address: String, exit: Exit): Boolean =
+        exit.record?.funding?.firstOrNull()?.address == address || exit.earlier.any { it.address == address }
 
     /**
      * Whether the exit no longer needs [attempt]: it was cancelled or ended, or it holds all the funding it asked for
@@ -78,11 +79,14 @@ object SparkExitFundingRelease {
     }
 
     /** The stored exit of [attempt]'s wallet; null when it cannot be read, so nothing is released. */
-    fun storedExit(attempt: OnchainSendAttempt): Exit? = runCatching {
+    fun storedExit(attempt: OnchainSendAttempt): Exit? = storedExit(attempt.walletIndex)
+
+    /** The stored exit of a wallet; null when it cannot be read. */
+    fun storedExit(walletIndex: Int): Exit? = runCatching {
         Exit(
-            record = SparkExitStore(File(Env.sparkExitRecordPath(attempt.walletIndex))).load(),
+            record = SparkExitStore(File(Env.sparkExitRecordPath(walletIndex))).load(),
             earlier = runCatching {
-                SparkExitEarlierAddressStore(File(Env.sparkExitEarlierAddressesPath(attempt.walletIndex))).load()
+                SparkExitEarlierAddressStore(File(Env.sparkExitEarlierAddressesPath(walletIndex))).load()
             }.getOrDefault(emptyList()),
         )
     }.getOrNull()

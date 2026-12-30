@@ -18,6 +18,7 @@ import to.bitkit.onchain.OnchainCreatedMark
 import to.bitkit.onchain.OnchainToldReceipt
 import to.bitkit.onchain.OnchainWalletService
 import to.bitkit.repositories.SparkSentDeposit
+import to.bitkit.repositories.StoredOnchainOpenPayment
 import to.bitkit.test.BaseUnitTest
 import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
@@ -35,6 +36,7 @@ class SaveWalletSeedUseCaseTest : BaseUnitTest() {
             onchainAddress = "old",
             lastShownOnchainAddress = "old",
             toldOnchainReceipts = listOf(OnchainToldReceipt("old", 5uL)),
+            openPayments = listOf(StoredOnchainOpenPayment(listOf("old"))),
             bip21 = "bitcoin:old",
             bolt11 = "lnold",
             balance = BalanceState(totalOnchainSats = 5uL),

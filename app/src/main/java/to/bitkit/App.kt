@@ -26,6 +26,7 @@ import to.bitkit.models.Network
 import to.bitkit.onchain.OnchainEffectsRouter
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.HwWalletRepo
+import to.bitkit.repositories.OnchainOpenPaymentsRepo
 import to.bitkit.repositories.SparkExitWork
 import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.security.WipeCoordinator
@@ -67,6 +68,9 @@ internal open class App : Application(), Configuration.Provider {
     lateinit var onchainStarter: OnchainWalletStarter
 
     @Inject
+    lateinit var openPayments: OnchainOpenPaymentsRepo
+
+    @Inject
     lateinit var sparkExitWork: SparkExitWork
 
     /** Resolved only once the process changes foreground state, so startup does not build the wallet graph. */
@@ -100,6 +104,7 @@ internal open class App : Application(), Configuration.Provider {
         // Before anything can start the node or show the wallet, in every process including background ones
         wipeCoordinator.resumeAtLaunch()
         // After the wipe raised its gate, and before anything can ask for the wallet to open
+        openPayments.start()
         onchainStarter.start(onchainEffects.effects)
         SingletonImageLoader.setSafe { imageLoader }
         currentActivity = CurrentActivity(

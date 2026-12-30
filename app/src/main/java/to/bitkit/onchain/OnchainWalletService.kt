@@ -27,8 +27,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -351,6 +355,14 @@ class OnchainWalletService @Inject constructor(
 
     // The wallets whose node started in this run of the app. The record says it too, and a write of it can fail
     private val nodesStarted = ConcurrentHashMap.newKeySet<Int>()
+
+    private val _drains = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /** Emits when a drain has ended, also one that failed: the wallet's records can have changed with it. */
+    val drains: SharedFlow<Unit> = _drains.asSharedFlow()
 
     /** The index of the wallet that is open, or null. */
     val openWalletIndex: Int? get() = opened?.walletIndex
@@ -1769,6 +1781,7 @@ class OnchainWalletService @Inject constructor(
                 Logger.error("Gave up '${it.skippedTxids.size}' on-chain events", context = TAG)
             }
             .onFailure { Logger.warn("Failed to apply on-chain events: ${redacted(it)}", context = TAG) }
+            .also { _drains.tryEmit(Unit) }
     }
 
     // A drain read every event there was when it began. A scan that was recorded since can have left more, and its own

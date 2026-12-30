@@ -28,8 +28,16 @@ import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
-/** The inputs and outputs the event pump stored for a transaction. bitkit-core's own list has neither. */
-data class OnchainStoredTransaction(val inputs: List<OnchainOutpoint>, val outputs: List<OnchainSpender.Output>)
+/**
+ * The inputs and outputs the event pump stored for a transaction. bitkit-core's own list has neither.
+ *
+ * @property netSats What the wallet received minus what it spent, as the event told it.
+ */
+data class OnchainStoredTransaction(
+    val inputs: List<OnchainOutpoint>,
+    val outputs: List<OnchainSpender.Output>,
+    val netSats: Long? = null,
+)
 
 /** The children of received payments, as (parent, child). A [dropped] one pays for nothing. */
 data class OnchainCpfpLinks(val live: List<Pair<String, String>>, val dropped: List<Pair<String, String>>)
