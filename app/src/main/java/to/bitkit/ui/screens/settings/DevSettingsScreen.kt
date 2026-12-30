@@ -180,7 +180,11 @@ fun DevSettingsScreen(
                 title = "Reset All Activities",
                 onClick = {
                     activity.removeAllActivities()
-                    app.toast(type = Toast.ToastType.SUCCESS, title = "Activities removed")
+                    app.toast(
+                        type = Toast.ToastType.SUCCESS,
+                        title = "Activities removed",
+                        description = "The on-chain ones do not come back.",
+                    )
                 }
             )
             SettingsTextButtonRow(
