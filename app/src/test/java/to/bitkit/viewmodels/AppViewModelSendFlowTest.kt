@@ -18284,6 +18284,56 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request paid on-chain only opens and is paid while every channel stays disconnected`() = test {
+        val disconnected = persistentListOf(justStartedChannel(sats = 5_000u, isUsable = false))
+        for (isStarted in listOf(true, false)) {
+            val state = if (isStarted) stubJustStartedNode("lnbcrt1unused") else stubFailedNode("lnbcrt1unused")
+            if (isStarted) state.update { it.copy(channels = disconnected) }
+            val fee = CompletableDeferred<Result<ULong>>()
+            whenever { lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull()) }
+                .doSuspendableAnswer { fee.await() }
+            clearInvocations(lightningRepo)
+
+            openRequest(incomingRequest(), onchainDestination(2_000u))
+            if (!isStarted) {
+                assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing, "It needs the node")
+                state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running, channels = disconnected) }
+                advanceUntilIdle()
+            }
+
+            assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route, "$isStarted")
+            assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+            assertTrue(sut.sendUiState.value.needsNoChannel, "The syncing screen would cover the review")
+            assertFalse(sut.sendUiState.value.canSwipeToPay())
+            fee.complete(Result.success(141uL))
+            advanceUntilIdle()
+            assertTrue(sut.sendUiState.value.canSwipeToPay())
+            assertEquals(disconnected, state.value.channels)
+            verify(lightningRepo, never()).waitForUsableChannels(any())
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `an on-chain request that savings can't cover waits for the channels spending may pay it over`() = test {
+        val state = stubJustStartedNode("lnbcrt1unused", justStartedChannel(sats = 50_000u, isUsable = false))
+        state.update {
+            it.copy(channels = persistentListOf(justStartedChannel(sats = 50_000u, isUsable = false)))
+        }
+        balanceState.value = BalanceState(maxSendOnchainSats = 5_000u)
+        whenever { paykitRails.spendingOnchainQuote(eq(REGTEST_ADDRESS), eq(20_000u), any(), any()) }
+            .thenReturn(PaykitSpendingQuote.Fee(300u, swapProvider = null))
+
+        openRequest(incomingRequest(PaykitBitcoin.amount(20_000u)), onchainDestination(20_000u))
+
+        verify(lightningRepo).waitForUsableChannels(true)
+        assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod)
+        assertEquals(PaykitRouteUi.SpendingOnchain(feeSats = 300u), sut.sendUiState.value.spendingOnchain)
+        assertFalse(sut.sendUiState.value.needsNoChannel)
+    }
+
+    @Test
     fun `a request no channel of a node that just started can pay is refused without a wait`() = test {
         for (channels in listOf(emptyList(), listOf(justStartedChannel(sats = 1_999u, isUsable = true)))) {
             val bolt11 = "lnbcrt1juststartedshort${channels.size}"
