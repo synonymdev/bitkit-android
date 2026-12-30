@@ -168,20 +168,24 @@ class PaykitSubscriptionReminders internal constructor(
         val isAllowed = settingsStore.data.first().notificationsGranted && areNotificationsEnabled()
         val wanted = if (isEnabled && isAllowed) reminders(requests, nowMs) else emptyList()
         // A period that began since keeps its reminder, which may still be about to run.
-        val due = requests.filter { isEnabled && isAllowed && it.isRenewing }
-            .flatMap { subscription -> subscription.duePeriods.map { reminder(subscription, it).name } }
+        val due = if (isEnabled && isAllowed) dueReminders(requests) else emptySet()
         val left = if (isFirst) waiting() else null
         // Changes them only once its reads are done, so a failed or cancelled read leaves them as they were.
         synchronized(lock) {
             if (generation != before) return
             // Those an earlier process left are enqueued anew, except one that is due.
             val known = left ?: enqueued.orEmpty()
-            val kept = known intersect (if (left == null) wanted.map { it.name } + due else due).toSet()
+            val kept = known intersect (if (left == null) due + wanted.map { it.name } else due)
             if (left != null && kept.isEmpty()) cancelAll() else known.minus(kept).forEach(::cancel)
             val added = wanted.filter { it.name !in kept }.filter { enqueue(it, nowMs) }.map { it.name }
             enqueued = kept + added
         }
     }
+
+    // The names of the reminders for what is due. A subscription's last periods stay due after its end.
+    private fun dueReminders(requests: List<PaykitIncomingRequest>): Set<String> = requests.filter { it.isSubscribed }
+        .flatMap { subscription -> subscription.duePayments().filter { subscription.isRenewing || it.isOpen } }
+        .mapTo(mutableSetOf()) { WORK_PREFIX + it.key }
 
     // The reminders that haven't run yet, also those an earlier process enqueued.
     private suspend fun waiting(): Set<String> = runSuspendCatching {
@@ -244,7 +248,8 @@ class PaykitSubscriptionReminders internal constructor(
      */
     suspend fun removeEnded(requests: List<PaykitIncomingRequest>, hasAll: Boolean) = mutex.withLock {
         val before = synchronized(lock) { generation }
-        val ended = waiting().filterNot { name ->
+        val due = dueReminders(requests)
+        val ended = waiting().minus(due).filterNot { name ->
             val payment = name.removePrefix(WORK_PREFIX)
             val subscription = requests.find { PaykitIncomingRequest.isOf(payment, PaykitIncomingRequest.key(it.id)) }
                 ?: return@filterNot !hasAll
