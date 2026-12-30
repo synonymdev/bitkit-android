@@ -1,6 +1,7 @@
 package to.bitkit.flags
 
 import org.junit.Test
+import to.bitkit.BuildConfig
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -16,7 +17,10 @@ class PaykitFeatureFlagsTest {
 
     @Test
     fun `the Paykit switch turns off the payments a build has`() {
-        assertEquals(PaykitFeatureFlags.arePaymentsAvailable, PaykitFeatureFlags.arePaymentsOn(isSwitchOn = true))
+        // Every network but mainnet has a Dispatch.
+        val hasPayments = !BuildConfig.FEATURE_PAYKIT_UI_DISABLED && BuildConfig.NETWORK != "BITCOIN"
+        assertEquals(hasPayments, PaykitFeatureFlags.arePaymentsAvailable)
+        assertEquals(hasPayments, PaykitFeatureFlags.arePaymentsOn(isSwitchOn = true))
         assertFalse(PaykitFeatureFlags.arePaymentsOn(isSwitchOn = false))
     }
 }

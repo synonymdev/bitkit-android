@@ -1026,7 +1026,10 @@ class PubkyRepo @Inject constructor(
                 wasOwed = it.hasWithdrawnLegacyPaykitEndpoints(publicKey)
                 it.withLegacyPaykitWithdrawal(publicKey, isOwed)
             }
-            settingsStore.update { it.copy(publicPaykitCleanupPending = false) }
+            settingsStore.update {
+                wasOwed = wasOwed || it.isPublicPaykitWithdrawalOwed
+                it.copy(publicPaykitCleanupPending = false)
+            }
         }.onFailure { Logger.warn("Failed to record an owed Paykit v0.1 endpoint removal", it, context = TAG) }
         return !wasOwed
     }

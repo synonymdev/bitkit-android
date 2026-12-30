@@ -1808,15 +1808,17 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `only a deletion that took the profile has its paykit v0_1 endpoints removed at the next start`() = test {
         // One owed before stays owed, whatever becomes of the profile.
         listOf(
-            Triple("profile gone", false, 1),
-            Triple("profile kept", false, 0),
-            Triple("profile kept", true, 1),
-        ).forEachCase({ "${it.first}, owed before ${it.second}" }) { (case, isOwedBefore, removals) ->
+            Triple("profile gone", "not", 1),
+            Triple("profile kept", "not", 0),
+            Triple("profile kept", "here", 1),
+            Triple("profile kept", "in 3.2", 1),
+        ).forEachCase({ "${it.first}, owed before: ${it.second}" }) { (case, owedBefore, removals) ->
             resetForCase()
             whenever(paykitWalletService.canOpenInThisBuild).thenReturn(false)
             val stored = stubStoredPubky()
             authenticateForTesting(publicKey = VALID_SELF_KEY)
-            stored.value = stored.value.withLegacyPaykitWithdrawal(VALID_SELF_KEY, isOwed = isOwedBefore)
+            stored.value = stored.value.withLegacyPaykitWithdrawal(VALID_SELF_KEY, isOwed = owedBefore == "here")
+            settingsFlow.value = settingsFlow.value.copy(publicPaykitCleanupPending = owedBefore == "in 3.2")
             var isNoted = false
             whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY))).thenAnswer {
                 isNoted = stored.value.hasWithdrawnLegacyPaykitEndpoints(VALID_SELF_KEY)
