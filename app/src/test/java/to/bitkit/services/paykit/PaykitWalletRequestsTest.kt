@@ -7569,6 +7569,33 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a restore takes two copies of a request as one`() = runTest {
+        val here = PaykitSentRequest("here", PAYER, 1_500uL, "coffee", 0L, invoice = "lnbc")
+        val twin = here.copy(id = "twin")
+        val own = here.copy(requestHash = HASH.toHex(), status = PaykitSentRequest.Status.REQUESTED)
+        val listed = own.copy(id = "listed")
+        val again = own.copy(id = "again")
+        // What is here, what the backup holds, and what is left here.
+        val cases = listOf(
+            // Its copy under another ID belongs to it once its hash is known, not to the twin with the same terms.
+            Triple(listOf(here, twin), listOf(own, listed), listOf("here" to own.requestHash, "twin" to null)),
+            // Two copies with one hash are one request.
+            Triple(listOf(here), listOf(listed, again), listOf("here" to own.requestHash)),
+        )
+
+        for ((present, backup, kept) in cases) {
+            for (backedUp in listOf(backup, backup.reversed())) {
+                orders.save(present)
+                repeat(2) {
+                    sut.restore(backedUp, wallet)
+
+                    assertEquals(kept, orders.load().map { it.id to it.requestHash })
+                }
+            }
+        }
+    }
+
+    @Test
     fun `a request paid in bitcoin keeps no usdt transfer that didn't pay it`() = runTest {
         val underpaid = PaykitUsdtReceived("0xab:1", units = 4uL, receivedAtMs = 9L)
         orders.save(

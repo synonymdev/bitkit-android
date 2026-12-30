@@ -3376,18 +3376,25 @@ class PaykitWalletRequests internal constructor(
     }
 
     // Those that match one here by ID or hash go first. A send that is unclear here is then matched by its terms only
-    // where one copy and one request have them: otherwise the order of the copies would say which of them it is.
+    // where one request of the backup and one here have them: otherwise the order of the copies would say which it is.
     private fun merged(backedUp: List<PaykitSentRequest>, orders: List<PaykitSentRequest>): List<PaykitSentRequest> {
         val (known, others) = backedUp.sortedWith(compareBy({ it.requestHash ?: it.id }, { it.id }))
             .partition { indexOfCopy(orders, it) >= 0 }
         val matched = known.map { indexOfCopy(orders, it) }.toSet()
-        val unclear = orders.indices.filter { orders[it].isSendUnclear && it !in matched }
+        val filled = known.fold(orders) { all, copy -> withCopy(all, copy) }
+        // One whose hash is known here by now belongs to that request.
+        val new = others.filter { indexOfCopy(filled, it) < 0 }
+        val unclear = filled.indices.filter { filled[it].isSendUnclear && it !in matched }
         val byTerms = unclear.mapNotNull { index ->
-            val copy = others.singleOrNull { orders[index].hasCarriedTermsOf(it) }?.takeIf { it.requestHash != null }
-            copy?.takeIf { unclear.count { other -> orders[other].hasCarriedTermsOf(copy) } == 1 }?.let { it.id to index }
+            val hashes = new.filter { filled[index].hasCarriedTermsOf(it) }.map { it.requestHash }.distinct()
+            val hash = hashes.singleOrNull() ?: return@mapNotNull null
+            val here = unclear.count { other ->
+                new.any { it.requestHash == hash && filled[other].hasCarriedTermsOf(it) }
+            }
+            if (here == 1) hash to index else null
         }.toMap()
-        return others.fold(known.fold(orders) { all, copy -> withCopy(all, copy) }) { all, copy ->
-            withCopy(all, copy, byTerms[copy.id] ?: indexOfCopy(all, copy))
+        return others.fold(filled) { all, copy ->
+            withCopy(all, copy, byTerms[copy.requestHash] ?: indexOfCopy(all, copy))
         }
     }
 
