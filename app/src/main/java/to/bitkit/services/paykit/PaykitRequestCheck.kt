@@ -121,7 +121,7 @@ class PaykitRequestCheck @Inject constructor(
         val known = shownRequests.load(identity) + notified
         val posted = notifications.posted()
         val postedOffers = notifications.postedOffers()
-        val read = read(mayForget = notified.isNotEmpty() || posted.isNotEmpty())
+        val read = read(mayForget = notified.any { PaykitOffer.kindOf(it) == null } || posted.isNotEmpty())
         val incoming = read.requests
         val reviewed = reviewedOffers(identity)
         val offers = read.offers.takeIf { reviewed != null }

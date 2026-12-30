@@ -346,6 +346,22 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an offer told before holds back no request while a record can't be read`() = test {
+        openWallet = mock()
+        listed = emptyList()
+        offers = listOf(subscription("a"))
+        assertTrue(sut(WAKE).isSuccess)
+        whenever(requests.listedKeys()).thenReturn(null)
+        listed = listOf(request(1))
+
+        assertTrue(sut(WAKE).isSuccess)
+
+        val told = setOf(request(1).key, "subscription:a")
+        assertEquals(told, notifications.allNotifications.map(::tapped).toSet())
+        assertEquals(told, notifiedRequests.load(ALICE))
+    }
+
+    @Test
     fun `an unreadable record keeps both the alert and the key that prevents a repeat`() = test {
         assertTrue(sut(WAKE).isSuccess)
         openWallet = mock()
