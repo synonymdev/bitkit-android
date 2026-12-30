@@ -76,11 +76,12 @@ class ToastQueueManager(private val scope: CoroutineScope) {
     }
 
     /**
-     * Hide the toasts with the given test tag, shown or still queued, and leave any other toast in place.
+     * Hide the toasts with one of the given test tags, shown or still queued, and leave any other toast in place.
      */
-    fun dismissTagged(testTag: String) {
-        _queue.update { queue -> queue.filterNot { it.testTag == testTag } }
-        if (_currentToast.value?.testTag == testTag) dismissCurrentToast()
+    fun dismissTagged(vararg testTags: String) {
+        // The queued ones first, so that none of them shows for a moment.
+        _queue.update { queue -> queue.filterNot { it.testTag in testTags } }
+        if (_currentToast.value?.testTag in testTags) dismissCurrentToast()
     }
 
     /**

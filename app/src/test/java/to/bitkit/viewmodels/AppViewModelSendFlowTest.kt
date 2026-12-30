@@ -70,6 +70,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -108,6 +110,7 @@ import org.lightningdevkit.ldknode.TxOutput
 import org.mockito.Mockito
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.anyVararg
 import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeast
@@ -250,6 +253,7 @@ import to.bitkit.services.PubkyService
 import to.bitkit.services.paykit.PaykitAccountLoss
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceEvent
+import to.bitkit.services.paykit.PaykitAllowanceNotice
 import to.bitkit.services.paykit.PaykitAppOutcomeEffects
 import to.bitkit.services.paykit.PaykitAutomaticPayments
 import to.bitkit.services.paykit.PaykitBitcoin
@@ -282,6 +286,7 @@ import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.services.paykit.doubtSinceLoss
 import to.bitkit.services.paykit.pausedWalletError
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.MainActivity
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.AllowanceRoute
 import to.bitkit.ui.components.Sheet
@@ -366,10 +371,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val quickPayUnhandledFailures = MutableSharedFlow<Throwable>(extraBufferCapacity = 8)
     private val transferRepo = mock<TransferRepo>()
     private val sparkExitRepo = mock<SparkExitRepo>()
-    private val signInEnds = MutableSharedFlow<Unit>()
+    private val signInId = MutableStateFlow(1L)
     private val paykitAppsRepo = mock<PaykitAppsRepo> {
         on { untoldOutcomes } doReturn emptyFlow()
-        on { signInEnds } doReturn signInEnds
+        on { signInEnds } doReturn signInId.drop(1).map {}
     }
     private val migrationService = mock<MigrationService>()
     private val coreService = mock<CoreService>()
@@ -419,7 +424,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { payableCount } doReturn MutableStateFlow(0)
         on { expired } doReturn expiredRequests
     }
-    private val paykitWalletService = mock<PaykitWalletService>()
+    private val paykitWalletService = mock<PaykitWalletService> {
+        on { signInId } doReturn signInId
+        on { currentSignIn } doAnswer { signInId.value }
+    }
     private var readClock: () -> Instant = Clock.System::now
     private val paykitRequests = mock<PaykitWalletRequests> {
         on { isUsdtEnabled } doReturn { false }
@@ -439,7 +447,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val walletAllowances = mock<PaykitWalletAllowances> { on { offersToAnnounce } doReturn allowanceOffers }
     private val allowanceEvents = MutableSharedFlow<PaykitAllowanceEvent>()
     private val namedContacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
-    private val automaticPayments = mock<PaykitAutomaticPayments> { on { events } doReturn allowanceEvents }
+    private val automaticPayments = mock<PaykitAutomaticPayments> {
+        on { events } doReturn allowanceEvents.map { PaykitAllowanceNotice(signInId.value, it) }
+    }
     private val isRestoringPubkySession = MutableStateFlow(false)
     private val sparkWithdrawalSettlements = MutableSharedFlow<SparkWithdrawalSettlement>(extraBufferCapacity = 8)
     private val testPublicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
@@ -995,6 +1005,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         paykitAppsRepo = paykitAppsRepo,
         walletAllowances = walletAllowances,
         automaticPayments = automaticPayments,
+        paykitNotifications = PaykitRequestNotifications(context, isEnabled = false),
         clock = object : Clock {
             override fun now() = readClock()
         },
@@ -10313,60 +10324,181 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `an automatic payment tells the user whom it paid and how much`() = test {
-        turnNotificationsOff()
-        whenever(context.getString(R.string.subscriptions__allowance_executed_title)).thenReturn("Payment Sent")
-        whenever(context.getString(R.string.subscriptions__allowance_executed_description))
-            .thenReturn("{amount} to {name}")
-        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
-            .thenReturn(Result.failure(IllegalStateException("No rate")))
+        stubAllowanceToasts()
+        bringToFront()
+        val toasts = showToasts()
         runCurrent()
 
         allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
         runCurrent()
 
         val name = PubkyPublicKeyFormat.display(testPublicKey)
+        assertEquals("4000 sats to $name", toasts.currentToast.value?.description)
         inOrder(toastManager, automaticPayments) {
-            verify(toastManager).enqueue(
-                argThat { testTag == "AllowancePaidToast" && description == "4000 sats to $name" }
-            )
+            verify(toastManager).enqueue(argThat { testTag == "AllowancePaidToast" })
             verifyBlocking(automaticPayments) { onPaidTold("a1") }
         }
     }
 
     @Test
-    fun `notices of automatic payments that still wait to be shown go with their identity`() = test {
-        turnNotificationsOff()
-        whenever(context.getString(R.string.subscriptions__allowance_executed_title)).thenReturn("Payment Sent")
-        whenever(context.getString(R.string.subscriptions__allowance_executed_description))
-            .thenReturn("{amount} to {name}")
-        whenever(context.getString(R.string.subscriptions__allowance_limit_title)).thenReturn("")
-        whenever(context.getString(R.string.subscriptions__allowance_limit_description)).thenReturn("")
-        whenever(context.getString(R.string.subscriptions__allowance_offer_accepted_title)).thenReturn("")
-        whenever(context.getString(R.string.subscriptions__allowance_offer_accepted_description)).thenReturn("{name}")
-        whenever(context.getString(R.string.subscriptions__allowance_offers_accepted_description)).thenReturn("")
-        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
-            .thenReturn(Result.failure(IllegalStateException("No rate")))
+    fun `notices about allowances wait for the unlock and the app in front, then show one after the other`() = test {
+        stubAllowanceToasts()
+        val app = CurrentActivity()
+        App.currentActivity = app
+        val toasts = showToasts()
+        val told = mutableListOf<String>()
+        whenever { automaticPayments.onPaidTold(any()) }.doSuspendableAnswer { told += it.getArgument<String>(0) }
+        whenever(walletAllowances.markOffersAnnounced(any())).thenAnswer { told.add("offers") }
         sut.setIsAuthenticated(false)
-        val toasts = ToastQueueManager(backgroundScope)
-        whenever(toastManager.enqueue(any())).thenAnswer { toasts.enqueue(it.getArgument(0)) }
-        whenever(toastManager.dismissTagged(any())).thenAnswer { toasts.dismissTagged(it.getArgument(0)) }
+        runCurrent()
+        // Two of each with the same words.
+        for (event in listOf(
+            PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL),
+            PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL),
+            PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL),
+            PaykitAllowanceEvent.PaidAutomatically("a2", testPublicKey, 4_000uL),
+        )) {
+            allowanceEvents.emit(event)
+        }
+        allowanceOffers.value = listOf(acceptedOffer())
+
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        // The configuration of a widget is in front, too, but shows no toast.
+        app.onActivityStarted(mock<Activity>())
+        runCurrent()
+        sut.setIsAuthenticated(false)
+        app.onActivityStarted(mock<MainActivity>())
+        runCurrent()
+        verify(toastManager, never()).enqueue(any())
+
+        // A lock hides the one that shows, also for later, and takes those back that wait behind it.
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        assertEquals("AllowanceLimitToast", toasts.currentToast.value?.testTag)
+        verify(toastManager, times(5)).enqueue(any())
+        sut.setIsAuthenticated(false)
+        runCurrent()
+        assertNull(toasts.currentToast.value)
+        assertEquals(emptyList(), told)
+
+        // Each counts as told once it shows.
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        assertEquals("AllowanceLimitToast", toasts.currentToast.value?.testTag)
+        for (count in 0..3) {
+            assertEquals(count, told.size)
+            toasts.dismissCurrentToast()
+            runCurrent()
+        }
+        assertNull(toasts.currentToast.value)
+        assertEquals(setOf("a1", "a2", "offers"), told.toSet())
+        verify(automaticPayments, never()).tellLater(any())
+    }
+
+    @Test
+    fun `a notice about an allowance that still waits as the screen closes is left to the next one`() = test {
+        stubAllowanceToasts()
+        App.currentActivity = CurrentActivity()
+        sut.setIsAuthenticated(false)
+        runCurrent()
+        val event = PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL)
+        allowanceEvents.emit(event)
+        allowanceOffers.value = listOf(acceptedOffer())
+        runCurrent()
+
+        sut.viewModelScope.cancel()
+        runCurrent()
+
+        verify(automaticPayments).tellLater(PaykitAllowanceNotice(signIn = 1, event))
+        verifyBlocking(automaticPayments, never()) { onPaidTold(any()) }
+        verify(walletAllowances, never()).markOffersAnnounced(any())
+    }
+
+    @Test
+    fun `a notice about an allowance that shows as the screen closes counts as told`() = test {
+        stubAllowanceToasts()
+        bringToFront()
+        val toasts = showToasts()
+        val write = CompletableDeferred<Unit>()
+        val saved = mutableListOf<String>()
+        whenever { automaticPayments.onPaidTold(any()) }.doSuspendableAnswer {
+            write.await()
+            saved += it.getArgument<String>(0)
+        }
+        runCurrent()
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
+        runCurrent()
+        assertEquals("AllowancePaidToast", toasts.currentToast.value?.testTag)
+
+        sut.viewModelScope.cancel()
+        write.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf("a1"), saved)
+        verify(automaticPayments, never()).tellLater(any())
+    }
+
+    @Test
+    fun `an accepted offer that shows is told once, though another one comes before that is saved`() = test {
+        stubAllowanceToasts()
+        bringToFront()
+        val toasts = showToasts()
+        whenever(walletAllowances.markOffersAnnounced(any())).thenAnswer {
+            val told = it.getArgument<List<PaykitAllowance>>(0).toSet()
+            allowanceOffers.update { offers -> offers - told }
+        }
+        val first = acceptedOffer()
+        val second = first.copy(id = "second", counterparty = OTHER_PUBLIC_KEY)
+        backgroundScope.launch {
+            toasts.currentToast.first { it != null }
+            allowanceOffers.update { it + second }
+        }
+        runCurrent()
+
+        allowanceOffers.value = listOf(first)
+        runCurrent()
+        toasts.dismissCurrentToast()
+        runCurrent()
+
+        verify(toastManager, times(2)).enqueue(any())
+        verify(walletAllowances).markOffersAnnounced(listOf(first))
+        verify(walletAllowances).markOffersAnnounced(listOf(second))
+    }
+
+    @Test
+    fun `notices about allowances that still wait to be shown go with their identity`() = test {
+        stubAllowanceToasts()
+        App.currentActivity = CurrentActivity()
+        sut.setIsAuthenticated(false)
+        val toasts = showToasts()
         val shown = Toast(type = Toast.ToastType.INFO, title = "Shown", autoHide = false, interruptible = false)
         toasts.enqueue(shown)
         runCurrent()
-        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
         allowanceEvents.emit(PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL))
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
         allowanceOffers.value = listOf(acceptedOffer())
+        bringToFront()
         runCurrent()
-        verify(toastManager).enqueue(argThat { testTag == "AllowancePaidToast" })
-        verify(toastManager).enqueue(argThat { testTag == "AllowanceLimitToast" })
-        verify(toastManager).enqueue(argThat { testTag == "AllowanceOfferAcceptedToast" })
+        for (tag in listOf("AllowanceLimitToast", "AllowanceOfferAcceptedToast", "AllowancePaidToast")) {
+            verify(toastManager).enqueue(argThat { testTag == tag })
+        }
 
-        signInEnds.emit(Unit)
+        signInId.update { it + 1 }
         runCurrent()
         assertEquals(shown, toasts.currentToast.value)
         toasts.dismissCurrentToast()
-
         assertNull(toasts.currentToast.value)
+
+        // One that waits for the unlock goes too.
+        sut.setIsAuthenticated(false)
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a2", testPublicKey, 4_000uL))
+        runCurrent()
+        signInId.update { it + 1 }
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        assertNull(toasts.currentToast.value)
+        verifyBlocking(automaticPayments, never()) { onPaidTold(any()) }
     }
 
     @Test
@@ -10394,6 +10526,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(listOf(other), posted.allNotifications)
 
         // The next identity has its own.
+        signInId.update { it + 1 }
         allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a2", testPublicKey, 5_000uL))
         runCurrent()
         assertEquals(2, posted.size())
@@ -10401,13 +10534,47 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a message about an allowance whose sign-in ends while it is prepared is neither posted nor shown`() = test {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val posted = shadowOf(app.getSystemService(NotificationManager::class.java))
+        stubAllowanceToasts()
+        // The name is looked up right before the message is told.
+        val contacts = mock<StateFlow<List<PubkyProfile>>> {
+            on { value } doAnswer {
+                signInId.update { it + 1 }
+                emptyList()
+            }
+        }
+        bringToFront()
+        val toasts = showToasts()
+        for (isPermitted in listOf(true, false)) {
+            sut.viewModelScope.cancel()
+            whenever(pubkyRepo.namedContacts).thenReturn(namedContacts)
+            allowanceOffers.value = emptyList()
+            sut = createViewModel(context = if (isPermitted) app else context)
+            // Unlocked, a limit isn't told: its request already shows.
+            sut.setIsAuthenticated(!isPermitted)
+            runCurrent()
+
+            whenever(pubkyRepo.namedContacts).thenReturn(contacts)
+            allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
+            allowanceEvents.emit(PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL))
+            allowanceOffers.value = listOf(acceptedOffer())
+            runCurrent()
+
+            assertEquals(0, posted.size())
+            assertNull(toasts.currentToast.value)
+        }
+        verifyBlocking(automaticPayments, never()) { onPaidTold(any()) }
+        verify(automaticPayments, never()).tellLater(any())
+        verify(walletAllowances, never()).markOffersAnnounced(any())
+    }
+
+    @Test
     fun `a contact last seen is named before the contacts are loaded`() = test {
-        turnNotificationsOff()
-        whenever(context.getString(R.string.subscriptions__allowance_executed_title)).thenReturn("Payment Sent")
-        whenever(context.getString(R.string.subscriptions__allowance_executed_description))
-            .thenReturn("{amount} to {name}")
-        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
-            .thenReturn(Result.failure(IllegalStateException("No rate")))
+        stubAllowanceToasts()
+        bringToFront()
         val contact = PubkyProfile.placeholder(testPublicKey).copy(name = "Carol")
         namedContacts.value = listOf(contact)
         runCurrent()
@@ -10420,16 +10587,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `limit reached behind the pin screen still notifies`() = test {
-        turnNotificationsOff()
-        whenever(context.getString(R.string.subscriptions__allowance_limit_title)).thenReturn("")
-        whenever(context.getString(R.string.subscriptions__allowance_limit_description)).thenReturn("")
-        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+    fun `limit reached behind the pin screen still notifies, once unlocked`() = test {
+        stubAllowanceToasts()
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<MainActivity>()) }
         sut.setIsAuthenticated(false)
         runCurrent()
-        clearInvocations(toastManager)
 
         allowanceEvents.emit(PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL))
+        sut.setIsAuthenticated(true)
         runCurrent()
 
         verify(toastManager).enqueue(argThat { testTag == "AllowanceLimitToast" })
@@ -10438,7 +10603,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `limit reached in the unlocked foreground posts nothing`() = test {
         turnNotificationsOff()
-        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<MainActivity>()) }
         sut.setIsAuthenticated(true)
         runCurrent()
         clearInvocations(toastManager)
@@ -10447,6 +10612,55 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
 
         verify(toastManager, never()).enqueue(argThat { testTag == "AllowanceLimitToast" })
+    }
+
+    @Test
+    fun `limit reached over the configuration of a widget is told once the app is back`() = test {
+        stubAllowanceToasts()
+        val app = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        App.currentActivity = app
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        allowanceEvents.emit(PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL))
+        runCurrent()
+        verify(toastManager, never()).enqueue(any())
+
+        app.onActivityStarted(mock<MainActivity>())
+        runCurrent()
+
+        verify(toastManager).enqueue(argThat { testTag == "AllowanceLimitToast" })
+    }
+
+    private fun stubAllowanceToasts() {
+        turnNotificationsOff()
+        whenever(context.getString(R.string.subscriptions__allowance_executed_title)).thenReturn("Payment Sent")
+        whenever(context.getString(R.string.subscriptions__allowance_executed_description))
+            .thenReturn("{amount} to {name}")
+        whenever(context.getString(R.string.subscriptions__allowance_limit_title)).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__allowance_limit_description)).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__allowance_offer_accepted_title))
+            .thenReturn("Allowance Added")
+        whenever(context.getString(R.string.subscriptions__allowance_offer_accepted_description))
+            .thenReturn("{name} set up an allowance for you")
+        whenever(context.getString(R.string.subscriptions__allowance_offers_accepted_description)).thenReturn("")
+        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
+            .thenReturn(Result.failure(IllegalStateException("No rate")))
+    }
+
+    private fun bringToFront() {
+        App.currentActivity = App.currentActivity ?: CurrentActivity()
+        App.currentActivity?.onActivityStarted(mock<MainActivity>())
+        sut.setIsAuthenticated(true)
+    }
+
+    private fun TestScope.showToasts() = ToastQueueManager(backgroundScope).also { toasts ->
+        whenever(toastManager.currentToast).thenReturn(toasts.currentToast)
+        whenever(toastManager.enqueue(any())).thenAnswer { toasts.enqueue(it.getArgument(0)) }
+        whenever(toastManager.dismiss(any())).thenAnswer { toasts.dismiss(it.getArgument(0)) }
+        whenever(toastManager.dismissTagged(anyVararg())).thenAnswer { call ->
+            toasts.dismissTagged(*call.arguments.map { it as String }.toTypedArray())
+        }
+        clearInvocations(toastManager)
     }
 
     private fun turnNotificationsOff() {
@@ -10465,17 +10679,35 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     )
 
     @Test
+    fun `another offer of the same contact is announced after the first, though in the same words`() = test {
+        stubAllowanceToasts()
+        bringToFront()
+        val toasts = showToasts()
+        val first = listOf(acceptedOffer())
+        val second = listOf(acceptedOffer().copy(id = "second"))
+        allowanceOffers.value = first
+        runCurrent()
+        verify(walletAllowances).markOffersAnnounced(first)
+
+        allowanceOffers.value = second
+        runCurrent()
+        verify(walletAllowances, never()).markOffersAnnounced(second)
+        toasts.dismissCurrentToast()
+        runCurrent()
+
+        assertEquals("AllowanceOfferAcceptedToast", toasts.currentToast.value?.testTag)
+        verify(walletAllowances).markOffersAnnounced(second)
+    }
+
+    @Test
     fun `an offer accepted without asking is announced, then marked`() = test {
-        turnNotificationsOff()
-        whenever(context.getString(R.string.subscriptions__allowance_offer_accepted_description))
-            .thenReturn("{name} set up an allowance for you")
-        whenever(context.getString(R.string.subscriptions__allowance_offers_accepted_description)).thenReturn("")
-        whenever(context.getString(R.string.subscriptions__allowance_offer_accepted_title))
-            .thenReturn("Allowance Added")
+        stubAllowanceToasts()
+        bringToFront()
+        showToasts()
         val offer = acceptedOffer()
 
         allowanceOffers.value = listOf(offer)
-        advanceUntilIdle()
+        runCurrent()
 
         val name = PubkyPublicKeyFormat.display(testPublicKey)
         verify(toastManager).enqueue(
@@ -16536,12 +16768,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         pubkyPublicKey.value = testPublicKey
         runCurrent()
-        verify(toastManager, never()).dismissTagged(any())
+        verify(toastManager, never()).dismissTagged(anyVararg())
 
-        signInEnds.emit(Unit)
+        signInId.update { it + 1 }
         runCurrent()
 
-        verify(toastManager).dismissTagged("PaymentRequestUnconfirmedToast")
+        verify(toastManager).dismissTagged(
+            "PaymentRequestUnconfirmedToast",
+            "AllowancePaidToast",
+            "AllowanceLimitToast",
+            "AllowanceOfferAcceptedToast",
+        )
     }
 
     @Test

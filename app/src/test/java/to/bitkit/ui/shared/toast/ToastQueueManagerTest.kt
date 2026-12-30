@@ -1,6 +1,9 @@
 package to.bitkit.ui.shared.toast
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import org.junit.Test
 import to.bitkit.models.Toast
@@ -53,6 +56,21 @@ class ToastQueueManagerTest : BaseUnitTest() {
         assertEquals(updateToast, sut.currentToast.value)
         sut.dismissCurrentToast()
         assertEquals(errorToast, sut.currentToast.value)
+    }
+
+    @Test
+    fun `dismissing several test tags shows none of their queued toasts meanwhile`() = test {
+        val sut = ToastQueueManager(backgroundScope)
+        val toasts = listOf("first", "second").map {
+            Toast(type = Toast.ToastType.INFO, title = it, autoHide = false, testTag = it, interruptible = false)
+        }
+        toasts.forEach(sut::enqueue)
+        val shown = mutableListOf<Toast?>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.currentToast.toList(shown) }
+
+        sut.dismissTagged("first", "second")
+
+        assertEquals(listOf(toasts.first(), null), shown)
     }
 
     @Test

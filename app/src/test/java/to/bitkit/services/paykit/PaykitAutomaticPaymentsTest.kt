@@ -1876,6 +1876,51 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a payment that a listener couldn't tell goes to the next one`() = runTest {
+        sut.onPaid("a1", PAYEE, 1_000uL)
+        val notice = sut.events.first()
+
+        sut.tellLater(notice)
+
+        val heard = events()
+        assertEquals(listOf(notice.event), heard)
+
+        // Handed back only once the next identity is signed in.
+        signIn = 2
+        sut.tellLater(notice)
+        assertEquals(1, heard.size)
+    }
+
+    @Test
+    fun `a payment given to a listener that leaves at that moment goes to the next one`() = runTest {
+        val left = mutableListOf<PaykitAllowanceNotice>()
+        val leaving = launch(StandardTestDispatcher(testScheduler)) { sut.events.collect { left += it } }
+        runCurrent()
+
+        sut.onPaid("a1", PAYEE, 1_000uL)
+        leaving.cancelAndJoin()
+
+        assertEquals(emptyList(), left)
+        val next: List<PaykitAllowanceEvent> = events()
+        assertEquals(listOf(PaykitAllowanceEvent.PaidAutomatically("a1", PAYEE, 1_000uL)), next)
+    }
+
+    @Test
+    fun `only the latest payments wait for a listener, with one that comes back from one who left`() = runTest {
+        val leaving = launch(StandardTestDispatcher(testScheduler)) { sut.events.collect {} }
+        runCurrent()
+
+        for (id in 1..18) sut.onPaid("a$id", PAYEE, 1_000uL)
+        leaving.cancelAndJoin()
+
+        // The listener was given the first one.
+        assertEquals(
+            (4..18).map { "a$it" } + "a1",
+            events().map { (it as PaykitAllowanceEvent.PaidAutomatically).attemptId },
+        )
+    }
+
+    @Test
     fun `what the user didn't hear before a sign-out is never told`() = runTest {
         sut.onPaid("a1", PAYEE, 1_000uL)
         sut.onPaid("a2", PAYEE, 2_000uL)
@@ -1912,7 +1957,7 @@ class PaykitAutomaticPaymentsTest {
     @Test
     fun `what a busy listener gets late is told only while its sign-in is still there`() = runTest {
         val heard = mutableListOf<PaykitAllowanceEvent>()
-        backgroundScope.launch(StandardTestDispatcher(testScheduler)) { sut.events.collect { heard += it } }
+        backgroundScope.launch(StandardTestDispatcher(testScheduler)) { sut.events.collect { heard += it.event } }
         runCurrent()
 
         // Handed to the listener, who gets to it only after the next sign-in began.
@@ -6923,7 +6968,7 @@ class PaykitAutomaticPaymentsTest {
 
     private fun TestScope.events(from: PaykitAutomaticPayments = sut): List<PaykitAllowanceEvent> {
         val seen = mutableListOf<PaykitAllowanceEvent>()
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { from.events.collect { seen += it } }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { from.events.collect { seen += it.event } }
         return seen
     }
 

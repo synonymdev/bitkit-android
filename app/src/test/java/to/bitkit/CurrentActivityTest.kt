@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
+import to.bitkit.ui.MainActivity
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -91,6 +92,22 @@ class CurrentActivityTest {
         assertEquals(listOf(false, true), seen)
 
         sut.onActivityStopped(other)
+        assertEquals(listOf(false, true, false), seen)
+    }
+
+    @Test
+    fun `toasts show only while the main activity is started`() = runTest(UnconfinedTestDispatcher()) {
+        val main = mock<MainActivity>()
+        val seen = mutableListOf<Boolean>()
+        backgroundScope.launch { sut.showsToasts.collect { seen += it } }
+
+        sut.onActivityStarted(activity)
+        assertEquals(listOf(false), seen)
+        sut.onActivityStarted(main)
+        sut.onActivityStopped(activity)
+        assertEquals(listOf(false, true), seen)
+
+        sut.onActivityStopped(main)
         assertEquals(listOf(false, true, false), seen)
     }
 
