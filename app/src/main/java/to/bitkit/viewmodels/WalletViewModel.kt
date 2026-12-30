@@ -1036,12 +1036,16 @@ class WalletViewModel @Inject constructor(
         lightningRepo.refreshChannelsAndPeers(onRefreshed = walletRepo::refreshMaxSendLightning)
     }
 
-    /** Re-derives the Spending limit each time a channel can be used, whoever finds it. Runs until it is canceled. */
+    /**
+     * Re-derives the Spending limit each time other channels are usable or one can send another amount, whoever finds
+     * that. While none is usable the limit stays, as its peer may still be on the way back. Runs until it is canceled.
+     */
     suspend fun followUsableChannels() {
         lightningRepo.lightningState
-            .map { state -> state.nodeLifecycleState.isRunning() && state.channels.any { it.isUsable } }
+            .map { state -> state.channels.takeIf { state.nodeLifecycleState.isRunning() }.orEmpty() }
+            .map { channels -> channels.filter { it.isUsable }.map { it.channelId to it.nextOutboundHtlcLimitMsat } }
             .distinctUntilChanged()
-            .collect { hasUsableChannel -> if (hasUsableChannel) walletRepo.refreshMaxSendLightning() }
+            .collect { if (it.isNotEmpty()) walletRepo.refreshMaxSendLightning() }
     }
 
     /**

@@ -17026,18 +17026,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `a request that only spending could pay says without the node that it is too low`() = test {
-        val lightning = lightningDestination("lnbcrt1short")
-        stubShortSpending(lightning.payload)
+        val invoice = lightningDestination("lnbcrt1short")
+        stubShortSpending(invoice.payload)
+        for (lightning in listOf(invoice, lnurlDestination(maxSats = 2_000u))) {
+            openRequest(incomingRequest(), lightning)
 
-        openRequest(incomingRequest(), lightning)
-
-        val sheet = assertIs<Sheet.Send>(sut.currentSheet.value)
-        assertFalse(sheet.isPreparing)
-        assertEquals(SendRoute.Amount, sheet.route)
-        assertFalse(sut.sendUiState.value.isAmountInputValid)
-        assertFalse(sut.isSendWaitingForNode.value)
-        assertTrue(sut.sendUiState.value.isRefusedWithoutNode, "The amount would be covered")
-        verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
+            val sheet = assertIs<Sheet.Send>(sut.currentSheet.value)
+            assertFalse(sheet.isPreparing, lightning.payload)
+            assertEquals(SendRoute.Amount, sheet.route)
+            assertFalse(sut.sendUiState.value.isAmountInputValid)
+            assertFalse(sut.isSendWaitingForNode.value)
+            assertTrue(sut.sendUiState.value.isRefusedWithoutNode, "The amount would be covered")
+            verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
+            clearInvocations(toastManager)
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
         verifyBlocking(paykitRequests, never()) { payReviewedRequest() }
     }
 
@@ -17045,11 +17049,12 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a request waits for the node while something could still pay it`() = test {
         val lightning = lightningDestination("lnbcrt1maybe")
         usdtState.value = UsdtWalletState(balance = 0uL)
-        val cases = mapOf<String, () -> List<PaykitDestination>>(
+        val cases = mapOf<String, suspend () -> List<PaykitDestination>>(
             "Spending isn't known to be short" to {
-                whenever(lightningRepo.isShortWithSparkAlone(any(), any())).thenReturn(false)
+                whenever(lightningRepo.isShortWithSparkAlone(any(), anyOrNull())).thenReturn(false)
                 listOf(lightning)
             },
+            "its LNURL doesn't take the amount" to { listOf(lnurlDestination(maxSats = 1_999u)) },
             "a transfer runs" to {
                 whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(activeTransfer())))
                 listOf(lightning)
@@ -17059,7 +17064,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         )
         stubShortSpending(lightning.payload)
         for ((name, change) in cases) {
-            whenever(lightningRepo.isShortWithSparkAlone(any(), any())).thenReturn(true)
+            whenever(lightningRepo.isShortWithSparkAlone(any(), anyOrNull())).thenReturn(true)
             whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
             val destinations = change()
 
@@ -17071,6 +17076,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.hideSheet()
             advanceUntilIdle()
         }
+    }
+
+    @Test
+    fun `a request over an lnurl waits for the node also as spark gets to cover it`() = test {
+        stubShortSpending("lnbcrt1covered")
+        whenever(lightningRepo.isShortWithSparkAlone(any(), anyOrNull())).thenReturn(false)
+        val lnurl = lnurlDestination(maxSats = 2_000u)
+        openRequest(incomingRequest(), lnurl)
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+
+        // It has no invoice yet that the node could be known not to have paid.
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        isSparkAloneReady.value = true
+        advanceUntilIdle()
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+
+        // Once Spark covers it from the start, only its swipe waits.
+        sut.hideSheet()
+        advanceUntilIdle()
+        openRequest(incomingRequest(), lnurl)
+        assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+        assertFalse(sut.sendUiState.value.isRefusedWithoutNode)
+        verify(toastManager, never()).enqueue(any())
     }
 
     @Test
@@ -17095,24 +17124,85 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val lightning = lightningDestination("lnbcrt1unreadable")
         stubShortSpending(lightning.payload)
         var isReadable = false
-        val spark = MutableStateFlow(0)
-        doReturn(spark.map {}).whenever(lightningRepo).sparkAloneChanges
         whenever(transferRepo.activeTransfers).thenReturn(
             flow {
                 if (!isReadable) error("locked")
                 emit(emptyList())
             },
         )
-        openRequest(incomingRequest(), lightning)
+        stubDestinations { listOf(lightning) }
+        sut.setIsAuthenticated(true)
+        sut.openPaymentRequest(incomingRequest())
+        advanceTimeBy(1.minutes)
         assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
         verify(toastManager, never()).enqueue(any())
 
+        // Nothing else changes.
         isReadable = true
-        spark.value = 1
         advanceUntilIdle()
 
         assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
         assertTrue(sut.sendUiState.value.isRefusedWithoutNode)
+    }
+
+    @Test
+    fun `one failed read of the transfers doesn't keep a request waiting`() = test {
+        val lightning = lightningDestination("lnbcrt1once")
+        stubShortSpending(lightning.payload)
+        whenever(lightningRepo.isShortWithSparkAlone(any(), anyOrNull())).thenReturn(false)
+        val spark = MutableStateFlow(0)
+        doReturn(spark.map {}).whenever(lightningRepo).sparkAloneChanges
+        var failsNext = false
+        whenever(transferRepo.activeTransfers).thenReturn(
+            flow {
+                if (failsNext) {
+                    failsNext = false
+                    error("locked")
+                }
+                emit(emptyList())
+                awaitCancellation()
+            },
+        )
+        openRequest(incomingRequest(), lightning)
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+
+        // The only change there is.
+        failsNext = true
+        whenever(lightningRepo.isShortWithSparkAlone(any(), anyOrNull())).thenReturn(true)
+        spark.value = 1
+        advanceUntilIdle()
+
+        assertFalse(failsNext)
+        assertFalse(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+        assertTrue(sut.sendUiState.value.isRefusedWithoutNode)
+    }
+
+    @Test
+    fun `a request waits for the node when money arrives as the transfers are read`() = test {
+        val lightning = lightningDestination("lnbcrt1arrives")
+        stubShortSpending(lightning.payload)
+        var read = CompletableDeferred(Unit)
+        whenever(transferRepo.activeTransfers).thenReturn(
+            flow {
+                read.await()
+                emit(emptyList())
+            },
+        )
+        // Asked between the two waits for the node. Nothing looks at Spark again after the second one.
+        whenever(usdtRepo.shouldRefresh(any())).thenAnswer {
+            read = CompletableDeferred()
+            false
+        }
+        openRequest(incomingRequest(), lightning)
+        assertFalse(read.isCompleted)
+
+        whenever(lightningRepo.isShortWithSparkAlone(any(), anyOrNull())).thenReturn(false)
+        read.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(assertIs<Sheet.Send>(sut.currentSheet.value).isPreparing)
+        assertFalse(sut.sendUiState.value.isRefusedWithoutNode)
+        verify(toastManager, never()).enqueue(any())
     }
 
     @Test
@@ -17122,7 +17212,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         openRequest(incomingRequest(), lightning)
 
         // The app was away, and Spark hasn't synced yet.
-        whenever(lightningRepo.isShortWithSparkAlone(any(), any())).thenReturn(false)
+        whenever(lightningRepo.isShortWithSparkAlone(any(), anyOrNull())).thenReturn(false)
         val node = lightningRepo.lightningState as MutableStateFlow
         for (state in listOf(NodeLifecycleState.Stopped, NodeLifecycleState.Starting)) {
             node.update { it.copy(nodeLifecycleState = state) }
@@ -17153,8 +17243,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private suspend fun stubShortSpending(bolt11: String) {
         stubStartingNode(bolt11)
         balanceState.value = BalanceState(maxSendLightningSats = 1_000u)
-        whenever(lightningRepo.isShortWithSparkAlone(2_000u, bolt11)).thenReturn(true)
+        for (invoice in listOf(bolt11, null)) {
+            whenever(lightningRepo.isShortWithSparkAlone(2_000u, invoice)).thenReturn(true)
+        }
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
+    }
+
+    private suspend fun lnurlDestination(maxSats: ULong): PaykitDestination {
+        val data = lnurlWithin(minSendable = 1_000uL, maxSendable = maxSats * 1_000u)
+        whenever(coreService.decode(data.uri)).thenReturn(Scanner.LnurlPay(data))
+        return paykitDestination(PaykitBitcoin.LIGHTNING_LNURL, data.uri, PaykitBitcoin.amount(2_000u))
     }
 
     @Test
