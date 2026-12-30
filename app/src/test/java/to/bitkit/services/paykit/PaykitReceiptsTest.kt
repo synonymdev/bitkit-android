@@ -74,6 +74,50 @@ class PaykitReceiptsTest {
         assertEquals(PaykitReceiptStatus.SENT, sut.status("one"))
     }
 
+    // "x" paid the first request in full and a part of the second, "y" the rest of the second.
+    @Test
+    fun `a payment listed as sent doesn't say that a receipt for it and another payment was sent`() = runTest {
+        sut.restore(listOf("x"), listOf(PaykitReceipt(listOf("x", "y"), "second", PaykitReceiptStatus.UNKNOWN)))
+
+        assertEquals(mapOf("x" to PaykitReceiptStatus.SENT), sut.statuses.first())
+        assertEquals(listOf("x"), sut.sent().filter { it.status == PaykitReceiptStatus.SENT }.flatMap { it.payments })
+    }
+
+    @Test
+    fun `a receipt added after a restore that lists only a part of its payments is not sent yet`() = runTest {
+        sut.restore(listOf("x"))
+
+        sut.add("second", listOf("x", "y"))
+
+        assertEquals(PaykitReceiptStatus.SENDING, sut.status("y"))
+        assertEquals(PaykitReceiptStatus.SENT, sut.status("x"))
+    }
+
+    @Test
+    fun `a payment listed as sent stays so beside a receipt for it that failed`() = runTest {
+        sut.restore(listOf("x"))
+        sut.add("second", listOf("x", "y"))
+        val failed = mock<MessageDelivery.Failed>()
+        whenever(wallet.messageDelivery("second")).thenReturn(failed)
+
+        sut.refresh(wallet)
+
+        assertEquals(mapOf("x" to PaykitReceiptStatus.SENT, "y" to PaykitReceiptStatus.FAILED), sut.statuses.first())
+    }
+
+    @Test
+    fun `a restored sent payment shows as sent beside a receipt here that failed`() = runTest {
+        sut.add("here", listOf("x", "y"))
+        val failed = mock<MessageDelivery.Failed>()
+        whenever(wallet.messageDelivery("here")).thenReturn(failed)
+        sut.refresh(wallet)
+
+        sut.restore(listOf("x"), listOf(PaykitReceipt(listOf("x", "z"), "there", PaykitReceiptStatus.UNKNOWN)))
+
+        assertEquals(mapOf("x" to PaykitReceiptStatus.SENT, "y" to PaykitReceiptStatus.FAILED), sut.statuses.first())
+        assertEquals(listOf("x"), sut.sent().filter { it.status == PaykitReceiptStatus.SENT }.flatMap { it.payments })
+    }
+
     @Test
     fun `a backup that knows an unknown receipt as sent shows it as sent`() = runTest {
         sut.add("by-message", listOf("one"))

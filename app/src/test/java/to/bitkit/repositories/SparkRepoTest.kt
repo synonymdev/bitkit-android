@@ -1189,6 +1189,94 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a send recorded after its comment was saved shows the comment`() = test {
+        savePendingComment("thanks")
+        whenever(sparkService.isConnected).thenReturn(true)
+        createSut().start(0).getOrThrow()
+
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 2)))
+
+        assertEquals(listOf("thanks"), recordedMessages())
+        assertTrue(cacheData.value.pendingLightningMessages.isEmpty(), "The comment on the activity is still pending")
+    }
+
+    @Test
+    fun `a comment set on the activity while its send is recorded stays`() = test {
+        savePendingComment("thanks")
+        whenever { activityRepo.getActivity(eq("hash"), any()) }.doSuspendableAnswer {
+            // Send sets the comment right after this read, which still has the activity without it.
+            cacheData.update { it.copy(pendingLightningMessages = emptyMap()) }
+            Result.success(Activity.Lightning(storedSend(PaymentState.PENDING)))
+        }
+        whenever(sparkService.isConnected).thenReturn(true)
+        createSut().start(0).getOrThrow()
+
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 2)))
+
+        assertEquals(listOf("thanks"), recordedMessages())
+    }
+
+    @Test
+    fun `a pending comment leaves the note a send's activity has`() = test {
+        savePendingComment("thanks")
+        whenever { activityRepo.getActivity(eq("hash"), any()) }
+            .thenReturn(Result.success(Activity.Lightning(storedSend(PaymentState.PENDING, message = "for coffee"))))
+        whenever(sparkService.isConnected).thenReturn(true)
+        createSut().start(0).getOrThrow()
+
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 2)))
+
+        assertEquals(listOf("for coffee"), recordedMessages())
+    }
+
+    @Test
+    fun `a comment takes the place of the description hash that a failed try over a channel left`() = test {
+        savePendingComment("thanks")
+        whenever { activityRepo.getActivity(eq("hash"), any()) }
+            .thenReturn(Result.success(Activity.Lightning(storedSend(PaymentState.FAILED, message = "a".repeat(64)))))
+        whenever(sparkService.isConnected).thenReturn(true)
+        createSut().start(0).getOrThrow()
+
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 2)))
+
+        assertEquals(listOf("thanks"), recordedMessages())
+        assertTrue(cacheData.value.pendingLightningMessages.isEmpty(), "The comment on the activity is still pending")
+    }
+
+    @Test
+    fun `a comment stays pending until its send's activity is saved`() = test {
+        savePendingComment("thanks")
+        whenever { activityRepo.upsertActivity(any()) }
+            .thenReturn(Result.failure(IllegalStateException("write failed")), Result.success(Unit))
+        whenever(sparkService.isConnected).thenReturn(true)
+        createSut().start(0).getOrThrow()
+
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 2)))
+        assertEquals(listOf("thanks"), recordedMessages(), "The write that fails")
+        assertEquals(mapOf("hash" to "thanks"), cacheData.value.pendingLightningMessages)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 2)))
+        sparkEvents.emit(SdkEvent.Synced)
+
+        assertEquals(listOf("thanks", "thanks"), recordedMessages(), "The write is tried again")
+        assertTrue(cacheData.value.pendingLightningMessages.isEmpty(), "The comment on the activity is still pending")
+    }
+
+    private fun savePendingComment(comment: String) {
+        cacheData.value = AppCacheData(pendingLightningMessages = mapOf("hash" to comment))
+        whenever { cacheStore.removePendingLightningMessage(any()) }.thenAnswer { call ->
+            cacheData.update {
+                it.copy(pendingLightningMessages = it.pendingLightningMessages - call.getArgument<String>(0))
+            }
+        }
+    }
+
+    private suspend fun recordedMessages(): List<String> {
+        val activities = argumentCaptor<Activity>()
+        verify(activityRepo, atLeastOnce()).upsertActivity(activities.capture())
+        return activities.allValues.map { (it as Activity.Lightning).v1.message }
+    }
+
+    @Test
     fun `a spark-paid swap hold shows the delivered amount, the swap fee and the payment's note`() = test {
         cacheData.value = AppCacheData(paykitSwapHolds = mapOf("hash" to PaykitSwapHold(deliveredSats = 100uL, "Swap")))
         val hold = sentPayment(fees = 2).let {
