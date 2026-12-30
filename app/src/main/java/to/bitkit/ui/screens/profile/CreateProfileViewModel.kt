@@ -191,8 +191,10 @@ class CreateProfileViewModel @Inject constructor(
             deriveAndCheckRemote()
             return
         }
+        if (_uiState.value.isSaving) return
+        // Set before the launch and kept until the outcome is out, so a second tap can't create or navigate again.
+        _uiState.update { it.copy(isSaving = true) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isSaving = true) }
             val state = _uiState.value
             pubkyRepo.createIdentity(
                 name = state.name,
@@ -201,10 +203,8 @@ class CreateProfileViewModel @Inject constructor(
                 tags = state.tags,
                 avatarBytes = state.avatarBytes,
             ).onSuccess {
-                _uiState.update { it.copy(isSaving = false) }
                 completeCreate()
             }.onFailure {
-                _uiState.update { it.copy(isSaving = false) }
                 if (it is PubkyProfileTagsNotSavedError) {
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
@@ -230,6 +230,7 @@ class CreateProfileViewModel @Inject constructor(
                 )
                 if (changed) deriveAndCheckRemote()
             }
+            _uiState.update { it.copy(isSaving = false) }
         }
     }
 
