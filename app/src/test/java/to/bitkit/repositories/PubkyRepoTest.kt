@@ -7795,7 +7795,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val otherIdentity = VALID_CONTACT_KEY_B to listOf(RingContact(VALID_CONTACT_KEY_A, "Alice"))
         sut.restoreRingContacts(mapOf(otherIdentity))
         authenticateForTesting(publicKey = VALID_SELF_KEY)
-        adoptedSource = VALID_SELF_KEY
+        adoptedSource = SharedPubkyContract.RING_SOURCE_PREFIX + VALID_SELF_KEY.removePrefix("pubky")
         whenever(paykitWalletService.canOpen()).thenReturn(false)
         whenever(paykitWalletService.deleteAllContacts(any())).thenAnswer { throw PaykitWalletClosedError() }
 
@@ -7803,7 +7803,26 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertEquals(ProfileDeletion.COMPLETE, result.getOrThrow())
         assertNull(sut.publicKey.value)
+        // Its profile is Ring's: only Bitkit's own copy goes.
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+        verifyBlocking(pubkyService) { deleteBitkitProfileCopy(VALID_SELF_KEY) }
         assertEquals(mapOf(otherIdentity), store().ringContacts)
+    }
+
+    @Test
+    fun `a profile deletion stops before anything goes where it can't tell whose the profile is`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.canOpen()).thenReturn(false)
+        whenever { keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
+            .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
+
+        assertIs<KeychainError.FailedToLoad>(sut.deleteProfile().exceptionOrNull())
+
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verifyBlocking(paykitWalletService, never()) { withdrawPublicEndpoints() }
+        verifyBlocking(paykitWalletService, never()) { deleteAllContacts(any()) }
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+        verifyBlocking(pubkyService, never()) { deleteBitkitProfileCopy(any()) }
     }
 
     @Test
