@@ -12056,6 +12056,30 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the wallet waits only so long for a new profile's copy and the old payment addresses`() = test {
+        listOf("copy", "old addresses").forEachCase({ it }) { hanging ->
+            resetForCase()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            profileSetupPending.value = true
+            stubPubkyApp(mutableListOf())
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
+                if (hanging == "copy") awaitCancellation()
+            }
+            whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer {
+                if (hanging == "old addresses") awaitCancellation()
+            }
+            sut.createIdentity("Test", "", emptyList(), emptyList(), null).getOrThrow()
+            val wallet = async { sut.ensureDispatchSession("secret") { true } }
+            runCurrent()
+            assertFalse(wallet.isCompleted)
+
+            advanceTimeBy(31.seconds)
+
+            assertTrue(wallet.isCompleted)
+        }
+    }
+
+    @Test
     fun `the wallet waits no longer for a new profile whose creation failed after its sign-in`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         profileSetupPending.value = true

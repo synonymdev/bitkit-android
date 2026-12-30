@@ -1874,10 +1874,13 @@ class PubkyRepo @Inject constructor(
     private fun finishIdentityCreation(signIn: PubkySignIn) {
         scope.launch {
             try {
-                profileWrites(signIn.publicKey).run { copyOrder.withLock { pendingCopy } }?.join()
-                // A later restore finds the identity signed in and loads nothing, so the removal runs here. It stays
-                // owed until it succeeds, and no public address goes out before.
-                removeLegacyPaymentEndpointsIfPending(signIn)
+                // The wallet waits for both, and only each single request ends by itself.
+                withTimeoutOrNull(NEW_PROFILE_COPY_TIMEOUT) {
+                    profileWrites(signIn.publicKey).run { copyOrder.withLock { pendingCopy } }?.join()
+                    // A later restore finds the identity signed in and loads nothing, so the removal runs here. It
+                    // stays owed until it succeeds, and no public address goes out before.
+                    removeLegacyPaymentEndpointsIfPending(signIn)
+                }
             } finally {
                 unfinishedCreation.compareAndSet(signIn, null)
             }
