@@ -135,7 +135,8 @@ const val ONCHAIN_EARLY_ADDRESSES = 20u
  * @property nodeIndexCurrent The wallet was updated in place: ldk-node's files were here at the first open, without a
  * store or a record. No wallet but ldk-node had handed out addresses, so its index is the last one. A lost store ends
  * it.
- * @property restored The user restored this wallet here from its words. A lost store ends it.
+ * @property restored The words of this wallet were used before they came here: the user entered them, or they were
+ * imported from the React Native app. A lost store ends it.
  * @property nodeStarted ldk-node started here since the wallet was [restored]. Until it does, an index in VSS is one
  * that ldk-node stored elsewhere: afterwards it can be one this phone's node wrote over an empty store.
  * @property restoredTip The chain tip after the first sync of a [restored] wallet, see [historyUpTo]. A lost store ends

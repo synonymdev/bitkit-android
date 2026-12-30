@@ -1989,6 +1989,22 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
     }
 
     @Test
+    fun `payments from before the import of the old app are history, as those of a restore`() = importTest {
+        sut.wipeForSeed(0, isRestored = false)
+        val wallet = openUsedSeed()
+        wallet.tip = 100u
+        assertEquals(OnchainRestoreFacts(historyUpTo = UInt.MAX_VALUE, isScanOwed = true), restoreFacts())
+
+        sut.sync()
+        assertEquals(OnchainRestoreFacts(historyUpTo = 100u, isScanOwed = true), restoreFacts())
+
+        assertTrue(sut.runOwedScan())
+        assertEquals(OnchainRestoreFacts(historyUpTo = 100u, isScanOwed = false), restoreFacts())
+    }
+
+    private suspend fun restoreFacts() = record().restoreFacts(listOf(SEGWIT))
+
+    @Test
     fun `the scan of a restore stays owed through syncs, a failed scan and a restart, and ends with the scan`() =
         importTest {
             var wallet = openRestored()

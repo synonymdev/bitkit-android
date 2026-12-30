@@ -54,7 +54,8 @@ class SaveWalletSeedUseCase @Inject constructor(
 
     /**
      * For words the user had before. An on-chain store that is still here could be out of date for them. With
-     * [isRestored] the user entered them; without it they come from the React Native app on this phone.
+     * [isRestored] the user entered them; without it they come from the React Native app on this phone, and only the
+     * limit of the wait is different, see [OnchainWalletService.wipeForSeed].
      */
     suspend fun saveExisting(mnemonic: String, passphrase: String?, walletIndex: Int = 0, isRestored: Boolean = false) {
         requireNoSeed()
