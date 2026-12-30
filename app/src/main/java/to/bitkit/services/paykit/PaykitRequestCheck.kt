@@ -136,7 +136,8 @@ class PaykitRequestCheck @Inject constructor(
         val identity = checkNotNull(pubkyRepo.publicKey.value) { "The Pubky session couldn't be restored" }
         val notified = notifiedRequests.load(identity)
         val known = shownRequests.load(identity) + notified
-        val posted = notifications.posted()
+        // The reminders go by the subscriptions instead.
+        val posted = notifications.posted().filterNot(PaykitIncomingRequest::isPeriod).toSet()
         val postedOffers = notifications.postedOffers()
         val read = read(mayForget = notified.any { PaykitOffer.kindOf(it) == null } || posted.isNotEmpty())
         val incoming = read.requests

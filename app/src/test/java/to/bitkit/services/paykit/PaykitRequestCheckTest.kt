@@ -15,6 +15,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.synonym.paykit.Amount
+import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
@@ -226,6 +227,8 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         listed = (1..5).map { request(it) }
         sut(WAKE)
         context.pushNotification(title = "Payment Received", text = "", id = requestNotificationId("another"))
+        val duePayment = PaykitIncomingRequest.key(request(2).id, BillingPeriod(1uL, 2uL))
+        alerts.postReminder(duePayment)
         listed = listOf(
             request(1),
             request(2).copy(status = PaykitIncomingRequest.Status.PAID),
@@ -236,7 +239,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         assertTrue(check()(WAKE).isSuccess)
 
         assertEquals(
-            setOf(request(1).key, request(4).key, null),
+            setOf(request(1).key, request(4).key, duePayment, null),
             notifications.allNotifications.map {
                 shadowOf(it.contentIntent).savedIntent.getStringExtra(EXTRA_PAYKIT_PAYMENT)
             }.toSet(),

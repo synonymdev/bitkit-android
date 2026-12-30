@@ -13,8 +13,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * The notifications of payment requests and of offers, one for each. One goes once its request or offer no longer waits
- * for the user.
+ * The notifications of payment requests, of due subscription payments and of offers, one for each. One goes once what
+ * it is for no longer waits for the user.
  */
 @Singleton
 class PaykitRequestNotifications internal constructor(
@@ -77,8 +77,20 @@ class PaykitRequestNotifications internal constructor(
             timeoutAfterMs = expiresAtMs?.let { (it - nowMillis()).coerceAtLeast(1) },
         )
 
-    /** The keys of the requests whose notification the user still has. */
-    fun posted(): Set<String> = if (isEnabled) posted(REQUEST_TAG) else emptySet()
+    /** Reminds of the subscription payment that [key] names, which is due now. A tap opens it. */
+    fun postReminder(key: String) = post(
+        key = key,
+        title = context.getString(R.string.subscriptions__payment_due_title),
+        text = context.getString(R.string.subscriptions__payment_due_description),
+        tag = REQUEST_TAG,
+        expiresAtMs = null,
+    )
+
+    /**
+     * The keys of the requests and due subscription payments whose notification the user still has. Reminders come in
+     * every build.
+     */
+    fun posted(): Set<String> = posted(REQUEST_TAG)
 
     /** The keys of the offers whose notification the user still has. */
     fun postedOffers(): Set<String> = if (isEnabled) posted(OFFER_TAG) else emptySet()
@@ -87,7 +99,7 @@ class PaykitRequestNotifications internal constructor(
         .mapNotNull { it.tag }.filter { it.startsWith(tag) }.mapTo(mutableSetOf()) { it.removePrefix(tag) }
 
     /**
-     * Removes those of [posted] whose request [incoming] shows as settled or not at all. [posted] has to be read before
+     * Removes those of [posted] whose payment [incoming] shows as settled or not at all. [posted] has to be read before
      * [incoming], so that one that came since stays.
      */
     fun removeSettled(posted: Set<String>, incoming: List<PaykitIncomingRequest>) =

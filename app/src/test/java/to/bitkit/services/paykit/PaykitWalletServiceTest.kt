@@ -15347,15 +15347,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
         whenever(wallet.requests()).thenReturn(requestList())
 
+        val duePayment = PaykitIncomingRequest.key(cancelledSubscription().id, BillingPeriod(1uL, 2uL))
+        whenever(requestNotifications.posted()).thenReturn(setOf("request", duePayment))
+
         whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(cancelledSubscription(), leftOut = 1uL))
         assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
         whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(complete = false))
         assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
         verifyBlocking(reminders, never()) { removeEnded(any()) }
+        verify(requestNotifications, never()).removeSettled(any(), any())
 
         whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(cancelledSubscription()))
         assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
         verifyBlocking(reminders) { removeEnded(check { assertEquals(listOf(false), it.map { it.isRenewing }) }) }
+        verify(requestNotifications).removeSettled(setOf(duePayment), emptyList())
         verifyBlocking(reminders, never()) { reschedule(any()) }
     }
 

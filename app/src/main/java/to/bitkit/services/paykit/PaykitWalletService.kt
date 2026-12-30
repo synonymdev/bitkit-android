@@ -1496,9 +1496,12 @@ class PaykitWalletService @Inject constructor(
 
     // The next open schedules the others. A subscription that can be missing keeps its own.
     private suspend fun removeEndedReminders(wallet: NativeWallet) = runSuspendCatching {
+        val posted = requestNotifications.posted().filter(PaykitIncomingRequest::isPeriod).toSet()
         val list = wallet.recurringRequests().whole(wallet)
         if (list.leftOut != 0uL) return@runSuspendCatching
-        reminders.get().removeEnded(list.received(nowMillis()))
+        val requests = list.received(nowMillis())
+        reminders.get().removeEnded(requests)
+        requestNotifications.removeSettled(posted, requests.allDuePayments())
     }.onFailure { Logger.warn("Failed to remove ended reminders: '${describe(it)}'", context = TAG) }
 
     private fun RecurringRequestList.received(nowMs: Long): List<PaykitIncomingRequest> =
