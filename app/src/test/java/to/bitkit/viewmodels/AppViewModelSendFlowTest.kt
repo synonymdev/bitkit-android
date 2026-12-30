@@ -10442,9 +10442,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         val toast = checkNotNull(toasts.currentToast.value)
 
-        // It locks before that.
+        // It locks before that, and the screen says so only then.
         sut.setIsAuthenticated(false)
         runCurrent()
+        sut.onToastShown(toast)
         assertNull(toasts.currentToast.value)
         sut.setIsAuthenticated(true)
         runCurrent()
