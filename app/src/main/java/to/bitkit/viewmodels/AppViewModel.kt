@@ -534,11 +534,11 @@ class AppViewModel @Inject constructor(
 
     /**
      * Waits for the node's channels before a Lightning send. When Spark covers [amountSats] there is no wait for a
-     * usable channel: a running node only publishes its current channels, which the send limit reads, and a node not
-     * running yet is skipped, so a payment opened right after launch does not wait for the node to start, but for what
-     * [awaitFirstNodeRun] waits for. When Spark comes to cover it only later, the wait ends then in a wallet known to
-     * have no channel, but for a payment that [needsNode], as one to a contact does. Without [needsChannel], asked once
-     * no start is pending any more, the wait is only for the node.
+     * usable channel, also when the payment [needsNode]: a running node only publishes its current channels, which the
+     * send limit reads, and a node not running yet is skipped, so a payment opened right after launch does not wait for
+     * the node to start, but for what [awaitFirstNodeRun] waits for. When Spark comes to cover it only later, the wait
+     * ends then in a wallet known to have no channel, unless the payment [needsNode], as one to a contact does. Without
+     * [needsChannel], asked once no start is pending any more, the wait is only for the node.
      */
     private suspend fun waitForUsableChannels(
         walletGeneration: Long? = connectionRecovery.currentGeneration(),

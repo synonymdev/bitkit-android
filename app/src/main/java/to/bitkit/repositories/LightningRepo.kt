@@ -4024,9 +4024,9 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * Whether the node has yet to run since launch. What its channels can send isn't known before it runs. Where
-     * [awaitNodeId] was asked before ([hasAwaitedNodeId]), only while the id is known from an earlier launch, as
-     * without one that waited for the node already.
+     * Whether the node has yet to run since launch. What its channels can send isn't known before it runs. Whoever
+     * asked [awaitNodeId] before ([hasAwaitedNodeId]) waited for the node already when no earlier launch kept its id,
+     * so for them it is true only with a kept one. For others it is also true before the kept data is read.
      */
     fun isBeforeFirstNodeRun(hasAwaitedNodeId: Boolean = true): Boolean =
         getNodeId() == null && lastKnownNodeId.value == null && (!hasAwaitedNodeId || cached.value?.nodeId != null)
