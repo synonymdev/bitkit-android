@@ -239,18 +239,17 @@ class PaykitSubscriptionReminders internal constructor(
     }
 
     /**
-     * Removes the reminders of what [requests], all there are, show as ended or paid. It schedules none, so a wallet
-     * that is open for a moment alone can do it.
+     * Removes the reminders of what [requests] show as ended or paid, and those of any other subscription if these are
+     * all there are, see [hasAll]. It schedules none, so a wallet that is open for a moment alone can do it.
      */
-    suspend fun removeEnded(requests: List<PaykitIncomingRequest>) = mutex.withLock {
+    suspend fun removeEnded(requests: List<PaykitIncomingRequest>, hasAll: Boolean) = mutex.withLock {
         val before = synchronized(lock) { generation }
-        val renewing = requests.filter { it.isRenewing }
         val ended = waiting().filterNot { name ->
             val payment = name.removePrefix(WORK_PREFIX)
-            renewing.any { subscription ->
-                PaykitIncomingRequest.isOf(payment, PaykitIncomingRequest.key(subscription.id)) &&
-                    subscription.paidPeriods.none { PaykitIncomingRequest.key(subscription.id, it) == payment }
-            }
+            val subscription = requests.find { PaykitIncomingRequest.isOf(payment, PaykitIncomingRequest.key(it.id)) }
+                ?: return@filterNot !hasAll
+            subscription.isRenewing &&
+                subscription.paidPeriods.none { PaykitIncomingRequest.key(subscription.id, it) == payment }
         }
         synchronized(lock) {
             if (generation != before) return@withLock

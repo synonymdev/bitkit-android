@@ -1569,16 +1569,20 @@ class PaykitWalletService @Inject constructor(
     private suspend fun subscriptionsOnWake(wallet: NativeWallet): RecurringRequestList? {
         val posted = requestNotifications.posted().filter(PaykitIncomingRequest::isPeriod).toSet()
         val list = kindOnWake("subscriptions") { wallet.recurringRequests().whole(wallet) } ?: return null
-        // A subscription that can be missing keeps its own.
-        if (wallet === wakeWallet && list.leftOut == 0uL) removeEndedReminders(list.received(nowMillis()), posted)
+        if (wallet === wakeWallet) removeEndedReminders(list, posted)
         return list
     }
 
-    private suspend fun removeEndedReminders(requests: List<PaykitIncomingRequest>, posted: Set<String>) =
-        runSuspendCatching {
-            reminders.get().removeEnded(requests)
-            requestNotifications.removeSettled(posted, requests.allDuePayments())
-        }.onFailure { Logger.warn("Failed to remove ended reminders: '${describe(it)}'", context = TAG) }
+    private suspend fun removeEndedReminders(list: RecurringRequestList, posted: Set<String>) = runSuspendCatching {
+        val requests = list.received(nowMillis())
+        val hasAll = list.leftOut == 0uL
+        reminders.get().removeEnded(requests, hasAll)
+        // A subscription that can be missing keeps its own.
+        val told = posted.filterTo(mutableSetOf()) { key ->
+            hasAll || requests.any { PaykitIncomingRequest.isOf(key, PaykitIncomingRequest.key(it.id)) }
+        }
+        requestNotifications.removeSettled(told, requests.allDuePayments())
+    }.onFailure { Logger.warn("Failed to remove ended reminders: '${describe(it)}'", context = TAG) }
 
     private fun RecurringRequestList.received(nowMs: Long): List<PaykitIncomingRequest> =
         entries.mapNotNull { request ->

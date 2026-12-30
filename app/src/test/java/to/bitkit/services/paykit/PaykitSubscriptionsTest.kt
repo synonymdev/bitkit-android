@@ -506,12 +506,20 @@ class PaykitSubscriptionsTest {
                 ),
             )
 
-            reminders.removeEnded(listOf(running))
+            // Another subscription can't be read, and it can be this one.
+            reminders.removeEnded(emptyList(), hasAll = false)
+            verify(workManager, never()).cancelUniqueWork(any())
+
+            reminders.removeEnded(listOf(running), hasAll = false)
             verify(workManager).cancelUniqueWork(any())
             verify(workManager).cancelUniqueWork(name(0uL))
 
-            reminders.removeEnded(listOf(incoming(RecurringRequestStatus.CANCELLED, emptyList(), later)))
+            val cancelled = incoming(RecurringRequestStatus.CANCELLED, emptyList(), later)
+            reminders.removeEnded(listOf(cancelled), hasAll = false)
             names.forEach { verify(workManager, atLeastOnce()).cancelUniqueWork(it) }
+
+            reminders.removeEnded(emptyList(), hasAll = true)
+            names.drop(1).forEach { verify(workManager, times(2)).cancelUniqueWork(it) }
             verify(workManager, never()).cancelAllWorkByTag(any())
             verify(workManager, never()).enqueueUniqueWork(any<String>(), any(), any<OneTimeWorkRequest>())
         }
