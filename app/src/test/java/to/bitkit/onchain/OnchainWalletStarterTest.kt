@@ -19,6 +19,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -97,7 +98,11 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
 
     private val wallet = mock<OnchainWalletService>()
     private val walletState = MutableStateFlow(WalletState())
-    private val walletRepo = mock<WalletRepo> { on { walletState } doReturn this@OnchainWalletStarterTest.walletState }
+    private val walletRepo = mock<WalletRepo> {
+        on { walletState } doReturn this@OnchainWalletStarterTest.walletState
+        on { walletExists() } doAnswer { isSeedThere }
+    }
+    private var isSeedThere = true
     private val restoring = MutableStateFlow(false)
     private val restoringRemote = MutableStateFlow(false)
     private val backupRepo = mock<BackupRepo> { on { restoreInProgress } doReturn restoring }
@@ -1295,6 +1300,20 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         settle()
         assertEquals(2, count("open"))
         assertTrue(state().canSend)
+    }
+
+    @Test
+    fun `the end of a wipe opens no wallet whose seed is gone, also before the state says so`() = starterTest {
+        givenStarted()
+        calls.clear()
+        sut.setWiping(true)
+        openIndex = null
+        isSeedThere = false
+        sut.setWiping(false)
+        settle()
+
+        assertEquals(emptyList(), calls)
+        assertEquals(OnchainReadinessState.NOT_OPENED, state())
     }
 
     @Test

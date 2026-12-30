@@ -393,10 +393,13 @@ class OnchainWalletStarter @Inject constructor(
                 lookAgain(OnchainSyncReason.OPEN)
             } else {
                 forgetReadiness()
-                if (walletExists()) openOrJoin(walletIndex = 0)
+                if (walletExists() && isSeedThere()) openOrJoin(walletIndex = 0)
             }
         }
     }
+
+    // A wipe takes its gate down before the state says that the wallet is gone. One that cannot be read is tried
+    private fun isSeedThere(): Boolean = runCatching { walletRepo.get().walletExists() }.getOrDefault(true)
 
     private fun forgetReadiness() =
         readiness.update { OnchainReadinessState.NOT_OPENED.copy(isOffline = it.isOffline) }
