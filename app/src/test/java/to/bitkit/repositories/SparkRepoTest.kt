@@ -1900,6 +1900,89 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment event that a wipe overtook isn't recorded or told in the next wallet`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val told = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { told += it } }
+        val received = SdkEvent.PaymentSucceeded(receivedPayment())
+        val failed = SdkEvent.PaymentFailed(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED))
+        // Where the wipe overtakes the event, and how many writes of its activity had begun then.
+        val cases = listOf(
+            Triple(received, "the refresh", 0),
+            Triple(failed, "the list after the refresh", 0),
+            Triple(received, "the write", 1),
+        )
+        for ((event, wipedAt, begun) in cases) {
+            val gate = CompletableDeferred<Unit>()
+            val lists = ArrayDeque(listOf("the refresh", "the list after the refresh"))
+            var writes = 0
+            doSuspendableAnswer {
+                if (lists.removeFirstOrNull() == wipedAt) gate.await()
+                emptyList<Payment>()
+            }.whenever(sparkService).listPayments()
+            doSuspendableAnswer {
+                writes++
+                if (wipedAt == "the write") gate.await()
+                Result.success(Unit)
+            }.whenever(activityRepo).upsertActivity(any())
+
+            sparkEvents.emit(event)
+            runCurrent()
+            assertEquals(begun, writes, wipedAt)
+            connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
+            gate.complete(Unit)
+            runCurrent()
+
+            assertEquals(begun, writes, wipedAt)
+            assertEquals(emptyList(), told, wipedAt)
+        }
+    }
+
+    @Test
+    fun `a held send that a wipe overtook as it settled isn't recorded or told in the next wallet`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        val prepared = unexpiredPrepared()
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.Generic("timeout") }
+        val sut = createSut()
+        val told = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { told += it } }
+        // Spark lists its failure, and the wipe comes with the list, or never had it, and the wipe comes with the end
+        // of its hold.
+        for (isListed in listOf(true, false)) {
+            whenever { sparkService.listPayments() }.thenReturn(emptyList())
+            sut.start(0).getOrThrow()
+            assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
+            advanceUntilIdle()
+            val gate = CompletableDeferred<Unit>()
+            var isEnded = false
+            val own = sentPayment(fees = 0).copy(id = sentKey(), status = PaymentStatus.FAILED)
+            if (!isListed) now += 2.hours
+            doSuspendableAnswer {
+                if (isListed && isEnded) gate.await()
+                listOf(own).filter { isListed }
+            }.whenever(sparkService).listPayments()
+            doSuspendableAnswer {
+                isEnded = true
+                if (!isListed) gate.await()
+            }.whenever(cacheStore).removeSparkUncertainSend(any())
+
+            sparkEvents.emit(SdkEvent.Synced)
+            runCurrent()
+            assertTrue(isEnded, "listed $isListed")
+            connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
+            gate.complete(Unit)
+            runCurrent()
+
+            verify(activityRepo, never()).upsertActivity(any())
+            assertEquals(emptyList(), told, "listed $isListed")
+        }
+    }
+
+    @Test
     fun `the sync of the activities at a start ends with a wipe and is done anew by the next start`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         whenever { sparkService.getInfo() }.thenReturn(info(900uL))
