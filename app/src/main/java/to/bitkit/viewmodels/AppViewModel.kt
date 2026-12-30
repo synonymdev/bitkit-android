@@ -773,6 +773,9 @@ class AppViewModel @Inject constructor(
 
     /** By payment hash, whether the event of a Lightning payment said that it failed since Send last sent it. */
     private val failedByEvent = ConcurrentHashMap<String, Boolean>()
+
+    /** By payment hash, which a retry shares, the last attempt of Send to pay a Lightning invoice. */
+    private val lightningAttempts = ConcurrentHashMap<String, LightningAttempt>()
     val usdtWallet = usdtRepo.state
     val isUsdtEnabled = usdtPreferences.enabled.stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val isUsdtVisible = usdtPreferences.visible.stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -1737,7 +1740,11 @@ class AppViewModel @Inject constructor(
         val paymentHash = event.paymentHash ?: outcome.invoicePaymentHash ?: event.paymentId
         if (paymentHash != null) {
             val isOfSend = failedByEvent.put(paymentHash, true) == false
+            val attempt = lightningAttempts[paymentHash]
+            val isAwaited = attempt?.isAwaited == true
             refreshPaymentActivity(paymentHash)
+            // It can be an earlier attempt's, so Send itself tells the end of one it waited for then or made since.
+            if (isAwaited || lightningAttempts[paymentHash] !== attempt) return
             if (pendingPaymentRepo.isPending(paymentHash)) {
                 val contact = pendingPaymentRepo.resolve(PendingPaymentResolution.Failure(paymentHash, event.reason))
                 if (shouldNotifyPendingResolution(paymentHash)) {
@@ -7273,7 +7280,14 @@ class AppViewModel @Inject constructor(
 
         val lnurlComment = savePendingLnurlComment(send, decodedInvoice, paymentHash)
         failedByEvent[paymentHash] = false
-        val result = sendLightning(decodedInvoice.bolt11, paymentAmount) { true }
+        val attempt = LightningAttempt().also { lightningAttempts[paymentHash] = it }
+        val result = try {
+            sendLightning(decodedInvoice.bolt11, paymentAmount) { true }
+        } finally {
+            attempt.isAwaited = false
+        }
+        // An event that came by now was left to this attempt.
+        val isFailureUntold = failedByEvent[paymentHash] == true
         // The payment's own event tells its success only while Send is open.
         val mayBeUntold = wasPaidBefore || isSendReplaced(session) && currentSheet.value !is Sheet.Send
         result.onSuccess { actualPaymentHash ->
@@ -7297,6 +7311,7 @@ class AppViewModel @Inject constructor(
             if (error is PaymentPendingException) {
                 val pendingHash = error.paymentHash
                 Logger.info("Lightning payment pending", context = TAG)
+                if (isFailureUntold) failedByEvent[paymentHash] = false
                 pendingPaymentRepo.track(pendingHash)
                 // A repeat of a pending payment shows what that payment sends, also when its amount was typed.
                 val pendingSats = earlierLightningSendSats(pendingHash) ?: displayAmountSats
@@ -7321,8 +7336,8 @@ class AppViewModel @Inject constructor(
             }
             if (!isSendReplaced(session)) {
                 setSendEffect(SendEffect.NavigateToError(failure))
-            } else if (error !is LightningPaymentFailedError) {
-                // The event of a payment that failed on its way tells it.
+            } else if (error !is LightningPaymentFailedError || isFailureUntold) {
+                // The event of a payment that failed on its way tells it, unless it was left to this attempt.
                 notifyPaymentFailed(failure.message)
             }
         }
@@ -7646,6 +7661,8 @@ class AppViewModel @Inject constructor(
 
                 else -> null
             }
+            // The watch misses a failure that came before it, so that one is looked up.
+            val includesFailure = failedByEvent[hash] == true
             // Wait until matching payment event is received (with timeout for hold invoices)
             val result = coroutineScope {
                 val watch = async(start = CoroutineStart.UNDISPATCHED) {
@@ -7655,7 +7672,7 @@ class AppViewModel @Inject constructor(
                 }
                 // A node failure comes with its reason in the watched event, which the payment list does not carry.
                 val lookUp = async {
-                    lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = false)?.let(::outcome)
+                    lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = includesFailure)?.let(::outcome)
                 }
                 select {
                     lookUp.onAwait { it?.also { watch.cancel() } ?: watch.await() }
@@ -10008,6 +10025,9 @@ private class PreparedFeeReviewCancelledError(val isNotified: Boolean = false, v
 private val PREPARED_FEE_REVIEW_TIMEOUT = 2.minutes
 
 private class PaykitRequestRetryUnavailableError : AppError("Paykit request payments are unavailable")
+
+/** One attempt of Send to pay a Lightning invoice, and whether Send still waits for how it ends. */
+private class LightningAttempt(@Volatile var isAwaited: Boolean = true)
 
 private class LightningPaymentFailedError(
     val reason: PaymentFailureReason?,

@@ -11847,6 +11847,142 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(pendingPaymentRepo, never()).track(paymentHash)
     }
 
+    @Test
+    fun `an earlier attempt's failure opens no error over the retry of its invoice`() = test {
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        for ((hash, isPaidFirst) in mapOf("01" to false, "02" to true)) {
+            val refreshed = CompletableDeferred<Unit>()
+            val lookUp = failAndPayAgain(hash, refreshed)
+            effects.clear()
+
+            if (!isPaidFirst) refreshed.complete(Unit)
+            runCurrent()
+            assertEquals(emptyList(), effects, "Paid first: $isPaidFirst")
+            lookUp.complete(succeeded(hash))
+            runCurrent()
+            refreshed.complete(Unit)
+            runCurrent()
+
+            assertEquals(listOf<SendEffect>(SendEffect.PaymentSuccess), effects, "Paid first: $isPaidFirst")
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+        collected.cancel()
+    }
+
+    @Test
+    fun `the failure of a retry whose Send closed is told once, whatever an earlier attempt's event does`() = test {
+        val told = stubPaymentMessages()
+        val refreshed = CompletableDeferred<Unit>()
+        val lookUp = failAndPayAgain("01", refreshed)
+        sut.hideSheet()
+        refreshed.complete(Unit)
+        runCurrent()
+        assertEquals(emptyList(), told)
+
+        lookUp.complete(null)
+        emitNodeEvent(failed("01"))
+        advanceUntilIdle()
+
+        assertEquals(listOf("PaymentFailedToast"), told)
+    }
+
+    /**
+     * Fails a payment of [hash] and pays its invoice again, while the event of the failure still waits until the
+     * activity is [refreshed]. Returns what the retry's look-up waits for.
+     */
+    private suspend fun TestScope.failAndPayAgain(
+        hash: String,
+        refreshed: CompletableDeferred<Unit>,
+    ): CompletableDeferred<Event?> {
+        val lookUp = CompletableDeferred<Event?>()
+        whenever { activityRepo.handlePaymentEvent(hash) }.doSuspendableAnswer { refreshed.await() }
+        payInOpenSend(hash) { null }
+        emitNodeEvent(failed(hash))
+        runCurrent()
+        whenever { lightningRepo.settledSparkSendEvent(eq(hash), any()) }.doSuspendableAnswer { lookUp.await() }
+        confirmCurrentPayment(settle = { advanceTimeBy(1.seconds) })
+        verify(lightningRepo, times(2)).payInvoice(eq("$TEST_SEND_BOLT11$hash"), anyOrNull(), anyOrNull(), any())
+        return lookUp
+    }
+
+    @Test
+    fun `a failure that comes while an open Send looks its payment up is told by Send alone`() = test {
+        val told = stubPaymentMessages()
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        for (isPaid in listOf(true, false)) {
+            val hash = if (isPaid) "01" else "02"
+            val lookUp = CompletableDeferred<Event?>()
+            payInOpenSend(hash) { lookUp.await() }
+            effects.clear()
+
+            emitNodeEvent(failed(hash))
+            runCurrent()
+            assertEquals(emptyList(), effects, "Paid: $isPaid")
+
+            lookUp.complete(succeeded(hash).takeIf { isPaid })
+            runCurrent()
+            val shown = effects.single()
+            if (isPaid) assertEquals(SendEffect.PaymentSuccess, shown) else assertIs<SendEffect.NavigateToError>(shown)
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+        assertEquals(emptyList(), told)
+        collected.cancel()
+    }
+
+    @Test
+    fun `a failure that comes before Send waits for its payment is shown without the time limit`() = test {
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        val sent = CompletableDeferred<Unit>()
+        payInOpenSend("01", sent) { includesFailure -> failed("01").takeIf { includesFailure } }
+        effects.clear()
+
+        emitNodeEvent(failed("01"))
+        runCurrent()
+        assertEquals(emptyList(), effects)
+
+        sent.complete(Unit)
+        runCurrent()
+        assertIs<SendEffect.NavigateToError>(effects.single())
+        collected.cancel()
+    }
+
+    @Test
+    fun `a failure left to a Send that closed meanwhile is told once by a message`() = test {
+        val told = stubPaymentMessages()
+        val lookUp = CompletableDeferred<Event?>()
+        payInOpenSend("01") { lookUp.await() }
+        emitNodeEvent(failed("01"))
+        runCurrent()
+
+        sut.hideSheet()
+        lookUp.complete(null)
+        advanceUntilIdle()
+
+        assertEquals(listOf("PaymentFailedToast"), told)
+    }
+
+    /** Pays the invoice of [hash] in an open Send, which waits until it is [sent] and then for what [lookUp] says. */
+    private suspend fun TestScope.payInOpenSend(
+        hash: String,
+        sent: CompletableDeferred<Unit>? = null,
+        lookUp: suspend (includesFailure: Boolean) -> Event?,
+    ) {
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.doSuspendableAnswer {
+            sent?.await()
+            Result.success(hash)
+        }
+        whenever { lightningRepo.settledSparkSendEvent(eq(hash), any()) }
+            .doSuspendableAnswer { lookUp(it.getArgument(1)) }
+        openLightningSend(TestSend(isLink = false), hash = hash, sats = 1_000u)
+        confirmCurrentPayment(settle = { advanceTimeBy(1.seconds) })
+    }
+
     private suspend fun payWithLookUp(bolt11: String, paymentHash: String, lookUp: suspend () -> Event?) {
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
         whenever(lightningRepo.payInvoice(bolt11 = bolt11, sats = null)).thenReturn(Result.success(paymentHash))
