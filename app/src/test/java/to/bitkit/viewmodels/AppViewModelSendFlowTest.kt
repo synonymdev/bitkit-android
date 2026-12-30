@@ -10156,6 +10156,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .thenReturn("{amount} to {name}")
         whenever(context.getString(R.string.subscriptions__allowance_limit_title)).thenReturn("")
         whenever(context.getString(R.string.subscriptions__allowance_limit_description)).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__allowance_offer_accepted_title)).thenReturn("")
+        whenever(context.getString(R.string.subscriptions__allowance_offer_accepted_description)).thenReturn("{name}")
+        whenever(context.getString(R.string.subscriptions__allowance_offers_accepted_description)).thenReturn("")
         whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
             .thenReturn(Result.failure(IllegalStateException("No rate")))
         sut.setIsAuthenticated(false)
@@ -10167,12 +10170,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
         allowanceEvents.emit(PaykitAllowanceEvent.LimitReached(testPublicKey, 4_000uL))
+        allowanceOffers.value = listOf(acceptedOffer())
         runCurrent()
         verify(toastManager).enqueue(argThat { testTag == "AllowancePaidToast" })
         verify(toastManager).enqueue(argThat { testTag == "AllowanceLimitToast" })
+        verify(toastManager).enqueue(argThat { testTag == "AllowanceOfferAcceptedToast" })
 
         signInEnds.emit(Unit)
         runCurrent()
+        assertEquals(shown, toasts.currentToast.value)
         toasts.dismissCurrentToast()
 
         assertNull(toasts.currentToast.value)
@@ -10232,6 +10238,16 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(context.getSystemService(Context.NOTIFICATION_SERVICE)).thenReturn(notificationManager)
     }
 
+    private fun acceptedOffer() = PaykitAllowance(
+        id = "record",
+        counterparty = testPublicKey,
+        role = PaykitAllowance.Role.ALLOWEE,
+        lifecycle = AllowanceStatus.ACCEPTED,
+        isProposedByMe = false,
+        perPaymentMaxSats = 1_000uL,
+        monthlyLimitSats = 10_000uL,
+    )
+
     @Test
     fun `an offer accepted without asking is announced, then marked`() = test {
         turnNotificationsOff()
@@ -10240,15 +10256,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(context.getString(R.string.subscriptions__allowance_offers_accepted_description)).thenReturn("")
         whenever(context.getString(R.string.subscriptions__allowance_offer_accepted_title))
             .thenReturn("Allowance Added")
-        val offer = PaykitAllowance(
-            id = "record",
-            counterparty = testPublicKey,
-            role = PaykitAllowance.Role.ALLOWEE,
-            lifecycle = AllowanceStatus.ACCEPTED,
-            isProposedByMe = false,
-            perPaymentMaxSats = 1_000uL,
-            monthlyLimitSats = 10_000uL,
-        )
+        val offer = acceptedOffer()
 
         allowanceOffers.value = listOf(offer)
         advanceUntilIdle()

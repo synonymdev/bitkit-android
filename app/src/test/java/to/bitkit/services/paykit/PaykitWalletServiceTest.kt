@@ -101,6 +101,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
@@ -634,6 +635,47 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertNull(service.nativeWallet)
         verifyBlocking(pubkyRepo) { ensureDispatchSession(eq("cc"), any()) }
         verifyBlocking(pubkyService) { publicKeyFromSecret("cc") }
+    }
+
+    @Test
+    fun `a sign-in with another pubky first ends the one before, until its own wallet can open`() = feedTest {
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        var key = SECRET_KEY
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer { key }
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(ALICE, 1))
+        whenever(pubkyRepo.ensureDispatchSession(any(), any())).thenReturn(Result.failure(AppError("offline")))
+        val wallet = mock<NativeWallet>()
+        stubReads(wallet) { awaitCancellation() }
+        whenever(wallet.shutdown()).doSuspendableAnswer { delay(5.seconds) }
+        service.runIfCurrent(wallet, isCurrent = true, openedWith = SECRET_KEY)
+        val ends = signInEnds(service)
+
+        service.start(DISPATCH_ORIGIN)
+        assertSame(wallet, service.nativeWallet)
+        assertFalse(service.hasSignedOut)
+        assertEquals(emptyList(), ends)
+
+        key = "cc"
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(BOB, 1))
+        val start = launch { service.start(DISPATCH_ORIGIN) }
+        runCurrent()
+        assertEquals(listOf(true), ends)
+        assertTrue(service.hasSignedOut)
+        assertFalse(start.isCompleted)
+
+        start.join()
+        assertNull(service.nativeWallet)
+        assertFalse(service.hasSignedOut)
+        assertEquals(listOf(true), ends)
+    }
+
+    /** Whether the sign-in counted as ended, each time its number moved on. */
+    private fun TestScope.signInEnds(service: PaykitWalletService): List<Boolean> {
+        val ends = mutableListOf<Boolean>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            service.signInId.drop(1).collect { ends += service.hasSignedOut }
+        }
+        return ends
     }
 
     @Test
@@ -1755,10 +1797,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             runCurrent()
             assertSame(wallet, service.listedWallet)
             clearInvocations(requests, allowances)
+            val signInEnds = signInEnds(service)
 
             val ended = launch(start = CoroutineStart.UNDISPATCHED) { end(service) }
             runCurrent()
 
+            assertEquals(listOf(true), signInEnds)
             assertNull(service.listedWallet)
             verify(requests).forgetActions()
             verify(requests, atLeastOnce()).onStoreReplaced()
