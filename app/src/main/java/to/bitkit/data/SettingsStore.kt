@@ -94,6 +94,12 @@ class SettingsStore @Inject constructor(
      */
     val isPubkyProfileUnread: Flow<Boolean> = localStore.data.map { it[PUBKY_PROFILE_UNREAD_KEY] ?: false }
 
+    /**
+     * Whether an identity signed in with the key Ring shares while it isn't known yet whether Ring has to approve
+     * Bitkit for it first, which signs it out again. Kept, as the app can be closed before that is known.
+     */
+    val isRingSignInUndecided: Flow<Boolean> = localStore.data.map { it[RING_SIGN_IN_UNDECIDED_KEY] ?: false }
+
     /** The identity whose pubky.app profile this wallet deleted while it stayed signed in: it publishes nothing. */
     val deletedPubkyProfile: Flow<String?> = localStore.data.map { it[DELETED_PUBKY_PROFILE_KEY] }
 
@@ -200,6 +206,10 @@ class SettingsStore @Inject constructor(
         localStore.edit { it[PUBKY_PROFILE_UNREAD_KEY] = true }
     }
 
+    suspend fun setRingSignInUndecided(value: Boolean) {
+        localStore.edit { it[RING_SIGN_IN_UNDECIDED_KEY] = value }
+    }
+
     suspend fun setDeletedPubkyProfile(publicKey: String?) {
         localStore.edit {
             if (publicKey == null) it.remove(DELETED_PUBKY_PROFILE_KEY) else it[DELETED_PUBKY_PROFILE_KEY] = publicKey
@@ -249,6 +259,7 @@ class SettingsStore @Inject constructor(
         private val WATCH_LINK_MAINNET_KEY = booleanPreferencesKey("watch_link_mainnet")
         private val PUBKY_PROFILE_SETUP_PENDING_KEY = booleanPreferencesKey("pubky_profile_setup_pending")
         private val PUBKY_PROFILE_UNREAD_KEY = booleanPreferencesKey("pubky_profile_unread")
+        private val RING_SIGN_IN_UNDECIDED_KEY = booleanPreferencesKey("ring_sign_in_undecided")
         private val DELETED_PUBKY_PROFILE_KEY = stringPreferencesKey("pubky_profile_deleted")
     }
 }
