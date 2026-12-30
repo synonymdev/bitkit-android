@@ -318,6 +318,10 @@ class LightningService internal constructor(
     // wait behind their Electrum round trips. ldk-node's stop does not wait for them, so a stop takes this lock too.
     private val offLdkQueueLock = Mutex()
 
+    // Held by the look-up of a payment, which waits for no wallet sync and so not on offLdkQueueLock. The release of a
+    // stopped node takes it too, as destroying a node returns while a call still uses it.
+    private val paymentLookUpLock = Mutex()
+
     // The node a stop waits on offLdkQueueLock to stop: calls queued on the lock skip it instead of delaying the stop.
     @Volatile
     private var stoppingNode: Node? = null
@@ -742,8 +746,10 @@ class LightningService internal constructor(
      */
     private suspend fun releaseHandle(node: Node) {
         val release = launch(ioDispatcher) {
-            runSuspendCatching { node.destroy() }
-                .onFailure { Logger.warn("Node handle release error", it, context = TAG) }
+            paymentLookUpLock.withLock {
+                runSuspendCatching { node.destroy() }
+                    .onFailure { Logger.warn("Node handle release error", it, context = TAG) }
+            }
         }
         releaseJob = release
         // Clear once done so a later gate check no-ops instead of joining a stale completed job.
@@ -1790,8 +1796,13 @@ class LightningService internal constructor(
      * The node's own Lightning payment of [paymentHash] if it went through, which the node records before it tells of
      * it. Unlike [listPayments] it waits for no wallet sync. Null says nothing of the payment: only the list does then.
      */
-    suspend fun paidSend(paymentHash: String): PaymentDetails? = withContext(ioDispatcher) {
-        runSuspendCatching { payment(paymentHash) }.getOrNull()?.takeIf {
+    suspend fun paidSend(paymentHash: String): PaymentDetails? {
+        val node = this.node ?: return null
+        val payment = paymentLookUpLock.withLock {
+            if (this.node !== node || stoppingNode === node) return null
+            withContext(ioDispatcher) { runSuspendCatching { node.payment(paymentHash) }.getOrNull() }
+        }
+        return payment?.takeIf {
             it.direction == PaymentDirection.OUTBOUND && it.status == PaymentStatus.SUCCEEDED &&
                 (it.kind as? PaymentKind.Bolt11)?.hash.equals(paymentHash, ignoreCase = true)
         }

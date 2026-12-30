@@ -906,6 +906,69 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a stopped node is released only once the look-up of a payment has ended`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-look-up-ldk")
+        // Two IO threads, so a release that skipped the look-up would not just queue behind its thread
+        val io = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val lookUpStarted = CountDownLatch(1)
+        val releaseLookUp = CountDownLatch(1)
+        val paid = paidSend()
+        whenever(node.payment(PAID_HASH)).doAnswer {
+            lookUpStarted.countDown()
+            releaseLookUp.await()
+            paid
+        }
+        try {
+            val lookUp = async(Dispatchers.Default) { sut.paidSend(PAID_HASH) }
+            assertTrue(lookUpStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            withTimeout(STOP_BOUND_MS) { sut.stop() }
+            assertTrue(sut.isNodeReleasePending)
+            verify(node, never()).destroy()
+
+            releaseLookUp.countDown()
+            val payment = withTimeout(STOP_BOUND_MS) {
+                sut.awaitNodeRelease()
+                lookUp.await()
+            }
+            assertEquals(paid, payment)
+            verify(node).destroy()
+        } finally {
+            releaseLookUp.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `a node being stopped is not asked for a payment`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-stopping-ldk")
+        val io = newSingleThreadDispatcher("test-stopping-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val stopStarted = CountDownLatch(1)
+        val releaseStop = CountDownLatch(1)
+        whenever(node.stop()).doAnswer {
+            stopStarted.countDown()
+            releaseStop.await()
+        }
+        whenever(node.payment(PAID_HASH)).thenReturn(paidSend())
+        try {
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            assertTrue(stopStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            assertNull(withTimeout(VERIFY_TIMEOUT_MS) { sut.paidSend(PAID_HASH) })
+
+            releaseStop.countDown()
+            withTimeout(STOP_BOUND_MS) { stop.join() }
+        } finally {
+            releaseStop.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
     fun `only the node's own send of the invoice that went through counts as paid`() = test {
         val others = listOf(
             null,
