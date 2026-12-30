@@ -1072,6 +1072,32 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment tapped while another one's ways are read waits for those of no further one`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.isSynced).thenReturn(true)
+        val (first, second, tapped) = List(3) { payable(it + 1) }
+        whenever(requests.incomingRequests()).thenReturn(listOf(first, second, tapped))
+        val answer = CompletableDeferred<List<PaykitDestination>>()
+        val asked = mutableListOf<String>()
+        whenever(requests.destinations(any(), anyOrNull())).doSuspendableAnswer {
+            asked += PaykitIncomingRequest.key(it.getArgument(0))
+            answer.await()
+        }
+        val sut = presenter()
+        val opened = mutableListOf<PaykitNextToOpen>()
+        val check = launch { sut.presentNext(withAllowances = true, { true }) { opened += it } }
+        testScheduler.runCurrent()
+
+        sut.open(tapped.key)
+        val next = launch { sut.presentNext(withAllowances = true, { true }) { opened += it } }
+        answer.completeExceptionally(AppError("no answer"))
+        joinAll(check, next)
+
+        assertEquals(listOf(first.key), asked)
+        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Request(tapped, destinations = null)), opened)
+    }
+
+    @Test
     fun `a sign-out forgets a tapped reminder`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(requests.incomingRequests()).thenReturn(emptyList())
