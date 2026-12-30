@@ -430,8 +430,18 @@ class SparkRepo @Inject constructor(
         scope.launch { if (syncAfterConnecting()) refreshState() }
     }
 
-    /** Holds Spark's start off for the whole wallet wipe. */
-    fun setWiping(isWiping: Boolean) = run { sparkService.isWiping = isWiping }
+    /**
+     * Holds Spark's start off for the whole wallet wipe. One that failed before it disconnected Spark leaves the
+     * wallet there, so what Spark told of it meanwhile, which isn't taken then, is read again.
+     */
+    fun setWiping(isWiping: Boolean) {
+        sparkService.isWiping = isWiping
+        if (isWiping || !sparkService.isConnected) return
+        scope.launch {
+            refreshState()
+            bestEffort("record Spark's payments after a failed wipe") { syncActivities(settleJournal = false) }
+        }
+    }
 
     /**
      * Disconnects Spark and deletes its storage, its emergency exit records and its in-memory state. Spark stays
@@ -1470,7 +1480,11 @@ class SparkRepo @Inject constructor(
                 Logger.info("Early claim of Spark deposit '${offer.txid}': '$it'", context = TAG)
                 // The claim can only be on its way, and its money come after this sync. So the deposit isn't named, and
                 // gets another sync once it leaves the list.
-                if (it == SparkEarlyClaim.Claimed) syncAfterClaim(claimed = emptySet())
+                if (it == SparkEarlyClaim.Claimed) {
+                    syncAfterClaim(claimed = emptySet())
+                    // The look-up for its offer can have been the only one to list it. A read under way ends first.
+                    refreshMutex.withLock { unclaimedOutputs += offer.txid.lowercase() to offer.vout }
+                }
                 runSuspendCatching { refresh() }
                     .onFailure { Logger.warn("Failed to refresh Spark state", it, context = TAG) }
             }

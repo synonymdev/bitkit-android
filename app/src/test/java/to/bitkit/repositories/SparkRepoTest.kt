@@ -2010,6 +2010,36 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `what spark told around a wipe that failed before it reached spark is read again`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenReturn(info(900uL))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val payment = receivedPayment()
+        val before = connectionRecovery.currentGeneration()
+        sut.setWiping(true)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(payment))
+        whenever { sparkService.getInfo() }.thenReturn(info(1_900uL))
+
+        val wipe = runCatching {
+            connectionRecovery.withIdentityChange {
+                sparkEvents.emit(SdkEvent.PaymentSucceeded(payment))
+                error("The node didn't stop")
+            }
+        }
+        sparkEvents.emit(SparkEvent(SdkEvent.PaymentSucceeded(payment), before))
+        runCurrent()
+        assertTrue(wipe.isFailure)
+        verify(activityRepo, never()).upsertActivity(any())
+        assertEquals(900uL, sut.state.value.balanceSats)
+
+        sut.setWiping(false)
+        runCurrent()
+        verify(activityRepo).upsertActivity(any())
+        assertEquals(1_900uL, sut.state.value.balanceSats)
+    }
+
+    @Test
     fun `a send whose failure is returned after a wipe isn't recorded in the next wallet`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = unexpiredPrepared()
@@ -5190,6 +5220,35 @@ class SparkRepoTest : BaseUnitTest() {
             assertEquals(50_900uL, sut.state.value.balanceSats, name)
             assertTrue(sut.state.value.isBalanceSettled, name)
         }
+    }
+
+    @Test
+    fun `a claimed deposit that only the look-up for its offer listed gets another sync too`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenReturn(info(900uL))
+        whenever { sparkService.fetchClaimQuote("txid", 0u) }.thenReturn(quote(earlyFee = 500uL))
+        whenever { sparkService.claimDeposit("txid", 0u, 500uL) }.thenReturn(ClaimDepositOutcome.Submitted)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        listDeposit()
+        val offer = assertIs<SparkClaimOffer.Choice>(sut.depositClaimOffer("txid").getOrThrow())
+        val syncs = List(2) { CompletableDeferred<Unit>() }
+        var asked = 0
+        doSuspendableAnswer { syncs[asked++].await() }.whenever(sparkService).syncWallet()
+
+        // Its payment is there before the balance has it.
+        whenever { sparkService.listUnclaimedDeposits() }.thenReturn(emptyList())
+        whenever { sparkService.listPayments() }.thenReturn(listOf(depositPayment()))
+        sut.claimEarly(offer).getOrThrow()
+        syncs[0].complete(Unit)
+        runCurrent()
+        assertFalse(sut.state.value.isBalanceSettled)
+
+        whenever { sparkService.getInfo() }.thenReturn(info(50_900uL))
+        syncs[1].complete(Unit)
+        runCurrent()
+        assertEquals(50_900uL, sut.state.value.balanceSats)
+        assertTrue(sut.state.value.isBalanceSettled)
     }
 
     @Test

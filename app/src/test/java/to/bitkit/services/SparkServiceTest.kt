@@ -26,6 +26,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -146,12 +147,13 @@ class SparkServiceTest {
         whenever(sdk.addEventListener(any())).thenReturn("listener")
         whenever(sdk.removeEventListener(any())).thenReturn(true)
         val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting(), recovery)
+        assumeTrue(sut.isSupported)
         val wallets = mutableListOf<Long?>()
         backgroundScope.launch { sut.events.collect { wallets += it.walletGeneration } }
         mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
             core.`when`<ByteArray> { mnemonicToSeed("words", "words") }.thenReturn(ByteArray(64))
             mockStatic(Class.forName("breez_sdk_spark.Breez_sdk_spark_jvmKt")).use { native ->
-                native.`when`<Config> { defaultConfig(Network.REGTEST) }.thenReturn(defaults(Network.REGTEST))
+                native.`when`<Config> { defaultConfig(any()) }.thenAnswer { defaults(it.getArgument(0)) }
                 mockConstruction(SdkBuilder::class.java) { builder, _ ->
                     whenever { builder.build() }.thenReturn(sdk)
                 }.use { assertTrue(sut.connect(0)) }
