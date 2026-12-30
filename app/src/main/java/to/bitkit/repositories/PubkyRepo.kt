@@ -238,7 +238,7 @@ private class SavedProfile(
     val profile: PubkyProfile,
     val revision: String,
     val isNew: Boolean,
-    val tagsUnread: Boolean?,
+    var tagsUnread: Boolean?,
     val tagsReadEpoch: Long?,
     val tagError: Throwable?,
     /** Bitkit's copy of a profile saved before its sign-in began, which is written once it did. */
@@ -2062,6 +2062,8 @@ class PubkyRepo @Inject constructor(
         restoreBase = null
         // A profile made from Bitkit's copy has its tags there, also where they weren't saved again.
         val isCopyMissing = saved.owedCopy != null || saved.tagError != null && restore == null
+        // The profile shows without them until then, so an edit has to keep those of the copy.
+        if (saved.tagError != null && restore != null && base == null) saved.tagsUnread = true
         // Before the sign-in shows, so none of its loads takes an earlier profile's copy for this one's.
         if (saved.isNew && isCopyMissing) profileWrites(publicKey).missingCopy = saved.profile.toProfileData()
         return saved

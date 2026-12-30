@@ -11851,7 +11851,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
     @Test
     fun `a new profile whose tags failed takes none from an earlier copy, but one made from that copy does`() = test {
-        listOf("new", "made from the copy").forEachCase({ it }) { case ->
+        listOf("new", "made from the copy", "made from the copy and edited").forEachCase({ it }) { case ->
             resetForCase()
             authenticateForTesting(publicKey = VALID_SELF_KEY)
             profileSetupPending.value = true
@@ -11876,7 +11876,11 @@ class PubkyRepoTest : BaseUnitTest() {
             runCurrent()
 
             isOffline = false
-            sut.loadProfile()
+            if (case == "made from the copy and edited") {
+                sut.saveProfile("Edited", "", emptyList(), emptyList(), null).getOrThrow()
+            } else {
+                sut.loadProfile()
+            }
             runCurrent()
 
             val expected = if (case == "new") emptyList() else listOf("old")
