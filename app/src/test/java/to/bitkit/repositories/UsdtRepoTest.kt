@@ -11,6 +11,7 @@ import com.synonym.bitkitcore.UsdtWallet
 import com.synonym.bitkitcore.usdtParseAmount
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -954,6 +955,27 @@ class UsdtRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment looked up during a pause is checked again only after another pause`() = test {
+        val repo = sentRepo()
+        val checkedAt = mutableListOf<Long>()
+        whenever(wallet.checkRecentExecution("sent")).doSuspendableAnswer {
+            checkedAt += currentTime
+            // The wait's pause ends while the second one, of the lookup, still holds the lock.
+            if (checkedAt.size == 2) delay(700)
+            if (checkedAt.size < 3) outgoing(1uL) else confirmed()
+        }
+        val wait = launch { repo.waitForTransfer("sent").getOrThrow() }
+
+        delay(500)
+        repo.transfer("sent")
+        wait.join()
+
+        assertEquals(listOf(0L, 500L, 2_200L), checkedAt)
+        assertEquals(2_200, currentTime)
+        assertEquals(listOf(confirmed()), repo.state.value.transfers)
+    }
+
+    @Test
     fun `the wait for a payment ends after five seconds, also while other work holds the wallet`() = test {
         val repo = sentRepo()
         whenever(wallet.checkRecentExecution("sent")).thenReturn(outgoing(1uL))
@@ -1066,6 +1088,28 @@ class UsdtRepoTest : BaseUnitTest() {
         repo.waitForTransfer("sent").getOrThrow()
 
         assertTrue(repo.refresh(history = false, force = true).exceptionOrNull() is UsdtException.RateLimited)
+        verify(wallet, times(1)).balance()
+    }
+
+    @Test
+    fun `a balance limited while other work holds the wallet stops a refresh already waiting`() = test {
+        val repo = sentRepo()
+        val balance = CompletableDeferred<ULong>()
+        val work = CompletableDeferred<Unit>()
+        whenever(wallet.receiveAddress()).thenReturn("address")
+        whenever(wallet.receiveUri()).thenReturn("uri")
+        whenever(wallet.history()).thenReturn(listOf(confirmed()))
+        whenever(wallet.balance()).doSuspendableAnswer { balance.await() }
+        repo.readBalanceAfterPayment("sent")
+        launch { repo.operation { work.await() } }
+        val refresh = async { repo.refresh(history = false, force = true) }
+        runCurrent()
+
+        balance.completeExceptionally(UsdtException.RateLimited())
+        runCurrent()
+        work.complete(Unit)
+
+        assertTrue(refresh.await().exceptionOrNull() is UsdtException.RateLimited)
         verify(wallet, times(1)).balance()
     }
 

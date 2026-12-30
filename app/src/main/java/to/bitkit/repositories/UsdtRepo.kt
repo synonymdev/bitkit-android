@@ -84,7 +84,13 @@ class UsdtRepo @Inject constructor(
 
     /** Counts the balance reads begun, so one that ends after a later one began shows nothing. */
     private var balanceReads = 0L
+
+    /** How often the servers were asked for each payment, so its wait leaves out a check another one just made. */
+    private val checks = mutableMapOf<String, Int>()
     private var nextRefresh = 0L
+
+    /** Also set without the lock, so work already waiting for it asks nothing either. */
+    @Volatile
     private var rateLimitedUntil = 0L
 
     /** When the last payment was sent here, in seconds by this phone's clock. A block can be dated by another one. */
@@ -199,9 +205,8 @@ class UsdtRepo @Inject constructor(
                     read = ++balanceReads
                     wallet()
                 }.getOrThrow() ?: return@runSuspendCatching
-                val result = runSuspendCatching { wallet.balance() }
+                val balance = notingRateLimit { wallet.balance() }
                 operation {
-                    val balance = notingRateLimit { result.getOrThrow() }
                     if (read == balanceReads) showBalance(wallet.receiveAddress(), balance)
                 }.getOrThrow()
             }.onFailure { Logger.warn("Failed to read balance after payment '$id'", it, context = TAG) }
@@ -248,13 +253,18 @@ class UsdtRepo @Inject constructor(
 
     suspend fun waitForTransfer(id: String): Result<Unit> = withContext(ioDispatcher) {
         withTimeoutOrNull(5.seconds) {
-            var isPending = operation { checkPending(id) }
+            var seen: Int? = null
+            var isPending = operation { checkPending(id).also { seen = checks[id] } }
             while (isPending.getOrDefault(false)) {
                 // Without the lock, so the payment's proof and other wallet work can go on in between.
                 val settled = withTimeoutOrNull(1.seconds) { state.first { !it.transfers.isSendPending(id) } }
                 if (settled != null) break
                 // Other work may have settled it, or wiped the wallet, while this waited for the lock.
-                isPending = operation { state.value.transfers.isSendPending(id) && checkPending(id) }
+                isPending = operation {
+                    val isChecked = checks[id] != seen && !isRateLimited()
+                    val isStillPending = state.value.transfers.isSendPending(id) && (isChecked || checkPending(id))
+                    isStillPending.also { seen = checks[id] }
+                }
             }
             isPending.map {}
         } ?: Result.success(Unit)
@@ -262,13 +272,18 @@ class UsdtRepo @Inject constructor(
 
     private suspend fun UsdtService.checkPending(id: String): Boolean {
         if (isRateLimited()) return false
-        val transfer = notingRateLimit { wallet().checkRecentExecution(id) } ?: return false
+        val transfer = checkRecentExecution(id) ?: return false
         _state.update {
             val transfers = it.transfers.filter { saved -> saved.id != transfer.id }
             it.copy(transfers = (listOf(transfer) + transfers).toImmutableList())
         }
         if (transfer.isConfirmed) readBalanceAfterPayment(id)
         return transfer.status == UsdtTransferStatus.PENDING
+    }
+
+    private suspend fun UsdtService.checkRecentExecution(id: String): UsdtTransfer? {
+        checks[id] = (checks[id] ?: 0) + 1
+        return notingRateLimit { wallet().checkRecentExecution(id) }
     }
 
     suspend fun paymentEndpoint(): Result<Endpoint> = operation { PaykitUsdt.endpoint(paymentAddress) }
@@ -356,7 +371,7 @@ class UsdtRepo @Inject constructor(
      */
     internal suspend fun transfer(id: String): UsdtTransfer? = operation {
         val wallet = wallet()
-        val checked = if (isRateLimited()) null else notingRateLimit { wallet.checkRecentExecution(id) }
+        val checked = if (isRateLimited()) null else checkRecentExecution(id)
         val transfer = checked ?: wallet.history().firstOrNull { it.id == id }
         _state.update { state ->
             val transfers = state.transfers.map { saved -> transfer?.takeIf { it.id == saved.id } ?: saved }
