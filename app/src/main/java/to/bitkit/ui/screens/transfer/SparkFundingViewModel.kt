@@ -396,12 +396,7 @@ class SparkFundingViewModel @Inject constructor(
                         }
                     },
                     onPrepared = { isPrepared = true },
-                ).onSuccess {
-                    // Before the move ends, as a total read after that would miss what left Savings.
-                    if (it is OnchainSendOutcome.Accepted) {
-                        sparkRepo.onDepositBroadcast(it.txid, it.amountSats ?: quote.amountSats.toULong())
-                    }
-                }
+                )
             } finally {
                 if (isMoving) walletRepo.endSparkMove()
             }

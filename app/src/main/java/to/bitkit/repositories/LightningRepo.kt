@@ -3176,6 +3176,8 @@ class LightningRepo @Inject constructor(
         }
         if (winningOutcome !is OnchainSendOutcome.Accepted) return@executeWhenNodeRunning Result.success(winningOutcome)
         val txId = winningOutcome.txid
+        // Listed before anything here waits, as its caller may leave then and a total would miss what left Savings.
+        listSparkDeposit(txId, recorded)
         runSuspendCatching { onBroadcast(txId) }
             .onFailure { Logger.warn("Failed to continue accepted on-chain send", it, context = TAG) }
 
@@ -3197,6 +3199,11 @@ class LightningRepo @Inject constructor(
         runSuspendCatching { syncState() }
             .onFailure { Logger.warn("Failed to sync after accepted on-chain send", it, context = TAG) }
         Result.success(winningOutcome.copy(amountSats = recorded.amountSats.takeIf { recorded.isMaxAmount }))
+    }
+
+    /** Lists the deposit of [send], accepted in [txid], if it funds Spark. */
+    private fun listSparkDeposit(txid: Txid, send: OnchainSendAttempt) {
+        if (send.isSparkFunding) sparkRepo.onDepositBroadcast(txid, send.amountSats)
     }
 
     private suspend fun maxSendOnchainAt(address: Address, satsPerVByte: ULong): ULong? = runSuspendCatching {
