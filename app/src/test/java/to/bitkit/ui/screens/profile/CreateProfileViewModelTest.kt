@@ -15,6 +15,7 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -275,6 +276,37 @@ class CreateProfileViewModelTest : BaseUnitTest() {
 
         effectsJob.cancel()
         toastJob.cancel()
+    }
+
+    @Test
+    fun `a page opened with nobody signed in stays the wallet's own`() = test {
+        clearInvocations(pubkyRepo)
+        val publicKey = MutableStateFlow<String?>(null)
+        whenever(pubkyRepo.publicKey).thenReturn(publicKey)
+        whenever(pubkyRepo.hasStoredSecretKey()).thenReturn(true)
+        whenever(pubkyRepo.fetchRemoteProfile(any()))
+            .thenReturn(Result.failure(CreateProfileTestAppError("timeout")), Result.success(null))
+        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull()))
+            .thenReturn(Result.failure(PubkyProfileIdentityChangedError()))
+        val savedStateHandle = SavedStateHandle()
+        val createPage = { CreateProfileViewModel(context, pubkyRepo, publicPaykitRepo, savedStateHandle) }
+        sut = createPage()
+        sut.onNameChange("Alice")
+        advanceUntilIdle()
+        // A pubky Ring approved late.
+        publicKey.value = "pubkyring"
+
+        // Looks the profile up again, then saves.
+        sut.save()
+        advanceUntilIdle()
+        sut.save()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).createIdentity(any(), any(), any(), any(), anyOrNull(), isNull())
+        // Also once Android restored the page.
+        assertEquals("pubkyalice", createPage().uiState.value.derivedPublicKey)
+        verify(pubkyRepo, times(3)).fetchRemoteProfile("pubkyalice")
+        verify(pubkyRepo, never()).fetchRemoteProfile("pubkyring")
     }
 
     @Test

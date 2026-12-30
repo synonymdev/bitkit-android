@@ -292,8 +292,19 @@ class ContentViewTest {
     }
 
     @Test
-    fun `pending profile keeps a page restored before its session`() {
+    fun `pending profile takes the place of the wallet's own page, also of a restored one`() {
         val navigation = PubkyProfileSetupNavigation()
+        assertFalse(navigation.shouldNavigate(true, false, null, true, openPageId = "1"))
+        assertTrue(navigation.shouldNavigate(true, true, "a", true, openPageId = "1"))
+        assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = "2"))
+
+        val restored = PubkyProfileSetupNavigation(openPage = "1" to null)
+        assertTrue(restored.shouldNavigate(true, true, "a", true, openPageId = "1"))
+    }
+
+    @Test
+    fun `pending profile keeps a page restored before its session`() {
+        val navigation = PubkyProfileSetupNavigation(openPage = "1" to "a")
 
         assertFalse(navigation.shouldNavigate(true, true, null, true, openPageId = "1"))
         assertFalse(navigation.shouldNavigate(true, true, "a", true, openPageId = "1"))

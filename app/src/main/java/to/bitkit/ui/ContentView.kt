@@ -1038,7 +1038,7 @@ internal fun PubkyProfileSetupEffect(
 
 internal class PubkyProfileSetupNavigation(
     private var resumedFor: String? = null,
-    // The id of the page last open and the pubky it is for, which is known once the session is back.
+    // The id of the page last open and the pubky it was opened for, null for the wallet's own one.
     private var openPage: Pair<String, String?>? = null,
 ) {
     companion object {
@@ -1056,7 +1056,7 @@ internal class PubkyProfileSetupNavigation(
         openPageId: String?,
     ): Boolean {
         if (openPageId != null) {
-            openPage = openPage?.takeIf { it.first == openPageId && it.second != null } ?: (openPageId to publicKey)
+            openPage = openPage?.takeIf { it.first == openPageId } ?: (openPageId to publicKey)
         }
         if (!isPending) {
             resumedFor = null

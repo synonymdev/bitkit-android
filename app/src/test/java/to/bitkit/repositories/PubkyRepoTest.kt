@@ -1505,6 +1505,15 @@ class PubkyRepoTest : BaseUnitTest() {
         return ringPubky
     }
 
+    /** For the pubky signed in now, or the wallet's own one when none is. */
+    private suspend fun PubkyRepo.createIdentity(
+        name: String,
+        bio: String,
+        links: List<PubkyProfileLink>,
+        tags: List<String>,
+        avatarBytes: ByteArray?,
+    ) = createIdentity(name, bio, links, tags, avatarBytes, onlyFor = publicKey.value)
+
     private suspend fun stubSeedPubky(): String {
         val pubky = VALID_SELF_KEY.removePrefix("pubky")
         whenever(pubkyService.publicKeyFromSecret("seed_secret")).thenReturn(pubky)
@@ -11452,6 +11461,26 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService, never()) { signUp(any(), any(), any()) }
         verifyBlocking(pubkyService, never()) { publishPubkyProfile(any(), anyOrNull(), any()) }
         verifyBlocking(keychain, never()) { delete(any()) }
+    }
+
+    @Test
+    fun `createIdentity for the wallet's own pubky writes nothing under another one`() = test {
+        stubSeedPubky()
+        profileSetupPending.value = true
+        authenticateForTesting(publicKey = VALID_CONTACT_KEY_A)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
+
+        val refused = sut.createIdentity("Test", "", emptyList(), emptyList(), null, onlyFor = null)
+
+        assertIs<PubkyProfileIdentityChangedError>(refused.exceptionOrNull())
+        verifyBlocking(pubkyService, never()) { publishPubkyProfile(any(), anyOrNull(), any()) }
+
+        // It is signed in already when an earlier try got as far as its sign-up.
+        assertTrue(sut.signOut().isSuccess)
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        sut.createIdentity("Test", "", emptyList(), emptyList(), null, onlyFor = null).getOrThrow()
+        verifyBlocking(pubkyService) { publishPubkyProfile(any(), anyOrNull(), eq(VALID_SELF_KEY)) }
     }
 
     @Test

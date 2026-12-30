@@ -45,9 +45,13 @@ class CreateProfileViewModel @Inject constructor(
         private const val OPENED_FOR_KEY = "openedFor"
     }
 
-    // The pubky that was signed in when the page opened, if any. The page creates a profile for no other one.
-    private val openedFor: String? = savedStateHandle[OPENED_FOR_KEY]
-        ?: pubkyRepo.publicKey.value?.also { savedStateHandle[OPENED_FOR_KEY] = it }
+    // The pubky that was signed in when the page opened, or null for the wallet's own one when none was. The page looks
+    // up and creates a profile for no other one, also once Android restored it.
+    private val openedFor: String? = if (OPENED_FOR_KEY in savedStateHandle) {
+        savedStateHandle[OPENED_FOR_KEY]
+    } else {
+        pubkyRepo.publicKey.value.also { savedStateHandle[OPENED_FOR_KEY] = it }
+    }
 
     private val _uiState = MutableStateFlow(CreateProfileUiState())
     val uiState = _uiState.asStateFlow()
@@ -62,7 +66,7 @@ class CreateProfileViewModel @Inject constructor(
     private fun deriveAndCheckRemote() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            (openedFor ?: pubkyRepo.publicKey.value)?.let { publicKey ->
+            openedFor?.let { publicKey ->
                 _uiState.update { it.copy(derivedPublicKey = publicKey) }
                 checkForExistingProfile(publicKey, isSignedUp = true)
                 return@launch

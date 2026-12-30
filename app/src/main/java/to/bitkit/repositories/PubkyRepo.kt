@@ -1823,8 +1823,8 @@ class PubkyRepo @Inject constructor(
         httpClient.post("${Env.homegateUrl}/ip_verification").body()
 
     /**
-     * Creates the profile of the signed-in pubky, or of the wallet's own one when none is signed in. With [onlyFor], it
-     * writes nothing and fails with [PubkyProfileIdentityChangedError] unless that pubky is signed in.
+     * Creates the profile of [onlyFor], which has to be signed in, or with null of the wallet's own pubky, which signs
+     * in for it. It writes nothing and fails with [PubkyProfileIdentityChangedError] while another one is signed in.
      */
     suspend fun createIdentity(
         name: String,
@@ -1832,9 +1832,15 @@ class PubkyRepo @Inject constructor(
         links: List<PubkyProfileLink>,
         tags: List<String>,
         avatarBytes: ByteArray?,
-        onlyFor: String? = null,
+        onlyFor: String?,
     ): Result<Unit> = identityChange {
         createIdentityAdmitted(name, bio, links, tags, avatarBytes, onlyFor).getOrThrow()
+    }
+
+    // The wallet's own pubky is signed in already when an earlier try got as far as its sign-up.
+    private suspend fun mayCreateProfile(onlyFor: String?): Boolean {
+        val signedIn = _publicKey.value
+        return if (onlyFor != null) signedIn == onlyFor else signedIn == null || isSeedPubky(signedIn)
     }
 
     private suspend fun createIdentityAdmitted(
@@ -1846,7 +1852,7 @@ class PubkyRepo @Inject constructor(
         onlyFor: String?,
     ): Result<Unit> {
         val result = withInitializedLock {
-            if (onlyFor != null && _publicKey.value != onlyFor) {
+            if (!mayCreateProfile(onlyFor)) {
                 return@withInitializedLock Result.failure(PubkyProfileIdentityChangedError())
             }
             if (settingsStore.isPubkyProfileSetupPending.first() && _publicKey.value != null) {
