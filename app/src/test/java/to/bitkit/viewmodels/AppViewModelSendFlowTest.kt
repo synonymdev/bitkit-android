@@ -13551,13 +13551,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a swipe on another amount, balance or fee than the one to be paid is refused`() = test {
+    fun `a swipe on another amount, balance, fee, comment or tag than the one to be paid is refused`() = test {
         showReviewPayableBothWays()
         val shown = sut.sendUiState.value
 
         assertFalse(sut.onSendSwipeRelease(shown.copy(amount = 999u)))
         assertFalse(sut.onSendSwipeRelease(shown.copy(payMethod = SendMethod.LIGHTNING)))
         assertFalse(sut.onSendSwipeRelease(shown.copy(hardwareWalletId = HARDWARE_WALLET_ID)))
+        assertFalse(sut.onSendSwipeRelease(shown.copy(comment = "Thanks")))
+        assertFalse(sut.onSendSwipeRelease(shown.copy(selectedTags = persistentListOf("Lunch"))))
         assertTrue(sut.onSendSwipeRelease(shown))
 
         sut.onSendApprovalChange(false)
@@ -13565,6 +13567,106 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val estimated = sut.sendUiState.value
         assertFalse(sut.onSendSwipeRelease(estimated.copy(lightningFeeSats = 0)), "The review still showed no fee")
         assertTrue(sut.onSendSwipeRelease(estimated))
+    }
+
+    @Test
+    fun `a released swipe pays with the comment and tags it was made on`() = test {
+        reviewCommentedLnurl()
+        val shown = sut.sendUiState.value
+        assertTrue(sut.onSendSwipeRelease(shown))
+
+        sut.setSendEvent(commentChange("other"))
+        sut.addTagToSelected("late")
+        sut.removeTag("Lunch")
+        advanceUntilIdle()
+        assertEquals(shown, sut.sendUiState.value)
+        confirmCurrentPayment()
+
+        verifyBlocking(lightningRepo) { fetchLnurlInvoice(any(), any(), eq("thanks")) }
+        verifyBlocking(lightningRepo) { payInvoice(any(), anyOrNull(), anyOrNull(), any()) }
+        verifyBlocking(preActivityMetadataRepo) {
+            savePreActivityMetadata(
+                any(), any(), anyOrNull(), any(), any(), eq(listOf("Lunch")), anyOrNull(), any(), anyOrNull(), any(),
+            )
+        }
+    }
+
+    @Test
+    fun `a comment that changes over a swipe is reviewed again`() = test {
+        reviewCommentedLnurl()
+        swipeToPay()
+        advanceUntilIdle()
+
+        sut.setSendEvent(commentChange("other"))
+        assertEquals("other", sut.sendUiState.value.comment)
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+        }
+
+        verifyBlocking(lightningRepo, never()) { fetchLnurlInvoice(any(), any(), anyOrNull()) }
+    }
+
+    @Test
+    fun `a comment stays with the lnurl it was typed for while a fee estimate takes long`() = test {
+        val estimated = CompletableDeferred<Result<ULong>>()
+        whenever(lightningRepo.estimateRoutingFeesForAmount(any(), any())).doSuspendableAnswer { estimated.await() }
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        val links = listOf("lnurl1first", "lnurl1second")
+        for (link in links) {
+            val data = LnurlPayData(link, "https://example.com", 1_000_000uL, 1_000_000uL, "[]", 100u, false, null)
+            whenever(coreService.decode(link)).thenReturn(Scanner.LnurlPay(data))
+        }
+        sut.showSheet(Sheet.Send(SendRoute.Amount))
+        advanceUntilIdle()
+        val invoice = lightningInvoice("lnbcrt1slowestimate", 0u)
+        setSendState(
+            SendUiState(
+                amount = 1_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = invoice,
+            )
+        )
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        verifyBlocking(lightningRepo) { estimateRoutingFeesForAmount(any(), any()) }
+
+        sut.onScanResult(links.first())
+        advanceUntilIdle()
+        val typed = commentChange("for the first")
+        sut.setSendEvent(typed)
+        assertEquals("for the first", sut.sendUiState.value.comment)
+        sut.onScanResult(links.last())
+        advanceUntilIdle()
+        // Typed on the first review as the second one opened.
+        sut.setSendEvent(typed)
+        estimated.complete(Result.success(1uL))
+        advanceUntilIdle()
+
+        val shown = sut.sendUiState.value
+        assertEquals(links.last(), (shown.lnurl as LnurlParams.LnurlPay).data.uri)
+        assertEquals("", shown.comment)
+    }
+
+    private fun commentChange(comment: String) = SendEvent.CommentChange(comment, sut.sendUiState.value.session)
+
+    /** Shows the review of an LNURL with the comment "thanks" and the tag "Lunch". */
+    private suspend fun TestScope.reviewCommentedLnurl() {
+        stubLnurlPayment("lnbcrt1swipedcomment", description = null, payResult = Result.success("paid"))
+        whenever { lightningRepo.payInvoice(any(), anyOrNull(), anyOrNull(), any()) }.thenReturn(Result.success("paid"))
+        whenever {
+            preActivityMetadataRepo.savePreActivityMetadata(
+                any(), any(), anyOrNull(), any(), any(), any(), anyOrNull(), any(), anyOrNull(), any(),
+            )
+        }.thenReturn(Result.success(Unit))
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        advanceUntilIdle()
+        val tags = persistentListOf("Lunch")
+        setSendState(sut.sendUiState.value.copy(isAmountInputValid = true, comment = "thanks", selectedTags = tags))
     }
 
     @Test
@@ -19420,7 +19522,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubPaid(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")
 
         sut.addTagToSelected("coffee")
-        sut.setSendEvent(SendEvent.CommentChange("Thanks a lot"))
+        sut.setSendEvent(commentChange("Thanks a lot"))
         advanceUntilIdle()
         confirmCurrentPayment()
 

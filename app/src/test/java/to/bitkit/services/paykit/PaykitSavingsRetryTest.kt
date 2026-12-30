@@ -3,7 +3,6 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.RequestId
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.builtins.ListSerializer
 import org.junit.Before
 import org.junit.Rule
@@ -11,6 +10,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -81,7 +81,7 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
     private var nowMs = NOW_MS
-    private val storeVersion = MutableStateFlow(0L)
+    private var isWalletOpen = true
     private lateinit var journal: PaykitMethodJournal
     private lateinit var requests: PaykitWalletRequests
     private lateinit var sut: PaykitSavingsRetry
@@ -95,7 +95,7 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         )
         requests = mock()
         whenever(requests.journal).thenReturn(journal)
-        whenever(requests.storeVersion).thenReturn(storeVersion)
+        doReturn({ isWalletOpen }).whenever(requests).walletCheck()
         whenever { requests.incomingRequests() }.thenReturn(listOf(request()))
         whenever(requests.review(any())).thenAnswer {
             val request = it.getArgument<PaykitIncomingRequest>(0)
@@ -231,7 +231,7 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         }
         rechecks.forEach { it() }
 
-        storeVersion.value++
+        isWalletOpen = false
 
         assertEquals(listOf(false, true), rechecks.map { runCatching { it() }.isSuccess })
     }
