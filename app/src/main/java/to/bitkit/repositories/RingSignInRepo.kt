@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
@@ -362,10 +363,21 @@ class RingSignInRepo @Inject constructor(
             paykitWalletService.nativeWallet == null && !paykitWalletService.isRefused.value &&
                 paykitWalletService.mayGetRingKey() -> return@withContext
             else -> {
-                // One whose record of the app is damaged is refused too, but told nothing. This throws then, which
-                // leaves it to the next launch: another start would find the same.
-                if (paykitWalletService.isRefused.value) paykitWalletService.isRemovedByRing()
-                pubkyRepo.completeRingAdoption()
+                // Looked at once more, as Ring can have removed Bitkit since that start. One whose record of the app is
+                // damaged is refused too, but told nothing: this throws then, which leaves it to the next launch, as
+                // another start would find the same. A keychain that fails is asked again.
+                val isRemoved = runSuspendCatching {
+                    paykitWalletService.isRefused.value && paykitWalletService.isRemovedByRing()
+                }.getOrElse {
+                    if (it !is KeychainError) throw it
+                    Logger.warn("Failed to read whether Ring removed Bitkit", it, context = TAG)
+                    return@withContext
+                }
+                if (isRemoved) {
+                    pubkyRepo.abandonRingIdentity(signIn).getOrThrow()
+                } else {
+                    pubkyRepo.completeRingAdoption()
+                }
             }
         }
         endUndecided()

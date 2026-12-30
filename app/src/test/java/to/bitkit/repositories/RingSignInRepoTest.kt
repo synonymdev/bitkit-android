@@ -35,6 +35,8 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitRingSignIn
@@ -363,6 +365,29 @@ class RingSignInRepoTest : BaseUnitTest() {
         runCurrent()
         assertFalse(isUndecided.value)
     }
+
+    @Test
+    fun `a removal by ring found only after the wallet was refused signs out, also once the keychain works again`() =
+        test {
+            isRefused.value = true
+            whenever(paykitWalletService.start()).thenReturn(false)
+            var reads = 0
+            whenever(paykitWalletService.isRemovedByRing(anyOrNull())).thenAnswer {
+                if (++reads == 1) throw KeychainError.FailedToLoad(Keychain.Key.PAYKIT_ENROLLMENT.name)
+                true
+            }
+            restartUndecided()
+            signIn.value = adopted
+            runCurrent()
+            assertTrue(isUndecided.value, "Nothing told yet")
+            verify(pubkyRepo, never()).abandonRingIdentity(any())
+
+            advanceTimeBy(1.minutes)
+
+            assertFalse(isUndecided.value)
+            verify(pubkyRepo).abandonRingIdentity(adopted)
+            verify(pubkyRepo, never()).completeRingAdoption()
+        }
 
     @Test
     fun `a damaged record of the app leaves a sign-in the app was closed during undecided until the next launch`() =
