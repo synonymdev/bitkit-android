@@ -8,13 +8,18 @@ import breez_sdk_spark.Bolt11RouteHintHop
 import breez_sdk_spark.BreezSdk
 import breez_sdk_spark.ChainApiType
 import breez_sdk_spark.Config
+import breez_sdk_spark.EventListener
 import breez_sdk_spark.LeafOptimizationConfig
 import breez_sdk_spark.Network
 import breez_sdk_spark.PaymentRequestSource
+import breez_sdk_spark.SdkBuilder
+import breez_sdk_spark.SdkEvent
 import breez_sdk_spark.SendPaymentOptions
 import breez_sdk_spark.SparkConfig
 import breez_sdk_spark.TokenOptimizationConfig
+import breez_sdk_spark.defaultConfig
 import breez_sdk_spark.parseSparkConfig
+import com.synonym.bitkitcore.mnemonicToSeed
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -24,8 +29,10 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.Mockito.mockConstruction
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -34,6 +41,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.ProfileRemovalPending
 import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
+import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.env.Env
@@ -125,6 +133,44 @@ class SparkServiceTest {
         sut.runWhileDisconnected { hasRun = true }
 
         assertFalse(hasRun)
+    }
+
+    @Test
+    fun `what spark tells after it was disconnected isn't the next wallet's`() = runTest {
+        Env.initAppStoragePath(tempFolder.root.absolutePath)
+        val keychain = mock<Keychain>()
+        whenever(keychain.loadString(any())).thenReturn("words")
+        val recovery = mock<WalletConnectionRecovery>()
+        whenever(recovery.currentGeneration()).thenReturn(0L)
+        val sdk = mock<BreezSdk>()
+        whenever(sdk.addEventListener(any())).thenReturn("listener")
+        whenever(sdk.removeEventListener(any())).thenReturn(true)
+        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting(), recovery)
+        val wallets = mutableListOf<Long?>()
+        backgroundScope.launch { sut.events.collect { wallets += it.walletGeneration } }
+        mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<ByteArray> { mnemonicToSeed("words", "words") }.thenReturn(ByteArray(64))
+            mockStatic(Class.forName("breez_sdk_spark.Breez_sdk_spark_jvmKt")).use { native ->
+                native.`when`<Config> { defaultConfig(Network.REGTEST) }.thenReturn(defaults(Network.REGTEST))
+                mockConstruction(SdkBuilder::class.java) { builder, _ ->
+                    whenever { builder.build() }.thenReturn(sdk)
+                }.use { assertTrue(sut.connect(0)) }
+            }
+        }
+        val listener = argumentCaptor<EventListener> { verify(sdk).addEventListener(capture()) }.firstValue
+        runCurrent()
+        listener.onEvent(SdkEvent.Synced)
+
+        // A wipe that ended before it disconnected Spark leaves it to the same wallet.
+        whenever(recovery.currentGeneration()).thenReturn(1L)
+        listener.onEvent(SdkEvent.Synced)
+
+        sut.disconnect()
+        whenever(recovery.currentGeneration()).thenReturn(2L)
+        listener.onEvent(SdkEvent.Synced)
+        runCurrent()
+
+        assertEquals(listOf<Long?>(0L, 1L, 0L), wallets)
     }
 
     @Test

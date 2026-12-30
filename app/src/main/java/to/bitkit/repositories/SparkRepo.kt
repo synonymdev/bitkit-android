@@ -1468,7 +1468,9 @@ class SparkRepo @Inject constructor(
             .recoverCatching { if (it is SdkException.DepositClaimInProgress) SparkEarlyClaim.Claimed else throw it }
             .onSuccess {
                 Logger.info("Early claim of Spark deposit '${offer.txid}': '$it'", context = TAG)
-                if (it == SparkEarlyClaim.Claimed) syncAfterClaim(setOf(offer.txid.lowercase() to offer.vout))
+                // The claim can only be on its way, and its money come after this sync. So the deposit isn't named, and
+                // gets another sync once it leaves the list.
+                if (it == SparkEarlyClaim.Claimed) syncAfterClaim(claimed = emptySet())
                 runSuspendCatching { refresh() }
                     .onFailure { Logger.warn("Failed to refresh Spark state", it, context = TAG) }
             }

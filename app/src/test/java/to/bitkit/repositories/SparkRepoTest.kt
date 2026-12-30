@@ -5143,14 +5143,15 @@ class SparkRepoTest : BaseUnitTest() {
             runCurrent()
             assertEquals(50_900uL, sut.state.value.balanceSats, name)
             assertTrue(sut.state.value.isBalanceSettled, name)
-            assertEquals(1, ownSyncs, name)
+            // The user's claim can only be on its way as it is answered, so its deposit gets another one.
+            assertEquals(if (name == "claimed by the user") 2 else 1, ownSyncs, name)
         }
     }
 
     @Test
     fun `a sync under way as a deposit is claimed doesn't settle spark's balance`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
-        val claimedBefore = waitingDeposit.copy(vout = 1u)
+        whenever { sparkService.claimDeposit("txid", 0u, 500uL) }.thenReturn(ClaimDepositOutcome.Submitted)
         val sut = createSut()
         val underWay = mapOf<String, suspend () -> Unit>(
             "for the app's return" to {
@@ -5158,18 +5159,20 @@ class SparkRepoTest : BaseUnitTest() {
                 launch { sut.start(0) }
             },
             "for another deposit's claim" to {
-                sparkEvents.emit(SdkEvent.ClaimedDeposits(listOf(claimedBefore)))
+                sparkEvents.emit(SdkEvent.ClaimedDeposits(listOf(waitingDeposit.copy(vout = 1u))))
+            },
+            "for its own claim, which was only submitted" to {
+                sut.claimEarly(SparkClaimOffer.Choice("txid", 0u, 500uL, 0u, 200uL, 3u)).getOrThrow()
             },
         )
         for ((name, sync) in underWay) {
             whenever { sparkService.getInfo() }.thenReturn(info(900uL))
-            whenever { sparkService.listUnclaimedDeposits() }.thenReturn(listOf(waitingDeposit, claimedBefore))
+            listDeposit()
             doSuspendableAnswer { }.whenever(sparkService).syncWallet()
             sut.start(0).getOrThrow()
             val syncs = List(2) { CompletableDeferred<Unit>() }
             var asked = 0
             doSuspendableAnswer { syncs[asked++].await() }.whenever(sparkService).syncWallet()
-            whenever { sparkService.listUnclaimedDeposits() }.thenReturn(listOf(waitingDeposit))
             sync()
             runCurrent()
             assertEquals(1, asked, name)

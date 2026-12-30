@@ -77,7 +77,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import breez_sdk_spark.Network as SparkNetwork
 
-/** An [event] of Spark with the wallet that it came to, as it can wait in line until that wallet was wiped. */
+/** An [event] of Spark with the wallet that it belongs to, as it can wait in line until that wallet was wiped. */
 data class SparkEvent(val event: SdkEvent, val walletGeneration: Long?)
 
 /**
@@ -255,10 +255,14 @@ class SparkService @Inject constructor(
             }
             builder.build()
         }
+        val connectedFor = connectionRecovery.currentGeneration()
         listenerId = connected.addEventListener(
             object : EventListener {
                 override suspend fun onEvent(event: SdkEvent) {
-                    _events.emit(SparkEvent(event, connectionRecovery.currentGeneration()))
+                    // A wipe that ended before it disconnected Spark leaves it to the wallet that is still there. What
+                    // Spark tells only after it was disconnected isn't the next wallet's.
+                    val current = connectionRecovery.currentGeneration()
+                    _events.emit(SparkEvent(event, if (sdk === connected) current else connectedFor))
                 }
             },
         )
