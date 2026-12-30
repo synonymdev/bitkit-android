@@ -7175,6 +7175,7 @@ class BackupRepoTest : BaseUnitTest() {
         val reservations = reservationRepo()
         assertEquals("address12", reservations.newContactAddress(bob, isForList = true).getOrThrow())
         assertEquals("address13", reservations.newContactAddress(bob, isForList = true).getOrThrow())
+        reservations.confirmUnpaid(listOf("address12", "address13"))
         val theirs = PaykitGivenAddress("nativeSegwit", 12, "address12")
         val stored = """{"createdAt": 1, "transfers": [],
             "paykitGivenAddresses": {"$alice": [${json.encodeToString(theirs)}]}}""".toByteArray()

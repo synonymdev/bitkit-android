@@ -11,6 +11,9 @@ import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PrivateListEndpoint
 import com.synonym.paykit.WalletException
 import dagger.Lazy
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
@@ -126,6 +129,8 @@ class PaykitContactLists internal constructor(
         // The list can still be paid, so it is only replaced by one with a new invoice.
         private val STILL_PAYABLE = setOf(LIGHTNING_READY, RAIL_CHANGED)
 
+        private const val ADDRESS_PAID = "address_paid"
+
         /** How long an invoice stays on Spark or the channels when only their inbound moved past the limit. */
         private val RAIL_PAUSE = 1.days
 
@@ -137,6 +142,16 @@ class PaykitContactLists internal constructor(
          * one contact can take over a second.
          */
         const val CONTACTS_AT_ONCE = 8
+
+        /** How many lists are made before they go out and the next are made: few at first, so those go out soon. */
+        private const val FIRST_GROUP = 8
+        private const val LATER_GROUP = 24
+
+        /** How many addresses the server is asked about at a time, so one that doesn't answer is waited for once. */
+        private const val BALANCES_AT_ONCE = 8
+
+        /** How many invoices Spark makes at a time, as each waits for its server. */
+        private const val INVOICES_AT_ONCE = 4
     }
 
     @Inject
@@ -183,6 +198,9 @@ class PaykitContactLists internal constructor(
 
         /** What could take Lightning when an invoice showed payers no way to it, so none is made until it changes. */
         var routesWithoutHints: Any? = null
+
+        /** Whether a list couldn't be made in this pass. The next would fail too, so the pass makes no more. */
+        var hasFailed = false
     }
 
     /** What the server last said about an address: whether it holds money, and when. */
@@ -227,8 +245,8 @@ class PaykitContactLists internal constructor(
     @Volatile
     private var isMakingRoom = false
 
-    /** A contact being added in [wallet], and whether the save ended. */
-    private class AddedContact(val wallet: NativeWallet, val isSaved: Boolean)
+    /** A contact being added in [wallet], whether the save ended, and their [place] among those it is for. */
+    private class AddedContact(val wallet: NativeWallet, val isSaved: Boolean, val place: Int)
 
     // Until a pass sent their list, for which it needn't read the contacts.
     private val added = ConcurrentHashMap<String, AddedContact>()
@@ -300,14 +318,14 @@ class PaykitContactLists internal constructor(
      * the contact was saved. The list of one who wasn't stays for the next save.
      */
     fun contactsSaving(wallet: NativeWallet, contacts: List<String>) {
-        contacts.forEach { added[it] = AddedContact(wallet, isSaved = false) }
+        contacts.forEachIndexed { place, contact -> added[contact] = AddedContact(wallet, isSaved = false, place) }
         passes.update { it?.plus(1) }
     }
 
     /** One of the contacts of a save that goes on was saved. */
     fun contactSaved(wallet: NativeWallet, contact: String) {
         removedLater.remove(contact)
-        added[contact] = AddedContact(wallet, isSaved = true)
+        added[contact] = AddedContact(wallet, isSaved = true, place = added[contact]?.place ?: added.size)
     }
 
     /** A save of contacts ended, also when it failed. Those it saved hold no list yet. */
@@ -434,8 +452,8 @@ class PaykitContactLists internal constructor(
 
     /**
      * Withdraws every contact's list, as the end of a sign-in and a wipe do, so each gets a new one at the next
-     * sign-in. One that couldn't be withdrawn, also when the time for it ran out, is tried again then: it can be paid
-     * until it expires, and the money still arrives.
+     * sign-in. Some go at a time, as for [takeAllBack], so those done stay done once the time for it ran out. One that
+     * couldn't be withdrawn is tried again then: it can be paid until it expires, and the money still arrives.
      */
     suspend fun withdrawAll(wallet: NativeWallet) {
         try {
@@ -445,9 +463,15 @@ class PaykitContactLists internal constructor(
             change { it.of(appId) }
             // What was withdrawn until then has still to be sent.
             withTimeoutOrNull(WITHDRAW_ALL_LIMIT) {
-                mutex.withLock { withdraw(wallet, record().run { lists.keys + withdrawing }) }
+                mutex.withLock {
+                    val holders = record().run { lists.keys + withdrawing }
+                    holders.chunked(CONTACTS_AT_ONCE).forEach { withdraw(wallet, it) }
+                }
             } ?: Logger.warn("Gave up withdrawing the rest of the contacts' payment lists", context = TAG)
         } finally {
+            // A pass under way can still wait for an invoice. Whoever it is for gets no list with it any more.
+            added.clear()
+            contactsVersion.incrementAndGet()
             change { it.copy(lists = emptyMap(), withdrawing = it.withdrawing + it.lists.keys) }
             sendPauses.clear()
         }
@@ -485,6 +509,7 @@ class PaykitContactLists internal constructor(
     private suspend fun pass(open: OpenWallet) {
         lightningRepo.get().lightningState.first { it.hasSyncedSavings }
         if (isHalted()) return
+        open.hasFailed = false
         val appId = open.native.appId().toHex()
         change { it.of(appId) }
         sendFirstLists(open)
@@ -492,21 +517,32 @@ class PaykitContactLists internal constructor(
         if (isAdding(open)) return
         val allowed = currentAllowList(open.native)
         val contacts = allowed.list.contacts() - awaitingRemoval(open.native)
-        val activities = activityRepo.get().activitiesChanged.value
-        val renewal = renewLists(
-            open,
-            contacts,
-            checksPayments = activities != open.checkedActivities,
-            waiting = { waitingContacts(open.native, it) },
+        val activities = activitiesVersion()
+        val due = dueLists(open, contacts, checksPayments = activities != open.checkedActivities) {
+            waitingContacts(open.native, it)
+        }
+        val lists = record().lists
+        val owed = contacts.filter { it in due.reasons || lists[it]?.isSent == false }
+        val groups = owed.take(FIRST_GROUP).chunked(FIRST_GROUP) + owed.drop(FIRST_GROUP).chunked(LATER_GROUP)
+        var isChecked = due.isChecked
+        for (group in groups) {
+            // The next pass goes on with the rest.
+            if (isHalted() || isAdding(open)) {
+                isChecked = false
+                break
+            }
             // Contacts that changed on the way are read again by the next pass.
-            isCurrent = { contactsVersion.get() == allowed.version && !isAdding(open) },
-        )
-        open.checkedActivities = activities.takeIf { renewal.isChecked }
-        val hasSent = send(open, contacts - renewal.held)
+            val renewal = renewLists(open, group, due.reasons.filterKeys { it in group }) {
+                contactsVersion.get() == allowed.version && !isAdding(open)
+            }
+            isChecked = isChecked && renewal.isChecked
+            if (!isAdding(open)) send(open, renewal.ready, renewal.activities, areAdded = false)
+        }
+        open.checkedActivities = activities.takeIf { isChecked }
         val hasWithdrawn = repeatWithdrawals(open, contacts)
         val hasTakenBack = takeBackFromRemoved(open, allowed.list.contacts())
         // Paykit only keeps them until it is told to send.
-        if (hasSent || hasWithdrawn || hasTakenBack) onQueued()
+        if (hasWithdrawn || hasTakenBack) onQueued()
     }
 
     // The other contacts' lists wait for the next pass, which begins with the added ones.
@@ -514,52 +550,98 @@ class PaykitContactLists internal constructor(
 
     /**
      * Gives the contacts just added here their list before anything else is read. One who isn't saved yet by the time
-     * the list is backed up gets it in the pass that follows the save.
+     * the list is backed up gets it once they are, or in the pass that follows the save.
      */
     private suspend fun sendFirstLists(open: OpenWallet) {
-        fun current() = added.filterValues { it.wallet === open.native }
-        val contacts = current().keys.toList()
-        if (contacts.isEmpty()) return
-        val renewal = renewLists(
-            open,
-            contacts,
-            checksPayments = true,
-            waiting = { emptyMap() },
-            isCurrent = { added.containsKey(it) },
-        )
-        val ready = unsent(contacts - renewal.held)
-        backUp(ready)
-        val saved = current().filterValues { it.isSaved }.keys.intersect(contacts.toSet())
-        added.keys.removeAll(saved)
-        val sent = ready.filter { it in saved }.chunked(CONTACTS_AT_ONCE)
-            .count { group -> sendLists(open, group) }
-        if (sent > 0) onQueued()
+        val made = mutableSetOf<String>()
+        var group = nextAdded(open, made)
+        while (group.isNotEmpty() && !isHalted()) {
+            val due = dueLists(open, group, checksPayments = true) { emptyMap() }
+            val renewal = renewLists(open, group, due.reasons) { added.containsKey(it) }
+            made += group
+            val saved = group.filter { added[it]?.run { wallet === open.native && isSaved } == true }
+            added.keys.removeAll(saved)
+            send(open, renewal.ready.filter { it in saved }, renewal.activities, areAdded = true)
+            group = nextAdded(open, made)
+        }
     }
 
-    /** The contacts whose list doesn't go out, and whether each was checked for payments and replaced where due. */
-    private class Renewal(val held: Set<String>, val isChecked: Boolean)
+    // The first of each save come first, so a contact the user adds alone doesn't wait for the rest of an import. The
+    // groups stay small while one goes on, as the lists already [made] only go out once their contacts are saved.
+    private fun nextAdded(open: OpenWallet, made: Set<String>): List<String> {
+        val next = added.entries.filter { (contact, one) ->
+            one.wallet === open.native && (one.isSaved || contact !in made)
+        }.sortedBy { it.value.place }
+        val size = if (next.all { it.value.isSaved }) LATER_GROUP else FIRST_GROUP
+        return next.takeWhile { it.value.place < FIRST_GROUP }.ifEmpty { next.take(size) }.map { it.key }
+    }
 
-    private suspend fun renewLists(
+    // Moves on after each write to the activities and to the transactions behind them.
+    private fun activitiesVersion(): Long = activityRepo.get().activitiesChanged.value
+
+    /** Whose list is due and why, and whether payments to all that went out could be looked up. */
+    private class DueLists(val reasons: Map<String, String>, val isChecked: Boolean)
+
+    private suspend fun dueLists(
         open: OpenWallet,
         contacts: List<String>,
         checksPayments: Boolean,
         waiting: suspend (Map<String, PaykitContactList>) -> Map<String, ListWaitReason>,
+    ): DueLists {
+        val lists = record().lists.filterKeys { it in contacts }
+        // The others are looked up right before they go out.
+        val sent = lists.filterValues { checksPayments && it.isSent }
+        val paid = paidLists(sent)
+        val due = dueContacts(open, contacts, lists, paid.reasons, waiting(lists))
+        // The server isn't asked about a list that is replaced anyway.
+        val funded = fundedLists(sent.filterKeys { (due[it] ?: LIGHTNING_READY) in STILL_PAYABLE })
+        return DueLists(due + funded.reasons, paid.unchecked.isEmpty() && funded.unchecked.isEmpty())
+    }
+
+    /**
+     * The contacts whose list can go out, with the activities as of when payments to them were looked up, and whether
+     * all that were due were made and looked up.
+     */
+    private class Renewal(val ready: List<String>, val activities: Long, val isChecked: Boolean)
+
+    /**
+     * Makes the lists that are [due], and backs up all of [contacts] that didn't go out yet. Payments to those are
+     * looked up first: a restore can bring back some to addresses past every reserved index. A paid one is replaced.
+     */
+    private suspend fun renewLists(
+        open: OpenWallet,
+        contacts: List<String>,
+        due: Map<String, String>,
         isCurrent: (String) -> Boolean,
     ): Renewal {
-        val lists = record().lists.filterKeys { it in contacts }
-        val paid = if (checksPayments) paidLists(lists) else PaidLists()
-        val dueHere = dueContacts(open, contacts, lists, paid.reasons, waiting(lists))
-        // The server isn't asked about a list that is replaced anyway.
-        val kept = lists.filterKeys { (dueHere[it] ?: LIGHTNING_READY) in STILL_PAYABLE }
-        val funded = if (checksPayments) fundedLists(kept) else PaidLists()
-        val due = dueHere + funded.reasons
-        val left = makeLists(open, due, isCurrent)
         // A list that can't be used any more doesn't go out, nor does one that may be paid already.
-        val replaced = due.keys - left
-        return Renewal(
-            held = left.filter { due[it] !in STILL_PAYABLE }.toSet() + (paid.unchecked - replaced),
-            isChecked = left.isEmpty() && paid.unchecked.isEmpty() && funded.unchecked.isEmpty(),
-        )
+        val held = mutableSetOf<String>()
+        // The server is asked about each address once, as every question waits long for one that doesn't answer.
+        val asked = mutableSetOf<String>()
+        var isChecked = true
+        var activities: Long
+        var reasons = due
+        do {
+            val left = makeLists(open, reasons, isCurrent)
+            held += left.filter { reasons[it] !in STILL_PAYABLE }
+            // Before the look, so that it is repeated if a payment is noted meanwhile.
+            activities = activitiesVersion()
+            val lists = record().lists.filterKeys { it in contacts && it !in held }.filterValues { !it.isSent }
+            val paid = paidLists(lists)
+            val unasked = (lists - paid.reasons.keys - paid.unchecked).filterValues { it.address !in asked }
+            asked += unasked.values.map { it.address }
+            val funded = fundedLists(unasked, areNew = true)
+            held += paid.unchecked
+            isChecked = isChecked && left.isEmpty() && paid.unchecked.isEmpty() && funded.unchecked.isEmpty()
+            reasons = paid.reasons + funded.reasons
+            // Nothing is noted for a list that no longer goes out: a restore can bring back a payment to its address.
+            if (isHalted()) return Renewal(emptyList(), activities, isChecked = false)
+            // An address paid before must not count as the contact's, so nothing may have been noted since the look.
+        } while (reasons.isNotEmpty() || activities != activitiesVersion())
+        val ready = unsent(contacts - held)
+        addressReservationRepo.get().confirmUnpaid(ready.mapNotNull { record().lists[it]?.address })
+        backUp(ready)
+        return Renewal(ready, activities, isChecked)
     }
 
     // An app of the identity installed since, as after Pubky Ring removed the one before, has sent and got no list.
@@ -614,15 +696,45 @@ class PaykitContactLists internal constructor(
         return ReadAllowList(wallet, version, clock.nowMs(), wallet.allowList()).also { lastRead = it }
     }
 
-    // The new lists, and those a crash or a failure may have kept from going out: the same again sends nothing twice.
-    // Whether Paykit took any.
-    private suspend fun send(open: OpenWallet, contacts: List<String>): Boolean {
-        val unsent = unsent(contacts)
-        backUp(unsent)
-        return unsent.chunked(CONTACTS_AT_ONCE).asSequence().takeWhile { !isAdding(open) }
-            .count { group -> sendLists(open, group) } > 0
+    /**
+     * Sends the lists of [contacts]. Making them takes long, and nothing here tells when another phone removes or
+     * blocks a contact. So the contacts are read again first, unless they [areAdded] right now. If that fails, the
+     * lists wait for the next pass, and so do those left once a contact is added meanwhile. Payments to them were
+     * looked up as of [activities].
+     */
+    private suspend fun send(open: OpenWallet, contacts: List<String>, activities: Long, areAdded: Boolean) {
+        // Each by itself, as an invoice can take long and a removal or a sign-out waits for the lock.
+        val before = contacts.mapNotNull { contact ->
+            mutex.withLock { freshen(open, contact) }?.let { contact to it }
+        }.toMap()
+        if (before.isEmpty()) return
+        // Also without the lock. Whoever is removed here meanwhile has no list any more.
+        val current = if (areAdded) before.keys else readAllowList(open.native).list.contacts().toSet()
+        before.filterKeys { it in current }.toList().chunked(CONTACTS_AT_ONCE).forEach { some ->
+            if (!areAdded && isAdding(open)) return
+            // Paykit only keeps them until it is told to send.
+            if (mutex.withLock { sendUnpaid(open, some.toMap(), activities) }) onQueued()
+        }
     }
 
+    // If the activities moved on since, as while the backup went up, payments are looked up again first. A list that
+    // was paid is replaced in the pass that the change starts.
+    private suspend fun sendUnpaid(
+        open: OpenWallet,
+        before: Map<String, PaykitContactList>,
+        activities: Long,
+    ): Boolean {
+        var left = before
+        var lookedUpAsOf = activities
+        while (lookedUpAsOf != activitiesVersion()) {
+            lookedUpAsOf = activitiesVersion()
+            val paid = paidLists(record().lists.filterKeys { it in left })
+            left = left - paid.reasons.keys - paid.unchecked
+        }
+        return left.isNotEmpty() && sendGroup(open, left)
+    }
+
+    // The new lists, and those a crash or a failure may have kept from going out: the same again sends nothing twice.
     private fun unsent(contacts: List<String>): List<String> =
         contacts.filter { record().lists[it]?.isSent == false && !isPaused(it) }
 
@@ -644,16 +756,10 @@ class PaykitContactLists internal constructor(
     private suspend fun isStillTheirs(contact: String, list: PaykitContactList): Boolean =
         addressReservationRepo.get().startSending(contact, list.address, list.isBackedUp)
 
-    /** Sends the lists of [contacts] that Paykit takes, and returns whether it took any. */
-    private suspend fun sendLists(open: OpenWallet, contacts: List<String>): Boolean {
-        // Each by itself, as an invoice can take long and a removal or a sign-out waits for the lock.
-        val before = contacts.mapNotNull { contact ->
-            mutex.withLock { freshen(open, contact) }?.let { contact to it }
-        }.toMap()
-        return mutex.withLock { sendGroup(open, before) }
-    }
-
-    /** Sends the lists of the contacts of [before], which has each as it was before it got a fresh invoice. */
+    /**
+     * Sends the lists of the contacts of [before], which has each as it was before it got a fresh invoice, and returns
+     * whether Paykit took any.
+     */
     private suspend fun sendGroup(open: OpenWallet, before: Map<String, PaykitContactList>): Boolean {
         if (isHalted()) return false
         val (theirs, taken) = record().lists.filterKeys { it in before }.entries
@@ -771,7 +877,7 @@ class PaykitContactLists internal constructor(
         val expiresAtMs = list.invoice?.expiresAtMs?.takeUnless { list.isHeld } ?: return
         val ageMs = clock.nowMs() + INVOICE_EXPIRY.inWholeMilliseconds - expiresAtMs
         if (ageMs <= UNSENT_INVOICE_MAX_AGE.inWholeMilliseconds) return
-        val invoice = runSuspendCatching { newInvoice(open) }
+        val invoice = newInvoices(open, count = 1).single()
             .onFailure { warn("Failed to make a fresh invoice for an unsent payment list", it) }
             .getOrNull() ?: return
         give(contact, list.copy(invoice = invoice), isNew = false)
@@ -848,7 +954,7 @@ class PaykitContactLists internal constructor(
             val isAddressPaid = areUsed[list.address]
             val isInvoicePaid = if (list.invoice == null) false else isPaid(list.invoice)
             when {
-                isAddressPaid == true -> reasons[contact] = "address_paid"
+                isAddressPaid == true -> reasons[contact] = ADDRESS_PAID
                 isInvoicePaid == true -> reasons[contact] = "invoice_paid"
                 isAddressPaid == null || isInvoicePaid == null -> unchecked += contact
             }
@@ -857,8 +963,9 @@ class PaykitContactLists internal constructor(
     }
 
     // The activities never show where a payment went whose event the app lost, as when it ended in that moment. The
-    // server does, with a request per address, so each is asked about once the app starts and then once a day.
-    private suspend fun fundedLists(lists: Map<String, PaykitContactList>): PaidLists {
+    // server does, with a request per address, so each is asked about once the app starts and then once a day. Where
+    // [areNew], it is asked however long ago the last sync was: no contact gets an address that holds money.
+    private suspend fun fundedLists(lists: Map<String, PaykitContactList>, areNew: Boolean = false): PaidLists {
         val nowMs = clock.nowMs()
         balanceChecks.keys.retainAll(record().lists.values.mapTo(mutableSetOf()) { it.address })
         val due = lists.values.map { it.address }.filter { address ->
@@ -866,20 +973,29 @@ class PaykitContactLists internal constructor(
                 it.isFunded || nowMs - it.atMs in 0 until BALANCE_MAX_AGE.inWholeMilliseconds
             } != true
         }
-        val unasked = due.dropWhile { askServer(it, nowMs) }
+        val groups = due.chunked(BALANCES_AT_ONCE)
+        val unasked = if (areNew) {
+            groups.filterNot { askServer(it, nowMs) }
+        } else {
+            groups.dropWhile { isServerReachable() && askServer(it, nowMs) }
+        }.flatten()
         return PaidLists(
-            reasons = lists.filterValues { balanceChecks[it.address]?.isFunded == true }.mapValues { "address_paid" },
+            reasons = lists.filterValues { balanceChecks[it.address]?.isFunded == true }.mapValues { ADDRESS_PAID },
             unchecked = lists.filterValues { it.address in unasked }.keys,
         )
     }
 
     // False when the server can't be reached. The node then says no for every address, after a long wait.
-    private suspend fun askServer(address: String, nowMs: Long): Boolean {
-        if (!isServerReachable()) return false
-        val isFunded = addressReservationRepo.get().isFunded(address)
-        if (isFunded != true && !isServerReachable()) return false
-        isFunded?.let { balanceChecks[address] = BalanceCheck(it, nowMs) }
-        return true
+    private suspend fun askServer(addresses: List<String>, nowMs: Long): Boolean {
+        val repo = addressReservationRepo.get()
+        val answers = coroutineScope { addresses.map { async { it to repo.isFunded(it) } }.awaitAll() }
+        val isReachable = isServerReachable()
+        answers.forEach { (address, isFunded) ->
+            if (isFunded == true || (isFunded == false && isReachable)) {
+                balanceChecks[address] = BalanceCheck(isFunded, nowMs)
+            }
+        }
+        return isReachable
     }
 
     // A sync the clock shows as still to come is from before it was set back.
@@ -922,7 +1038,7 @@ class PaykitContactLists internal constructor(
         if (requests.get().isUsdtEnabled()) requests.get().usdtEndpoint().payload else null
     }
 
-    // The [due] contacts who got none. It ends at the first that fails, as the next would too.
+    // The [due] contacts who got none. It ends once one fails, after those who have their invoice by then.
     private suspend fun makeLists(
         open: OpenWallet,
         due: Map<String, String>,
@@ -930,31 +1046,63 @@ class PaykitContactLists internal constructor(
     ): Set<String> {
         val left = due.keys.toMutableSet()
         // Without Lightning now, a list would need another address as soon as Spark is there.
-        if (left.isEmpty() || (!lightningRepo.get().canReceive() && isSparkConnecting())) return left
+        if (left.isEmpty() || open.hasFailed || (!lightningRepo.get().canReceive() && isSparkConnecting())) return left
         backupRepo.get().awaitReservationImport()
+        val usdt = usdtAddress()
+        var waiting = due.keys.toList()
         runSuspendCatching {
-            due.forEach { (contact, reason) -> if (makeList(open, contact, reason, isCurrent)) left -= contact }
-        }.onFailure { warn("Failed to make a contact's payment list", it) }
+            while (waiting.isNotEmpty()) {
+                // Only Spark makes several at once. The node makes one by one, and a payment would wait behind all of
+                // them. A channel can take over from Spark at any time.
+                val atOnce = if (lightningRepo.get().contactEndpointGoesToSpark() == true) INVOICES_AT_ONCE else 1
+                val group = waiting.take(atOnce)
+                waiting = waiting.drop(atOnce)
+                val invoices = invoices(open, due.filterKeys { it in group && isCurrent(it) && !isHalted() })
+                invoices.forEach { (contact, result) ->
+                    result.onSuccess { invoice ->
+                        if (makeList(contact, due.getValue(contact), invoice, usdt, isCurrent)) left -= contact
+                    }
+                }
+                invoices.values.forEach { it.getOrThrow() }
+            }
+        }.onFailure {
+            open.hasFailed = true
+            warn("Failed to make a contact's payment list", it)
+        }
         return left
     }
 
     private fun isSparkConnecting() =
         sparkRepo.get().state.value.run { isSupported && !isReady && !hasStartFailed && !isExiting }
 
-    private suspend fun makeList(
+    // Outside the lock, so that a removal waits for none of them.
+    private suspend fun invoices(
         open: OpenWallet,
+        due: Map<String, String>,
+    ): Map<String, Result<PaykitListInvoice?>> {
+        val kept = due.mapNotNull { (contact, reason) ->
+            record().lists[contact]?.unknownInvoice(reason)?.let { contact to Result.success(it) }
+        }.toMap()
+        val others = due.keys - kept.keys
+        val new = others.zip(newInvoices(open, others.size)).toMap()
+        return due.mapValues { (contact, _) -> kept[contact] ?: new.getValue(contact) }
+    }
+
+    // The invoice is made first: one that fails takes no address.
+    private suspend fun makeList(
         contact: String,
         reason: String,
+        invoice: PaykitListInvoice?,
+        usdt: Result<String?>,
         isCurrent: (String) -> Boolean,
     ): Boolean = mutex.withLock {
         // In this order, as the end of a deletion of all contacts leaves none current before it halts no more.
         if (isHalted() || !isCurrent(contact)) return@withLock false
-        // The invoice first: one that fails takes no address.
-        val invoice = newInvoice(open)
+        val before = record().lists[contact]
         if (invoice == null && reason in STILL_PAYABLE) return@withLock false
-        val unsent = record().lists[contact]?.takeIf { reason == RAIL_CHANGED && !it.isSent && !it.isHeld }
+        val unsent = before?.takeIf { reason == RAIL_CHANGED && !it.isSent && !it.isHeld }
         if (unsent != null) {
-            give(contact, unsent.copy(invoice = invoice, madeAtMs = clock.nowMs()))
+            give(contact, unsent.copy(invoice = invoice, madeAtMs = clock.nowMs()), isNew = false)
             return@withLock true
         }
         // Paykit takes no list with an address it was given before, also when nobody paid there.
@@ -962,7 +1110,7 @@ class PaykitContactLists internal constructor(
         val list = PaykitContactList(
             address = address,
             invoice = invoice,
-            usdtAddress = usdtAddress().getOrDefault(record().lists[contact]?.usdtAddress),
+            usdtAddress = usdt.getOrDefault(before?.usdtAddress),
             madeAtMs = clock.nowMs(),
         )
         give(contact, list)
@@ -970,10 +1118,15 @@ class PaykitContactLists internal constructor(
         true
     }
 
+    // Of a list nobody was told of yet. Whoever paid to its address before leaves the invoice as it is.
+    private fun PaykitContactList.unknownInvoice(reason: String): PaykitListInvoice? =
+        invoice?.takeIf { reason == ADDRESS_PAID && !isSent && !isGiven && isPayable(it) }
+
     // One that isn't [isNew] only takes the place of theirs, which a sign-out can have taken back meanwhile.
     private fun give(contact: String, list: PaykitContactList, isNew: Boolean = true) = change {
         if (!isNew && contact !in it.lists) return@change it
-        val hashes = it.paymentHashes[contact].orEmpty() + listOfNotNull(list.invoice?.paymentHash)
+        val paymentHash = setOfNotNull(list.invoice?.paymentHash)
+        val hashes = it.paymentHashes[contact].orEmpty() - paymentHash + paymentHash
         val isGiven = list.isGiven || it.lists[contact]?.run { isSent || isGiven } == true
         it.copy(
             lists = it.lists + (contact to list.copy(isGiven = isGiven)),
@@ -981,12 +1134,25 @@ class PaykitContactLists internal constructor(
         )
     }
 
-    // None while the wallet can't take Lightning, or when payers would find no way to it.
-    private suspend fun newInvoice(open: OpenWallet): PaykitListInvoice? {
-        val lightning = lightningRepo.get()
+    // Each is null while the wallet can't take Lightning, or when payers would find no way to it.
+    private suspend fun newInvoices(open: OpenWallet, count: Int): List<Result<PaykitListInvoice?>> {
         val routes = routes()
         val rails = rails()
-        if (!lightning.canReceive() || open.routesWithoutHints == routes) return null
+        if (!lightningRepo.get().canReceive() || open.routesWithoutHints == routes) {
+            return List(count) { Result.success(null) }
+        }
+        val invoices = coroutineScope {
+            List(count) { async { runSuspendCatching { newInvoice(rails) } } }.awaitAll()
+        }
+        // Once for all of them, as they come back in any order.
+        if (invoices.any { it.isSuccess }) {
+            open.routesWithoutHints = routes.takeIf { invoices.all { it.getOrNull() == null } }
+        }
+        return invoices
+    }
+
+    private suspend fun newInvoice(rails: List<String>): PaykitListInvoice? {
+        val lightning = lightningRepo.get()
         val bolt11 = lightning.createInvoice(
             description = "",
             expirySeconds = INVOICE_EXPIRY.inWholeSeconds.toUInt(),
@@ -997,7 +1163,6 @@ class PaykitContactLists internal constructor(
         val hints = invoice.routeHints().flatten().map { it.shortChannelId }
         // The node's private channels can't be found without one. Spark's invoice needs none.
         val hasRoute = hints.isNotEmpty() || sparkRepo.get().madeInvoice(bolt11, paymentHash)
-        open.routesWithoutHints = routes.takeUnless { hasRoute }
         if (!hasRoute) return null
         val channels = lightning.getChannels().orEmpty().filter { channel ->
             listOfNotNull(channel.inboundScidAlias, channel.shortChannelId).any { it in hints }

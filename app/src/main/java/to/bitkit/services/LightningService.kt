@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -106,6 +108,7 @@ import to.bitkit.utils.LoggerLdk
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.jsonLogOf
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -314,15 +317,19 @@ class LightningService internal constructor(
 
     private var listenerJob: Job? = null
 
-    // Wallet syncs and address balance lookups run off the LDK queue, so fee and coin-selection calls need not
-    // wait behind their Electrum round trips. ldk-node's stop does not wait for them, so a stop takes this lock too.
+    // Wallet syncs run off the LDK queue, so fee and coin-selection calls need not wait behind their Electrum round
+    // trips. ldk-node's stop does not wait for them, so a stop takes this lock too.
     private val offLdkQueueLock = Mutex()
 
     // Held by the look-up of a payment, which waits for no wallet sync and so not on offLdkQueueLock. The release of a
     // stopped node takes it too, as destroying a node returns while a call still uses it.
     private val paymentLookUpLock = Mutex()
 
-    // The node a stop waits on offLdkQueueLock to stop: calls queued on the lock skip it instead of delaying the stop.
+    // The address balance lookups under way. They don't touch the wallet state, so they run beside each other, and only
+    // a stop waits for them.
+    private val balanceLookups = ConcurrentHashMap.newKeySet<Job>()
+
+    // The node a stop is about to stop: calls queued on offLdkQueueLock and new lookups skip it instead of delaying it.
     @Volatile
     private var stoppingNode: Node? = null
 
@@ -698,6 +705,7 @@ class LightningService internal constructor(
         isStartTried = false
         stoppingNode = node
         try {
+            for (lookup in balanceLookups) lookup.join()
             offLdkQueueLock.withLock {
                 ServiceQueue.LDK.background(ldkQueue) {
                     runSuspendCatching { node.stop() }
@@ -1722,16 +1730,25 @@ class LightningService internal constructor(
     }
     // endregion
 
-    /** Runs off the LDK queue: each lookup is an Electrum round trip, and Paykit checks many addresses in a row. */
-    suspend fun getAddressBalance(address: String): ULong {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-        return offLdkQueue(node) {
-            runCatching {
-                node.getAddressBalance(addressStr = address)
-            }.onFailure {
-                Logger.error("Error getting address balance for address: '$address'", it, context = TAG)
-            }.getOrThrow()
-        } ?: throw ServiceError.NodeNotSetup()
+    /** Runs off the LDK queue: each lookup is an Electrum round trip, and Paykit checks many addresses at once. */
+    suspend fun getAddressBalance(address: String): ULong = coroutineScope {
+        val node = this@LightningService.node ?: throw ServiceError.NodeNotSetup()
+        val lookup = coroutineContext.job
+        // Before the check, so that a stop either is seen by it or waits for this lookup.
+        balanceLookups += lookup
+        try {
+            withContext(ioDispatcher) {
+                // In this order, as a stop clears the node first.
+                if (stoppingNode === node || this@LightningService.node !== node) throw ServiceError.NodeNotSetup()
+                runCatching {
+                    node.getAddressBalance(addressStr = address)
+                }.onFailure {
+                    Logger.error("Error getting address balance for address: '$address'", it, context = TAG)
+                }.getOrElse { throw AppError(it) }
+            }
+        } finally {
+            balanceLookups -= lookup
+        }
     }
 
     // A sync in flight would apply its result to the wallet these change, or move the balance they read

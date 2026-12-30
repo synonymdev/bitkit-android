@@ -5285,7 +5285,10 @@ class PubkyRepo @Inject constructor(
         }
         runSuspendCatching { delete(note, noteStaying) }.onFailure { error ->
             // Told by the error, as the wallet can't be asked any more.
-            if (error is PaykitWalletClosedError) noteStaying(error.staying)
+            if (error is PaykitWalletClosedError) {
+                noteStaying(error.staying)
+                throw error
+            }
             if (noted.isEmpty() || error.mayHaveApplied()) throw error
             val contacts = withTimeoutOrNull(CONTACTS_WALLET_OPEN_TIMEOUT) {
                 runSuspendCatching { paykitWalletService.contacts() }.getOrDefault(emptyList())

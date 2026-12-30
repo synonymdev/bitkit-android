@@ -8461,12 +8461,15 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.deleteAllContacts(any(), any())).doSuspendableAnswer {
             it.removes(VALID_CONTACT_KEY_A)
             it.removes(VALID_CONTACT_KEY_B)
+            clearInvocations(paykitWalletService)
             throw PaykitWalletClosedError(staying = setOf(VALID_CONTACT_KEY_B))
         }
 
         assertIs<PaykitWalletClosedError>(sut.deleteProfile().exceptionOrNull())
 
         assertEquals(setOf(VALID_CONTACT_KEY_A), store().deletedContacts[VALID_SELF_KEY])
+        // Nor does the user wait for a closed wallet to say so.
+        verify(paykitWalletService, never()).contacts()
     }
 
     @Test
