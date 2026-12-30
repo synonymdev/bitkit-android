@@ -2217,37 +2217,12 @@ class AppViewModel @Inject constructor(
                             if (!waitForFundingSource(requested)) onPaymentMethodSwitch(requested)
                         }
 
-                        is SendEvent.FundingSourceReady -> if (fundingSourceWait?.job === it.wait) {
-                            fundingSourceWait = null
-                            onPaymentMethodSwitch(it.source)
-                        }
-
+                        is SendEvent.FundingSourceReady -> onFundingSourceReady(it)
                         is SendEvent.CoinSelectionContinue -> onCoinSelectionContinue(it.utxos)
 
                         is SendEvent.CommentChange -> Unit // Applied in setSendEvent
 
-                        SendEvent.SpeedAndFee -> {
-                            if (_sendUiState.value.isRetainedHardwarePayment) return@collect
-                            if (_sendUiState.value.onchainFeeUi.estimates.isEmpty()) {
-                                val generation = sendStateGeneration
-                                val walletGeneration = connectionRecovery.currentGeneration()
-                                val swiped = swipedSend
-                                launchOnchainFeeRefresh(generation, walletGeneration) {
-                                    // The refresh this one replaces may not have checked the maximum yet.
-                                    refreshMaxSendOnchain()
-                                    refreshOnchainFeeUi(walletGeneration)
-                                    val refreshJob = currentCoroutineContext().job
-                                    setSendEffect(SendEffect.NavigateToFee) {
-                                        // A payment swiped since the tap goes on instead.
-                                        refreshJob.isActive && generation == sendStateGeneration &&
-                                            swiped === swipedSend && !isSendApprovalPending.value &&
-                                            connectionRecovery.isCurrentGeneration(walletGeneration)
-                                    }.join()
-                                }
-                            } else {
-                                setSendEffect(SendEffect.NavigateToFee)
-                            }
-                        }
+                        SendEvent.SpeedAndFee -> onSpeedAndFeeClick()
                         is SendEvent.SwipeToPay -> onSwipeToPay(it.session)
                         SendEvent.StartInitialSubscriptionPayment -> onStartInitialSubscriptionPayment()
                         SendEvent.CancelInitialSubscriptionPayment -> onCancelInitialSubscriptionPayment()
@@ -2276,6 +2251,29 @@ class AppViewModel @Inject constructor(
                     currentCoroutineContext().ensureActive()
                 }
             }
+        }
+    }
+
+    private fun onSpeedAndFeeClick() {
+        if (_sendUiState.value.isRetainedHardwarePayment) return
+        if (_sendUiState.value.onchainFeeUi.estimates.isEmpty()) {
+            val generation = sendStateGeneration
+            val walletGeneration = connectionRecovery.currentGeneration()
+            val swiped = swipedSend
+            launchOnchainFeeRefresh(generation, walletGeneration) {
+                // The refresh this one replaces may not have checked the maximum yet.
+                refreshMaxSendOnchain()
+                refreshOnchainFeeUi(walletGeneration)
+                val refreshJob = currentCoroutineContext().job
+                setSendEffect(SendEffect.NavigateToFee) {
+                    // A payment swiped since the tap goes on instead.
+                    refreshJob.isActive && generation == sendStateGeneration &&
+                        swiped === swipedSend && !isSendApprovalPending.value &&
+                        connectionRecovery.isCurrentGeneration(walletGeneration)
+                }.join()
+            }
+        } else {
+            setSendEffect(SendEffect.NavigateToFee)
         }
     }
 
@@ -5102,6 +5100,12 @@ class AppViewModel @Inject constructor(
         return true
     }
 
+    private suspend fun onFundingSourceReady(event: SendEvent.FundingSourceReady) {
+        if (fundingSourceWait?.job !== event.wait) return
+        fundingSourceWait = null
+        onPaymentMethodSwitch(event.source)
+    }
+
     /** Send shows another screen, so a switch that still loads ends: it was picked on the one before. */
     fun endFundingSourceWait() {
         val wait = fundingSourceWait ?: return
@@ -5132,13 +5136,10 @@ class AppViewModel @Inject constructor(
         val target = if (nextSource == SendFundingSource.Usdt) PaykitAsset.USDT else PaykitAsset.BTC
         val converted = try {
             paymentAmountForSource(current, nextSource)
-        } catch (error: PaykitAmountError) {
-            ++sendStateGeneration
-            cancelOnchainSendRefresh()
-            _sendUiState.update { it.copy(paykitRateUnavailable = error is PaykitAmountError.RateUnavailable) }
-            // The payment stays on its source, whose fee may still have been loading.
-            if (_sendUiState.value.onchainFeeUi.isLoading) refreshOnchainSendIfNeeded()
-            return
+        } catch (_: PaykitAmountError.RateUnavailable) {
+            return stayOnFundingSource(isRateUnavailable = true)
+        } catch (_: PaykitAmountError) {
+            return stayOnFundingSource(isRateUnavailable = false)
         }
         val generation = ++sendStateGeneration
         cancelOnchainSendRefresh()
@@ -5179,6 +5180,14 @@ class AppViewModel @Inject constructor(
         }
         updateCanSwitchWallet()
         onContactPaymentSourceChanged(current, resets)
+    }
+
+    /** The amount can't be converted, so the payment stays on its source, whose fee may still have been loading. */
+    private fun stayOnFundingSource(isRateUnavailable: Boolean) {
+        ++sendStateGeneration
+        cancelOnchainSendRefresh()
+        _sendUiState.update { it.copy(paykitRateUnavailable = isRateUnavailable) }
+        if (_sendUiState.value.onchainFeeUi.isLoading) refreshOnchainSendIfNeeded()
     }
 
     private fun nextFundingSource(current: SendUiState, requested: SendFundingSource?): SendFundingSource? {
