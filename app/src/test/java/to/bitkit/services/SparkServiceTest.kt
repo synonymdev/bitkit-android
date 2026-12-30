@@ -8,24 +8,32 @@ import breez_sdk_spark.Bolt11RouteHintHop
 import breez_sdk_spark.BreezSdk
 import breez_sdk_spark.ChainApiType
 import breez_sdk_spark.Config
+import breez_sdk_spark.EventListener
 import breez_sdk_spark.LeafOptimizationConfig
 import breez_sdk_spark.Network
 import breez_sdk_spark.PaymentRequestSource
+import breez_sdk_spark.SdkBuilder
+import breez_sdk_spark.SdkEvent
 import breez_sdk_spark.SendPaymentOptions
 import breez_sdk_spark.SparkConfig
 import breez_sdk_spark.TokenOptimizationConfig
+import breez_sdk_spark.defaultConfig
 import breez_sdk_spark.parseSparkConfig
+import com.synonym.bitkitcore.mnemonicToSeed
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.Mockito.mockConstruction
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -34,6 +42,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.ProfileRemovalPending
 import to.bitkit.data.ProfileRemovalScope
 import to.bitkit.data.ProfileRemovalStore
+import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.env.Env
@@ -62,7 +71,7 @@ class SparkServiceTest {
     @Test
     fun `connect is refused during a wallet wipe`() = runTest {
         val keychain = mock<Keychain>()
-        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting()).apply { isWiping = true }
+        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting(), mock()).apply { isWiping = true }
 
         assertIs<SparkError.WipeInProgress>(runCatching { sut.connect(0) }.exceptionOrNull())
 
@@ -73,7 +82,7 @@ class SparkServiceTest {
     @Test
     fun `connect refuses to read wallet secrets while a wipe is pending or unreadable`() = runTest {
         val keychain = mock<Keychain>()
-        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting())
+        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting(), mock())
         whenever(keychain.loadWipePending())
             .thenReturn("{}")
             .thenAnswer { throw KeychainError.FailedToLoad("WIPE_PENDING") }
@@ -91,7 +100,7 @@ class SparkServiceTest {
         val store = ProfileRemovalStore.inMemoryForTesting()
         val attempt = UUID.randomUUID().toString()
         store.withAccess(attempt, ProfileRemovalScope.WALLET_WIPE) { store.begin(attempt) }
-        val sut = SparkService(keychain, store)
+        val sut = SparkService(keychain, store, mock())
 
         assertIs<ProfileRemovalPending>(runCatching { sut.connect(0, isExiting = true) }.exceptionOrNull())
 
@@ -101,7 +110,7 @@ class SparkServiceTest {
 
     @Test
     fun `spark connects only after what runs while it is disconnected`() = runTest {
-        val sut = SparkService(mock(), ProfileRemovalStore.inMemoryForTesting()).apply { isWiping = true }
+        val sut = SparkService(mock(), ProfileRemovalStore.inMemoryForTesting(), mock()).apply { isWiping = true }
         val release = CompletableDeferred<Unit>()
         val running = launch { sut.runWhileDisconnected { release.await() } }
         runCurrent()
@@ -117,7 +126,7 @@ class SparkServiceTest {
 
     @Test
     fun `what runs while spark is disconnected doesn't run once it is connected`() = runTest {
-        val sut = SparkService(mock(), ProfileRemovalStore.inMemoryForTesting())
+        val sut = SparkService(mock(), ProfileRemovalStore.inMemoryForTesting(), mock())
         SparkService::class.java.getDeclaredField("sdk").apply { isAccessible = true }.set(sut, mock<BreezSdk>())
         assertTrue(sut.isConnected)
         var hasRun = false
@@ -128,6 +137,45 @@ class SparkServiceTest {
     }
 
     @Test
+    fun `what spark tells after it was disconnected isn't the next wallet's`() = runTest {
+        Env.initAppStoragePath(tempFolder.root.absolutePath)
+        val keychain = mock<Keychain>()
+        whenever(keychain.loadString(any())).thenReturn("words")
+        val recovery = mock<WalletConnectionRecovery>()
+        whenever(recovery.currentGeneration()).thenReturn(0L)
+        val sdk = mock<BreezSdk>()
+        whenever(sdk.addEventListener(any())).thenReturn("listener")
+        whenever(sdk.removeEventListener(any())).thenReturn(true)
+        val sut = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting(), recovery)
+        assumeTrue(sut.isSupported)
+        val wallets = mutableListOf<Long?>()
+        backgroundScope.launch { sut.events.collect { wallets += it.walletGeneration } }
+        mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<ByteArray> { mnemonicToSeed("words", "words") }.thenReturn(ByteArray(64))
+            mockStatic(Class.forName("breez_sdk_spark.Breez_sdk_spark_jvmKt")).use { native ->
+                native.`when`<Config> { defaultConfig(any()) }.thenAnswer { defaults(it.getArgument(0)) }
+                mockConstruction(SdkBuilder::class.java) { builder, _ ->
+                    whenever { builder.build() }.thenReturn(sdk)
+                }.use { assertTrue(sut.connect(0)) }
+            }
+        }
+        val listener = argumentCaptor<EventListener> { verify(sdk).addEventListener(capture()) }.firstValue
+        runCurrent()
+        listener.onEvent(SdkEvent.Synced)
+
+        // A wipe that ended before it disconnected Spark leaves it to the same wallet.
+        whenever(recovery.currentGeneration()).thenReturn(1L)
+        listener.onEvent(SdkEvent.Synced)
+
+        sut.disconnect()
+        whenever(recovery.currentGeneration()).thenReturn(2L)
+        listener.onEvent(SdkEvent.Synced)
+        runCurrent()
+
+        assertEquals(listOf<Long?>(0L, 1L, 0L), wallets)
+    }
+
+    @Test
     fun `wipe deletes spark storage and a staged exit data restore`() = runTest {
         Env.initAppStoragePath(tempFolder.root.absolutePath)
         val storage = File(Env.sparkStoragePath(0)).apply { mkdirs() }
@@ -135,7 +183,7 @@ class SparkServiceTest {
         val staged = File(Env.sparkExitRestorePath(0)).apply { parentFile?.mkdirs() }
         staged.writeText("state")
 
-        SparkService(mock(), ProfileRemovalStore.inMemoryForTesting()).wipeStorage(0)
+        SparkService(mock(), ProfileRemovalStore.inMemoryForTesting(), mock()).wipeStorage(0)
 
         assertFalse(storage.exists())
         assertFalse(staged.exists())

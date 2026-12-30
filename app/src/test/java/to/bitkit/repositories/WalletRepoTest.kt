@@ -916,12 +916,29 @@ class WalletRepoTest : BaseUnitTest() {
         sut = createSut(spark = sparkRepoWith(sparkState), cache = store)
         sut.syncBalances()
 
-        // Spark has sent the money off and the node hasn't heard of it.
-        val left = balanceWithSpark.copy(totalLightningSats = 20_000uL, sparkBalanceSats = 0uL)
+        // Spark has sent the money off and the node hasn't heard of it. What can be sent is known all the same, for
+        // Spending as it was read, as the channel's peer can be gone since it was published.
+        val channel = mock<ChannelDetails> {
+            on { isUsable } doReturn true
+            on { nextOutboundHtlcLimitMsat } doReturn 15_000_000uL
+        }
+        val left = balanceWithSpark.copy(
+            totalLightningSats = 20_000uL,
+            sparkBalanceSats = 0uL,
+            maxSendOnchainSats = 48_000uL,
+            channelFundableBalance = 47_000uL,
+            maxSendLightningSats = 12_000uL,
+        )
+        val kept = balanceWithSpark.withoutSparkSplit().copy(
+            maxSendOnchainSats = 48_000uL,
+            channelFundableBalance = 47_000uL,
+            maxSendLightningSats = 12_000uL,
+        )
         sut.beginSparkMove()
         read = Result.success(left)
+        node.update { it.copy(channels = persistentListOf(channel)) }
         sut.syncBalances()
-        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
+        assertEquals(kept, sut.balanceState.value)
         val keptMeanwhile = store.data.first()
 
         sut.endSparkMove()
@@ -1000,6 +1017,47 @@ class WalletRepoTest : BaseUnitTest() {
             held.complete(Unit)
         }
         assertEquals(left.withoutSparkSplit(), sut.balanceState.value)
+    }
+
+    @Test
+    fun `a sync that began before a transfer ended keeps its total, also after another sync ended the wait`() = test {
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        var read = balanceWithSpark
+        var held = CompletableDeferred(Unit)
+        doSuspendableAnswer {
+            held.await()
+            Result.success(read)
+        }.whenever(deriveBalanceStateUseCase).invoke()
+        val ends = List(2) { CompletableDeferred<Unit>() }
+        var syncs = 0
+        doSuspendableAnswer {
+            ends[syncs++].await()
+            Result.success(SyncRun.Synced)
+        }.whenever(lightningRepo).sync()
+        sut.syncBalances()
+
+        sut.beginSparkMove()
+        launch { sut.syncNodeAndWallet() }
+        testScheduler.runCurrent()
+        // The second one waits for this read before its sync begins, and the first one ends meanwhile.
+        held = CompletableDeferred()
+        launch { sut.syncBalances() }
+        testScheduler.runCurrent()
+        val second = launch { sut.syncNodeAndWallet() }
+        testScheduler.runCurrent()
+        ends[0].complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(1, syncs)
+        held.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(2, syncs)
+
+        read = balanceWithSpark.copy(totalLightningSats = 20_000uL, sparkBalanceSats = 0uL)
+        sut.endSparkMove()
+        ends[1].complete(Unit)
+        second.join()
+        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
     }
 
     private suspend fun WalletRepo.moveSparkMoney() {
