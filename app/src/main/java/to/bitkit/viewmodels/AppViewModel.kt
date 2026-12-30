@@ -3861,6 +3861,8 @@ class AppViewModel @Inject constructor(
             toastPaykitRefusal(PaykitRefusal.REFUSED, isRequest)
             return offerReviewAgain()
         }
+        // Another balance can have been picked while the plan was made.
+        if (asksToReviewAgain(_sendUiState.value)) return
         payContact(previewed, plan, destination, session)
             .onSuccess { showContactPayment(it, previewed, state, session) }
             .onFailure {
@@ -4841,6 +4843,9 @@ class AppViewModel @Inject constructor(
         _sendUiState.update {
             it.copy(
                 payMethod = SendMethod.ONCHAIN,
+                // A speed picked for a Lightning payment moves it to Savings.
+                initialSubscriptionPaymentNeedsConfirmation = it.initialSubscriptionPaymentNeedsConfirmation ||
+                    it.isInitialSubscriptionPayment && it.payMethod == SendMethod.LIGHTNING,
                 speed = speed,
                 onchainFeeUi = it.onchainFeeUi.copy(isLoading = true),
             )
@@ -4925,6 +4930,7 @@ class AppViewModel @Inject constructor(
             val nextAmount = if (target == PaykitAsset.BTC) converted?.atomic ?: 0u else it.amount
             it.copy(
                 isFundingSourceLoading = nextSource is SendFundingSource.Hardware,
+                initialSubscriptionPaymentNeedsConfirmation = it.isInitialSubscriptionPayment,
                 paykitUsesUsdt = target == PaykitAsset.USDT,
                 paykitRateUnavailable = false,
                 amount = nextAmount,
@@ -5122,6 +5128,7 @@ class AppViewModel @Inject constructor(
             _sendUiState.update {
                 it.copy(
                     payMethod = SendMethod.LIGHTNING,
+                    initialSubscriptionPaymentNeedsConfirmation = it.isInitialSubscriptionPayment,
                     hardwareWalletId = null,
                     hardwareWalletName = null,
                     hardwareAvailableSats = 0uL,
@@ -6538,7 +6545,8 @@ class AppViewModel @Inject constructor(
             return
         }
         swipedSend = approved ?: _sendUiState.value.let {
-            SwipedSend(session, it.amount, it.selectedFundingSource(), it.onchainFeeUi)
+            val needsConfirmation = it.initialSubscriptionPaymentNeedsConfirmation
+            SwipedSend(session, it.amount, it.selectedFundingSource(), it.onchainFeeUi, needsConfirmation)
         }
         isSwipeUnchecked = true
         viewModelScope.launch {
@@ -6562,9 +6570,15 @@ class AppViewModel @Inject constructor(
 
     private fun isSwipeOfEarlierSend() = swipedSend?.let { it.session != sendSession } == true
 
-    /** Whether the amount or the balance is another one than the swipe of this send approved. */
+    /**
+     * Whether the amount or the balance is another one than the swipe of this send approved, or was for a while in a
+     * first payment that goes out by itself.
+     */
     private fun SendUiState.differsFromSwiped() = swipedSend?.takeIf { it.session == session }
-        ?.let { amount != it.amount || selectedFundingSource() != it.source } == true
+        ?.let {
+            amount != it.amount || selectedFundingSource() != it.source ||
+                initialSubscriptionPaymentNeedsConfirmation != it.needsConfirmation
+        } == true
 
     private suspend fun whileSendSwipeRuns(session: Long, block: suspend () -> Unit) {
         synchronized(sendSwipeRuns) { sendSwipeRuns[session] = (sendSwipeRuns[session] ?: 0) + 1 }
@@ -6592,9 +6606,11 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             val isFeeKnown = state.payMethod != SendMethod.ONCHAIN || awaitOnchainFee()
             if (session != sendSession) return@launch
-            // The refresh it waited for can find that Savings no longer covers the amount, which a swipe ignores.
-            val canPay = isFeeKnown && _sendUiState.value.isAmountInputValid
-            val picksCoins = state.payMethod == SendMethod.ONCHAIN && _sendUiState.value.selectedUtxos == null
+            val current = _sendUiState.value
+            // The refresh it waited for can find that Savings no longer covers the amount, which a swipe ignores, and
+            // the user can pick another balance meanwhile.
+            val canPay = isFeeKnown && current.isAmountInputValid && current.shouldAutomaticallyPay
+            val picksCoins = state.payMethod == SendMethod.ONCHAIN && current.selectedUtxos == null
             if (!canPay || picksCoins) {
                 _sendUiState.update { it.copy(initialSubscriptionPaymentNeedsConfirmation = true) }
             }
@@ -9599,6 +9615,7 @@ data class SendUiState(
     val requiresAmountReview: Boolean = false,
     /** The amount of a scanned on-chain request; the payee set it, so it cannot be edited. */
     val fixedOnchainAmount: ULong? = null,
+    /** Whether a first payment waits for a swipe: what it pays isn't all known, or the user picked another balance. */
     val initialSubscriptionPaymentNeedsConfirmation: Boolean = false,
     /** What Paykit pays, as [ContactPaymentContext.id] names it; null for every other send. */
     val contactPaymentId: String? = null,
@@ -9679,7 +9696,7 @@ data class SendUiState(
             !(payMethod == SendMethod.ONCHAIN && fixedOnchainAmount != null)
 
     val shouldAutomaticallyPay: Boolean
-        get() = isInitialSubscriptionPayment && hardwareWalletId == null &&
+        get() = isInitialSubscriptionPayment && hardwareWalletId == null && spendingOnchain == null &&
             !initialSubscriptionPaymentNeedsConfirmation && !requiresAmountReview
 }
 
@@ -9904,6 +9921,8 @@ private data class SwipedSend(
     val amount: ULong,
     val source: SendFundingSource,
     val onchainFee: OnchainFeeUi,
+    /** [SendUiState.initialSubscriptionPaymentNeedsConfirmation] at the swipe. */
+    val needsConfirmation: Boolean,
 )
 
 private class PreparedFeeReview(val feeSats: ULong) {
