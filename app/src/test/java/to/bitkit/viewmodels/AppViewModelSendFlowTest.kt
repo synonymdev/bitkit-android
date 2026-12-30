@@ -9063,6 +9063,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an open QuickPay payment that goes on to its review waits for the node's first run after launch`() = test {
+        val bolt11 = "lnbcrt1quickpayopenfirstrun"
+        enableQuickPay()
+        whenever { quickPayRepo.hasOpen(any()) }.thenReturn(true)
+        val nodeStarted = stubStartingNode(bolt11)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        sut.setIsAuthenticated(true)
+
+        sut.onScannerSheetResult(bolt11, suppressQuickPay = true)
+        advanceTimeBy(10.seconds)
+        assertTrue(sut.isSendWaitingForNode.value)
+        assertNull(sut.currentSheet.value)
+
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+        assertNull(sut.quickPayData.value)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+    }
+
+    @Test
     fun `lightning scan uses QuickPay when hash is already open`() = test {
         val bolt11 = "lnbcrt1quickpayopen"
         enableQuickPay(canApply = false)

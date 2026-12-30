@@ -6343,11 +6343,10 @@ class AppViewModel @Inject constructor(
                 rejectExpiredInvoiceScan()
                 return
             }
-        } else {
-            awaitFirstNodeRun(amount.coerceAtLeast(1u))
         }
 
         // Checked before QuickPay, which pays without review
+        awaitFirstNodeRun(amount.coerceAtLeast(1u))
         waitForUsableChannels(walletGeneration, amount.coerceAtLeast(1u))
         val isOwnSparkInvoice = !replaysOpenQuickPay && invoice.isOwnSparkInvoice()
         requireCurrentPaymentPreparation(walletGeneration)
