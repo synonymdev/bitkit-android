@@ -3354,9 +3354,8 @@ class PaykitWalletRequests internal constructor(
 
     private fun withCopy(orders: List<PaykitSentRequest>, backedUp: PaykitSentRequest): List<PaykitSentRequest> {
         val index = indexOfCopy(orders, backedUp)
-        return if (index < 0) orders + backedUp else orders.mapIndexed { i, it ->
-            if (i == index) it.filledFrom(backedUp) else it
-        }
+        if (index < 0) return orders + backedUp
+        return orders.toMutableList().also { it[index] = it[index].filledFrom(backedUp) }
     }
 
     // All but the USDT transfers is merged first, which nothing else depends on. Then each transfer goes to one request
@@ -3391,8 +3390,8 @@ class PaykitWalletRequests internal constructor(
             indexOfCopy(result, copy).takeIf { it >= 0 }?.let { it to copy }
         }
         fun PaykitSentRequest.isPaid() = status == PaykitSentRequest.Status.PAID || paidAtMs != null
-        // Then what a request holds here. A copy that knows it is paid can name the transfer that paid it instead, unless
-        // two receipts name the one held, which then stays.
+        // Then what a request holds here. A copy that knows it is paid can name the transfer that paid it instead,
+        // unless two receipts name the one held, which then stays.
         orders.forEachIndexed { index, order ->
             val held = order.usdtReceived ?: return@forEachIndexed
             val id = held.transfer.lowercase()
