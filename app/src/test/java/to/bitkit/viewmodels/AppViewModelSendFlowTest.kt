@@ -19468,14 +19468,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a request for a fraction of a sat goes by the exact limits of its lnurl`() = test {
         whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description)).thenReturn("Min {amount}")
-        whenever(formatMoneyValue(501uL)).thenReturn("501")
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_max__description)).thenReturn("Too much")
+        whenever(formatMoneyValue(502uL)).thenReturn("502")
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
         whenever(lightningRepo.canSend(any())).thenReturn(true)
         val price = Amount("btc", "0.000005005")
-        for ((data, toast) in listOf(
-            lnurlWithin(minSendable = 1_000u, maxSendable = 500_499u) to "LnurlPayAmountTooHighToast",
-            lnurlWithin(minSendable = 500_501u, maxSendable = 900_000u) to "LnurlPayAmountTooLowToast",
-            lnurlWithin(minSendable = 500_500u, maxSendable = 500_500u) to null,
+        for ((data, toast, limit) in listOf(
+            Triple(lnurlWithin(1_000u, 500_499u), "LnurlPayAmountTooHighToast", "Too much"),
+            Triple(lnurlWithin(501_001u, 900_000u), "LnurlPayAmountTooLowToast", "Min 502"),
+            // It reads as the 501 sats asked for.
+            Triple(lnurlWithin(500_501u, 900_000u), "LnurlPayAmountTooLowToast", null),
+            Triple(lnurlWithin(500_500u, 500_500u), null, null),
         )) {
             whenever(coreService.decode(data.uri)).thenReturn(Scanner.LnurlPay(data))
             val destination = paykitDestination(PaykitBitcoin.LIGHTNING_LNURL, data.uri, price)
@@ -19483,7 +19486,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             openRequest(incomingRequest(price), destination)
 
             if (toast != null) {
-                verify(toastManager).enqueue(check { assertEquals(toast, it.testTag) })
+                verify(toastManager).enqueue(check { assertEquals(toast to limit, it.testTag to it.description) })
                 sut.hideSheet()
                 advanceUntilIdle()
                 continue

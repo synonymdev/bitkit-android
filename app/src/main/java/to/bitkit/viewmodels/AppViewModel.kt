@@ -176,6 +176,7 @@ import to.bitkit.models.TransferType
 import to.bitkit.models.TransportType
 import to.bitkit.models.USD
 import to.bitkit.models.WalletScope
+import to.bitkit.models.msatCeilOf
 import to.bitkit.models.msatFloorOf
 import to.bitkit.models.safe
 import to.bitkit.models.sanitizedDeeplinkLogValue
@@ -5289,11 +5290,15 @@ class AppViewModel @Inject constructor(
     /** Shows [lnurl]'s too-low or too-high toast when [msats] are outside its limits; true when it accepts them. */
     private suspend fun validateLnurlAmount(lnurl: LnurlParams.LnurlPay, msats: ULong): Boolean {
         if (msats < lnurl.data.minSendable) {
+            // The screen shows whole sats, so a least amount that reads the same as this one says nothing.
+            val minimum = lnurl.data.minSendableSat().takeIf { it != msatCeilOf(msats) }
             toast(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(R.string.wallet__lnurl_pay__error_min__title),
-                description = context.getString(R.string.wallet__lnurl_pay__error_min__description)
-                    .replace("{amount}", formatMoneyValue(lnurl.data.minSendableSat())),
+                description = minimum?.let {
+                    context.getString(R.string.wallet__lnurl_pay__error_min__description)
+                        .replace("{amount}", formatMoneyValue(it))
+                },
                 testTag = "LnurlPayAmountTooLowToast",
             )
             return false
