@@ -7734,7 +7734,8 @@ class PaykitWalletRequestsTest {
         sut.restore(listOf(first, second, again), wallet)
 
         // Two copies of one request are listed where the first is, under the smaller ID.
-        assertEquals(listOf("1" to first.requestHash, "3" to second.requestHash), orders.load().map { it.id to it.requestHash })
+        val kept = orders.load().map { it.id to it.requestHash }
+        assertEquals(listOf("1" to first.requestHash, "3" to second.requestHash), kept)
     }
 
     @Test

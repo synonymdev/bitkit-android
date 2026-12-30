@@ -3455,9 +3455,10 @@ class PaykitWalletRequests internal constructor(
             indexOfCopy(result, copy).takeIf { it >= 0 }?.let { it to copy }
         }
         fun PaykitSentRequest.isPaid() = status == PaykitSentRequest.Status.PAID || paidAtMs != null
-        // Then what a request holds here. A copy that knows it is paid can name the transfer that paid it instead, unless
-        // two receipts name the one held. That other one is given at once, where it is free and each request that holds it
-        // here got another: only then is the one held let go. In the order of the hashes, not the phone's.
+        // Then what a request holds here. A copy that knows it is paid can name the transfer that paid it instead,
+        // unless two receipts name the one held. That other one is given at once, where it is free and each request
+        // that holds it here got another: only then is the one held let go. In the order of the hashes, not the
+        // phone's.
         orders.indices.sortedBy { orders[it].requestHash ?: orders[it].id }.forEach { index ->
             val order = orders[index]
             val held = order.usdtReceived ?: return@forEach
