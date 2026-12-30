@@ -5143,6 +5143,25 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an earlier send of an invoice from before a restore can't be told by its expiry`() = test {
+        startNodeForTesting()
+        whenever(lightningService.listPayments()).thenReturn(emptyList())
+        whenever(sparkRepo.holdsRestoredInvoices()).thenReturn(true)
+        val invoice = lightningInvoice("bolt11").copy(timestampSeconds = 100uL, expirySeconds = 60uL)
+        whenever(coreService.decode("bolt11")).thenReturn(Scanner.Lightning(invoice))
+        var isShownUnsent = false
+        // As Spark, which refuses one it can't show unsent, until an expiry that it is given.
+        whenever(sparkRepo.earlierLightningSend("bolt11", "hash", 100L, null))
+            .doSuspendableAnswer { if (isShownUnsent) null else throw SparkError.RestoredInvoiceUnverified() }
+        whenever(sparkRepo.earlierLightningSend("bolt11", "hash", 100L, 160L)).thenReturn(null)
+
+        assertIs<SparkError.RestoredInvoiceUnverified>(sut.hasEarlierSend("bolt11", "hash").exceptionOrNull())
+
+        isShownUnsent = true
+        assertEquals(false, sut.hasEarlierSend("bolt11", "hash").getOrThrow())
+    }
+
+    @Test
     fun `an invoice spark is still paying is not sent again through the node`() = test {
         startNodeForTesting()
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)

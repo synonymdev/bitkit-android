@@ -2643,15 +2643,23 @@ class LightningRepo @Inject constructor(
         sparkRepo.isSendInFlight(paymentHash) || synchronized(admittedSends) { admittedSends[key] != null } ||
             (ldkSendRecordedAt[key] ?: 0L) > ldkRecordsBefore
 
-    /** Spark's pending or paid send of [bolt11], see [SparkRepo.earlierLightningSend]. */
-    private suspend fun earlierSparkSend(bolt11: String, paymentHash: String?): EarlierSend? {
+    /**
+     * Spark's pending or paid send of [bolt11], see [SparkRepo.earlierLightningSend]. With [holdsExpired] an invoice
+     * from before a restore that Spark can't show unsent is refused also once it expired.
+     */
+    private suspend fun earlierSparkSend(
+        bolt11: String,
+        paymentHash: String?,
+        holdsExpired: Boolean = false,
+    ): EarlierSend? {
         // Only a restore hold needs the invoice's times.
         val invoice = if (sparkRepo.holdsRestoredInvoices()) decodedInvoice(bolt11) else null
         return sparkRepo.earlierLightningSend(
             bolt11,
             paymentHash,
             invoice?.timestampSeconds?.toEpochSeconds(),
-            invoice?.let { (it.timestampSeconds.safe() + it.expirySeconds.safe()).toEpochSeconds() },
+            invoice?.takeUnless { holdsExpired }
+                ?.let { (it.timestampSeconds.safe() + it.expirySeconds.safe()).toEpochSeconds() },
         )
     }
 
@@ -2663,7 +2671,8 @@ class LightningRepo @Inject constructor(
         // Spark tells a send as paid before its list does.
         sparkRepo.isToldPaid(paymentHash) ||
             earlierNodeSend(bolt11, paymentHash, waitsForNode = false, NodeRecheck(bolt11, paymentHash)) != null ||
-            earlierSparkSend(bolt11, paymentHash) != null
+            // The address of its code, which is paid instead, doesn't expire with it.
+            earlierSparkSend(bolt11, paymentHash, holdsExpired = true) != null
     }.onFailure {
         Logger.warn("Failed to look for an earlier send of an invoice", it, context = TAG)
     }

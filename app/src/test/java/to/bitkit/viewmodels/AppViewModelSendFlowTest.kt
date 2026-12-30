@@ -300,6 +300,7 @@ import to.bitkit.ui.screens.paymentrequests.PaymentRequestWarning
 import to.bitkit.ui.screens.wallets.send.HwRequestPayment
 import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
 import to.bitkit.ui.screens.wallets.send.HwSendResult
+import to.bitkit.ui.screens.wallets.send.SWIPE_IDLE_RELEASE
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.shared.toast.ToastQueueManager
 import to.bitkit.ui.sheets.SendRoute
@@ -9320,11 +9321,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.sendEffect.test {
                 sut.setSendEvent(move)
                 sut.setSendEvent(SendEvent.NavToAddress)
+                // Only a change of the balance holds up what follows it, and no swipe is taken meanwhile.
+                val isHeldUp = move != SendEvent.SpeedAndFee
                 advanceTimeBy(1.seconds)
-                expectNoEvents()
+                if (isHeldUp) expectNoEvents() else assertEquals(SendEffect.NavigateToAddress, expectMostRecentItem())
 
                 advanceTimeBy(5.seconds)
-                assertEquals(SendEffect.NavigateToAddress, awaitItem(), "$move")
+                if (isHeldUp) assertEquals(SendEffect.NavigateToAddress, awaitItem(), "$move")
                 assertEquals(SendMethod.LIGHTNING, sut.sendUiState.value.payMethod, "$move")
                 assertEquals("bcrt1qtest", sut.sendUiState.value.address, "$move")
 
@@ -9337,22 +9340,35 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the speed picker doesn't open over a swipe made while an earlier send is looked for`() = test {
-        for (isSwiped in listOf(false, true)) {
+    fun `a swipe made while an earlier send is looked for is taken at once and opens no speed picker`() = test {
+        // Whether it is swiped, and what the look finds.
+        for ((isSwiped, wasSent) in listOf(false to false, true to false, true to true)) {
             showUnifiedReview("lnbcrt1swipedwhilelooking")
+            setSendState(sut.sendUiState.value.copy(isAmountInputValid = true))
             val answer = CompletableDeferred<Result<Boolean>>()
             whenever(lightningRepo.hasEarlierSend(any(), any())).doSuspendableAnswer { answer.await() }
 
             sut.sendEffect.test {
                 sut.setSendEvent(SendEvent.SpeedAndFee)
                 runCurrent()
-                sut.onSendApprovalChange(isSwiped)
-                answer.complete(Result.success(false))
+                if (isSwiped) {
+                    assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+                    swipeToPay()
+                }
+                // Confirm lets go of a swipe that nothing runs for by then, see rememberConfirmLock.
+                advanceTimeBy(SWIPE_IDLE_RELEASE + 1.milliseconds)
+                val isTaken = sut.isSendSwipeRunning.value || sut.sendUiState.value.shouldConfirmPay
+                sut.onSendApprovalChange(isTaken)
+                answer.complete(Result.success(wasSent))
                 advanceUntilIdle()
 
                 if (!isSwiped) assertEquals(SendEffect.NavigateToFee, awaitItem())
                 expectNoEvents()
+                assertEquals(isSwiped, isTaken, "Found: $wasSent")
+                assertEquals("bcrt1qtest", sut.sendUiState.value.address, "The review stays as it was swiped")
             }
+            sut.hideSheet()
+            advanceUntilIdle()
         }
     }
 

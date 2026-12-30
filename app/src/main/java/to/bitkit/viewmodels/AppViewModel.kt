@@ -617,6 +617,9 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var fundingSourceWait: FundingSourceWait? = null
 
+    /** The look for an earlier payment before the fee picker opens; see [onSpeedAndFeeClick]. */
+    private var speedAndFeeJob: Job? = null
+
     /** What a contact payment waits for before its review can be swiped; see [quoteContact]. */
     private var contactQuoteJob: Job? = null
     private var onchainSendRefreshJob: Job? = null
@@ -724,6 +727,7 @@ class AppViewModel @Inject constructor(
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitch == sendSession) return
                 fundingSourceSwitch = sendSession
+                speedAndFeeJob?.cancel()
                 onAmountOrBalancePicked()
             }
 
@@ -2375,7 +2379,13 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private suspend fun onSpeedAndFeeClick() {
+    /** Runs beside the other send events, so a swipe made meanwhile doesn't wait behind it, but ends it. */
+    private fun onSpeedAndFeeClick() {
+        speedAndFeeJob?.cancel()
+        speedAndFeeJob = viewModelScope.launch { openSpeedAndFee() }
+    }
+
+    private suspend fun openSpeedAndFee() {
         if (_sendUiState.value.isRetainedHardwarePayment) return
         val swiped = swipedSend
         val screen = sendScreen
@@ -7056,6 +7066,7 @@ class AppViewModel @Inject constructor(
             setSendEffect(SendEffect.ReviewAgain)
             return
         }
+        speedAndFeeJob?.cancel()
         swipedSend = approved ?: _sendUiState.value.let {
             SwipedSend(
                 session = session,
@@ -8322,6 +8333,7 @@ class AppViewModel @Inject constructor(
         if (state.session != shown.session || state.session != sendSession || !state.canSwipeToPay()) return false
         // A switched balance has no fee until its switch is done.
         if (fundingSourceSwitch == sendSession || state.differsFrom(shown)) return false
+        speedAndFeeJob?.cancel()
         onSendApprovalChange(true)
         return true
     }
