@@ -68,7 +68,12 @@ class WalletSessionsTest : BaseUnitTest() {
         val finish = CompletableDeferred<Unit>()
         var hasFailed = false
         val work = sut.launchIn(this) {
-            withContext(NonCancellable) { finish.await() }
+            runCatching {
+                withContext(NonCancellable) {
+                    finish.await()
+                    runSuspendCatching { WalletSession.requireCallerActive() }.onFailure { hasFailed = true }
+                }
+            }
             runSuspendCatching { WalletSession.requireCallerActive() }.onFailure { hasFailed = true }
             sut.boundResult { Result.success(Unit) }.onFailure { hasFailed = true }
         }

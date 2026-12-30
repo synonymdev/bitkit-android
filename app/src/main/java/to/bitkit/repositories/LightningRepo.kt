@@ -560,7 +560,7 @@ class LightningRepo @Inject constructor(
                     handlerAdmitted = true
                     // Spark needs no node, so it starts alongside it and stays up while the node stops in background.
                     // Spark does not join a wallet that a pending reset keeps out.
-                    scope.launch { sparkRepo.start(walletIndex) }
+                    walletSessions.launchIn(scope) { sparkRepo.start(walletIndex) }
                     dropStoppedNode()
                     initialLifecycleState = _lightningState.value.nodeLifecycleState
                     existingNodeStartResult(
@@ -778,7 +778,7 @@ class LightningRepo @Inject constructor(
     /** Spark needs no node, so a start that yields to a stop still connects it, unless a pending reset keeps it out. */
     private suspend fun refuseStart(refusal: Throwable, walletIndex: Int): Result<Unit> {
         if (refusal is NodeStartYieldedToStopError && isWalletAvailable()) {
-            scope.launch { sparkRepo.start(walletIndex) }
+            walletSessions.launchIn(scope) { sparkRepo.start(walletIndex) }
         }
         return Result.failure(refusal)
     }
@@ -1023,7 +1023,9 @@ class LightningRepo @Inject constructor(
 
     /** Connects Spark again for a wallet that a failed wipe left in place, unless a pending reset keeps it out. */
     fun resumeSpark() {
-        scope.launch { if (isWalletAvailable() && !isWipeGateUp()) sparkRepo.resumeAfterFailedWipe() }
+        walletSessions.launchIn(scope) {
+            if (isWalletAvailable() && !isWipeGateUp()) sparkRepo.resumeAfterFailedWipe()
+        }
     }
 
     private fun isWipeGateUp(): Boolean = isWiping || keychain.isWipePendingOrUnreadable()
@@ -3193,7 +3195,9 @@ class LightningRepo @Inject constructor(
         val previousSync = lightningService.status?.latestOnchainWalletSyncTimestamp ?: 0uL
         // The sync blocks and ignores cancellation, so it runs apart and the wait keeps its limit.
         val requestedSyncSucceeded = AtomicBoolean(false)
-        scope.launch { if (runSuspendCatching { lightningService.sync() }.isSuccess) requestedSyncSucceeded.set(true) }
+        walletSessions.launchIn(scope) {
+            if (runSuspendCatching { lightningService.sync() }.isSuccess) requestedSyncSucceeded.set(true)
+        }
         withTimeoutOrNull(timeout) {
             while (true) {
                 val latestSync = lightningService.status?.latestOnchainWalletSyncTimestamp

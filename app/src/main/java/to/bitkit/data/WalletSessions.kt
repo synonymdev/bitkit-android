@@ -110,6 +110,7 @@ class WalletSessions @Inject constructor() {
     } catch (e: WalletSessionEnded) {
         // A caller of the same wallet is cancelled too, so it stops here instead of handling a failure.
         currentCoroutineContext().ensureActive()
+        WalletSession.requireCallerActive()
         Result.failure(e)
     }
 

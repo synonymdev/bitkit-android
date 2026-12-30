@@ -9492,7 +9492,7 @@ class AppViewModel @Inject constructor(
             }.onFailure {
                 onWithdrawFailed()
             }
-        }
+        }.invokeOnCompletion { endLoading() } // A wipe that stopped this and then failed leaves the screen usable.
     }
 
     fun onClickActivityDetail() {
@@ -9526,15 +9526,13 @@ class AppViewModel @Inject constructor(
                 walletId = activityWalletId,
             ).onSuccess { activity ->
                 hideNewTransactionSheet()
-                _transactionSheet.update { it.copy(isLoadingDetails = false) }
                 val nextRoute = Routes.ActivityDetail(activity.rawId(), activity.walletId())
                 mainScreenEffect(MainScreenEffect.Navigate(nextRoute))
             }.onFailure { e ->
                 Logger.error(msg = "Activity not found", context = TAG)
                 toast(e)
-                _transactionSheet.update { it.copy(isLoadingDetails = false) }
             }
-        }
+        }.invokeOnCompletion { _transactionSheet.update { it.copy(isLoadingDetails = false) } }
     }
 
     fun onClickSendDetail() {
@@ -9552,15 +9550,13 @@ class AppViewModel @Inject constructor(
                 walletId = activityWalletId,
             ).onSuccess { activity ->
                 hideSheet()
-                _successSendUiState.update { it.copy(isLoadingDetails = false) }
                 val nextRoute = Routes.ActivityDetail(activity.rawId(), activity.walletId())
                 mainScreenEffect(MainScreenEffect.Navigate(nextRoute))
             }.onFailure { e ->
                 Logger.error(msg = "Activity not found", context = TAG)
                 toast(e)
-                _successSendUiState.update { it.copy(isLoadingDetails = false) }
             }
-        }
+        }.invokeOnCompletion { _successSendUiState.update { it.copy(isLoadingDetails = false) } }
     }
 
     private suspend fun sendOnchain(
@@ -10351,7 +10347,7 @@ class AppViewModel @Inject constructor(
                         testTag = "BTCPayConnectionErrorToast",
                     )
                 }
-        }
+        }.invokeOnCompletion { updateBTCPayConnectionSheet(setup) { it.copy(isConnecting = false) } }
     }
 
     private fun updateBTCPayConnectionSheet(

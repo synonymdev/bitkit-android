@@ -281,6 +281,7 @@ class SparkRepo @Inject constructor(
     private val sentDeposits = ConcurrentHashMap<String, SparkSentDeposit>()
 
     private val sentDepositsMutex = Mutex()
+    private val adoptMutex = Mutex()
 
     @Volatile
     private var hasRestoredSentDeposits = false
@@ -377,8 +378,11 @@ class SparkRepo @Inject constructor(
      * wipe that failed before it got to Spark left the wallet and its state in place, so that state stays.
      */
     private suspend fun adoptSession() {
-        if (wasWiped) forgetWallet()
-        wasWiped = false
+        // One at a time, so a second start can't drop what the first one restored for the new wallet.
+        adoptMutex.withLock {
+            if (wasWiped) forgetWallet()
+            wasWiped = false
+        }
         hasStarted = true
     }
 

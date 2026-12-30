@@ -130,13 +130,13 @@ class QuickPayRepo @Inject constructor(
     fun detach(session: QuickPaySession) {
         // Remove synchronously so a racing completion cannot claim delivery to a disposed UI
         sessionFlows.remove(session.id)
-        scope.launch { detachSession(session.id) }
+        walletSessions.launchIn(scope) { detachSession(session.id) }
     }
 
     fun detachAll() {
         val ids = sessionFlows.keys.toList()
         ids.forEach { sessionFlows.remove(it) }
-        scope.launch {
+        walletSessions.launchIn(scope) {
             ids.forEach { detachSession(it) }
         }
     }

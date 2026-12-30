@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import to.bitkit.data.WalletSession
 import to.bitkit.data.WalletSessionEnded
 import to.bitkit.utils.Logger
 
@@ -15,6 +16,8 @@ suspend inline fun <T> runSuspendCatching(crossinline block: suspend () -> T): R
         throw c
     } catch (e: WalletSessionEnded) {
         currentCoroutineContext().ensureActive()
+        // Also where a cancellation can't reach, such as in a block that always runs to its end.
+        WalletSession.requireCallerActive()
         Result.failure(e)
     } catch (e: Throwable) {
         Result.failure(e)
