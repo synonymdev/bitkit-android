@@ -384,7 +384,10 @@ internal class OnchainCoreSend(
      * none. A child whose inputs were not stored yet is left for a later call.
      */
     suspend fun cpfpLinks(wallet: OnchainWalletInterface): List<Pair<String, String>> =
-        wallet.listPendingBroadcasts().filter { it.kind == OnchainBroadcastKind.CPFP }.flatMap { child ->
+        wallet.listPendingBroadcasts().filter {
+            // One that was dropped pays for nothing
+            it.kind == OnchainBroadcastKind.CPFP && it.state != OnchainBroadcastState.DROPPED
+        }.flatMap { child ->
             val details = runSuspendCatching { stored(child.txid) }.getOrNull() ?: return@flatMap emptyList()
             val parent = details.inputs.map { it.txid.lowercase() }.distinct().singleOrNull()
             listOfNotNull(parent?.let { it to child.txid.lowercase() })

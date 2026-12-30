@@ -19,13 +19,19 @@ class OnchainAddressWaitTest {
         listOf(
             ready.copy(phase = OnchainWalletPhase.CatchingUp),
             ready.copy(syncedOnce = false),
-            ready.copy(importOwed = true),
+            ready.copy(scanOwed = true, importOwed = true),
             ready.copy(syncOwed = true),
             ready.copy(scanOwed = true),
         ).forEach {
             assertEquals(OnchainAddressWait.LOADING, it.addressWait(), "$it")
             assertEquals(OnchainAddressWait.FAILED, it.copy(isLastSyncFailed = true).addressWait(), "$it")
         }
+    }
+
+    @Test
+    fun `an import that is still owed after the scan holds no address back`() {
+        assertEquals(OnchainAddressWait.NONE, ready.copy(importOwed = true).addressWait())
+        assertEquals(OnchainAddressWait.LOADING, ready.copy(importOwed = true, syncOwed = true).addressWait())
     }
 
     @Test

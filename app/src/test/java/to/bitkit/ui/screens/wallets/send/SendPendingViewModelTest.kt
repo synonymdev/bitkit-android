@@ -42,6 +42,7 @@ import to.bitkit.onchain.OnchainWalletScanOwed
 import to.bitkit.onchain.OnchainWalletStarter
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.OnchainRecoveryFeeRate
 import to.bitkit.repositories.OnchainSendAbandonSyncError
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
@@ -743,6 +744,43 @@ class SendPendingViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         assertNull(sut.uiState.value.retryRefusal)
         assertEquals("no fee rate", sut.uiState.value.recoveryError)
+    }
+
+    @Test
+    fun `a retry starts above every transaction of the payment, and at the rate the wallet named`() = test {
+        val original = pendingOriginal().copy(candidateFeeRates = mapOf("cd".repeat(32) to 4uL))
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        assertNull(sut.uiState.value.retryFeeRate)
+        sut.initOnchain(original.txid, amount)
+        advanceUntilIdle()
+        assertEquals(5uL, sut.uiState.value.retryFeeRate)
+
+        // 2,001 sat per 1,000 weight units is a little more than 8 sat/vB
+        val tooLow = OnchainSendNotDispatchedError(OnchainWalletException.ReplacementFeeTooLow(2_001uL))
+        sut.retryOriginal(5uL) { _, _ -> Result.failure(tooLow) }
+        advanceUntilIdle()
+        assertEquals(9uL, sut.uiState.value.retryFeeRate)
+
+        // Another failure takes nothing back
+        sut.retryOriginal(9uL) { _, _ -> Result.failure(IllegalStateException("offline")) }
+        advanceUntilIdle()
+        assertEquals(9uL, sut.uiState.value.retryFeeRate)
+
+        sut.retryOriginal(20uL) { _, _ -> Result.success(OnchainSendOutcome.Unknown("ef".repeat(32))) }
+        advanceUntilIdle()
+        assertEquals(21uL, sut.uiState.value.retryFeeRate)
+    }
+
+    @Test
+    fun `a retry of everything starts from its own rate, and none above the highest rate`() = test {
+        val original = pendingOriginal()
+        val state = SendPendingUiState(recoveryAttempt = original.copy(isMaxAmount = true))
+        assertEquals(original.feeRateSatsPerVByte, state.retryFeeRate)
+        assertEquals(7uL, state.copy(namedFeeRate = 7uL).retryFeeRate)
+
+        val highest = OnchainRecoveryFeeRate.maximum
+        val atTheTop = SendPendingUiState(recoveryAttempt = original.copy(feeRateSatsPerVByte = highest))
+        assertEquals(highest, atTheTop.retryFeeRate)
     }
 
     @Test

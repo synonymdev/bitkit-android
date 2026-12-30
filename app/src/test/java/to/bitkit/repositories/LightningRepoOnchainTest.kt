@@ -20,7 +20,9 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
+import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.LightningBalance
 import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.PendingSweepBalance
@@ -133,7 +135,12 @@ class LightningRepoOnchainTest : BaseUnitTest() {
         }
     }
     private var ldkHandler: LdkHandler? = null
+    private val noNodeBalances = mock<BalanceDetails> {
+        on { lightningBalances } doReturn emptyList()
+        on { pendingBalancesFromChannelClosures } doReturn emptyList()
+    }
     private val lightningService = mock<LightningService> {
+        on { balances } doReturn noNodeBalances
         onBlocking { start(anyOrNull(), any()) } doSuspendableAnswer {
             step("node start")
             @Suppress("UNCHECKED_CAST")
@@ -239,15 +246,33 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `any other failure of the child's rate is not answered with a rate of the app`() = test {
+    fun `a child takes the app's fast rate itself when the fee of its parent is not known`() = test {
         val blocktank = coreService.blocktank
         whenever(blocktank.getFees()).thenReturn(Result.success(RATES))
         doSuspendableAnswer { throw OnchainWalletException.TransactionFeeUnknown() }
             .whenever(backend).cpfpFeeRate("parent")
 
+        assertEquals(RATES.fast.toULong(), sut.calculateCpfpFeeRate("parent").getOrThrow())
+
+        // The wallet cannot work out a rate for both from the app's rate either
+        doSuspendableAnswer { throw OnchainWalletException.FeeEstimateUnavailable() }
+            .whenever(backend).cpfpFeeRate("parent")
+        doSuspendableAnswer { throw OnchainWalletException.TransactionFeeUnknown() }
+            .whenever(backend).cpfpFeeRateForTarget(any(), any())
+
+        assertEquals(RATES.fast.toULong(), sut.calculateCpfpFeeRate("parent").getOrThrow())
+    }
+
+    @Test
+    fun `any other failure of the child's rate is not answered with a rate of the app`() = test {
+        val blocktank = coreService.blocktank
+        whenever(blocktank.getFees()).thenReturn(Result.success(RATES))
+        doSuspendableAnswer { throw OnchainWalletException.UneconomicalOutputs() }
+            .whenever(backend).cpfpFeeRate("parent")
+
         val error = sut.calculateCpfpFeeRate("parent").exceptionOrNull()
 
-        assertIs<OnchainWalletException.TransactionFeeUnknown>(error)
+        assertIs<OnchainWalletException.UneconomicalOutputs>(error)
         verify(backend, never()).cpfpFeeRateForTarget(any(), any())
     }
 
@@ -687,6 +712,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             { sut.pruneEmptyAddressTypesAfterRestore() },
         )
         for (call in calls) {
+            startNode()
             monitor("nativeSegwit", "taproot")
             loaded.clear()
             loaded += listOf(SEGWIT, TAPROOT)
@@ -879,7 +905,99 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
+    fun `no type is pruned while the node has a channel or does not tell, and the user can change them`() = test {
+        monitor("nativeSegwit", "taproot", "legacy")
+        loaded += listOf(TAPROOT, LEGACY)
+        val types = settings.value.addressTypesToMonitor
+
+        // The node does not run
+        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
+
+        startNode()
+        for (channels in listOf(listOf<ChannelDetails>(mock()), null)) {
+            whenever(lightningService.channels).thenReturn(channels)
+            assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
+        }
+        assertEquals(types, settings.value.addressTypesToMonitor)
+        assertEquals(emptyList(), steps)
+        assertTrue(sut.setMonitoring(LEGACY, enabled = false).isSuccess)
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+
+        // The last channel is gone
+        whenever(lightningService.channels).thenReturn(emptyList())
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `no type is pruned while money of a closed channel is on its way`() = test {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        val claim = mock<LightningBalance>()
+        val sweep = PendingSweepBalance.BroadcastAwaitingConfirmation("channel", 7u, "ABCD", 9_000uL)
+        val closing = listOf(
+            mock<BalanceDetails> {
+                on { lightningBalances } doReturn listOf(claim)
+                on { pendingBalancesFromChannelClosures } doReturn emptyList()
+            },
+            mock<BalanceDetails> {
+                on { lightningBalances } doReturn emptyList()
+                on { pendingBalancesFromChannelClosures } doReturn listOf(sweep)
+            },
+            null,
+        )
+        for (balances in closing) {
+            whenever(lightningService.balances).thenReturn(balances)
+            assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
+        }
+        // A close that begins while the wallet syncs
+        whenever(lightningService.balances).thenReturn(noNodeBalances, closing.first())
+        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
+        assertEquals(emptyList(), steps)
+
+        whenever(lightningService.balances).thenReturn(noNodeBalances)
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
+        assertEquals(listOf("nativeSegwit"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `the money of the last channel is looked for by a sync that began after it was gone`() = test {
+        startNode()
+        monitor("nativeSegwit", "taproot")
+        loaded += TAPROOT
+        // The first sync is one that already ran and does not know the close, the second one finds its money
+        var syncs = 0
+        whenever(starter.sync(any())).doSuspendableAnswer {
+            if (++syncs == 2) balances[TAPROOT] = 9_000uL
+            Result.success(Unit)
+        }
+
+        assertTrue(sut.pruneEmptyAddressTypesAfterRestore())
+
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
+    fun `no type is pruned after a sync that failed, and the user can change them during it`() = test {
+        startNode()
+        monitor("nativeSegwit", "taproot", "legacy")
+        loaded += listOf(TAPROOT, LEGACY)
+        var change: Result<Unit>? = null
+        whenever(starter.sync(any())).doSuspendableAnswer {
+            if (change == null) change = sut.setMonitoring(LEGACY, enabled = false)
+            Result.failure(AppError("offline"))
+        }
+
+        assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
+
+        assertTrue(assertNotNull(change).isSuccess)
+        assertEquals(listOf("nativeSegwit", "taproot"), settings.value.addressTypesToMonitor)
+    }
+
+    @Test
     fun `no type is pruned before the history is complete, and the caller asks again`() = test {
+        startNode()
         monitor("nativeSegwit", "taproot")
         whenever(starter.isHistoryComplete()).thenReturn(false)
         assertFalse(sut.pruneEmptyAddressTypesAfterRestore())
@@ -893,6 +1011,7 @@ class LightningRepoOnchainTest : BaseUnitTest() {
 
     @Test
     fun `pruning keeps what the settings gained meanwhile, and nothing changes the types beside it`() = test {
+        startNode()
         monitor("nativeSegwit", "taproot", "legacy")
         loaded += listOf(TAPROOT, LEGACY)
         var change: Result<Unit>? = null
@@ -1244,6 +1363,19 @@ class LightningRepoOnchainTest : BaseUnitTest() {
             whenever(backend.totalFee(any(), any(), any(), anyOrNull())).doSuspendableAnswer { throw refusal }
             assertNull(sut.determineUtxosToSpend(1_000uL, 10uL, ADDRESS))
         }
+    }
+
+    @Test
+    fun `coins that cannot be picked are the wallet's choice, and a send that was left picks none`() = test {
+        settings.value = settings.value.copy(
+            coinSelectAuto = true,
+            coinSelectPreference = CoinSelectionPreference.Consolidate,
+        )
+        doSuspendableAnswer { throw OnchainWalletException.Connection("refused") }.whenever(backend).spendableOutputs()
+        assertNull(sut.determineUtxosToSpend(1_000uL, 10uL, ADDRESS))
+
+        doSuspendableAnswer { throw CancellationException("left") }.whenever(backend).spendableOutputs()
+        assertFailsWith<CancellationException> { sut.determineUtxosToSpend(1_000uL, 10uL, ADDRESS) }
     }
 
     // endregion

@@ -79,10 +79,10 @@ data class OnchainReadinessState(
 
     /**
      * Every address that was ever used is known, so an address type without a balance is really empty. Only an open
-     * wallet that synced can say so.
+     * wallet that synced can say so. An import that is owed comes with a scan, and after the scan it adds nothing here.
      */
     val isHistoryComplete: Boolean
-        get() = phase == OnchainWalletPhase.Ready && syncedOnce && !scanOwed && !importOwed
+        get() = phase == OnchainWalletPhase.Ready && syncedOnce && !scanOwed
 
     companion object {
         /** Before the first open in this run of the app: nothing is known, so nothing counts as done. */

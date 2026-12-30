@@ -77,8 +77,10 @@ class OnchainWaitTest {
             ready.copy(phase = OnchainWalletPhase.Unavailable(OnchainUnavailableCause.OTHER)),
             ready.copy(syncedOnce = false),
             ready.copy(scanOwed = true),
-            ready.copy(importOwed = true),
+            ready.copy(scanOwed = true, importOwed = true),
         ).forEach { assertFalse(it.isHistoryComplete, "$it") }
+        // Its server may never answer, and the scan found what it would have told
+        assertTrue(ready.copy(importOwed = true).isHistoryComplete)
     }
 
     @Test

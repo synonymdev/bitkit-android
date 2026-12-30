@@ -9,6 +9,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -19,12 +20,17 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.ProfileRemovalScope
+import to.bitkit.data.ProfileRemovalState
+import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchOnlyAccountStore
@@ -44,6 +50,7 @@ import to.bitkit.repositories.WatchOnlyAccountsWork
 import to.bitkit.services.AppForeground
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.InMemoryDataStore
 import to.bitkit.utils.ServiceError
 import java.io.IOException
 import kotlin.test.assertEquals
@@ -60,6 +67,7 @@ import kotlin.time.ExperimentalTime
 @OptIn(ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     private companion object {
+        const val RESET = "00000000-0000-0000-0000-000000000001"
         const val OTHER_SERVER = "tcp://other:50001"
         val DONE = OnchainWalletFacts(
             syncedOnce = true,
@@ -88,12 +96,17 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     private var runningImport: Hold? = null
     private var onImport: () -> Unit = {}
     private var onRaise: () -> Unit = {}
+    private var syncForCancel: suspend () -> Unit = {}
     private val types = mutableListOf(AddressType.P2WPKH)
     private val watched = mutableListOf<OnchainAccount>()
 
     private val wallet = mock<OnchainWalletService>()
     private val walletState = MutableStateFlow(WalletState())
-    private val walletRepo = mock<WalletRepo> { on { walletState } doReturn this@OnchainWalletStarterTest.walletState }
+    private val walletRepo = mock<WalletRepo> {
+        on { walletState } doReturn this@OnchainWalletStarterTest.walletState
+        on { walletExists() } doAnswer { isSeedThere }
+    }
+    private var isSeedThere = true
     private val restoring = MutableStateFlow(false)
     private val backupRepo = mock<BackupRepo> { on { restoreInProgress } doReturn restoring }
     private val network = MutableStateFlow(ConnectivityState.CONNECTED)
@@ -101,6 +114,8 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     private val foreground = AppForeground()
     private val nodeService = NodeServiceFgState()
     private val keychain = mock<Keychain>()
+    private val removalData = spy(InMemoryDataStore(ProfileRemovalState()))
+    private val profileRemoval = ProfileRemovalStore(removalData)
     private val settings = MutableStateFlow(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
     private val settingsStore = mock<SettingsStore> { on { data } doReturn settings }
     private val watchOnlyAccountStore = mock<WatchOnlyAccountStore>()
@@ -133,6 +148,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
             appForeground = foreground,
             nodeServiceFgState = nodeService,
             keychain = keychain,
+            profileRemovalStore = profileRemoval,
             settingsStore = settingsStore,
             watchOnlyAccountStore = watchOnlyAccountStore,
             watchOnlyAccountRepo = { watchOnlyAccountRepo },
@@ -148,6 +164,10 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(wallet.openWalletIndex).thenAnswer { openIndex }
         whenever(wallet.setSyncOwedHandler(any())).thenAnswer {
             onRaise = it.getArgument(0)
+            Unit
+        }
+        whenever(wallet.setSyncHandler(any())).thenAnswer {
+            syncForCancel = it.getArgument(0)
             Unit
         }
         whenever { wallet.open(any()) }.doSuspendableAnswer {
@@ -390,6 +410,79 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.setWiping(false)
         settle()
         assertEquals(0, openIndex)
+    }
+
+    @Test
+    fun `nothing opens or syncs while a reset is pending, and the end of the reset opens`() = starterTest {
+        profileRemoval.withAccess(RESET, ProfileRemovalScope.WALLET_WIPE) { profileRemoval.begin(RESET) }
+        givenStarted()
+
+        sut.ensureOpen()
+        sut.retry()
+        assertIs<OnchainWalletNotOpen>(sut.sync(OnchainSyncReason.PULL_TO_REFRESH).exceptionOrNull())
+        advance(5.minutes)
+        assertEquals(emptyList(), calls)
+
+        sut.setWiping(true)
+        profileRemoval.withAccess(RESET, ProfileRemovalScope.WALLET_WIPE) { profileRemoval.complete(RESET) }
+        sut.setWiping(false)
+        settle()
+        assertEquals(1, count("open"))
+        assertTrue(count("sync") > 0)
+    }
+
+    @Test
+    fun `an open wallet neither syncs nor scans while a reset is pending`() = starterTest {
+        givenStarted()
+        calls.clear()
+        facts = OWING
+        profileRemoval.withAccess(RESET, ProfileRemovalScope.WALLET_WIPE) { profileRemoval.begin(RESET) }
+
+        assertIs<OnchainWalletNotOpen>(sut.sync(OnchainSyncReason.PULL_TO_REFRESH).exceptionOrNull())
+        assertFalse(sut.isHistoryComplete())
+        advance(5.minutes)
+
+        assertEquals(emptyList(), calls)
+    }
+
+    @Test
+    fun `a reset that cannot be read counts as pending, and the wallet opens once it can`() = starterTest {
+        whenever(removalData.data).thenReturn(flow { throw IOException("disk") })
+        givenStarted()
+        advance(5.minutes)
+        assertEquals(emptyList(), calls)
+
+        whenever(removalData.data).thenReturn(MutableStateFlow(ProfileRemovalState()))
+        sut.ensureOpen()
+        assertEquals(1, count("open"))
+    }
+
+    @Test
+    fun `the removal of a profile alone holds nothing back`() = starterTest {
+        profileRemoval.withAccess(RESET, ProfileRemovalScope.PROFILE) { profileRemoval.begin(RESET) }
+        givenStarted()
+
+        assertEquals(1, count("open"))
+        assertTrue(count("sync") > 0)
+    }
+
+    @Test
+    fun `the sync before a cancel is a round like any other, and its failure reaches the cancel`() = starterTest {
+        givenStarted()
+        calls.clear()
+        var rounds = 0
+        val collecting = launch { sut.rounds.collect { rounds++ } }
+        settle()
+
+        syncForCancel()
+        settle()
+        assertEquals(listOf("sync"), calls)
+        assertEquals(1, rounds)
+
+        syncError = IOException("refused")
+        assertIs<IOException>(runCatching { syncForCancel() }.exceptionOrNull())
+        assertTrue(state().isLastSyncFailed)
+        collecting.cancelAndJoin()
     }
 
     @Test
@@ -1225,6 +1318,20 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         settle()
         assertEquals(2, count("open"))
         assertTrue(state().canSend)
+    }
+
+    @Test
+    fun `the end of a wipe opens no wallet whose seed is gone, also before the state says so`() = starterTest {
+        givenStarted()
+        calls.clear()
+        sut.setWiping(true)
+        openIndex = null
+        isSeedThere = false
+        sut.setWiping(false)
+        settle()
+
+        assertEquals(emptyList(), calls)
+        assertEquals(OnchainReadinessState.NOT_OPENED, state())
     }
 
     @Test

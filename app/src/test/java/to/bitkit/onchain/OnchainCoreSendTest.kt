@@ -780,16 +780,19 @@ class OnchainCoreSendTest : BaseUnitTest() {
         val child = "c1".repeat(32)
         val unreadable = "c2".repeat(32)
         val mixed = "c3".repeat(32)
+        val dropped = "c4".repeat(32)
         wallet.rows = listOf(
             coreRow(child.uppercase(), OnchainBroadcastState.ACCEPTED, kind = OnchainBroadcastKind.CPFP),
             coreRow(unreadable, OnchainBroadcastState.UNKNOWN, kind = OnchainBroadcastKind.CPFP),
             coreRow(mixed, OnchainBroadcastState.ACCEPTED, kind = OnchainBroadcastKind.CPFP),
+            coreRow(dropped, OnchainBroadcastState.DROPPED, kind = OnchainBroadcastKind.CPFP),
             coreRow(SECOND, OnchainBroadcastState.ACCEPTED, kind = OnchainBroadcastKind.SEND),
         )
         storedDetails[child] = OnchainStoredTransaction(
             inputs = listOf(COIN, OnchainOutpoint(COIN.txid, 1u)),
             outputs = emptyList(),
         )
+        storedDetails[dropped] = OnchainStoredTransaction(inputs = listOf(OTHER_COIN), outputs = emptyList())
         // bitkit-core builds a child from one parent's outputs: one with inputs of several is linked to none.
         storedDetails[mixed] = OnchainStoredTransaction(inputs = listOf(COIN, OTHER_COIN), outputs = emptyList())
         stored(SECOND, COIN)
