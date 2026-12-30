@@ -63,6 +63,7 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.spy
@@ -871,6 +872,8 @@ class PaykitLivePaymentRailsTest {
         assertEquals(PaykitRailPayment.Status.SUCCEEDED, payment?.status)
         assertEquals("preimage", payment?.preimage)
         assertEquals(LightningRail.Spark, payment?.rail)
+        verify(repo, never()).paidNodeSend(any())
+        verify(repo, never()).listPaymentsOrNull()
     }
 
     @Test
@@ -885,6 +888,10 @@ class PaykitLivePaymentRailsTest {
         val payment = rails(repo).lightningPayment(HASH, LightningRail.Spark)
 
         assertEquals(PaykitRailPayment.Status.SUCCEEDED, payment?.status)
+        val order = inOrder(repo)
+        order.verify(repo).sparkLightningSend(HASH)
+        order.verify(repo).listPaymentsOrNull()
+        order.verify(repo).sparkLightningSend(HASH)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
