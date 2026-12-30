@@ -120,10 +120,6 @@ class WalletViewModel @Inject constructor(
     /** A start asked for while another ran, guarded by [startLock]; it runs when that one yields to a stop. */
     private var isStartQueued = false
 
-    /** Whether the migration's own node start ended, started or not; none may run alongside it before. */
-    @Volatile
-    private var hasMigrationStartEnded = false
-
     /** Whether the app left the screen since its last foreground start; Android then blocks its network. */
     @Volatile
     private var isStopRequested = false
@@ -147,7 +143,6 @@ class WalletViewModel @Inject constructor(
     private val _isRNMigrationUnavailable = MutableStateFlow(false)
     val isRNMigrationUnavailable = _isRNMigrationUnavailable.asStateFlow()
 
-    val isShowingMigrationLoading: StateFlow<Boolean> = migrationService.isShowingMigrationLoading
     val isWiping: StateFlow<Boolean> = backupRepo.isWiping
 
     private val _restoreState = MutableStateFlow<RestoreState>(RestoreState.Initial)
@@ -388,19 +383,12 @@ class WalletViewModel @Inject constructor(
             if (state == ConnectivityState.CONNECTED && _isCheckingRNMigration.value) {
                 checkAndPerformRNMigration()
             } else if (state == ConnectivityState.CONNECTED && pendingWalletStart) {
-                val isChecked = migrationService.isMigrationChecked()
-                if (!isChecked && migrationService.hasRNWalletData()) {
-                    pendingWalletStart = false
-                    Logger.info("Network restored, retrying RN migration...", context = TAG)
-                    checkAndPerformRNMigration()
-                } else {
-                    // A network that drops again cancels the wait and keeps the start pending.
-                    delay(startRetryBackoff())
-                    // In the background the start is left to the next foreground.
-                    if (isStopRequested) return@collectLatest
-                    Logger.info("Network restored, retrying wallet start...", context = TAG)
-                    launchStart()
-                }
+                // A network that drops again cancels the wait and keeps the start pending.
+                delay(startRetryBackoff())
+                // In the background the start is left to the next foreground.
+                if (isStopRequested) return@collectLatest
+                Logger.info("Network restored, retrying wallet start...", context = TAG)
+                launchStart()
             }
         }
     }
@@ -418,46 +406,32 @@ class WalletViewModel @Inject constructor(
     }
 
     private fun checkAndPerformRNMigration() = viewModelScope.launch(bgDispatcher) {
-        val startMigratedWallet = rnMigrationMutex.withLock {
+        rnMigrationMutex.withLock {
             wipeCoordinator.state.first { !it.isGateUp }
             _isRNMigrationUnavailable.update { false }
             runSuspendCatching { checkAndMigrateRNWallet() }.onFailure {
                 _isRNMigrationUnavailable.update { _isCheckingRNMigration.value }
                 Logger.warn("Failed to check RN migration admission", it, context = TAG)
-            }.getOrDefault(false)
-        }
-        if (!startMigratedWallet) return@launch
-        runSuspendCatching {
-            if (!isNetworkConnected()) {
-                Logger.warn("Network offline, dismissing loader and skipping wallet start", context = TAG)
-                migrationService.setShowingMigrationLoading(false)
-                pendingWalletStart = true
-                return@runSuspendCatching
             }
-            startNode(0)
-            hasMigrationStartEnded = true
-            // The loader's foreground may have come before this start ended and done nothing. On screen this
-            // runs a start that yielded and cancels a stop the loader's background deferred meanwhile, which
-            // would stop the node this started; a running node's start is skipped.
-            if (isAppOnScreen()) start()
-        }.onFailure { handleRNMigrationFailure(it) }
+        }
     }
 
-    private suspend fun checkAndMigrateRNWallet(): Boolean {
-        if (!_isCheckingRNMigration.value || walletRepo.checkWalletAvailable().isFailure) return false
+    // The import starts no node: the wallet screen, which shows next, does it as on every launch
+    private suspend fun checkAndMigrateRNWallet() {
+        if (!_isCheckingRNMigration.value || walletRepo.checkWalletAvailable().isFailure) return
         if (migrationService.isMigrationChecked()) {
             loadCacheIfWalletExists()
             _isCheckingRNMigration.update { false }
-            return false
+            return
         }
         if (migrationService.hasNativeWalletData() || !migrationService.hasRNWalletData()) {
             migrationService.markMigrationChecked()
             loadCacheIfWalletExists()
             _isCheckingRNMigration.update { false }
-            return false
+            return
         }
         var migrationStarted = false
-        return runSuspendCatching {
+        runSuspendCatching {
             connectionRecovery.withIdentityChange(
                 isStillNeeded = {
                     walletRepo.checkWalletAvailable().getOrThrow()
@@ -467,36 +441,22 @@ class WalletViewModel @Inject constructor(
             ) {
                 walletRepo.checkWalletAvailable().getOrThrow()
                 migrationStarted = true
-                migrationService.setShowingMigrationLoading(true)
                 Logger.info("RN wallet data found, starting migration...", context = TAG)
-                try {
-                    migrationService.migrateFromReactNative()
-                } catch (error: CancellationException) {
-                    // A wipe ended the import, so its screen ends too
-                    migrationService.setShowingMigrationLoading(false)
-                    throw error
-                }
+                migrationService.migrateFromReactNative()
             }
             walletRepo.setWalletExistsState()
             walletExists = walletRepo.walletExists()
             loadCacheIfWalletExists()
             _isCheckingRNMigration.update { false }
-            if (!walletExists) migrationService.setShowingMigrationLoading(false)
-            walletExists
         }.onFailure {
-            if (migrationStarted) {
-                handleRNMigrationFailure(it)
-            } else {
-                throw it
-            }
-        }.getOrDefault(false)
+            if (migrationStarted) handleRNMigrationFailure(it) else throw it
+        }
     }
 
     private suspend fun handleRNMigrationFailure(error: Throwable) {
         if (walletRepo.checkWalletAvailable().isFailure) return
         Logger.error("RN migration failed", error, context = TAG)
         migrationService.markMigrationChecked()
-        migrationService.setShowingMigrationLoading(false)
         _isCheckingRNMigration.update { false }
         ToastEventBus.send(
             type = Toast.ToastType.ERROR,
@@ -749,17 +709,6 @@ class WalletViewModel @Inject constructor(
         launchStart(walletIndex)
     }
 
-    /**
-     * Starts the node a migration left unstarted, as its start does when the app is off screen. The migration loader
-     * hides the wallet screen whose foreground starts the node, so the loader calls this on each of its own.
-     */
-    fun startAfterMigration() {
-        if (!hasMigrationStartEnded) return
-        // Also with the node running: this cancels the stop the loader's background deferred, and a running
-        // node's start is skipped.
-        start()
-    }
-
     private fun launchStart(walletIndex: Int = 0, isYieldRelaunch: Boolean = false) {
         if (!walletExists) return
         synchronized(startLock) {
@@ -783,10 +732,6 @@ class WalletViewModel @Inject constructor(
                 if (!isNetworkConnected()) {
                     Logger.warn("Network offline, skipping wallet start", context = TAG)
                     pendingWalletStart = true
-
-                    if (migrationService.isShowingMigrationLoading.value) {
-                        migrationService.setShowingMigrationLoading(false)
-                    }
                     return@launch
                 }
 

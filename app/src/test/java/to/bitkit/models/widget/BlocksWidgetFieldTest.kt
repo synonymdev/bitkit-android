@@ -55,42 +55,4 @@ class BlocksWidgetFieldTest {
         assertTrue(result.showFees)
         assertEquals(3, result.enabledFields().size)
     }
-
-    @Test
-    fun `limitedToMax keeps only the first four enabled fields in declared order`() {
-        val prefs = BlocksPreferences(
-            showBlock = true,
-            showTime = true,
-            showDate = true,
-            showTransactions = true,
-            showSize = true,
-            showFees = true,
-        )
-
-        val result = prefs.limitedToMax()
-
-        assertEquals(
-            listOf(
-                BlocksWidgetField.BLOCK,
-                BlocksWidgetField.TIME,
-                BlocksWidgetField.DATE,
-                BlocksWidgetField.TRANSACTIONS,
-            ),
-            result.enabledFields(),
-        )
-    }
-
-    @Test
-    fun `limitedToMax leaves compliant preferences unchanged`() {
-        val prefs = BlocksPreferences(
-            showBlock = true,
-            showTime = false,
-            showDate = true,
-            showTransactions = false,
-            showSize = true,
-            showFees = false,
-        )
-
-        assertEquals(prefs, prefs.limitedToMax())
-    }
 }

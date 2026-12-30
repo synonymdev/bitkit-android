@@ -654,8 +654,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(onchainWallet).wipe(0)
         inOrder.verify(lightningRepo).wipeStorage(0)
         inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
-        inOrder.verify(migrationService).setNeedsPostMigrationSync(false)
-        inOrder.verify(migrationService).cleanupAfterMigration()
+        inOrder.verify(migrationService).clearObsoleteMigrationData()
         inOrder.verify(watchLinkRepo).forget()
         inOrder.verify(usdtRepo).wipe(any())
         inOrder.verify(keychain).wipe(retainedKeys)
@@ -1327,30 +1326,16 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         val inOrder = inOrder(migrationService, keychain)
-        inOrder.verify(migrationService).setNeedsPostMigrationSync(false)
-        inOrder.verify(migrationService).cleanupAfterMigration()
+        inOrder.verify(migrationService).clearObsoleteMigrationData()
         inOrder.verify(keychain).wipe(retainedKeys)
     }
 
     @Test
     fun `migration cleanup failure keeps the wipe pending without erasing credentials`() = runTest {
-        whenever { migrationService.cleanupAfterMigration() }.thenThrow(IllegalStateException("clear failed"))
+        whenever { migrationService.clearObsoleteMigrationData() }.thenThrow(IllegalStateException("clear failed"))
         val result = sut.invoke(resetWalletState = {}, onSuccess = { onWipeCalled = true })
         assertTrue(result.isFailure)
         assertNotNull(profileRemovalStore.pendingAttempt())
-        verify(migrationService).setNeedsPostMigrationSync(false)
-        verify(migrationService, never()).markMigrationChecked()
-        verify(keychain, never()).wipe(any())
-        assertFalse(onWipeCalled)
-    }
-
-    @Test
-    fun `migration flag refusal keeps the wipe pending without clearing migration data`() = runTest {
-        whenever { migrationService.setNeedsPostMigrationSync(false) }.thenThrow(IllegalStateException("flag failed"))
-        val result = sut.invoke(resetWalletState = {}, onSuccess = { onWipeCalled = true })
-        assertTrue(result.isFailure)
-        assertNotNull(profileRemovalStore.pendingAttempt())
-        verify(migrationService, never()).cleanupAfterMigration()
         verify(migrationService, never()).markMigrationChecked()
         verify(keychain, never()).wipe(any())
         assertFalse(onWipeCalled)

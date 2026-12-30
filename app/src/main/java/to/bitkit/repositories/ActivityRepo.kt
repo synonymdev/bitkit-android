@@ -1115,15 +1115,6 @@ class ActivityRepo @Inject constructor(
         }
     }
 
-    suspend fun markAllUnseenActivitiesAsSeen(startedBefore: ULong? = null): Result<Unit> = withContext(bgDispatcher) {
-        runCatching {
-            coreService.activity.markAllUnseenActivitiesAsSeen(startedBefore)
-            notifyActivitiesChanged()
-        }.onFailure {
-            Logger.error("Failed to mark all activities as seen: $it", it, context = TAG)
-        }
-    }
-
     // MARK: - Debug Methods
 
     /**

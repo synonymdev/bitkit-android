@@ -194,8 +194,7 @@ class WipeWalletUseCase @Inject constructor(
         requiredStep(WipeStep.ONCHAIN_WALLET) { onchainWallet.wipe(walletIndex) }
         requiredStep(WipeStep.LDK_STORAGE) { lightningRepo.wipeStorage(walletIndex).getOrThrow() }
         pubkySwapsRouteRepo.resetForWipe()
-        migrationService.setNeedsPostMigrationSync(false)
-        migrationService.cleanupAfterMigration()
+        migrationService.clearObsoleteMigrationData()
         // The paired watch is told to unpair while the link keys exist, on a resumed wipe too, which skips the remote
         // cleanup. It keeps its own wallet: it is never erased because the phone's wallet went.
         step("unpair watch") { watchLinkRepo.get().forget() }

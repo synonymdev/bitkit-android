@@ -309,11 +309,9 @@
     <string name="lightning__conn_onboarding_button">Aan de slag</string>
     <string name="lightning__conn_onboarding_text">Stel je uitgavenbalans in om te genieten van directe en goedkope transacties met vrienden, familie en winkels.</string>
     <string name="lightning__conn_onboarding_title">Lightning\n&lt;accent&gt;betalingen&lt;/accent&gt;\ninschakelen</string>
-    <string name="migration__description">Even geduld terwijl je oude wallet-gegevens migreren naar deze nieuwe Bitkit-versie. Dit duurt meestal minder dan een minuut.</string>
     <string name="migration__nav_title">Wallet-migratie</string>
     <string name="migration__passphrase_unreadable">Je bitcoin is veilig, maar Bitkit kon de wachtwoordzin van je oude wallet niet lezen. Herstel je wallet met je herstelzin en je wachtwoordzin.</string>
     <string name="migration__status_error">De migratiestatus van de wallet is niet beschikbaar. Probeer het opnieuw voordat je doorgaat.</string>
-    <string name="migration__title">WALLET\n&lt;accent&gt;MIGREREN&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Notificatiekanaal voor Lightning node voorgrondservice</string>
     <string name="notification__channel_node__name">Lightning node notificatie</string>
     <string name="notification__received__body_amount">%s ontvangen</string>
@@ -1465,8 +1463,6 @@
     <string name="lightning__transfer_unavailable__nav_title">Overboeking niet beschikbaar</string>
     <string name="lightning__transfer_unavailable__text">Overboekingen naar je bestedingssaldo zijn momenteel niet beschikbaar. Probeer het later opnieuw.</string>
     <string name="lightning__transfer_unavailable__title">Overboeking\n&lt;accent&gt;niet beschikbaar&lt;/accent&gt;</string>
-    <string name="migration__network_required_msg">Zorg voor een stabiele internetverbinding. Gegevens kunnen onjuist worden weergegeven terwijl er verbinding wordt gemaakt.</string>
-    <string name="migration__network_required_title">Netwerkproblemen gedetecteerd</string>
     <string name="onboarding__restore_seedqr_error">Deze QR-code bevat geen geldige SeedQR van 12 woorden.</string>
     <string name="other__connection_issues_explain">Het lijkt erop dat u niet verbonden bent. Controleer uw verbinding. Bitkit probeert om de paar seconden opnieuw verbinding te maken.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Verbindings&lt;/accent&gt;\nproblemen</string>

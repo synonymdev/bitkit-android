@@ -136,7 +136,6 @@ class WalletViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(lightningRepo.stop()).thenReturn(Result.success(Unit))
         whenever(migrationService.isMigrationChecked()).thenReturn(true)
-        whenever(migrationService.isShowingMigrationLoading).thenReturn(MutableStateFlow(false))
         whenever { backupRepo.hasPendingWalletRestore() }.thenReturn(false)
         whenever(connectivityRepo.isOnline).thenReturn(isOnline)
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
@@ -2035,18 +2034,16 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an import that a wipe ends leaves no migration screen`() = test {
+    fun `an import that a wipe ends is not marked as done`() = test {
         whenever(migrationService.isMigrationChecked()).thenReturn(false)
         whenever(migrationService.hasRNWalletData()).thenReturn(true)
         whenever(migrationService.migrateFromReactNative()).doSuspendableAnswer { awaitCancellation() }
         val importing = createViewModel()
         advanceUntilIdle()
         assertTrue(importing.isCheckingRNMigration.value)
-        verify(migrationService, never()).setShowingMigrationLoading(false)
 
         connectionRecovery.takeOverIdentity(30.seconds) { }
 
-        verify(migrationService).setShowingMigrationLoading(false)
         verify(migrationService, never()).markMigrationChecked()
     }
 
@@ -2264,166 +2261,50 @@ class WalletViewModelTest : BaseUnitTest() {
         verify(testWalletRepo, never()).refreshBip21()
     }
 
-    private suspend fun stubRnMigration() {
+    @Test
+    fun `an import starts no node, and the wallet screen after it does`() = test {
+        whenever(migrationService.isMigrationChecked()).thenReturn(false)
+        whenever(migrationService.hasRNWalletData()).thenReturn(true)
+        val finishImport = CompletableDeferred<Unit>()
+        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer { finishImport.await() }
+        stubSuccessfulNodeStart(lightningRepo)
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+        assertTrue(viewModel.isCheckingRNMigration.value)
+
+        stubWalletExists()
+        finishImport.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(viewModel.isCheckingRNMigration.value)
+        assertTrue(viewModel.walletExists)
+        verifyNodeNotStarted(lightningRepo)
+
+        viewModel.start()
+        advanceUntilIdle()
+
+        verify(onchainStarter).ensureOpen(0)
+        verifyNodeStarts(1)
+    }
+
+    @Test
+    fun `an import without a network still ends at the wallet, whose start waits for the network`() = test {
         whenever(migrationService.isMigrationChecked()).thenReturn(false)
         whenever(migrationService.hasRNWalletData()).thenReturn(true)
         stubWalletExists()
         stubSuccessfulNodeStart(lightningRepo)
-    }
+        isOnline.value = ConnectivityState.DISCONNECTED
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+        assertFalse(viewModel.isCheckingRNMigration.value)
 
-    private fun migratingViewModel() = WalletViewModel(
-        context = context,
-        bgDispatcher = testDispatcher,
-        walletRepo = walletRepo,
-        lightningRepo = lightningRepo,
-        settingsStore = settingsStore,
-        backupRepo = backupRepo,
-        blocktankRepo = blocktankRepo,
-        pubkyRepo = pubkyRepo,
-        migrationService = migrationService,
-        connectivityRepo = connectivityRepo,
-        connectionRecovery = connectionRecovery,
-        wipeCoordinator = wipeCoordinator,
-        pubkySwapsRouteRepo = pubkySwapsRouteRepo,
-        nodeServiceFgState = nodeServiceFgState,
-        sparkRepo = sparkRepo,
-        onchainStarter = onchainStarter,
-    )
-
-    // The migration loader hides the wallet screen, so that screen's foreground cannot start the node
-    @Test
-    fun `rn local migration start left off screen runs on the loader's next foreground`() = test {
-        stubRnMigration()
-        App.currentActivity?.onActivityStopped(activity)
-
-        val viewModel = migratingViewModel()
+        viewModel.start()
         advanceUntilIdle()
         verifyNodeNotStarted(lightningRepo)
 
-        App.currentActivity?.onActivityStarted(activity)
-        viewModel.startAfterMigration()
+        isOnline.value = ConnectivityState.CONNECTED
         advanceUntilIdle()
 
         verifyNodeStarts(1)
-    }
-
-    @Test
-    fun `rn local migration start left off screen twice runs on the loader's foreground after`() = test {
-        stubRnMigration()
-        App.currentActivity?.onActivityStopped(activity)
-        val viewModel = migratingViewModel()
-        advanceUntilIdle()
-        var prepared = 0
-        whenever { onchainStarter.compareServer() }.thenAnswer {
-            if (++prepared == 1) App.currentActivity?.onActivityStopped(activity)
-        }
-
-        App.currentActivity?.onActivityStarted(activity)
-        viewModel.startAfterMigration()
-        advanceUntilIdle()
-        verifyNodeNotStarted(lightningRepo)
-
-        App.currentActivity?.onActivityStarted(activity)
-        viewModel.startAfterMigration()
-        advanceUntilIdle()
-
-        verifyNodeStarts(1)
-    }
-
-    @Test
-    fun `the loader's foreground starts nothing while the rn local migration runs`() = test {
-        stubRnMigration()
-        val finishMigration = CompletableDeferred<Unit>()
-        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer { finishMigration.await() }
-
-        val viewModel = migratingViewModel()
-        advanceUntilIdle()
-        viewModel.startAfterMigration()
-        advanceUntilIdle()
-
-        verifyNodeNotStarted(lightningRepo)
-        verify(lightningRepo, never()).cancelPendingStop()
-
-        finishMigration.complete(Unit)
-        advanceUntilIdle()
-
-        // The migration's own start, then the one after it on screen, which the repo skips for a running node.
-        verifyNodeStarts(2)
-    }
-
-    // The loader hides the wallet screen, so the loader's own background requests the stop
-    @Test
-    fun `rn local migration start yields to the loader's background stop and runs on its next foreground`() = test {
-        stubRnMigration()
-        val finishMigration = CompletableDeferred<Unit>()
-        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer { finishMigration.await() }
-        val viewModel = migratingViewModel()
-        var prepared = 0
-        whenever { onchainStarter.compareServer() }.thenAnswer {
-            if (++prepared == 1) {
-                App.currentActivity?.onActivityStopped(activity)
-                viewModel.stop()
-            }
-        }
-
-        finishMigration.complete(Unit)
-        advanceUntilIdle()
-
-        verifyNodeNotStarted(lightningRepo)
-        verify(lightningRepo).stopDebounced()
-
-        App.currentActivity?.onActivityStarted(activity)
-        viewModel.startAfterMigration()
-        advanceUntilIdle()
-
-        verifyNodeStarts(1)
-    }
-
-    // The stop the loader's background deferred would otherwise fire on screen and stop the running node
-    @Test
-    fun `the loader's foreground cancels its background stop when the node is running`() = test {
-        stubRnMigration()
-        val viewModel = migratingViewModel()
-        advanceUntilIdle()
-        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
-
-        viewModel.stop()
-        viewModel.startAfterMigration()
-        advanceUntilIdle()
-
-        inOrder(lightningRepo) {
-            verify(lightningRepo).stopDebounced()
-            verify(lightningRepo).cancelPendingStop()
-        }
-        verify(lightningRepo, never()).stop()
-    }
-
-    // That foreground comes before the migration's start ends, so it cannot cancel the stop itself
-    @Test
-    fun `rn local migration start that succeeds cancels a loader stop requested while it ran`() = test {
-        stubRnMigration()
-        val finishMigration = CompletableDeferred<Unit>()
-        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer { finishMigration.await() }
-        val viewModel = migratingViewModel()
-        var starts = 0
-        whenever(lightningRepo.startAny()).doSuspendableAnswer {
-            // Only the migration's own start: a later one would ask for the next and never end.
-            if (starts++ == 0) {
-                viewModel.stop()
-                viewModel.startAfterMigration()
-            }
-            lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
-            Result.success(Unit)
-        }
-
-        finishMigration.complete(Unit)
-        advanceUntilIdle()
-
-        inOrder(lightningRepo) {
-            verify(lightningRepo).stopDebounced()
-            verify(lightningRepo).cancelPendingStop()
-        }
-        verify(lightningRepo, never()).stop()
     }
 
     private suspend fun stubSuccessfulNodeStart(repo: LightningRepo) {

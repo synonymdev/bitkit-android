@@ -305,11 +305,9 @@
     <string name="lightning__conn_onboarding_button">Ξεκινήστε</string>
     <string name="lightning__conn_onboarding_text">Ρυθμίστε το υπόλοιπο δαπανών σας για να απολαύσετε άμεσες και φθηνές συναλλαγές με φίλους, οικογένεια και εμπόρους.</string>
     <string name="lightning__conn_onboarding_title">Ενεργοποίηση\nLightning\n&lt;accent&gt;πληρωμών&lt;/accent&gt;</string>
-    <string name="migration__description">Περίμενε όσο τα παλιά δεδομένα του πορτοφολιού μεταφέρονται σε αυτή τη νέα έκδοση του Bitkit. Αυτό συνήθως διαρκεί λιγότερο από ένα λεπτό.</string>
     <string name="migration__nav_title">Μετάβαση πορτοφολιού</string>
     <string name="migration__passphrase_unreadable">Τα bitcoin σου είναι ασφαλή, αλλά το Bitkit δεν μπόρεσε να διαβάσει την κωδική φράση του παλιού σου πορτοφολιού. Επανάφερε το πορτοφόλι σου με τη φράση ανάκτησης και την κωδική φράση σου.</string>
     <string name="migration__status_error">Η κατάσταση μεταφοράς του πορτοφολιού δεν είναι διαθέσιμη. Δοκιμάστε ξανά πριν συνεχίσετε.</string>
-    <string name="migration__title">ΜΕΤΑΒΑΣΗ\n&lt;accent&gt;ΠΟΡΤΟΦΟΛΙΟΥ&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Κανάλι ειδοποιήσεων για υπηρεσία προσκηνίου κόμβου Lightning</string>
     <string name="notification__channel_node__name">Ειδοποίηση κόμβου Lightning</string>
     <string name="notification__received__body_amount">Ελήφθησαν %s</string>
@@ -1448,8 +1446,6 @@
     <string name="lightning__transfer_unavailable__nav_title">Μεταφορά μη διαθέσιμη</string>
     <string name="lightning__transfer_unavailable__text">Οι μεταφορές στο υπόλοιπο δαπανών δεν είναι διαθέσιμες αυτή τη στιγμή. Δοκιμάστε ξανά αργότερα.</string>
     <string name="lightning__transfer_unavailable__title">Μεταφορά\n&lt;accent&gt;μη διαθέσιμη&lt;/accent&gt;</string>
-    <string name="migration__network_required_msg">Βεβαιώσου ότι έχεις σταθερή σύνδεση στο διαδίκτυο. Τα δεδομένα μπορεί να εμφανίζονται λανθασμένα κατά την προσπάθεια σύνδεσης.</string>
-    <string name="migration__network_required_title">Εντοπίστηκαν προβλήματα δικτύου</string>
     <string name="onboarding__restore_seedqr_error">Αυτός ο κωδικός QR δεν περιέχει έγκυρο SeedQR 12 λέξεων.</string>
     <string name="other__connection_issues_explain">Φαίνεται ότι είσαι αποσυνδεδεμένος. Έλεγξε τη σύνδεσή σου. Το Bitkit θα προσπαθεί να επανασυνδεθεί κάθε λίγα δευτερόλεπτα.</string>
     <string name="other__connection_issues_title">&lt;accent&gt;Προβλήματα&lt;/accent&gt;\nσύνδεσης</string>

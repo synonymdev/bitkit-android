@@ -1603,45 +1603,6 @@ class ActivityService(
         Logger.info("Marked activity as seen at $timestamp", context = TAG)
     }
 
-    /**
-     * Marks every unseen activity as seen.
-     *
-     * [startedBefore] limits the pass to activity that already existed at that epoch second. The restore sweep passes
-     * the moment the restore began, so a payment that genuinely arrives while the restore is still running keeps its
-     * unseen state and still notifies the user.
-     */
-    suspend fun markAllUnseenActivitiesAsSeen(startedBefore: ULong? = null) = ServiceQueue.CORE.background {
-        val timestamp = nowTimestamp().epochSecond.toULong()
-        val activities = getActivities(
-            walletId = null,
-            filter = ActivityFilter.ALL,
-            txType = null,
-            tags = null,
-            search = null,
-            minDate = null,
-            maxDate = null,
-            limit = null,
-            sortDirection = null,
-        )
-
-        for (activity in activities) {
-            val isSeen = when (activity) {
-                is Activity.Onchain -> activity.v1.seenAt != null
-                is Activity.Lightning -> activity.v1.seenAt != null
-            }
-            val createdAt = when (activity) {
-                is Activity.Onchain -> activity.v1.timestamp
-                is Activity.Lightning -> activity.v1.timestamp
-            }
-
-            if (startedBefore != null && createdAt > startedBefore) continue
-
-            if (!isSeen) {
-                markActivityAsSeen(activity.rawId(), walletId = activity.walletId(), seenAt = timestamp)
-            }
-        }
-    }
-
     suspend fun getBoostTxDoesExist(
         boostTxIds: List<String>,
         walletId: String = defaultWalletId,

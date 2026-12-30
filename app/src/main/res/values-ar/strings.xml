@@ -305,11 +305,9 @@
     <string name="lightning__conn_onboarding_button">ابدأ الآن</string>
     <string name="lightning__conn_onboarding_text">قم بإعداد رصيد الإنفاق الخاص بك للاستمتاع بمعاملات فورية ورخيصة مع الأصدقاء والعائلة والتجار.</string>
     <string name="lightning__conn_onboarding_title">تفعيل\nLightning\n&lt;accent&gt;المدفوعات&lt;/accent&gt;</string>
-    <string name="migration__description">يرجى الانتظار أثناء ترحيل بيانات محفظتك القديمة إلى إصدار Bitkit الجديد. عادةً ما يستغرق هذا أقل من دقيقة.</string>
     <string name="migration__nav_title">ترحيل المحفظة</string>
     <string name="migration__passphrase_unreadable">عملات البيتكوين الخاصة بك آمنة، لكن تعذّر على Bitkit قراءة عبارة المرور لمحفظتك القديمة. استعد محفظتك باستخدام عبارة الاسترداد وعبارة المرور.</string>
     <string name="migration__status_error">حالة ترحيل المحفظة غير متاحة. أعد المحاولة قبل المتابعة.</string>
-    <string name="migration__title">جارٍ ترحيل\n&lt;accent&gt;المحفظة&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">قناة الإشعارات لخدمة عقدة Lightning في المقدمة</string>
     <string name="notification__channel_node__name">إشعار عقدة Lightning</string>
     <string name="notification__received__body_amount">تم استلام %s</string>
@@ -1446,8 +1444,6 @@
     <string name="lightning__transfer_unavailable__nav_title">التحويل غير متاح</string>
     <string name="lightning__transfer_unavailable__text">التحويلات إلى رصيد الإنفاق غير متاحة حاليًا. يرجى المحاولة مرة أخرى لاحقًا.</string>
     <string name="lightning__transfer_unavailable__title">التحويل\n&lt;accent&gt;غير متاح&lt;/accent&gt;</string>
-    <string name="migration__network_required_msg">يرجى التأكد من أن لديك اتصالاً مستقرًا بالإنترنت. قد تظهر البيانات بشكل غير صحيح أثناء محاولة الاتصال.</string>
-    <string name="migration__network_required_title">تم اكتشاف مشاكل في الشبكة</string>
     <string name="onboarding__restore_seedqr_error">لا يحتوي رمز QR هذا على SeedQR صالح من 12 كلمة.</string>
     <string name="other__connection_issues_explain">يبدو أنك غير متصل. يرجى التحقق من اتصالك. سيحاول Bitkit إعادة الاتصال كل بضع ثوانٍ.</string>
     <string name="other__connection_issues_title">مشاكل\n&lt;accent&gt;الاتصال&lt;/accent&gt;</string>

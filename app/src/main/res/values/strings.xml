@@ -498,13 +498,9 @@
     <string name="lightning__transfer_unavailable__title">Transfer\n&lt;accent&gt;unavailable&lt;/accent&gt;</string>
     <string name="lightning__wait_text_top">Please wait for Bitkit to connect to the payment network (±10 seconds).</string>
     <string name="lightning__wait_text_top_onchain">Please wait for Bitkit to connect to the bitcoin network (±10 seconds).</string>
-    <string name="migration__description">Please wait while your old wallet data migrates to this new Bitkit version. This usually takes less than a minute.</string>
     <string name="migration__nav_title">Wallet Migration</string>
-    <string name="migration__network_required_msg">Please ensure you have a stable internet connection. Data may show incorrectly while trying to connect.</string>
-    <string name="migration__network_required_title">Network Issues Detected</string>
     <string name="migration__passphrase_unreadable">Your bitcoin is safe, but Bitkit could not read the passphrase of your old wallet. Restore your wallet with your recovery phrase and your passphrase.</string>
     <string name="migration__status_error">Wallet migration status is unavailable. Retry before continuing.</string>
-    <string name="migration__title">MIGRATING\n&lt;accent&gt;WALLET&lt;/accent&gt;</string>
     <string name="notification__channel_node__body">Notification channel for Lightning node foreground service</string>
     <string name="notification__channel_node__name">Lightning node notification</string>
     <string name="notification__received__body_amount">Received %s</string>
