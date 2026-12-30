@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.subscriptions
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -11,6 +12,10 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +41,7 @@ import org.mockito.kotlin.verifyBlocking
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.R
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyRepo
@@ -62,6 +68,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
@@ -108,6 +115,9 @@ class SubscriptionSheetTest {
         onBlocking { isDeletingContact(any()) } doReturn false
     }
 
+    private val lifecycleOwner = object : LifecycleOwner {
+        override val lifecycle = LifecycleRegistry.createUnsafe(this).apply { currentState = Lifecycle.State.RESUMED }
+    }
     private var isClosing by mutableStateOf(false)
     private val opened = mutableListOf<PaykitFirstPayment>()
     private var closed = 0
@@ -461,6 +471,68 @@ class SubscriptionSheetTest {
     }
 
     @Test
+    fun `the wait goes on from the last step while the app is in the background`() {
+        val answer = CompletableDeferred<Unit>()
+        val read = CompletableDeferred<Unit>()
+        stubSlowSubscribe(afterAnswer = { read.await() }) { answer.await() }
+        show(SubscriptionRoute.Review(proposal.key))
+        swipe()
+        lifecycleOwner.lifecycle.currentState = Lifecycle.State.CREATED
+        pass(1.seconds)
+        answer.complete(Unit)
+        composeRule.waitForIdle()
+        pass(ANSWER_WAIT - 0.5.seconds)
+        lifecycleOwner.lifecycle.currentState = Lifecycle.State.RESUMED
+        composeRule.waitForIdle()
+        assertSubscribed(false)
+
+        lifecycleOwner.lifecycle.currentState = Lifecycle.State.CREATED
+        pass(0.5.seconds)
+        lifecycleOwner.lifecycle.currentState = Lifecycle.State.RESUMED
+        composeRule.waitForIdle()
+        assertSubscribed(true)
+
+        read.complete(Unit)
+        composeRule.waitForIdle()
+        assertEquals(emptyList(), opened)
+        assertEquals(0, closed)
+        assertEquals(emptyList(), toasts)
+    }
+
+    @Test
+    fun `no payment opens after the wait when the sheet's own clock stood still, as while the phone sleeps`() {
+        val read = CompletableDeferred<Unit>()
+        stubSlowSubscribe(
+            afterAnswer = {
+                read.await()
+                actions.onStep(subject)
+            },
+        )
+        var viewModel by mutableStateOf(createViewModel())
+        composeRule.setContent {
+            AppThemeSurface { key(viewModel) { Sheet(SubscriptionRoute.Review(proposal.key), viewModel) } }
+        }
+        composeRule.waitForIdle()
+        swipe()
+        sleep(ANSWER_WAIT)
+        read.complete(Unit)
+        composeRule.waitForIdle()
+        assertEquals(emptyList(), opened, "Its sheet isn't asked for any more")
+        assertSubscribed(true)
+        assertEquals(0, closed)
+
+        stubSlowSubscribe()
+        received = proposal
+        viewModel = createViewModel()
+        composeRule.waitForIdle()
+        swipe()
+        assertEquals(listOf(PaykitFirstPayment(running)), opened, "Another swipe has its own time")
+        assertTrue(viewModel.isFirstPaymentWanted())
+        sleep(ANSWER_WAIT)
+        assertFalse(viewModel.isFirstPaymentWanted(), "Its sheet is there too late")
+    }
+
+    @Test
     fun `the sheet says that the user subscribed when only the read of the first payment takes long`() {
         val read = CompletableDeferred<Unit>()
         stubSlowSubscribe(afterAnswer = { read.await() })
@@ -731,6 +803,27 @@ class SubscriptionSheetTest {
     }
 
     @Test
+    fun `the sheet to cancel a subscription doesn't wait longer for the steps of its acceptance`() {
+        received = running
+        val step = CompletableDeferred<Unit>()
+        CoroutineScope(Dispatchers.Unconfined).launch {
+            actions.run(Action.ACCEPT, subject) {
+                step.await()
+                actions.onStep(subject)
+                awaitCancellation()
+            }
+        }
+        show(SubscriptionRoute.Cancel(running.key))
+        pass(ANSWER_WAIT - 1.seconds)
+        step.complete(Unit)
+        composeRule.waitForIdle()
+        assertEquals(0, closed)
+
+        pass(1.seconds)
+        assertEquals(1, closed)
+    }
+
+    @Test
     fun `an acceptance that ends late leaves the sheet to cancel the subscription open`() {
         received = running
         show(SubscriptionRoute.Cancel(running.key))
@@ -762,7 +855,10 @@ class SubscriptionSheetTest {
         composeRule.waitForIdle()
     }
 
+    private fun sleep(time: Duration) = ShadowSystemClock.advanceBy(time.toJavaDuration())
+
     private fun pass(time: Duration) {
+        sleep(time)
         composeRule.mainClock.advanceTimeBy(time.inWholeMilliseconds)
         composeRule.waitForIdle()
     }
@@ -850,14 +946,17 @@ class SubscriptionSheetTest {
     )
 
     @Composable
-    private fun Sheet(route: SubscriptionRoute, viewModel: SubscriptionsViewModel) = SubscriptionSheet(
-        viewModel = viewModel,
-        initialRoute = route,
-        onClose = { closed++ },
-        onPay = { opened += it },
-        isClosing = { isClosing },
-        requestNotifications = {},
-    )
+    private fun Sheet(route: SubscriptionRoute, viewModel: SubscriptionsViewModel) =
+        CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+            SubscriptionSheet(
+                viewModel = viewModel,
+                initialRoute = route,
+                onClose = { closed++ },
+                onPay = { opened += it },
+                isClosing = { isClosing },
+                requestNotifications = {},
+            )
+        }
 
     private fun string(id: Int) = RuntimeEnvironment.getApplication().getString(id)
 }

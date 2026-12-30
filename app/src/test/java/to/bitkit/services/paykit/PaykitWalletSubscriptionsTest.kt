@@ -162,7 +162,8 @@ class PaykitWalletSubscriptionsTest {
     private val clock = object : Clock {
         override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
-    private val underWay = PaykitActionsUnderWay()
+    private var steps = 0L
+    private val underWay = PaykitActionsUnderWay(nowMs = { steps++ })
     private lateinit var orders: PaykitJsonFile<List<PaykitSentRequest>>
     private lateinit var sut: PaykitWalletRequests
 
@@ -2292,8 +2293,8 @@ class PaykitWalletSubscriptionsTest {
     fun `each step of subscribing counts once it is over`() = runTest {
         withDays {
             val subject: Subject = Subject.Subscription(REQUEST_KEY)
-            val before = mutableMapOf<String, Int?>()
-            fun note(step: String) = before.putIfAbsent(step, underWay.steps.value[subject])
+            val before = mutableMapOf<String, Long?>()
+            fun note(step: String) = before.putIfAbsent(step, underWay.steppedAtMs(subject))
             val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
             whenever(wallet.receive()).thenAnswer { report.also { note("feed") } }
             whenever(wallet.periodDestinationPreview(any(), any(), any()))
@@ -2306,7 +2307,13 @@ class PaykitWalletSubscriptionsTest {
                 sut.subscribe(proposal(day(0)))
             }
 
-            val expected = mapOf<String, Int?>("feed" to 1, "ways" to 2, "acceptance" to 3, "list" to 4, "end" to 5)
+            val expected = mapOf<String, Long?>(
+                "feed" to 1L,
+                "ways" to 2L,
+                "acceptance" to 3L,
+                "list" to 4L,
+                "end" to 5L,
+            )
             assertEquals(expected, before)
         }
     }
