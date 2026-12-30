@@ -9191,16 +9191,45 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `a unified code whose invoice had expired is offered from savings only if it wasn't sent before`() = test {
+        enableQuickPay()
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        sut.setIsAuthenticated(true)
+        for (earlier in EarlierLightningSend.entries + null) {
+            val bolt11 = "lnbcrt1expiredbefore$earlier"
+            val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00003&lightning=$bolt11"
+            stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 3_000u, payeeNodeId = null)
+            val expired = lightningInvoice(bolt11, 2_000u).copy(isExpired = true)
+            whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(expired))
+            earlier.stub(bolt11)
+
+            sut.onScannerSheetResult(uri)
+            advanceUntilIdle()
+
+            if (earlier != null) {
+                assertOffersOnlyLightning(bolt11, "$earlier")
+            } else {
+                assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+                assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+                assertEquals(3_000uL, sut.sendUiState.value.amount)
+                assertNull(sut.sendUiState.value.decodedInvoice)
+            }
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
     /** What knows of an earlier send of an invoice, which was paid or is still pending. */
     private enum class EarlierLightningSend { PAID_ACTIVITY, PENDING_ACTIVITY, PENDING_IN_SEND, RAILS }
 
-    private suspend fun EarlierLightningSend.stub(bolt11: String) {
+    private suspend fun EarlierLightningSend?.stub(bolt11: String) {
         val hash = lightningInvoice(bolt11, 2_000u).paymentHash.toHex()
         whenever(activityRepo.getActivity(hash)).thenReturn(Result.success(null))
         when (this) {
             EarlierLightningSend.PAID_ACTIVITY -> stubEarlierSend(hash, bolt11, 2_000u)
             EarlierLightningSend.PENDING_ACTIVITY -> stubEarlierSend(hash, bolt11, 2_000u, PaymentState.PENDING)
-            EarlierLightningSend.PENDING_IN_SEND, EarlierLightningSend.RAILS -> Unit
+            EarlierLightningSend.PENDING_IN_SEND, EarlierLightningSend.RAILS, null -> Unit
         }
         whenever(pendingPaymentRepo.isPending(hash)).thenReturn(this == EarlierLightningSend.PENDING_IN_SEND)
         whenever(lightningRepo.mayHaveSent(bolt11, hash)).thenReturn(this == EarlierLightningSend.RAILS)

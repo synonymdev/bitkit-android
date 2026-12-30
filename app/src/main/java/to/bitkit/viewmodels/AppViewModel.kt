@@ -2745,13 +2745,7 @@ class AppViewModel @Inject constructor(
                 val isReplay = replaysOpenQuickPay(lnInv)
                 requireCurrentPaymentPreparation(walletGeneration)
                 if (isReplay) return@takeIf true
-                if (lnInv.isExpired) {
-                    Logger.debug(
-                        "Lightning invoice expired in unified URI, defaulting to onchain-only",
-                        context = TAG
-                    )
-                    return@takeIf false
-                }
+                if (lnInv.isExpired) return@takeIf lnInv.isKeptThoughExpired(walletGeneration, onSentBefore)
                 val isOwnInvoice = lnInv.isOwnInvoice()
                 requireCurrentPaymentPreparation(walletGeneration)
                 if (isOwnInvoice) {
@@ -2765,14 +2759,7 @@ class AppViewModel @Inject constructor(
                 waitForUsableChannels(walletGeneration, lnInv.amountSatoshis.coerceAtLeast(1u))
                 // The waits can outlast the invoice
                 if (lnInv.hasExpiredByNow()) {
-                    val mayBeSentBefore = lnInv.mayBeSentBefore()
-                    requireCurrentPaymentPreparation(walletGeneration)
-                    if (mayBeSentBefore) {
-                        onSentBefore()
-                    } else {
-                        Logger.debug("Unified invoice expired in its scan, defaulting to onchain-only", context = TAG)
-                    }
-                    return@takeIf mayBeSentBefore
+                    return@takeIf lnInv.isKeptThoughExpired(walletGeneration, onSentBefore)
                 }
                 val isOwnSparkInvoice = lnInv.isOwnSparkInvoice()
                 requireCurrentPaymentPreparation(walletGeneration)
@@ -2797,6 +2784,21 @@ class AppViewModel @Inject constructor(
                 }
                 return@takeIf canSend
             }
+
+    /** Whether the expired invoice of a unified code is still the way to pay it, as it may have been sent before. */
+    private suspend fun LightningInvoice.isKeptThoughExpired(
+        walletGeneration: Long?,
+        onSentBefore: () -> Unit,
+    ): Boolean {
+        val mayBeSentBefore = mayBeSentBefore()
+        requireCurrentPaymentPreparation(walletGeneration)
+        if (mayBeSentBefore) {
+            onSentBefore()
+        } else {
+            Logger.debug("Lightning invoice expired in unified URI, defaulting to onchain-only", context = TAG)
+        }
+        return mayBeSentBefore
+    }
 
     /**
      * Whether this wallet created the invoice: the node is its payee, or it pays the wallet's Spark balance, which
