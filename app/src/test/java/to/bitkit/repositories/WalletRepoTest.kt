@@ -79,6 +79,7 @@ import to.bitkit.models.HwWalletBalance
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.TransportType
 import to.bitkit.models.WalletScope
+import to.bitkit.repositories.LightningRepo.SyncRun
 import to.bitkit.security.WipeCoordinator
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
@@ -945,7 +946,7 @@ class WalletRepoTest : BaseUnitTest() {
         sut.syncBalances()
         // Returns what is shown while the node syncs.
         suspend fun sync(
-            result: Result<Unit>,
+            result: Result<SyncRun>,
             readAfter: BalanceState = read,
             during: suspend () -> Unit = {},
         ): BalanceState {
@@ -968,20 +969,22 @@ class WalletRepoTest : BaseUnitTest() {
         val left = balanceWithSpark.copy(totalLightningSats = 20_000uL, sparkBalanceSats = 0uL)
         val arrived = left.copy(totalOnchainSats = 149_000uL)
         val timeout = runCatching { withTimeout(0) {} }.exceptionOrNull()
+        val synced = Result.success(SyncRun.Synced)
 
-        // A sync that began before it tells nothing of it, nor does one that failed.
-        sync(Result.success(Unit), readAfter = left) { sut.moveSparkMoney() }
+        // A sync that began before it tells nothing of it, nor does one that failed or was left to one in progress.
+        sync(synced, readAfter = left) { sut.moveSparkMoney() }
         assertEquals(kept, sut.balanceState.value)
-        for (error in listOf(AppError("offline"), requireNotNull(timeout))) {
-            assertEquals(kept, sync(Result.failure(error)))
-            assertEquals(kept, sut.balanceState.value)
+        val failed = listOf(AppError("offline"), requireNotNull(timeout)).map { Result.failure<SyncRun>(it) }
+        for (result in failed + Result.success(SyncRun.Deferred)) {
+            assertEquals(kept, sync(result), "$result")
+            assertEquals(kept, sut.balanceState.value, "$result")
         }
-        assertEquals(kept, sync(Result.success(Unit), readAfter = arrived))
+        assertEquals(kept, sync(synced, readAfter = arrived))
         assertEquals(arrived, sut.balanceState.value)
 
         // From then on a sync shows first what is known without it.
         read = left
-        assertEquals(left, sync(Result.success(Unit)))
+        assertEquals(left, sync(synced))
 
         // But not when that waited for another read while the money moved.
         held = CompletableDeferred()

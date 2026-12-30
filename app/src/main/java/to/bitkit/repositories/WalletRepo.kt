@@ -569,7 +569,9 @@ class WalletRepo @Inject constructor(
             val moves = unsyncedSparkMoves.get()
             syncBalances(isBeforeSync = true)
             lightningRepo.sync().onSuccess {
-                if (unsyncedSparkMoves.compareAndSet(moves, 0)) syncBalances()
+                // One left to a sync in progress tells nothing of money that moved since that began.
+                val hasSynced = it == LightningRepo.SyncRun.Synced
+                if (hasSynced && unsyncedSparkMoves.compareAndSet(moves, 0)) syncBalances()
             }.onFailure {
                 if (it is TimeoutCancellationException) {
                     syncBalances()
@@ -580,7 +582,7 @@ class WalletRepo @Inject constructor(
         val endHeight = lightningRepo.lightningState.value.block()?.height
         Logger.debug("Sync $sourceLabel completed at block height=$endHeight", context = TAG)
 
-        result
+        result.map { }
     }
 
     /**

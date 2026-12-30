@@ -340,7 +340,7 @@ class LightningRepo @Inject constructor(
                 delay(SYNC_RETRY_DELAY_MS)
                 if (restartStoppedNode()) return@launch
                 Logger.info("Retrying sync after failure", context = TAG)
-                runSync().onSuccess {
+                sync().onSuccess {
                     when (it) {
                         SyncRun.Synced -> Logger.info("Sync retry succeeded", context = TAG)
                         // The sync in progress runs once more for it unless it fails; the next check sees its outcome
@@ -1290,11 +1290,10 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    suspend fun sync(): Result<Unit> = runSync().map { }
+    /** How a [sync] that didn't fail went: it ran, or was left to one in progress, which can have begun long before. */
+    enum class SyncRun { Synced, Deferred }
 
-    private enum class SyncRun { Synced, Deferred }
-
-    private suspend fun runSync(): Result<SyncRun> = executeWhenNodeRunning("sync") {
+    suspend fun sync(): Result<SyncRun> = executeWhenNodeRunning("sync") {
         // If sync is in progress, mark pending and skip
         if (!syncMutex.tryLock()) {
             syncPending.set(true)
@@ -1351,7 +1350,7 @@ class LightningRepo @Inject constructor(
             if (syncMutex.isLocked) {
                 syncMutex.withLock { }
             } else {
-                val run = runSync().getOrElse { return Result.failure(SyncUnhealthyError()) }
+                val run = sync().getOrElse { return Result.failure(SyncUnhealthyError()) }
                 if (run == SyncRun.Synced) return Result.success(Unit)
                 syncMutex.withLock { }
             }
