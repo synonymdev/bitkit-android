@@ -11,13 +11,18 @@ import com.synonym.bitkitcore.UsdtWallet
 import com.synonym.bitkitcore.usdtParseAmount
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -906,6 +911,243 @@ class UsdtRepoTest : BaseUnitTest() {
         now += 1.seconds
         assertEquals(UsdtTransferStatus.CONFIRMED, repo.transfer("sent")?.status)
     }
+
+    @Test
+    fun `other wallet work gets the lock between two checks of a pending payment`() = test {
+        val repo = sentRepo()
+        whenever(wallet.checkRecentExecution("sent")).thenReturn(outgoing(1uL))
+        val wait = launch { repo.waitForTransfer("sent").getOrThrow() }
+        var isProofMade = false
+
+        launch { repo.paymentOperation { isProofMade = true }.getOrThrow() }
+        runCurrent()
+
+        assertTrue(isProofMade)
+        assertTrue(wait.isActive)
+        assertEquals(0, currentTime)
+        wait.cancel()
+    }
+
+    @Test
+    fun `a payment confirmed by another check while the wait stood still stays confirmed`() = test {
+        val repo = sentRepo()
+        var checks = 0
+        whenever(wallet.checkRecentExecution("sent")).doSuspendableAnswer {
+            when (++checks) {
+                1 -> outgoing(1uL)
+                2 -> {
+                    delay(3.seconds)
+                    confirmed()
+                }
+
+                else -> outgoing(1uL)
+            }
+        }
+        val wait = launch { repo.waitForTransfer("sent").getOrThrow() }
+
+        val lookup = launch { repo.transfer("sent") }
+        lookup.join()
+        wait.join()
+
+        assertEquals(listOf(confirmed()), repo.state.value.transfers)
+        assertEquals(2, checks)
+        assertEquals(3_000, currentTime)
+    }
+
+    @Test
+    fun `a payment looked up during a pause is checked again only after another pause`() = test {
+        val repo = sentRepo()
+        val checkedAt = mutableListOf<Long>()
+        whenever(wallet.checkRecentExecution("sent")).doSuspendableAnswer {
+            checkedAt += currentTime
+            // The wait's pause ends while the second one, of the lookup, still holds the lock.
+            if (checkedAt.size == 2) delay(700)
+            if (checkedAt.size < 3) outgoing(1uL) else confirmed()
+        }
+        val wait = launch { repo.waitForTransfer("sent").getOrThrow() }
+
+        delay(500)
+        repo.transfer("sent")
+        wait.join()
+
+        assertEquals(listOf(0L, 500L, 2_200L), checkedAt)
+        assertEquals(2_200, currentTime)
+        assertEquals(listOf(confirmed()), repo.state.value.transfers)
+    }
+
+    @Test
+    fun `the wait for a payment ends after five seconds, also while other work holds the wallet`() = test {
+        val repo = sentRepo()
+        whenever(wallet.checkRecentExecution("sent")).thenReturn(outgoing(1uL))
+        repo.waitForTransfer("sent").getOrThrow()
+        assertEquals(5_000, currentTime)
+        assertEquals(listOf(outgoing(1uL)), repo.state.value.transfers)
+        verify(wallet, times(5)).checkRecentExecution("sent")
+
+        val wait = launch { repo.waitForTransfer("sent").getOrThrow() }
+        val isHeld = CompletableDeferred<Unit>()
+        val work = launch {
+            repo.operation {
+                isHeld.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        isHeld.await()
+        assertEquals(5_000, currentTime)
+        wait.join()
+        assertEquals(10_000, currentTime)
+        verify(wallet, times(6)).checkRecentExecution("sent")
+        work.cancel()
+    }
+
+    @Test
+    fun `a wipe ends the wait for a payment, which never shows again`() = test {
+        val repo = sentRepo()
+        whenever(wallet.checkRecentExecution("sent")).thenReturn(outgoing(1uL))
+        val wait = launch { repo.waitForTransfer("sent").getOrThrow() }
+
+        repo.wipe().getOrThrow()
+        wait.join()
+
+        assertEquals(0, currentTime)
+        assertEquals(UsdtWalletState(), repo.state.value)
+        verify(wallet, times(1)).checkRecentExecution("sent")
+    }
+
+    @Test
+    fun `a payment found confirmed reads the balance once`() = test {
+        val repo = sentRepo()
+        whenever(wallet.checkRecentExecution("sent")).thenReturn(confirmed())
+        whenever(wallet.balance()).thenReturn(4uL)
+
+        repo.waitForTransfer("sent").getOrThrow()
+
+        assertEquals(4uL, repo.state.value.balance)
+        assertFalse(repo.state.value.balanceIsStale)
+        assertEquals(0, currentTime)
+        repo.transfer("sent")
+        repo.waitForTransfer("sent").getOrThrow()
+        verify(wallet, times(1)).balance()
+        verify(wallet, never()).syncHistory()
+    }
+
+    @Test
+    fun `neither a confirmed payment nor its proof waits for the balance`() = test {
+        val repo = sentRepo()
+        val balance = CompletableDeferred<ULong>()
+        whenever(wallet.checkRecentExecution("sent")).thenReturn(confirmed())
+        whenever(wallet.balance()).doSuspendableAnswer { balance.await() }
+
+        repo.waitForTransfer("sent").getOrThrow()
+        verify(wallet, times(1)).balance()
+        var isProofMade = false
+        launch { repo.paymentOperation { isProofMade = true }.getOrThrow() }
+        runCurrent()
+        assertTrue(isProofMade)
+        assertNull(repo.state.value.balance)
+
+        balance.complete(4uL)
+        runCurrent()
+        assertEquals(4uL, repo.state.value.balance)
+    }
+
+    @Test
+    fun `a refresh that finds a payment confirmed reads the balance once more`() = test {
+        stubHistorySync()
+        whenever(wallet.balance()).thenReturn(5uL, 4uL)
+        whenever(wallet.history()).thenReturn(listOf(outgoing(1uL)), listOf(confirmed()))
+        whenever(wallet.refreshTransfers()).thenReturn(listOf(confirmed()))
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+
+        repo.refresh(history = false).getOrThrow()
+        assertEquals(4uL, repo.state.value.balance)
+        verify(wallet, times(2)).balance()
+
+        repo.refresh(history = false, force = true).getOrThrow()
+        verify(wallet, times(3)).balance()
+    }
+
+    @Test
+    fun `no balance is read after a payment while the servers limit the requests`() = test {
+        val repo = sentRepo()
+        whenever(wallet.checkRecentExecution("sent")).thenThrow(UsdtException.RateLimited())
+        whenever(wallet.history()).thenReturn(listOf(confirmed()))
+        assertTrue(repo.waitForTransfer("sent").exceptionOrNull() is UsdtException.RateLimited)
+
+        assertEquals(confirmed(), repo.transfer("sent"))
+
+        verify(wallet, never()).balance()
+    }
+
+    @Test
+    fun `a balance limited after a payment holds the next requests back`() = test {
+        val repo = sentRepo()
+        whenever(wallet.checkRecentExecution("sent")).thenReturn(confirmed())
+        whenever(wallet.balance()).thenThrow(UsdtException.RateLimited())
+
+        repo.waitForTransfer("sent").getOrThrow()
+
+        assertTrue(repo.refresh(history = false, force = true).exceptionOrNull() is UsdtException.RateLimited)
+        verify(wallet, times(1)).balance()
+    }
+
+    @Test
+    fun `a balance limited while other work holds the wallet stops a refresh already waiting`() = test {
+        val repo = sentRepo()
+        val balance = CompletableDeferred<ULong>()
+        val work = CompletableDeferred<Unit>()
+        whenever(wallet.receiveAddress()).thenReturn("address")
+        whenever(wallet.receiveUri()).thenReturn("uri")
+        whenever(wallet.history()).thenReturn(listOf(confirmed()))
+        whenever(wallet.balance()).doSuspendableAnswer { balance.await() }
+        repo.readBalanceAfterPayment("sent")
+        launch { repo.operation { work.await() } }
+        val refresh = async { repo.refresh(history = false, force = true) }
+        runCurrent()
+
+        balance.completeExceptionally(UsdtException.RateLimited())
+        runCurrent()
+        work.complete(Unit)
+
+        assertTrue(refresh.await().exceptionOrNull() is UsdtException.RateLimited)
+        verify(wallet, times(1)).balance()
+    }
+
+    @Test
+    fun `a balance read after a payment never replaces a later one or that of a wiped wallet`() = test {
+        val repo = sentRepo()
+        val reads = List(3) { CompletableDeferred<ULong>() }
+        var read = 0
+        whenever(wallet.receiveAddress()).thenReturn("address")
+        whenever(wallet.receiveUri()).thenReturn("uri")
+        whenever(wallet.history()).thenReturn(listOf(confirmed()))
+        whenever(wallet.refreshTransfers()).thenReturn(listOf(confirmed()))
+        whenever(wallet.balance()).doSuspendableAnswer { reads[read++].await() }
+
+        repo.readBalanceAfterPayment("sent")
+        reads[1].complete(3uL)
+        repo.refresh(history = false).getOrThrow()
+        reads[0].complete(4uL)
+        runCurrent()
+        assertEquals(3uL, repo.state.value.balance)
+
+        repo.readBalanceAfterPayment("received")
+        repo.wipe().getOrThrow()
+        reads[2].complete(4uL)
+        runCurrent()
+        assertEquals(3, read)
+        assertEquals(UsdtWalletState(), repo.state.value)
+    }
+
+    private suspend fun sentRepo(): UsdtRepo {
+        whenever(service.wallet()).thenReturn(wallet)
+        whenever(service.send(any<String>(), anyOrNull())).thenReturn(outgoing(1uL))
+        val repo = UsdtRepo(service, CacheStore(InMemoryDataStore(AppCacheData())), testDispatcher)
+        repo.sendQuoted("sent", Instant.fromEpochSeconds(1_800_000_000)).getOrThrow()
+        return repo
+    }
+
+    private fun confirmed() = outgoing(1uL).copy(status = UsdtTransferStatus.CONFIRMED)
 
     @Test
     fun `a pending usdt send to the recipient is found in the history`() {

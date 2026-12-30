@@ -48,6 +48,12 @@ class PaykitAllowanceTest {
         assertFalse(received.isAllower)
         assertFalse(received.isProposedByMe)
         assertTrue(received.isAnswerable)
+        assertFalse(received.waitsForUser)
+
+        val asked = view(AllowanceStatus.PROPOSED, isProposedByMe = false)
+        for ((blocked, waits) in listOf(null to true, false to true, true to false)) {
+            assertEquals(waits, PaykitAllowance.from(asked.copy(blocked = blocked))?.waitsForUser, "$blocked")
+        }
     }
 
     @Test

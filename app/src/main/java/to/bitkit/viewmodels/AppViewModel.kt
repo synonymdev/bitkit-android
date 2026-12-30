@@ -180,6 +180,7 @@ import to.bitkit.models.msatFloorOf
 import to.bitkit.models.safe
 import to.bitkit.models.sanitizedDeeplinkLogValue
 import to.bitkit.models.sanitizedQrLogValue
+import to.bitkit.models.satsToMsat
 import to.bitkit.models.toActivityFilter
 import to.bitkit.models.toLdkNetwork
 import to.bitkit.models.toTxType
@@ -244,12 +245,14 @@ import to.bitkit.services.paykit.PaykitAccountLoss
 import to.bitkit.services.paykit.PaykitAllowance
 import to.bitkit.services.paykit.PaykitAllowanceEvent
 import to.bitkit.services.paykit.PaykitAutomaticPayments
+import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitContactPayment
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
+import to.bitkit.services.paykit.PaykitOffer
 import to.bitkit.services.paykit.PaykitOutcomeRank
 import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPayment
@@ -630,9 +633,14 @@ class AppViewModel @Inject constructor(
     private fun isNewAmount(amount: ULong): Boolean =
         _sendUiState.value.run { !paykitUsesUsdt && isAmountEditable && this.amount != amount }
 
+    /**
+     * Whether nothing may change the send anymore: a released swipe approved it as shown, or it is prepared, and saved
+     * its tags with its attempt, before its fee is reviewed.
+     */
+    private fun isSendFrozen() = preparedFeeReview != null || isSendApprovalPending.value
+
     fun setSendEvent(event: SendEvent) {
-        // A released swipe approved the send as shown, so nothing changes it before the swipe is handled.
-        if ((preparedFeeReview != null || isSendApprovalPending.value) && event.changesReviewedSend()) return
+        if (isSendFrozen() && event.changesReviewedSend()) return
         when (event) {
             SendEvent.AmountContinue -> {
                 if (amountContinuePending) return
@@ -645,6 +653,9 @@ class AppViewModel @Inject constructor(
 
             // Read at the swipe itself, whose event waits for a balance that is still being switched.
             is SendEvent.SwipeToPay -> if (event.session == sendSession) keepSwipedContactWay()
+
+            // Applied at once: behind an event that takes long, it could reach the next send.
+            is SendEvent.CommentChange -> return onCommentChange(event)
 
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitchPending) return
@@ -912,8 +923,7 @@ class AppViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     fun addTagToSelected(newTag: String) {
-        // A prepared send saved its tags with its attempt, before the fee review.
-        if (preparedFeeReview != null) return
+        if (isSendFrozen()) return
         _sendUiState.update {
             it.copy(
                 selectedTags = (it.selectedTags + newTag).distinct().toImmutableList()
@@ -925,7 +935,7 @@ class AppViewModel @Inject constructor(
     }
 
     fun removeTag(tag: String) {
-        if (preparedFeeReview != null) return
+        if (isSendFrozen()) return
         _sendUiState.update {
             it.copy(
                 selectedTags = it.selectedTags.filterNot { tagItem -> tagItem == tag }.toImmutableList()
@@ -1267,12 +1277,29 @@ class AppViewModel @Inject constructor(
     fun onSparkExitNotificationTapped() = _isSparkExitRequested.update { true }
 
     /**
-     * The notification of a payment request or a subscription reminder was tapped: its payment opens before any other,
-     * once the unlocked wallet lists it.
+     * The notification of a payment request, a subscription reminder or an offer was tapped: what [key] names opens
+     * before any other, once the unlocked wallet lists it.
      */
-    fun onPaykitNotificationTapped(paymentKey: String) {
-        paymentRequestPresenter.open(paymentKey)
+    fun onPaykitNotificationTapped(key: String) {
+        // It would open again once the user closed it.
+        if (isReviewing(key)) return
+        paymentRequestPresenter.open(key)
         presentIncomingPaymentRequest()
+    }
+
+    /** Whether the sheet on screen is the review of the payment or offer [key] names. */
+    private fun isReviewing(key: String): Boolean {
+        val reviewed = when (val sheet = currentSheet.value) {
+            is Sheet.Send -> sheet.request?.key
+            is Sheet.Subscription -> (sheet.route as? SubscriptionRoute.Review)
+                ?.let { PaykitOffer.key(PaykitOffer.Kind.SUBSCRIPTION, it.id) }
+
+            is Sheet.Allowance -> (sheet.route as? AllowanceRoute.Review)
+                ?.let { PaykitOffer.key(PaykitOffer.Kind.ALLOWANCE, it.entryId) }
+
+            else -> null
+        }
+        return reviewed == key
     }
 
     /** A Spark emergency exit is under way, so the Savings transfer banner on Home opens its progress. */
@@ -2159,7 +2186,7 @@ class AppViewModel @Inject constructor(
 
                         is SendEvent.CoinSelectionContinue -> onCoinSelectionContinue(it.utxos)
 
-                        is SendEvent.CommentChange -> onCommentChange(it.value)
+                        is SendEvent.CommentChange -> Unit // Applied in setSendEvent
 
                         SendEvent.SpeedAndFee -> {
                             if (_sendUiState.value.isRetainedHardwarePayment) return@collect
@@ -2986,6 +3013,7 @@ class AppViewModel @Inject constructor(
                 )
 
                 is PaykitNextToOpen.Gone -> toastGoneRequest(it.request)
+                is PaykitNextToOpen.GoneOffer -> toastGoneOffer(it.kind)
             }
         }
     }
@@ -3277,6 +3305,22 @@ class AppViewModel @Inject constructor(
         toastPaykitRefusal(refusal)
     }
 
+    /** Says that the offer of a tapped notification can't be answered any more, as its review would. */
+    @VisibleForTesting
+    internal fun toastGoneOffer(kind: PaykitOffer.Kind) {
+        val (title, description) = when (kind) {
+            PaykitOffer.Kind.SUBSCRIPTION -> R.string.subscriptions__subscription to R.string.subscriptions__unavailable
+            PaykitOffer.Kind.ALLOWANCE ->
+                R.string.subscriptions__allowance_title to R.string.subscriptions__allowance_error_unavailable
+        }
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(title),
+            description = context.getString(description),
+            testTag = "OfferUnavailableToast",
+        )
+    }
+
     /** Why the review of [request], which is over and not paid, closes. [current] is null once it isn't listed. */
     private fun endOf(request: PaykitIncomingRequest, current: PaykitIncomingRequest?): PaykitRefusal {
         return when (current?.status) {
@@ -3519,6 +3563,7 @@ class AppViewModel @Inject constructor(
             ?.takeIf { it > 0uL && payment.request == null }
         return PaykitRouteUi(
             lightningSats = contactSats ?: lightning?.sats?.takeIf { invoice != null || lnurl != null },
+            requestMsats = lightning?.takeIf { payment.request != null }?.let { PaykitBitcoin.msats(it.amount) },
             onchainSats = destination(PaykitMethodAttempt.Rail.ONCHAIN)?.sats,
             usdtUnits = destination(PaykitMethodAttempt.Rail.USDT)?.usdtUnits,
             invoice = invoice,
@@ -3795,8 +3840,7 @@ class AppViewModel @Inject constructor(
         val asked = route.lightningSats ?: route.onchainSats ?: 0uL
         val isBalanceShort = quote is PaykitSpendingQuote.BalanceShort || !canSpendingCover(route, asked)
         val lnurl = route.lnurl
-        if (!isBalanceShort && lnurl != null && !lnurl.accepts(asked)) {
-            validateLnurlAmount(lnurl, asked)
+        if (!isBalanceShort && lnurl != null && !validateLnurlAmount(lnurl, route.requestMsats ?: satsToMsat(asked))) {
             return
         }
         val isSettling = quote is PaykitSpendingQuote.WithdrawalSettling
@@ -4847,13 +4891,8 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun onCommentChange(comment: String) {
-        // Apply maxLength from lnurlPay commentAllowed
-        val maxLength = (_sendUiState.value.lnurl as? LnurlParams.LnurlPay)?.data?.commentAllowed ?: 0u
-        val trimmed = comment.take(maxLength.toInt())
-        _sendUiState.update {
-            it.copy(comment = trimmed)
-        }
+    private fun onCommentChange(event: SendEvent.CommentChange) = _sendUiState.update {
+        if (it.session == event.session) it.copy(comment = it.limitComment(event.value)) else it
     }
 
     fun onSelectSpeed(speed: TransactionSpeed) {
@@ -5210,7 +5249,7 @@ class AppViewModel @Inject constructor(
         // Spending may still reach a contact on-chain when its LNURL refuses the amount, so its route decides.
         if (activeContactPayment == null &&
             payLnurl is LnurlParams.LnurlPay && _sendUiState.value.payMethod == SendMethod.LIGHTNING &&
-            !validateLnurlAmount(payLnurl, _sendUiState.value.amount)
+            !validateLnurlAmount(payLnurl, satsToMsat(_sendUiState.value.amount))
         ) {
             return
         }
@@ -5247,20 +5286,19 @@ class AppViewModel @Inject constructor(
         return !state.isAmountlessLightningInvoice || (!state.awaitsSparkMaxFee && validateAmount(state.amount))
     }
 
-    /** Shows [lnurl]'s too-low or too-high toast when [amount] is outside its limits; true when it accepts it. */
-    private suspend fun validateLnurlAmount(lnurl: LnurlParams.LnurlPay, amount: ULong): Boolean {
-        val minSendable = lnurl.data.minSendableSat()
-        if (amount < minSendable) {
+    /** Shows [lnurl]'s too-low or too-high toast when [msats] are outside its limits; true when it accepts them. */
+    private suspend fun validateLnurlAmount(lnurl: LnurlParams.LnurlPay, msats: ULong): Boolean {
+        if (msats < lnurl.data.minSendable) {
             toast(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(R.string.wallet__lnurl_pay__error_min__title),
                 description = context.getString(R.string.wallet__lnurl_pay__error_min__description)
-                    .replace("{amount}", formatMoneyValue(minSendable)),
+                    .replace("{amount}", formatMoneyValue(lnurl.data.minSendableSat())),
                 testTag = "LnurlPayAmountTooLowToast",
             )
             return false
         }
-        if (amount > lnurl.data.maxSendableSat()) {
+        if (msats > lnurl.data.maxSendable) {
             toast(
                 type = Toast.ToastType.ERROR,
                 title = context.getString(R.string.wallet__lnurl_pay__error_max__title),
@@ -6574,8 +6612,14 @@ class AppViewModel @Inject constructor(
             return
         }
         swipedSend = approved ?: _sendUiState.value.let {
-            val needsConfirmation = it.initialSubscriptionPaymentNeedsConfirmation
-            SwipedSend(session, it.amount, it.selectedFundingSource(), it.onchainFeeUi, needsConfirmation)
+            SwipedSend(
+                session = session,
+                amount = it.amount,
+                source = it.selectedFundingSource(),
+                onchainFee = it.onchainFeeUi,
+                comment = it.comment,
+                needsConfirmation = it.initialSubscriptionPaymentNeedsConfirmation,
+            )
         }
         isSwipeUnchecked = true
         viewModelScope.launch {
@@ -6600,12 +6644,12 @@ class AppViewModel @Inject constructor(
     private fun isSwipeOfEarlierSend() = swipedSend?.let { it.session != sendSession } == true
 
     /**
-     * Whether the amount or the balance is another one than the swipe of this send approved, or was for a while in a
-     * first payment that goes out by itself.
+     * Whether the amount, the balance or the comment is another one than the swipe of this send approved, or the
+     * balance was for a while in a first payment that goes out by itself.
      */
     private fun SendUiState.differsFromSwiped() = swipedSend?.takeIf { it.session == session }
         ?.let {
-            amount != it.amount || selectedFundingSource() != it.source ||
+            amount != it.amount || selectedFundingSource() != it.source || comment != it.comment ||
                 initialSubscriptionPaymentNeedsConfirmation != it.needsConfirmation
         } == true
 
@@ -6740,6 +6784,7 @@ class AppViewModel @Inject constructor(
                     address = _sendUiState.value.address,
                     speed = _sendUiState.value.speed,
                     utxosToSpend = _sendUiState.value.selectedUtxos,
+                    feeRates = _sendUiState.value.feeRates,
                 ).getOrNull() ?: return
         }
 
@@ -7135,8 +7180,7 @@ class AppViewModel @Inject constructor(
         if (original.requestId != null) return Result.failure(PaykitRequestRetryUnavailableError())
         val recheckBeforeSubmission = runSuspendCatching { paykitSavingsRetry.submissionCheck(original) }
             .getOrElse { return Result.failure(it) }
-        // It moves money from Savings to Spark, as when it was sent first.
-        if (original.isSparkFunding) walletRepo.forgetSparkSplit()
+        var isMovingToSpark = false
         val result = try {
             lightningRepo.retryOriginalOnchainSend(
                 original.attemptId,
@@ -7162,9 +7206,14 @@ class AppViewModel @Inject constructor(
                 // it.
                 sparkExitRepo.authorizePayAgain(attempt)
                 paykitSavingsRetry.authorize(attempt)
+                // It moves money from Savings to Spark, as when it was sent first.
+                if (original.isSparkFunding) {
+                    isMovingToSpark = true
+                    walletRepo.beginSparkMove()
+                }
             }
         } finally {
-            if (original.isSparkFunding) walletRepo.forgetSparkSplit()
+            if (isMovingToSpark) walletRepo.endSparkMove()
         }
         if (result.getOrNull() is OnchainSendOutcome.Accepted) {
             runSuspendCatching {
@@ -7646,10 +7695,16 @@ class AppViewModel @Inject constructor(
                     }
                 }
                 // A node failure comes with its reason in the watched event, which the payment list does not carry.
-                lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = false)
-                    ?.let(::outcome)
-                    ?.also { watch.cancel() }
-                    ?: watch.await()
+                val lookUp = async {
+                    lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = false)?.let(::outcome)
+                }
+                select {
+                    lookUp.onAwait { it?.also { watch.cancel() } ?: watch.await() }
+                    // Once an event says it was paid, nothing has to look it up. A failure can be an earlier attempt's.
+                    watch.onAwait {
+                        if (it?.isSuccess == true) it.also { lookUp.cancel() } else lookUp.await() ?: it
+                    }
+                }
             }
             return result ?: Result.failure(PaymentPendingException(hash))
         }
@@ -7763,13 +7818,13 @@ class AppViewModel @Inject constructor(
     /**
      * Starts the approval as the payer releases the swipe, before its animation ends, so a sync landing meanwhile does
      * not change the amount or fee on screen. Refuses it if one, or a switch of the balance, is already changing them,
-     * or has changed them from what [shown] had when the payer swiped.
+     * or if anything the swipe approves is another than [shown] had when the payer swiped.
      */
     fun onSendSwipeRelease(shown: SendUiState): Boolean {
         val state = _sendUiState.value
         if (state.session != shown.session || state.session != sendSession || !state.canSwipeToPay()) return false
         // A switched balance has no fee until its switch is done.
-        if (fundingSourceSwitchPending || state.hasOtherCostThan(shown)) return false
+        if (fundingSourceSwitchPending || state.differsFrom(shown)) return false
         onSendApprovalChange(true)
         return true
     }
@@ -7959,10 +8014,7 @@ class AppViewModel @Inject constructor(
         )
     }
 
-    private fun SendUiState.hasOtherCostThan(shown: SendUiState) = amount != shown.amount ||
-        selectedFundingSource() != shown.selectedFundingSource() ||
-        spendingOnchain?.feeSats != shown.spendingOnchain?.feeSats ||
-        payMethod == SendMethod.ONCHAIN && onchainFeeUi.sats != shown.onchainFeeUi.sats ||
+    private fun SendUiState.differsFrom(shown: SendUiState) = swipeTerms() != shown.swipeTerms() ||
         payMethod == SendMethod.LIGHTNING && lightningFeeSats != shown.lightningFeeSats
 
     private fun SendUiState.divergedFrom(snapshot: SendUiState) = amount != snapshot.amount ||
@@ -9692,6 +9744,12 @@ data class SendUiState(
     val paysLnurl: Boolean
         get() = lnurl is LnurlParams.LnurlPay && payMethod == SendMethod.LIGHTNING
 
+    /** [comment], cut to the length its LNURL takes. */
+    fun limitComment(comment: String): String {
+        val limit = (lnurl as? LnurlParams.LnurlPay)?.data?.commentAllowed ?: 0u
+        return comment.take(limit.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt())
+    }
+
     val awaitsSparkMaxFee: Boolean
         get() = isAmountlessLightningInvoice && pendingSparkMaxInvoice != null &&
             pendingSparkMaxInvoice == decodedInvoice?.bolt11
@@ -9924,7 +9982,8 @@ sealed interface SendEvent {
 
     data class CoinSelectionContinue(val utxos: List<SpendableUtxo>) : SendEvent
 
-    data class CommentChange(val value: String) : SendEvent
+    /** A comment typed on the review of the send of [session], see [SendUiState.session]. */
+    data class CommentChange(val value: String, val session: Long) : SendEvent
 
     /** A swipe on the review of the send of [session], see [SendUiState.session]. */
     data class SwipeToPay(val session: Long) : SendEvent
@@ -9946,7 +10005,7 @@ sealed interface SendEvent {
 
 private fun SendEvent.changesReviewedSend(): Boolean = when (this) {
     SendEvent.SpeedAndFee, SendEvent.BackToAmount, SendEvent.NavToAddress, SendEvent.PaymentMethodSwitch,
-    is SendEvent.PaymentMethodSelect -> true
+    is SendEvent.PaymentMethodSelect, is SendEvent.CommentChange -> true
 
     else -> false
 }
@@ -9960,6 +10019,7 @@ private data class SwipedSend(
     val amount: ULong,
     val source: SendFundingSource,
     val onchainFee: OnchainFeeUi,
+    val comment: String,
     /** [SendUiState.initialSubscriptionPaymentNeedsConfirmation] at the swipe. */
     val needsConfirmation: Boolean,
 )
