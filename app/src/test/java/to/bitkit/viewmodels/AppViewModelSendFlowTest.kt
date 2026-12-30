@@ -9111,6 +9111,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice that expires while its scan waits for the node isn't offered for review`() = test {
+        val scannedAt = (Clock.System.now() - 1.days).epochSeconds.toULong()
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        sut.setIsAuthenticated(true)
+        for (isTracked in listOf(true, false)) {
+            val bolt11 = "lnbcrt1expireswhilewaiting$isTracked"
+            whenever { quickPayRepo.hasOpen(any()) }.thenReturn(isTracked)
+            val nodeStarted = stubStartingNode(bolt11)
+            whenever(lightningRepo.canSend(any())).thenReturn(true)
+            // Not expired when it was decoded, and past its expiry once the node runs
+            val invoice = lightningInvoice(bolt11, 2_000u).copy(timestampSeconds = scannedAt, expirySeconds = 60u)
+            whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(invoice))
+            clearInvocations(toastManager)
+
+            sut.onScannerSheetResult(bolt11, suppressQuickPay = true)
+            advanceTimeBy(1.seconds)
+            assertTrue(sut.isSendWaitingForNode.value, "Tracked: $isTracked")
+
+            nodeStarted.complete(Unit)
+            advanceUntilIdle()
+            assertNull(sut.currentSheet.value, "Tracked: $isTracked")
+            verify(toastManager).enqueue(argThat { testTag == "ExpiredLightningToast" })
+        }
+    }
+
+    @Test
     fun `an invoice that waited for the node's id in vain doesn't wait for its first run too`() = test {
         val bolt11 = "lnbcrt1nodeidinvain"
         stubStartingNode(bolt11, isNodeIdKept = false)
@@ -13663,6 +13689,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         ),
     )
 
+    private val invoiceTime = Clock.System.now().epochSeconds.toULong()
+
     private fun lightningInvoice(
         bolt11: String,
         amountSats: ULong,
@@ -13671,7 +13699,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         bolt11 = bolt11,
         paymentHash = byteArrayOf(1, 2, 3),
         amountSatoshis = amountSats,
-        timestampSeconds = 0u,
+        timestampSeconds = invoiceTime,
         expirySeconds = 86_400u,
         isExpired = false,
         description = "",
