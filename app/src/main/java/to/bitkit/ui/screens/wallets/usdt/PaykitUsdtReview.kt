@@ -169,7 +169,8 @@ fun PaykitUsdtReview(
                         requestWarnings = uiState.requestWarnings,
                         isMerchantRequest = uiState.isMerchantPaymentRequest,
                         contact = uiState.contactPaymentProfile,
-                        isSwitching = uiState.isFundingSourceLoading,
+                        // Until another screen takes over, also while the balance picked instead loads its fee.
+                        isSwitching = uiState.isFundingSourceLoading || !uiState.paykitUsesUsdt,
                         fundingSource = if (uiState.canSwitchConfirmFundingSource) {
                             {
                                 SendFundingSourceButton(

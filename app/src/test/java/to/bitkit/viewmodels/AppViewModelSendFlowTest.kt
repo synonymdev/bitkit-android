@@ -21546,14 +21546,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the speed picker asked for while the fee rates load opens unless the payment was swiped since`() = test {
+    fun `the speed picker asked for while the fee rates load opens only on the review it was asked for on`() = test {
         val bolt11 = "lnbcrt1speedslowrates"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 1_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u, maxSendOnchainSats = 100_000u)
         whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
         sut.setIsAuthenticated(true)
-        for (isSwiped in listOf(false, true)) {
+        for (next in listOf("stay", "swipe", "leave")) {
             val loaded = stubSlowFeeRates()
             sut.onScanResult(uri)
             advanceUntilIdle()
@@ -21562,11 +21562,37 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.sendEffect.test {
                 sut.setSendEvent(SendEvent.SpeedAndFee)
                 advanceUntilIdle()
-                if (isSwiped) swipeToPay()
+                when (next) {
+                    "swipe" -> swipeToPay()
+                    "leave" -> sut.endFundingSourceWait()
+                }
                 loaded.complete(Unit)
                 advanceUntilIdle()
 
-                if (!isSwiped) assertEquals(SendEffect.NavigateToFee, awaitItem())
+                if (next == "stay") assertEquals(SendEffect.NavigateToFee, awaitItem())
+                expectNoEvents()
+            }
+            if (next == "leave") {
+                val feeUi = sut.sendUiState.value.onchainFeeUi
+                assertFalse(feeUi.isLoading)
+                assertTrue(feeUi.estimates.isNotEmpty())
+            }
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `the speed picker asked for behind a slow event never opens over another screen`() = test {
+        for (isLeft in listOf(false, true)) {
+            val composed = holdSendEvents()
+            sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.SpeedAndFee)
+                if (isLeft) sut.endFundingSourceWait()
+                composed.complete(Unit)
+                advanceUntilIdle()
+
+                if (!isLeft) assertEquals(SendEffect.NavigateToFee, awaitItem())
                 expectNoEvents()
             }
             sut.hideSheet()

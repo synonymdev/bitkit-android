@@ -302,6 +302,11 @@ class PaykitUsdtReviewTest {
             }
             swipe()
             verify(viewModel, never()).confirm()
+            // Savings was taken over and its fee still loads, with this review on screen.
+            composeRule.runOnUiThread { uiState = request.copy(paykitUsesUsdt = false) }
+            composeRule.waitForIdle()
+            swipe()
+            verify(viewModel, never()).confirm()
             ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
             composeRule.onNodeWithTag("NavigationBack").performClick()
             assertEquals(1, backs)

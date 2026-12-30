@@ -468,7 +468,7 @@ fun SendSheet(
         if (isAmountStep) appViewModel.onAmountShown()
         onDispose {}
     }
-    // A switch of the balance that still loads ends with the screen it was picked on, whatever way that is left
+    // A switch of the balance or a fee picker that still loads ends with the screen it was picked on, however it's left
     DisposableEffect(navController, appViewModel) {
         val onChange = NavController.OnDestinationChangedListener { _, _, _ -> appViewModel.endFundingSourceWait() }
         navController.addOnDestinationChangedListener(onChange)

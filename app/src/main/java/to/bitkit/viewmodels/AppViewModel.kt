@@ -683,7 +683,7 @@ class AppViewModel @Inject constructor(
 
             else -> Unit
         }
-        val queued = QueuedSendEvent(event, sendSession, sendVisit)
+        val queued = QueuedSendEvent(event, sendSession, sendVisit, sendScreen)
         viewModelScope.launch { sendEvents.emit(queued) }
     }
 
@@ -691,6 +691,7 @@ class AppViewModel @Inject constructor(
     private fun QueuedSendEvent.isCurrent() = when (event) {
         // A paste or read must not start a payment once Send was closed.
         SendEvent.Paste, is SendEvent.AddressContinue -> visit == sendVisit
+        SendEvent.SpeedAndFee -> screen == sendScreen
         // An amount or a balance is only for the payment it was picked for.
         is SendEvent.AmountChange, is SendEvent.AmountMax, SendEvent.AmountContinue, SendEvent.PaymentMethodSwitch,
         is SendEvent.PaymentMethodSelect, is SendEvent.FundingSourceReady -> session == sendSession
@@ -897,6 +898,9 @@ class AppViewModel @Inject constructor(
     /** Counts the visits of Send, which end when it is closed or opened anew, not when a scan resets its payment. */
     @Volatile
     private var sendVisit = 0L
+
+    /** Bumped when Send shows another screen, so the fee picker asked for on the one before never opens over it. */
+    private var sendScreen = 0L
 
     /**
      * True from Enter Manually, Contacts or Send closing until the recipient screen shows again. A read the screen
@@ -2262,14 +2266,15 @@ class AppViewModel @Inject constructor(
             val generation = sendStateGeneration
             val walletGeneration = connectionRecovery.currentGeneration()
             val swiped = swipedSend
+            val screen = sendScreen
             launchOnchainFeeRefresh(generation, walletGeneration) {
                 // The refresh this one replaces may not have checked the maximum yet.
                 refreshMaxSendOnchain()
                 refreshOnchainFeeUi(walletGeneration)
                 val refreshJob = currentCoroutineContext().job
                 setSendEffect(SendEffect.NavigateToFee) {
-                    // A payment swiped since the tap goes on instead.
-                    refreshJob.isActive && generation == sendStateGeneration &&
+                    // A payment swiped or a review left since the tap goes on instead.
+                    refreshJob.isActive && generation == sendStateGeneration && screen == sendScreen &&
                         swiped === swipedSend && !isSendApprovalPending.value &&
                         connectionRecovery.isCurrentGeneration(walletGeneration)
                 }.join()
@@ -5092,7 +5097,7 @@ class AppViewModel @Inject constructor(
         val wait = viewModelScope.launch(start = CoroutineStart.LAZY) {
             if (source == SendFundingSource.Usdt) awaitUsdtBalance(state.session) else loadFeeRates(state.session)
             val ready = SendEvent.FundingSourceReady(source, currentCoroutineContext().job)
-            sendEvents.emit(QueuedSendEvent(ready, state.session, sendVisit))
+            sendEvents.emit(QueuedSendEvent(ready, state.session, sendVisit, sendScreen))
         }
         fundingSourceWait = FundingSourceWait(source, state.session, wait)
         wait.invokeOnCompletion { cause ->
@@ -5108,8 +5113,12 @@ class AppViewModel @Inject constructor(
         onPaymentMethodSwitch(event.source)
     }
 
-    /** Send shows another screen, so a switch that still loads ends: it was picked on the one before. */
+    /**
+     * Send shows another screen, so what was picked on the one before and still loads ends: a switch, or opening the
+     * fee picker, whose fees go on loading.
+     */
     fun endFundingSourceWait() {
+        sendScreen++
         val wait = fundingSourceWait ?: return
         fundingSourceWait = null
         wait.job.cancel()
@@ -10214,8 +10223,8 @@ sealed interface SendEvent {
     data object Contacts : SendEvent
 }
 
-/** [event] with the send session and the visit of Send it was sent in. */
-private data class QueuedSendEvent(val event: SendEvent, val session: Long, val visit: Long)
+/** [event] with the send session, the visit of Send and the screen it was sent in. */
+private data class QueuedSendEvent(val event: SendEvent, val session: Long, val visit: Long, val screen: Long)
 
 /** The [job] that loads what a switch to [source] needs, for the send of [session]. */
 private class FundingSourceWait(val source: SendFundingSource, val session: Long, val job: Job)
