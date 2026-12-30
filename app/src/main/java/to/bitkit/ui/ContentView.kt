@@ -25,6 +25,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -920,7 +922,6 @@ fun ContentView(
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     var isHomeCalculatorInputActive by remember { mutableStateOf(false) }
-                    val pubkyProfileSetupNavigation = remember { PubkyProfileSetupNavigation() }
 
                     RootNavHost(
                         navController = navController,
@@ -940,30 +941,21 @@ fun ContentView(
                     )
 
                     val currentDestination = navBackStackEntry?.destination
-                    val currentRoute = currentDestination?.route
                     val isOnHome = currentDestination?.hasRoute<Routes.Home>() == true
-                    LaunchedEffect(
-                        isPaykitEnabled,
-                        isPubkyProfileSetupPending,
-                        profilePublicKey,
-                        currentSheet,
-                        currentRoute,
-                    ) {
-                        if (pubkyProfileSetupNavigation.shouldNavigate(
-                                isEnabled = isPaykitEnabled,
-                                isPending = isPubkyProfileSetupPending,
-                                publicKey = profilePublicKey,
-                                canNavigate = currentSheet == null,
-                                openPageId = navBackStackEntry
-                                    ?.takeIf { it.destination.hasRoute<Routes.CreateProfile>() }?.id,
-                            )
-                        ) {
+                    PubkyProfileSetupEffect(
+                        isEnabled = isPaykitEnabled,
+                        isPending = isPubkyProfileSetupPending,
+                        publicKey = profilePublicKey,
+                        canNavigate = currentSheet == null,
+                        openPageId = navBackStackEntry
+                            ?.takeIf { it.destination.hasRoute<Routes.CreateProfile>() }?.id,
+                        onNavigate = {
                             // A page still there is for another pubky.
                             navController.navigateTo(Routes.CreateProfile) {
                                 popUpTo<Routes.CreateProfile> { inclusive = true }
                             }
-                        }
-                    }
+                        },
+                    )
                     val currentHardwareWalletId = navBackStackEntry
                         ?.takeIf { it.destination.hasRoute<Routes.HardwareWallet>() }
                         ?.toRoute<Routes.HardwareWallet>()
@@ -1027,11 +1019,34 @@ fun ContentView(
     }
 }
 
-internal class PubkyProfileSetupNavigation {
-    private var resumedFor: String? = null
+/** Opens Create Profile for a signed-in pubky that has no profile yet, once for each. */
+@Composable
+internal fun PubkyProfileSetupEffect(
+    isEnabled: Boolean,
+    isPending: Boolean,
+    publicKey: String?,
+    canNavigate: Boolean,
+    openPageId: String?,
+    onNavigate: () -> Unit,
+) {
+    // Kept with the pages Android restores, so what was open stays as it was.
+    val navigation = rememberSaveable(saver = PubkyProfileSetupNavigation.Saver) { PubkyProfileSetupNavigation() }
+    LaunchedEffect(isEnabled, isPending, publicKey, canNavigate, openPageId) {
+        if (navigation.shouldNavigate(isEnabled, isPending, publicKey, canNavigate, openPageId)) onNavigate()
+    }
+}
 
-    // The id of the page last open and the pubky it is for, which a restored page knows once its session is back.
-    private var openPage: Pair<String, String?>? = null
+internal class PubkyProfileSetupNavigation(
+    private var resumedFor: String? = null,
+    // The id of the page last open and the pubky it is for, which is known once the session is back.
+    private var openPage: Pair<String, String?>? = null,
+) {
+    companion object {
+        val Saver = Saver<PubkyProfileSetupNavigation, Pair<String?, Pair<String, String?>?>>(
+            save = { it.resumedFor to it.openPage },
+            restore = { (resumedFor, openPage) -> PubkyProfileSetupNavigation(resumedFor, openPage) },
+        )
+    }
 
     fun shouldNavigate(
         isEnabled: Boolean,

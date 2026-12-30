@@ -1,6 +1,11 @@
 package to.bitkit.ui
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.ComposeNavigator
@@ -15,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.mock
@@ -44,6 +50,9 @@ import kotlin.test.assertTrue
 @RunWith(RobolectricTestRunner::class)
 @OptIn(ExperimentalCoroutinesApi::class)
 class ContentViewTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
     @Test
     fun `a saved contact replaces add contact opened with another key form`() {
         val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
@@ -235,6 +244,51 @@ class ContentViewTest {
         assertTrue(navigation.shouldNavigate(true, true, "b", true, openPageId = "1"))
         assertFalse(navigation.shouldNavigate(true, true, "b", true, openPageId = "2"))
         assertFalse(navigation.shouldNavigate(true, true, "b", true, openPageId = null))
+    }
+
+    @Test
+    fun `a profile page that was open stays as it was once android restores the screens`() {
+        val tester = StateRestorationTester(composeRule)
+        var publicKey: String? by mutableStateOf("a")
+        var openPageId: String? by mutableStateOf("1")
+        var opened = 0
+        tester.setContent {
+            PubkyProfileSetupEffect(true, isPending = true, publicKey, canNavigate = true, openPageId) { opened++ }
+        }
+        composeRule.waitForIdle()
+
+        // Another page is open over it, as from the menu.
+        openPageId = null
+        composeRule.waitForIdle()
+        tester.emulateSavedInstanceStateRestore()
+        composeRule.waitForIdle()
+        assertEquals(0, opened)
+
+        // Back on it, it is still the first pubky's.
+        openPageId = "1"
+        publicKey = "b"
+        composeRule.waitForIdle()
+        assertEquals(1, opened)
+    }
+
+    @Test
+    fun `a profile page that takes the place of another is known for its own pubky`() {
+        var publicKey: String? by mutableStateOf("a")
+        var openPageId: String? by mutableStateOf("1")
+        var opened = 0
+        composeRule.setContent {
+            PubkyProfileSetupEffect(true, isPending = true, publicKey, canNavigate = true, openPageId) { opened++ }
+        }
+        composeRule.waitForIdle()
+        publicKey = "b"
+        composeRule.waitForIdle()
+        assertEquals(1, opened)
+
+        openPageId = "2"
+        composeRule.waitForIdle()
+        publicKey = "c"
+        composeRule.waitForIdle()
+        assertEquals(2, opened)
     }
 
     @Test
