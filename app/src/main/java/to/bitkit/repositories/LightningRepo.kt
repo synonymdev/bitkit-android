@@ -228,7 +228,10 @@ class LightningRepo @Inject constructor(
     private val probeOutcomeSignal = MutableSharedFlow<ProbeOutcome>(extraBufferCapacity = 64)
 
     private val syncMutex = Mutex()
-    private val successfulSyncs = AtomicLong(0)
+    private val _syncRuns = MutableStateFlow(SyncRuns())
+
+    /** Tells whether a sync that began after something succeeded since, whoever asked for it. */
+    val syncRuns = _syncRuns.asStateFlow()
     private val syncPending = AtomicBoolean(false)
     private val syncRetryJob = AtomicReference<Job?>(null)
     private val ordinaryFollowupRetryJob = AtomicReference<Job?>(null)
@@ -1314,10 +1317,15 @@ class LightningRepo @Inject constructor(
     /** How a [sync] that didn't fail went: it ran, or was left to one in progress, which can have begun long before. */
     enum class SyncRun { Synced, Deferred }
 
+    /** How many runs of [sync] [began], one at a time, and which of them was the last that succeeded, 0 for none. */
+    data class SyncRuns(val began: Long = 0, val lastSucceeded: Long = 0)
+
     suspend fun sync(): Result<SyncRun> = executeWhenNodeRunning("sync") {
         // If sync is in progress, mark pending and skip
-        if (!syncMutex.tryLock()) {
+        while (!syncMutex.tryLock()) {
             syncPending.set(true)
+            // It can have ended before the mark, which nobody would look for then
+            if (!syncMutex.isLocked) continue
             Logger.verbose("Sync in progress, pending sync marked", context = TAG)
             return@executeWhenNodeRunning Result.success(SyncRun.Deferred)
         }
@@ -1326,6 +1334,7 @@ class LightningRepo @Inject constructor(
             do {
                 syncPending.set(false)
                 _lightningState.update { it.copy(isSyncingWallet = true) }
+                val run = _syncRuns.updateAndGet { it.copy(began = it.began + 1) }.began
                 lightningService.sync()
                 refreshChannelCache()
                 syncState()
@@ -1335,7 +1344,7 @@ class LightningRepo @Inject constructor(
                         lastSuccessfulSyncAt = System.currentTimeMillis(),
                     )
                 }
-                successfulSyncs.incrementAndGet()
+                _syncRuns.update { it.copy(lastSucceeded = run) }
                 if (syncPending.get()) delay(MS_SYNC_LOOP_DEBOUNCE)
             } while (syncPending.getAndSet(false))
             SyncRun.Synced
@@ -1346,14 +1355,17 @@ class LightningRepo @Inject constructor(
                 state.copy(isSyncingWallet = false, lastSyncError = error ?: state.lastSyncError)
             }
             syncMutex.unlock()
+            // A sync requested until here must still run, also after a cancellation. One that failed is retried anyway.
+            if (error == null && syncPending.get()) syncIfPending()
         }.onFailure {
-            if (it is CancellationException) {
-                // A cancellation is not a sync failure, but a sync requested meanwhile must still run
-                if (syncPending.getAndSet(false)) syncAsync()
-                throw it
-            }
+            if (it is CancellationException) throw it
             startSyncRetryLoopIfNeeded()
         }
+    }
+
+    /** Runs the requested sync, unless one that began meanwhile, as a send's own, already is it. */
+    private fun syncIfPending() = scope.launch {
+        if (syncPending.getAndSet(false)) sync().onFailure { Logger.warn("Sync failed", it, context = TAG) }
     }
 
     fun syncAsync() = scope.launch {
@@ -1364,7 +1376,7 @@ class LightningRepo @Inject constructor(
 
     private suspend fun ensureSyncedBeforeSend(): Result<Unit> {
         Logger.debug("Ensuring wallet is synced before send", context = TAG)
-        val syncsBefore = successfulSyncs.get()
+        val syncedBefore = syncRuns.value.lastSucceeded
         while (true) {
             // The send's node calls do not queue behind a sync, so the send waits here for the one in progress, without
             // asking for another, and goes ahead once a sync that ended after its request succeeded, else syncs itself.
@@ -1376,7 +1388,7 @@ class LightningRepo @Inject constructor(
                 syncMutex.withLock { }
             }
             val state = _lightningState.value
-            val syncedSinceRequest = state.lastSyncError == null && successfulSyncs.get() > syncsBefore
+            val syncedSinceRequest = state.lastSyncError == null && syncRuns.value.lastSucceeded > syncedBefore
             if (state.nodeLifecycleState.isRunning() && syncedSinceRequest) {
                 // A sync requested while this send held the lock still runs
                 if (syncPending.getAndSet(false)) syncAsync()

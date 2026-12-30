@@ -277,6 +277,48 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request or period whose last read is out of date three times stops the retry, and not before`() = test {
+        val due = request(PaykitIncomingRequest.Status.BEING_PAID)
+            .copy(isSubscribed = true, period = BillingPeriod(0uL, 1uL))
+        journal.begin(payment(paysFor = due.key).copy(attemptId = "period"))
+        var news = 0L
+        var reads = 0
+        var outdatedReads = 0
+        whenever(requests.timesExpired).thenAnswer { news }
+        doAnswer {
+            news++
+            Unit
+        }.whenever(requests).expireReads()
+        whenever { requests.isPayeeBlocked(any()) }.thenAnswer {
+            if (++reads <= outdatedReads) news++
+            false
+        }
+        whenever { requests.incomingRequests() }.thenReturn(listOf(request()))
+        whenever { requests.duePayments() }.thenReturn(listOf(due))
+        for (attemptId in listOf(ATTEMPT, "period")) {
+            val sent = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = attemptId)
+            for (checked in sut.lastChecks(sent)) {
+                outdatedReads = 0
+                val check = checked.value()
+
+                reads = 0
+                outdatedReads = 2
+                check()
+                assertEquals(3, reads, "$attemptId ${checked.key}")
+
+                // It would settle later, so that a check without a limit ends too, and goes out.
+                reads = 0
+                outdatedReads = 10
+                assertFailsWith<OnchainSendBlockedError>("$attemptId ${checked.key}") { check() }
+                assertEquals(3, reads, "$attemptId ${checked.key}")
+            }
+            // The user can start it again: nothing of the check is left behind.
+            outdatedReads = 0
+            assertEquals(listOf(true, true, true), sut.answers(sent), attemptId)
+        }
+    }
+
+    @Test
     fun `a wallet that closes during the last read of the request stops the retry`() = test {
         val recheck = sut.submissionCheck(send(OnchainSendEvidence.Rejected))
         whenever { requests.incomingRequests() }.thenAnswer {

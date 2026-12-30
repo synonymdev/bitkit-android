@@ -893,13 +893,13 @@ class SparkRepo @Inject constructor(
                     // leaves Spark still can't select, prove nothing here: Spark selects leaves again after an operator
                     // error, so either can follow a transfer this send committed.
                     Logger.warn("Failed to learn the outcome of Spark send '$paymentHash'", it, context = TAG)
-                    settleUncertainSend(paymentHash, expiresAt, attemptId)
+                    settleUncertainSend(paymentHash, expiresAt, attemptId, walletGeneration)
                     throw PaymentPendingException(paymentHash)
                 }
                 // A send Spark took stays held until Spark settles it or its invoice expires, as Spark's list may not
                 // show it yet.
                 if (payment.status == PaymentStatus.PENDING) {
-                    settleUncertainSend(paymentHash, expiresAt, attemptId)
+                    settleUncertainSend(paymentHash, expiresAt, attemptId, walletGeneration)
                 } else {
                     settleSentResult(paymentHash, payment, wasHeld, walletGeneration)
                 }
@@ -949,7 +949,8 @@ class SparkRepo @Inject constructor(
     /**
      * Ends the hold of a send whose call returned its settled [payment]: a retry of a send held in doubt settles that
      * hold with its own result, which callers waiting on the held send learn from its event, as Spark may not report a
-     * transfer it returned for the key again. A failed one is refused.
+     * transfer it returned for the key again. A failed one is refused. Once the wallet of [walletGeneration] is wiped,
+     * only the caller hears of the result.
      */
     private suspend fun settleSentResult(
         paymentHash: String,
@@ -957,26 +958,34 @@ class SparkRepo @Inject constructor(
         wasHeld: Boolean,
         walletGeneration: Long?,
     ) {
+        val isFailed = payment.status == PaymentStatus.FAILED
+        if (!connectionRecovery.isCurrentGeneration(walletGeneration)) {
+            if (isFailed) throw SparkError.SendRefused("Spark send failed")
+            return
+        }
         // Noted before the hold ends: until its event, the list can still show only an earlier try.
         if (payment.status == PaymentStatus.COMPLETED) toldPaid.add(paymentHash.lowercase())
         uncertainSends.remove(paymentHash.lowercase())
         bestEffort("end the hold of Spark send '$paymentHash'") {
             cacheStore.removeSparkUncertainSend(paymentHash)
         }
-        if (wasHeld && reportedSendIds.add(payment.id)) {
+        if (wasHeld && claimReport(payment.id, walletGeneration)) {
             recordActivity(payment, walletGeneration, isOwnAttempt = true)
-            payment.toNodeEvent()?.let { _nodeEvents.emit(it) }
+            report(payment.toNodeEvent(), walletGeneration)
         }
         // Spark's failure event during its send call was left to this result, so the result reports it.
-        if (payment.status == PaymentStatus.FAILED) {
-            // This attempt paid nothing, as when its outcome settles, so a retry isn't held as pending.
-            bestEffort("drop the hash of Spark send '$paymentHash'") {
-                cacheStore.removeSparkSendHash(paymentHash)
+        if (isFailed) {
+            // This attempt paid nothing, as when its outcome settles, so a retry isn't held as pending. A wipe can have
+            // come as its row was saved.
+            if (connectionRecovery.isCurrentGeneration(walletGeneration)) {
+                bestEffort("drop the hash of Spark send '$paymentHash'") {
+                    cacheStore.removeSparkSendHash(paymentHash)
+                }
             }
             if (!wasHeld) recordActivity(payment, walletGeneration, isOwnAttempt = true)
             // The caller subscribes to events only once this returns, so the result reports the failure, once:
             // marked reported, Spark's event for it is not reported again, as a second error would be.
-            reportedSendIds.add(payment.id)
+            claimReport(payment.id, walletGeneration)
             throw SparkError.SendRefused("Spark send failed")
         }
     }
@@ -1030,11 +1039,18 @@ class SparkRepo @Inject constructor(
         return hash in cache.sparkSendHashes || hash in cache.sparkUncertainSends
     }
 
-    private suspend fun settleUncertainSend(paymentHash: String, expiresAt: ULong, attemptId: String) {
+    private suspend fun settleUncertainSend(
+        paymentHash: String,
+        expiresAt: ULong,
+        attemptId: String,
+        walletGeneration: Long?,
+    ) {
         val failedAt = clock.now().epochSeconds
         val startedAt = runSuspendCatching { cacheStore.data.first().sparkUncertainSends[paymentHash.lowercase()] }
             .onFailure { Logger.warn("Failed to read the hold of Spark send '$paymentHash'", it, context = TAG) }
             .getOrNull() ?: failedAt
+        // A wipe can be what cut the send off, and the next wallet has nothing to wait for.
+        if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return
         val hold = UncertainSend(attemptId, failedAt.toULong(), expiresAt)
         uncertainSends[paymentHash.lowercase()] = hold
         // Its caller now waits on the hold, so its outcome is reported, also when an earlier send under the key was.
@@ -3315,8 +3331,7 @@ class SparkRepo @Inject constructor(
         }
         // A failed read would drop the stored note, contact and seen time, so the write waits for the next refresh.
         val stored = activityRepo.get().getActivity(id).getOrElse {
-            unsavedPayments.add(payment.id)
-            if (isOwn) markUnsavedOwnFailure(payment.id, isUnsaved = true)
+            noteUnsaved(payment.id, isOwn, walletGeneration)
             return false
         }
         val existing = (stored as? Activity.Lightning)?.v1
@@ -3355,10 +3370,10 @@ class SparkRepo @Inject constructor(
         if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return false
         val saved = activityRepo.get().upsertActivity(Activity.Lightning(activity)).isSavedOrDeleted()
         if (!saved) {
-            unsavedPayments.add(payment.id)
-            if (isOwn) markUnsavedOwnFailure(payment.id, isUnsaved = true)
+            noteUnsaved(payment.id, isOwn, walletGeneration)
             return false
         }
+        if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return false
         unsavedPayments.remove(payment.id)
         markUnsavedOwnFailure(payment.id, isUnsaved = false)
         if (activity.contact == null) linkContactKeptSince(payment, id)
@@ -3372,6 +3387,13 @@ class SparkRepo @Inject constructor(
 
     /** Whether an activity needs no other write: it is saved, or the user deleted it. */
     private fun Result<Unit>.isSavedOrDeleted() = isSuccess || exceptionOrNull() is ActivityDeletedError
+
+    /** Keeps [paymentId] for the next refresh to save, unless the wallet of [walletGeneration] was wiped meanwhile. */
+    private suspend fun noteUnsaved(paymentId: String, isOwn: Boolean, walletGeneration: Long?) {
+        if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return
+        unsavedPayments.add(paymentId)
+        if (isOwn) markUnsavedOwnFailure(paymentId, isUnsaved = true)
+    }
 
     /**
      * Keeps [paymentId] as an own failure whose row is still to save, or drops it. A failed cache write only loses

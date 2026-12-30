@@ -2041,23 +2041,85 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a send whose failure is returned after a wipe isn't recorded in the next wallet`() = test {
+    fun `a send that returns after a wipe changes and tells nothing in the next wallet`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         val prepared = unexpiredPrepared()
         whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
-        val result = CompletableDeferred<Payment>()
-        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer { result.await() }
-        val sut = createSut()
-        sut.start(0).getOrThrow()
-        val sending = launch { sut.payInvoice("lnbc1", 100uL) }
-        runCurrent()
-        verify(sparkService).send(any(), anyOrNull())
+        val timeout: suspend () -> Payment = { throw SdkException.Generic("timeout") }
+        var call = timeout
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer { call() }
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+        val told = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { told += it } }
+        suspend fun hold() = assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
+        suspend fun wipe() = connectionRecovery.withIdentityChange {
+            sut.wipe(0).getOrThrow()
+            store.reset()
+        }
+        val failed = sentPayment(fees = 0).copy(id = "hash-0", status = PaymentStatus.FAILED)
+        for (isRetry in listOf(false, true)) {
+            for (status in listOf(PaymentStatus.FAILED, PaymentStatus.COMPLETED, null)) {
+                val case = "retry '$isRetry', status '$status'"
+                sut.start(0).getOrThrow()
+                if (isRetry) hold()
+                val result = CompletableDeferred<Payment>()
+                call = { result.await() }
+                val sending = async { sut.payInvoice("lnbc1", 100uL) }
+                runCurrent()
 
-        connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
-        result.complete(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED))
-        sending.join()
+                wipe()
+                call = timeout
+                sut.start(0).getOrThrow()
+                // The next wallet can hold a send of the same invoice, which only its own result ends.
+                if (status != null) hold()
+                val next = store.data.first()
+                if (status != null) {
+                    result.complete(failed.copy(status = status))
+                } else {
+                    result.completeExceptionally(SdkException.Generic("closed"))
+                }
+                sending.await()
 
+                assertEquals(next, store.data.first(), case)
+                assertEquals(emptyList(), told, case)
+                wipe()
+            }
+        }
         verify(activityRepo, never()).upsertActivity(any())
+
+        // The wipe can also overtake the result as its row is read or written.
+        for (step in listOf("read", "failed read", "write", "failed write")) {
+            sut.start(0).getOrThrow()
+            hold()
+            val row = CompletableDeferred<Unit>()
+            whenever { activityRepo.getActivity(any(), any()) }.doSuspendableAnswer {
+                if ("read" in step) row.await()
+                if (step == "failed read") Result.failure(IllegalStateException("wiped")) else Result.success(null)
+            }
+            whenever { activityRepo.upsertActivity(any()) }.doSuspendableAnswer {
+                row.await()
+                if (step == "failed write") Result.failure(IllegalStateException("wiped")) else Result.success(Unit)
+            }
+            call = { failed }
+            val sending = async { sut.payInvoice("lnbc1", 100uL) }
+            runCurrent()
+            wipe()
+            call = timeout
+            sut.start(0).getOrThrow()
+            hold()
+            // The next wallet's own entry, which a row saved for the wiped one must leave.
+            if (step == "write") store.addSparkUnsavedOwnFailure(failed.id)
+            val next = store.data.first()
+            row.complete(Unit)
+            sending.await()
+
+            assertEquals(next, store.data.first(), step)
+            assertEquals(emptyList(), told, step)
+            wipe()
+        }
+        verify(activityRepo, times(4)).getActivity(any(), any())
+        verify(activityRepo, times(2)).upsertActivity(any())
     }
 
     @Test

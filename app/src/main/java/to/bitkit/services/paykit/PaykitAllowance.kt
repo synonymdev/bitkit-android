@@ -449,3 +449,26 @@ internal fun Throwable.isBehindKept(): Boolean = this is WalletException.NotSent
 
 /** Whether the call that failed can have left a message for a contact, or a change of the contacts, all the same. */
 internal fun Throwable.leavesMessage(): Boolean = this is WalletException.OutcomeUnknown || isKept()
+
+/**
+ * Whether the call for a contact that failed can have changed the wallet's contacts all the same, or still does with a
+ * later call. Only the failures named here surely changed nothing. Any other can hide the change, also one not known
+ * yet: as a store that failed, an answer that stops the wallet, or closing it on the way.
+ */
+internal fun Throwable.mayHaveApplied(): Boolean = when (this) {
+    is WalletException.RetryLater, is WalletException.NeedsUser -> isKept()
+
+    is WalletException.NotSent, is WalletException.Permanent, is WalletException.InvalidInput,
+    is WalletException.NotJoined, is WalletException.Reentrant, is WalletException.RuntimeUnavailable,
+    -> false
+
+    is PaykitWalletClosedError -> staying.isEmpty()
+    else -> true
+}
+
+/**
+ * Whether the call for a contact that failed was refused for good because of that contact, so the same call can still
+ * go through for others. [WalletException.InvalidInput] is for one that names no identity.
+ */
+internal fun Throwable.isRefusedForGood(): Boolean =
+    this is WalletException.Permanent || this is WalletException.InvalidInput
