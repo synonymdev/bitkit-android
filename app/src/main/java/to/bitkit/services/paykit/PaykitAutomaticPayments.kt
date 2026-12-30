@@ -470,7 +470,9 @@ class PaykitAutomaticPayments internal constructor(
         val (covered, others) = incoming.partition {
             isUnanswered(it, tried, kept, covering, since, emptyList()) && covering.anyCovers(it, kept)
         }
-        val open = others.filter { !listed.hasAll && it.sats != null && isLeftOpen(it, tried, kept, since) }
+        val open = others.filter {
+            !listed.hasAll && isLeftOpen(it, tried, kept, since) && kept.mayStillCover(it, listed.entries)
+        }
         return PaykitCoveredOnWake(covered.keys, mayCover = open.keys)
     }
 
@@ -852,6 +854,18 @@ class PaykitAutomaticPayments internal constructor(
 
     private fun List<PaykitAllowance>.anyCovers(request: PaykitIncomingRequest, kept: PaykitAllowanceState): Boolean =
         request.sats?.let { sats -> any { kept.covers(it, request) && it.fits(sats) } } == true
+
+    // Whether one that isn't [listed] may pay [request], or one that is, now or once it goes on. Of a request noted
+    // before only those that covered it by then pay it.
+    private fun PaykitAllowanceState.mayStillCover(
+        request: PaykitIncomingRequest,
+        listed: List<PaykitAllowance>,
+    ): Boolean {
+        val sats = request.sats ?: return false
+        val payers = coveredBefore[request.key] ?: return true
+        val known = listed.associateBy { it.id }
+        return payers.any { id -> known[id]?.let { asLeft(it).mayPay && it.fits(sats) } != false }
+    }
 
     /** Which of the [incoming] requests an Allowance pays. [tried] are the ones a payment was already begun for. */
     suspend fun covered(incoming: List<PaykitIncomingRequest>, tried: Set<String>): PaykitCoveredRequests {

@@ -5295,6 +5295,43 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a wake waits for no allowance that can't pay a request, but for one that may once it goes on`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        val above = receive(1, sats = PER_PAYMENT + 1uL)
+        val within = receive(2)
+        val incoming = received.map { PaykitIncomingRequest.from(it, PAYEE, nowMs) }
+        suspend fun onWake() = sut.coveredOnWake(nativeWallet, incoming)
+        isListWhole = false
+        assertEquals(PaykitCoveredOnWake(setOf(within), mayCover = setOf(above)), onWake())
+
+        // Noted once with every allowance there is.
+        isListWhole = true
+        sut.onReading(nativeWallet) { true }
+        assertEquals(setOf(above, within).associateWith { setOf(ALLOWANCE) }, journal.read().coveredBefore)
+        isListWhole = false
+        assertEquals(PaykitCoveredOnWake(setOf(within)), onWake())
+
+        // The one that may pay them is the one that can't be read.
+        entries.value = emptyList()
+        assertEquals(PaykitCoveredOnWake(mayCover = setOf(above, within)), onWake())
+        entries.value = listOf(allowance().copy(lifecycle = AllowanceStatus.ENDED))
+        assertEquals(PaykitCoveredOnWake(), onWake())
+        val checked = allowance().copy(lifecycle = AllowanceStatus.AWAITING_CONFLICT_CHECK, isReadyToPay = false)
+        for (waiting in listOf(checked, allowance(isPaused = true).copy(canPayHere = false))) {
+            entries.value = listOf(waiting)
+            assertEquals(PaykitCoveredOnWake(mayCover = setOf(within)), onWake(), "$waiting")
+        }
+
+        // One that Paykit only refuses for now.
+        entries.value = listOf(allowance())
+        pay = { refused(WalletException.NotSent(failure("no_destination"))) }
+        sut.afterReceive()
+        assertEquals(listOf(within), paid.map { it.first })
+        assertEquals(PaykitCoveredOnWake(mayCover = setOf(within)), onWake())
+    }
+
+    @Test
     fun `a push message is read only once the look before it is done, however long that takes`() = runTest {
         ioDispatcher = UnconfinedTestDispatcher(testScheduler)
         openWallet = { null }
