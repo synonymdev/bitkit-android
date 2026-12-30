@@ -73,7 +73,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         onBlocking { incomingRequests() } doReturn emptyList()
         onBlocking { listedKeys() } doReturn emptySet()
     }
-    private val allowances = mock<PaykitWalletAllowances> { onBlocking { allowances() } doReturn emptyList() }
+    private val allowances = mock<PaykitWalletAllowances> { onBlocking { allowances(any()) } doReturn emptyList() }
     private var stored: String? = null
     private val keychain = mock<Keychain> {
         on { loadString(any()) } doAnswer { stored }
@@ -141,7 +141,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             launch { sut.presentNextSubscription({ true }) {} },
             launch { sut.presentNext({ true }) { request, _ -> shown += request.key } },
         )
-        verify(allowances, never()).allowances()
+        verify(allowances, never()).allowances(any())
         verify(requests, never()).recurringRequests()
         verify(requests, never()).incomingRequests()
         // What the user opened meanwhile is still marked.
@@ -191,7 +191,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     fun `one look reads each list once, and opens an allowance first, then a subscription, then a request`() = test {
         whenever(requests.isSynced).thenReturn(true)
         val proposal = payable(seed = 2).copy(recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L))
-        whenever(allowances.allowances()).thenReturn(listOf(allowance("4")))
+        whenever(allowances.allowances(any())).thenReturn(listOf(allowance("4")))
         whenever(requests.recurringRequests()).thenAnswer { listOf(proposal, subscribed(due(1uL))) }
         whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
         val opened = mutableListOf<PaykitNextToOpen>()
@@ -752,7 +752,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         test {
             whenever(requests.changes).thenReturn(MutableSharedFlow())
             val asked = allowance("4")
-            whenever(allowances.allowances()).thenReturn(listOf(asked))
+            whenever(allowances.allowances(any())).thenReturn(listOf(asked))
             val cancelled = payable(2, PaykitIncomingRequest.Status.CANCELLED)
             val warned = payable(3)
             whenever(requests.incomingRequests()).thenReturn(listOf(payable(), cancelled, warned))
@@ -816,7 +816,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.isSynced).thenReturn(true)
         val tapped = payable(2)
         whenever(requests.incomingRequests()).thenReturn(listOf(payable(), tapped))
-        whenever(allowances.allowances()).thenReturn(listOf(allowance("4")))
+        whenever(allowances.allowances(any())).thenReturn(listOf(allowance("4")))
         for (withAllowances in listOf(true, false)) {
             val sut = presenter()
             val opened = mutableListOf<PaykitNextToOpen>()
@@ -879,7 +879,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         val answered = allowance("2", lifecycle = AllowanceStatus.ACCEPTED)
         val sent = allowance("3").copy(isProposedByMe = true)
         val ask = allowance("4")
-        whenever(allowances.allowances()).thenReturn(listOf(offer, answered, sent, ask))
+        whenever(allowances.allowances(any())).thenReturn(listOf(offer, answered, sent, ask))
         val shown = mutableListOf<PaykitAllowance>()
         val sut = presenter()
 
@@ -942,7 +942,8 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.recurringRequests()).thenAnswer {
             listOfNotNull(proposal.takeIf { isOpen }, payable(seed = 3).copy(recurrence = monthly))
         }
-        whenever(allowances.allowances()).thenAnswer { listOfNotNull(allowance("4").takeIf { isOpen }, allowance("5")) }
+        whenever(allowances.allowances(any()))
+            .thenAnswer { listOfNotNull(allowance("4").takeIf { isOpen }, allowance("5")) }
         val shown = mutableListOf<String>()
         suspend fun present() = with(presenter()) {
             presentNext({ true }) { request, _ -> shown += request.key }
@@ -970,7 +971,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         val proposal = payable(seed = 2).copy(recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L))
         whenever(requests.recurringRequests()).thenReturn(listOf(proposal))
         val ask = allowance("4")
-        whenever(allowances.allowances()).thenReturn(listOf(ask))
+        whenever(allowances.allowances(any())).thenReturn(listOf(ask))
         presenter().markAllowanceShown(ask.id)
         presenter().markSubscriptionShown(proposal.key)
         val backup = walletBackup.load()
@@ -990,7 +991,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     @Test
     fun `an asked-for allowance waits for the feed and for a tapped reminder`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
-        whenever(allowances.allowances()).thenReturn(listOf(allowance("4")))
+        whenever(allowances.allowances(any())).thenReturn(listOf(allowance("4")))
         val sut = presenter()
 
         assertFalse(sut.presentNextAllowance({ true }) {})
