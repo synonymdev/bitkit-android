@@ -3336,7 +3336,7 @@ class PaykitWalletRequests internal constructor(
         transfers: List<PaykitUsdtReceived> = emptyList(),
     ) {
         val isChanged = mutateOrders(wallet) { orders ->
-            val known = transfers + orders.mapNotNull { it.usdtReceived }
+            val known = transfers + (orders + requests).mapNotNull { it.usdtReceived }
             settled(requests, orders, known)
         }
         if (isChanged) notifyChanged()
