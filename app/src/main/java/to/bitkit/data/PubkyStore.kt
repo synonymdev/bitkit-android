@@ -70,7 +70,7 @@ data class PubkyStoreData(
     val pubkyAppAvatarPending: Set<String> = emptySet(),
     /** Identities whose Paykit v0.1 payment endpoints were removed after the update, so it runs once for each. */
     val legacyPaykitEndpointsRemoved: Set<String> = emptySet(),
-    /** Identities whose removal the user asked for while it failed, as by a sign-out: it waits for nothing. */
+    /** Identities whose removal the user asked for, as by a sign-out, until it is done: it waits for nothing. */
     val legacyPaykitEndpointsWithdrawn: Set<String> = emptySet(),
     /**
      * Contacts of Pubky Ring identities, kept by Bitkit until the identity enrolls in Paykit. Keyed by the identity's
@@ -115,21 +115,18 @@ data class PubkyStoreData(
         PubkyCachedProfile(publicKey = it, name = cachedName.orEmpty(), imageUri = cachedImageUri)
     }
 
+    /** Whether they were removed once and the user didn't ask for it again since. */
     fun hasRemovedLegacyPaykitEndpoints(publicKey: String): Boolean =
-        legacyPaykitEndpointsRemoved.any { PubkyPublicKeyFormat.matches(it, publicKey) }
+        !hasWithdrawnLegacyPaykitEndpoints(publicKey) &&
+            legacyPaykitEndpointsRemoved.any { PubkyPublicKeyFormat.matches(it, publicKey) }
 
     fun hasWithdrawnLegacyPaykitEndpoints(publicKey: String): Boolean =
         legacyPaykitEndpointsWithdrawn.any { PubkyPublicKeyFormat.matches(it, publicKey) }
 
-    /** With the removal the user asked for [publicKey] still owed, which drops an earlier one's record, or done. */
+    /** With the removal the user asked for [publicKey] owed, or not any more. */
     fun withLegacyPaykitWithdrawal(publicKey: String, isOwed: Boolean): PubkyStoreData {
-        fun Set<String>.without() = filterNot { PubkyPublicKeyFormat.matches(it, publicKey) }.toSet()
-        val withdrawn = legacyPaykitEndpointsWithdrawn.without()
-        if (!isOwed) return copy(legacyPaykitEndpointsWithdrawn = withdrawn)
-        return copy(
-            legacyPaykitEndpointsRemoved = legacyPaykitEndpointsRemoved.without(),
-            legacyPaykitEndpointsWithdrawn = withdrawn + publicKey,
-        )
+        val others = legacyPaykitEndpointsWithdrawn.filterNot { PubkyPublicKeyFormat.matches(it, publicKey) }.toSet()
+        return copy(legacyPaykitEndpointsWithdrawn = if (isOwed) others + publicKey else others)
     }
 }
 
