@@ -213,6 +213,12 @@ class PaykitWalletService @Inject constructor(
          */
         private val DELETION_LIMIT = 30.seconds
 
+        /**
+         * How long a profile deletion waits in all for the withdrawals of the payment lists to reach the contacts. What
+         * hasn't arrived by then can stay undelivered, as the wallet's store is deleted next.
+         */
+        private val DELETION_SEND_LIMIT = 3.seconds
+
         /** How long a profile deletion waits to mark the contacts' requests as shown, which nothing depends on. */
         private val MARKING_LIMIT = 10.seconds
 
@@ -2313,8 +2319,8 @@ class PaykitWalletService @Inject constructor(
      * Deletes every contact, as deleting the profile does. Every payment list is taken back and sent before the first
      * one goes, as the wallet's store is deleted after this; while the identity's own server keeps that from being
      * done, nothing is deleted. It goes on for as long as that server answers, and once it stays silent it ends with
-     * [PaykitRequestsError.DeletionTimeout]. Contacts who can't be reached never end it: one of them can hold the list
-     * until it expires.
+     * [PaykitRequestsError.DeletionTimeout]. Contacts who can't be reached never end it, and are waited for only
+     * shortly: one of them can hold the list until it expires.
      * [onRemoving] comes for each as in [deleteContact].
      */
     suspend fun deleteAllContacts(onRemoving: suspend (String) -> Unit) = withContext(ioDispatcher) {
@@ -2332,9 +2338,9 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun takeListsBack(wallet: NativeWallet, peers: List<ByteArray>) {
         contactLists.get().takeAllBack(wallet, peers.mapNotNull(PubkyPublicKeyFormat::fromBytes)) { deleting(it) }
-        // Paykit tries each message once and keeps what doesn't arrive: only contacts who can't be reached take long.
+        // Paykit tries each message once and keeps what doesn't arrive: contacts who can't be reached take long.
         runSuspendCatching {
-            withTimeoutOrNull(DELETION_LIMIT) { flush(wallet) }
+            withTimeoutOrNull(DELETION_SEND_LIMIT) { flush(wallet) }
                 ?: Logger.warn("Gave up waiting for contacts before a deletion", context = TAG)
         }.onFailure {
             if (canPass(it)) throw it

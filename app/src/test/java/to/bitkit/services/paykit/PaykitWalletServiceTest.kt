@@ -12194,21 +12194,45 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `contacts who can't be reached hold up deleting all contacts for thirty seconds at most`() = feedTest {
+    fun `contacts who can't be reached hold up deleting all contacts for three seconds at most`() = feedTest {
         val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = runningWallet(service) { whenever(it.allowList()).thenReturn(list) }
         whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
 
         val deletion = async { runCatching { service.deleteAllContacts() } }
-        advanceTimeBy(29.seconds)
+        advanceTimeBy(3.seconds - 1.milliseconds)
         verify(wallet, never()).removeKeptPeer(any())
-        advanceTimeBy(2.seconds)
+        advanceTimeBy(1.seconds)
 
         assertTrue(deletion.isCompleted)
         assertNull(deletion.await().exceptionOrNull())
         verify(wallet).removeKeptPeer(ALICE_BYTES)
     }
+
+    @Test
+    fun `deleting all contacts goes on as soon as the withdrawals are sent, and with nobody once cancelled`() =
+        feedTest {
+            val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+            val service = createSut(StandardTestDispatcher(testScheduler))
+            val wallet = runningWallet(service) { whenever(it.allowList()).thenReturn(list) }
+            whenever(wallet.flush()).doSuspendableAnswer { delay(2.seconds) }
+
+            val cancelled = async { runCatching { service.deleteAllContacts() } }
+            advanceTimeBy(1.seconds)
+            cancelled.cancelAndJoin()
+            advanceTimeBy(5.seconds)
+            verify(wallet, never()).removeKeptPeer(any())
+
+            val deletion = async { runCatching { service.deleteAllContacts() } }
+            advanceTimeBy(2.seconds - 1.milliseconds)
+            verify(wallet, never()).removeKeptPeer(any())
+            advanceTimeBy(100.milliseconds)
+
+            assertTrue(deletion.isCompleted)
+            assertNull(deletion.await().exceptionOrNull())
+            verify(wallet).removeKeptPeer(ALICE_BYTES)
+        }
 
     @Test
     fun `deleting all contacts stops once the wallet it began on is stopped`() = test {
