@@ -1826,7 +1826,11 @@ class PubkyRepo @Inject constructor(
                     restoreBase = RestoreBase(prefixedKey, it, revision = null)
                 }
             }
-            PubkyProfile.fromPubkyProfile(prefixedKey, snapshot.profile).copy(tags = copyData?.tags.orEmpty()).also {
+            val avatarPending = prefixedKey in pubkyStore.data.first().pubkyAppAvatarPending
+            val pendingAvatar = copyData?.image?.takeIf { avatarPending && it.isPaykitStorage() }
+            PubkyProfile.fromPubkyProfile(prefixedKey, snapshot.profile).let {
+                it.copy(tags = copyData?.tags.orEmpty(), imageUrl = it.imageUrl ?: pendingAvatar)
+            }.also {
                 restoreBase = RestoreBase(prefixedKey, it, snapshot.revision, tagsUnread = copyRead.isFailure)
             }
         }

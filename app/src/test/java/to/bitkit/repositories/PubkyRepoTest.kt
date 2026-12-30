@@ -11890,7 +11890,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a profile made from Bitkit's copy keeps its photo to be moved while its new copy is written`() = test {
+    fun `a profile made from Bitkit's copy keeps its photo to be moved until it is moved`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         profileSetupPending.value = true
         stubPubkyApp(mutableListOf())
@@ -11905,11 +11905,15 @@ class PubkyRepoTest : BaseUnitTest() {
             .thenReturn(createProfileCopy("Test", image = photo))
         whenever(pubkyService.fetchFile(any(), any())).thenAnswer { throw TestAppError("offline") }
         val copy = Held()
-        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer { copy.release.await() }
+        val copies = mutableListOf<String?>()
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
+            copies += it.getArgument<PubkyProfileData>(0).image
+            copy.release.await()
+        }
         whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
         assertEquals(photo, sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow()?.imageUrl)
         whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
-            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test")))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test")).copy(revision = "revision-1"))
         sut.createIdentity("Test", "", emptyList(), emptyList(), null).getOrThrow()
 
         val load = async { sut.loadProfile() }
@@ -11919,6 +11923,16 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals(photo, sut.profile.value?.imageUrl)
         assertEquals(setOf(VALID_SELF_KEY), stored.value.pubkyAppAvatarPending)
         copy.release.complete(Unit)
+
+        // Restored once more, as after a sign-out, which keeps that it is still to be moved.
+        assertEquals(photo, sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow()?.imageUrl)
+        profileSetupPending.value = true
+        sut.createIdentity("Test", "", emptyList(), emptyList(), null).getOrThrow()
+        runCurrent()
+
+        assertEquals(photo, sut.profile.value?.imageUrl)
+        assertEquals(setOf(VALID_SELF_KEY), stored.value.pubkyAppAvatarPending)
+        assertEquals(listOf<String?>(photo), copies.distinct())
     }
 
     @Test
