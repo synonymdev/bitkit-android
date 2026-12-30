@@ -11709,6 +11709,44 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `createIdentity waits neither for its profile copy nor for the old payment addresses`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        val steps = mutableListOf<String>()
+        val copy = Held()
+        val removal = Held()
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
+            steps += "copy ${it.getArgument<PubkyProfileData>(0).name}"
+            copy.release.await()
+        }
+        whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer {
+            steps += "old addresses"
+            removal.release.await()
+        }
+        whenever(paykitWalletService.startIfInUse()).thenAnswer { steps += "wallet" }
+
+        val creation = async { sut.createIdentity("Test", "", emptyList(), emptyList(), null) }
+        runCurrent()
+        assertTrue(creation.isCompleted)
+        assertTrue(creation.await().isSuccess)
+        assertEquals(listOf("copy Test"), steps)
+
+        // An edit right after: its copy is the one that stays.
+        val edit = async {
+            sut.saveProfile(name = "Edited", bio = "", links = emptyList(), tags = emptyList(), imageUrl = null)
+        }
+        runCurrent()
+        copy.release.complete(Unit)
+        removal.release.complete(Unit)
+        assertTrue(edit.await().isSuccess)
+        runCurrent()
+        assertEquals(listOf("copy Test", "copy Edited"), steps.filter { it.startsWith("copy") })
+        assertEquals(listOf("copy Test", "old addresses", "wallet"), steps - "copy Edited")
+    }
+
+    @Test
     fun `createIdentity keeps the published profile without waiting for readback`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         profileSetupPending.value = true

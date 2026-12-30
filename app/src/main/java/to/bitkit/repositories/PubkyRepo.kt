@@ -239,6 +239,8 @@ private class SavedProfile(
     val tagsUnread: Boolean?,
     val tagsReadEpoch: Long?,
     val tagError: Throwable?,
+    /** Bitkit's copy of a profile saved before its sign-in began, which is written once it did. */
+    val owedCopy: PubkyProfileData? = null,
 )
 
 private class StoredCopy(val tags: List<String>?, val image: String?)
@@ -1887,10 +1889,15 @@ class PubkyRepo @Inject constructor(
         }
 
         val (signIn, saved) = result.getOrElse { return Result.failure(it) }
-        // A later restore finds the identity signed in and loads nothing, so the removal runs here.
-        removeLegacyPaymentEndpointsIfPending(signIn)
-        // Neither the app nor the node opened a wallet for an identity that did not exist yet.
-        paykitWalletService.startIfInUse()
+        scope.launch {
+            // Both before the wallet opens, which can replace the session they are written with.
+            copyWriteOrder.withLock { pendingCopyWrite }?.join()
+            // A later restore finds the identity signed in and loads nothing, so the removal runs here. It stays owed
+            // until it succeeds, and no public address goes out before.
+            removeLegacyPaymentEndpointsIfPending(signIn)
+            // Neither the app nor the node opened a wallet for an identity that did not exist yet.
+            paykitWalletService.startIfInUse()
+        }
         scope.launch {
             if (isCurrent(signIn)) loadContactRecords()
         }
@@ -1992,6 +1999,8 @@ class PubkyRepo @Inject constructor(
         val createdProfile = saved.profile
         startSignIn(publicKey)
         val signIn = currentSignIn()
+        // Before the profile shows, so an edit's copy always comes after this one.
+        if (signIn != null && saved.owedCopy != null) launchProfileCopy(saved.owedCopy, signIn)
         installSavedProfile(saved)
         cacheMetadata(createdProfile) { signIn?.let(::isCurrent) == true }
         settingsStore.setPubkyProfileSetupPending(false)
@@ -2598,13 +2607,12 @@ class PubkyRepo @Inject constructor(
         }
         // Tags live only in Bitkit's profile copy, so a changed tag that it does not take is reported.
         val copyData = profile.toProfileData()
-        // Signing up waits for its copy, so it lands under the initialize lock with the rest of the sign-up.
-        val copyError = writeProfileCopy(keptTags, baseTags, waits = signIn == null) {
-            runSuspendCatching {
-                profileWrite(generation, signIn) { pubkyService.publishBitkitProfileCopy(copyData, publicKey) }
-            }
-                .onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }
-                .exceptionOrNull()
+        // Signing up has no sign-in yet to check a copy against that isn't waited for, so that one follows once it has.
+        val isCopyOwed = signIn == null && keptTags == baseTags
+        val copyError = if (isCopyOwed) {
+            null
+        } else {
+            writeProfileCopy(keptTags, baseTags) { publishProfileCopy(copyData, publicKey, generation, signIn) }
         }
         val copySaved = keptTags != null && copyError == null
         val saved = if (copySaved) profile else profile.copy(tags = baseTags)
@@ -2621,8 +2629,23 @@ class PubkyRepo @Inject constructor(
             tagsUnread = tagsUnreadAfterSave,
             tagsReadEpoch = readEpoch.takeUnless { wroteTags },
             tagError = tagError,
+            owedCopy = copyData.takeIf { isCopyOwed },
         )
     }
+
+    private suspend fun launchProfileCopy(copy: PubkyProfileData, signIn: PubkySignIn) {
+        val generation = profileDeletionGeneration(signIn)
+        writeProfileCopy(copy.tags, copy.tags) { publishProfileCopy(copy, signIn.publicKey, generation, signIn) }
+    }
+
+    private suspend fun publishProfileCopy(
+        copy: PubkyProfileData,
+        publicKey: String,
+        generation: Long,
+        signIn: PubkySignIn?,
+    ): Throwable? = runSuspendCatching {
+        profileWrite(generation, signIn) { pubkyService.publishBitkitProfileCopy(copy, publicKey) }
+    }.onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }.exceptionOrNull()
 
     private fun unreadTagsAfterCopy(
         copyUnread: Boolean,
@@ -2638,14 +2661,13 @@ class PubkyRepo @Inject constructor(
     private suspend fun writeProfileCopy(
         tags: List<String>?,
         baseTags: List<String>,
-        waits: Boolean,
         writeCopy: suspend () -> Throwable?,
     ): Throwable? {
         if (tags == null) return null
         return copyWriteOrder.withLock {
             // A copy write left running by an earlier save lands first, so it never overwrites this one.
             pendingCopyWrite?.join()
-            if (tags == baseTags && !waits) {
+            if (tags == baseTags) {
                 // With no tag change to report, the save does not wait for the copy; a deletion refuses or waits
                 // for it. Its outcome leaves the unread flag alone, which a load may have set since.
                 pendingCopyWrite = scope.launch { writeCopy() }
@@ -2814,8 +2836,8 @@ class PubkyRepo @Inject constructor(
         block: suspend () -> T,
     ): T = profileWriteMutex.withLock {
         check(profileDeletionGeneration(signIn) == generation) { "The profile was deleted since this write began" }
-        // Signing up has no sign-in yet; it runs, its copy write included, under the initialize lock, so no teardown
-        // runs beside it.
+        // Signing up has no sign-in yet; it runs, a copy write it waits for included, under the initialize lock, so no
+        // teardown runs beside it.
         signIn?.let { requireCurrent(it) }
         block()
     }
