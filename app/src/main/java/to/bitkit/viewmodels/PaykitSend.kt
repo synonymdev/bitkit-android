@@ -6,10 +6,9 @@ import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.paykit.Amount
 import com.synonym.paykit.RequestConversion
 import to.bitkit.R
-import to.bitkit.ext.maxSendableSat
-import to.bitkit.ext.minSendableSat
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
+import to.bitkit.models.satsToMsat
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitDestination
 import to.bitkit.services.paykit.PaykitIncomingRequest
@@ -126,6 +125,8 @@ data class PaykitReviewedWay(
 data class PaykitRouteUi(
     /** What the Lightning endpoint asks, null when there is none. */
     val lightningSats: ULong? = null,
+    /** What a request asks there exactly, as that can have a fraction of a sat. Null for a payment without one. */
+    val requestMsats: ULong? = null,
     /** What the on-chain endpoint asks, null when there is none. */
     val onchainSats: ULong? = null,
     /** What the USDT endpoint asks in atomic units, null when there is none. */
@@ -152,7 +153,7 @@ data class PaykitRouteUi(
     val isLightningInLimits: Boolean
         get() {
             val sats = lightningSats ?: return false
-            return lnurl == null || lnurl.accepts(sats)
+            return lnurl == null || lnurl.accepts(requestMsats ?: satsToMsat(sats))
         }
 
     /** The same ways for the [sats] the user entered, which a contact is paid at whichever endpoint it has. */
@@ -186,8 +187,7 @@ internal val SendUiState.requestInvoice: LightningInvoice?
         isPaymentRequest && lnurl == null && hardwareWalletId == null && paykitRail == Rail.LIGHTNING
     }
 
-internal fun LnurlParams.LnurlPay.accepts(sats: ULong): Boolean =
-    sats >= data.minSendableSat() && sats <= data.maxSendableSat()
+internal fun LnurlParams.LnurlPay.accepts(msats: ULong): Boolean = msats in data.minSendable..data.maxSendable
 
 /**
  * The reviewed bitcoin payment as the payment method pays it, null while a fee it needs isn't known. One from Savings

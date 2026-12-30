@@ -155,7 +155,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     /** A list Paykit kept although it can't send it: it refuses another with the same address or invoice. */
     private var held: List<PrivateListEndpoint>? = null
-    private val withdrawalRefusals = ArrayDeque<String>()
+    private val withdrawalRefusals = ArrayDeque<String?>()
     private var addresses = 0
     private var invoices = 0
 
@@ -1288,6 +1288,37 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a deletion of all contacts before the first pass takes back no list of the app before`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        val following = open(wallet = wallet)
+        withdrawalRefusals += "transport"
+        sut.removing(wallet, BOB) { peers.removeAt(1) }
+        close(following)
+        steps.clear()
+
+        appId = byteArrayOf(2)
+        val restarted = createSut()
+        restarted.whileDeletingAll { restarted.takeAllBack(wallet(), emptyList()) { it() } }
+
+        assertEquals(emptyList(), steps)
+    }
+
+    @Test
+    fun `a contact deleted by itself as the deletion of all begins has their list taken back too`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        steps.clear()
+
+        sut.whileDeletingAll {
+            sut.removing(wallet, ALICE) { peers.clear() }
+            sut.takeAllBack(wallet, emptyList()) { it() }
+        }
+
+        assertEquals(listOf("withdraw"), steps)
+    }
+
+    @Test
     fun `who ever sent this app a list is remembered, also once removed, until another app takes over`() = test {
         val wallet = wallet()
         open(wallet = wallet)
@@ -2165,6 +2196,258 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         read()
         assertEquals(emptyList(), seen())
         assertEquals(4, queued, "Paykit took nothing")
+    }
+
+    @Test
+    fun `no list goes out while a call the user waits for has the wallet, and all go after it`() = test {
+        val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        val publishing = CompletableDeferred<Unit>()
+        var isFirst = true
+        whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer {
+            if (isFirst) publishing.also { isFirst = false }.await()
+            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to it.getArgument(1)
+        }
+        open(wallet = wallet)
+
+        val duringCall = sut.withoutLists {
+            publishing.complete(Unit)
+            runCurrent()
+            read()
+            seen().map { it.first }
+        }
+
+        assertEquals(listOf(ALICE), duringCall, "Only the one already on its way")
+        runCurrent()
+        assertEquals(listOf(bob), seen().map { it.first })
+    }
+
+    @Test
+    fun `a deletion of all contacts takes each list back once, before the first of them goes`() = test {
+        val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        steps.clear()
+
+        sut.whileDeletingAll {
+            sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() }
+            // Neither has a list, and both are still contacts, one of them just added.
+            sut.contactSaved(wallet, bob)
+            sut.contactsSaved()
+            read()
+            assertEquals(emptyList(), seen())
+            // Another deletion that ends meanwhile changes nothing.
+            sut.onDeletionBegins(listOf(ALICE))
+            sut.onDeletionEnded(listOf(ALICE))
+            read()
+            listOf(ALICE, bob).forEach { contact -> sut.removing(wallet, contact) { steps += "remove" } }
+        }
+
+        assertEquals(listOf("withdraw", "withdraw", "remove", "remove"), steps)
+        assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
+    fun `a pass under way sends no list once a deletion of all contacts began`() = test {
+        val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        // Alice's list is on its way out while the deletion begins, and Bob's comes after it.
+        val answer = CompletableDeferred<Unit>()
+        whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer {
+            answer.await()
+            val endpoints = it.getArgument<List<PrivateListEndpoint>>(1)
+            steps += "arrive"
+            sent += checkNotNull(PubkyPublicKeyFormat.fromBytes(it.getArgument(0))) to endpoints
+        }
+        open(wallet = wallet)
+        val deletion = launch {
+            sut.whileDeletingAll {
+                sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() }
+                listOf(ALICE, bob).forEach { contact -> sut.removing(wallet, contact) { peers.removeAt(0) } }
+            }
+        }
+        runCurrent()
+        answer.complete(Unit)
+        deletion.join()
+
+        assertEquals(listOf(ALICE), seen().map { it.first })
+        assertEquals(listOf("arrive", "withdraw", "withdraw"), steps.filter { it == "arrive" || it == "withdraw" })
+    }
+
+    @Test
+    fun `a pass that read the contacts before a deletion of all sends no list once that is over`() = test {
+        val wallet = wallet()
+        // Another app of the identity removes Alice while the pass waits for its answer.
+        val answer = CompletableDeferred<Unit>()
+        whenever(wallet.allowList()).doSuspendableAnswer {
+            val known = peers.toList()
+            answer.await()
+            AllowList(known, deny = emptyList(), flagged = emptyList(), inviteCodes = emptyList())
+        }
+        open(wallet = wallet)
+
+        sut.whileDeletingAll { sut.takeAllBack(wallet, emptyList()) { it() } }
+        peers.clear()
+        answer.complete(Unit)
+        runCurrent()
+
+        assertEquals(emptyList(), seen())
+    }
+
+    @Test
+    fun `a contact added just before a deletion of all gets no list once that is over`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        // Bob's first list waits while another app of the identity removes both.
+        val answer = CompletableDeferred<Unit>()
+        whenever(backupRepo.awaitReservationImport()).doSuspendableAnswer { answer.await() }
+        sut.contactsSaving(wallet, listOf(BOB))
+        sut.contactSaved(wallet, BOB)
+        runCurrent()
+        peers.clear()
+
+        sut.whileDeletingAll { sut.takeAllBack(wallet, emptyList()) { it() } }
+        answer.complete(Unit)
+        runCurrent()
+
+        assertEquals(emptyList(), seen())
+    }
+
+    @Test
+    fun `a list being made as a deletion of all contacts begins is taken back and never sent`() = test {
+        val wallet = wallet()
+        val answer = CompletableDeferred<Unit>()
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
+            answer.await()
+            Result.success("invoice")
+        }
+        open(wallet = wallet)
+        // Another app of the identity removed Alice, so the deletion knows of nobody.
+        peers.clear()
+
+        val deletion = launch { sut.whileDeletingAll { sut.takeAllBack(wallet, emptyList()) { it() } } }
+        runCurrent()
+        answer.complete(Unit)
+        deletion.join()
+        runCurrent()
+
+        assertEquals(1, steps.count { it == "withdraw" })
+        assertEquals(emptyList(), seen())
+    }
+
+    @Test
+    fun `a deletion that can't take every list back for now ends there, and the contacts get lists again`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        steps.clear()
+        withdrawalRefusals += listOf(null, "transport")
+
+        assertFailsWith<WalletException.NotSent> {
+            sut.whileDeletingAll { sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() } }
+        }
+        runCurrent()
+
+        // His waits like any that couldn't be sent.
+        assertEquals(listOf(ALICE), seen().map { it.first }, "At once, without another read")
+        now += 1.hours
+        read()
+        assertEquals(listOf(bob), seen().map { it.first })
+        assertEquals(2, steps.count { it == "withdraw" }, "The new lists take the place of the ones before")
+    }
+
+    @Test
+    fun `a deletion of all contacts ends while an earlier write still has to go before a withdrawal`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+
+        for (code in listOf("kept_batches_ahead", "dispatch_unavailable", "dispatch_stale_epoch", "unpinned")) {
+            withdrawalRefusals += code
+            val error = assertFailsWith<WalletException.NotSent> {
+                sut.whileDeletingAll { sut.takeAllBack(wallet, listOf(ALICE)) { it() } }
+            }
+            assertEquals(code, error.failure.code())
+        }
+    }
+
+    @Test
+    fun `a deletion of all contacts that gives up waits for no list still on its way out`() = test {
+        val wallet = wallet()
+        whenever(wallet.publishListTo(any(), any())).doSuspendableAnswer { awaitCancellation() }
+        open(wallet = wallet)
+
+        val deletion = async {
+            runCatching {
+                sut.whileDeletingAll {
+                    sut.takeAllBack(wallet, listOf(ALICE)) { withTimeoutOrNull(30.seconds) { it() } ?: error("silent") }
+                }
+            }
+        }
+
+        assertEquals("silent", withTimeoutOrNull(31.seconds) { deletion.await() }?.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun `a contact paykit refuses for good holds up no deletion of all contacts`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val bob = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        val wallet = wallet()
+        open(wallet = wallet)
+        withdrawalRefusals += "dispatch_not_admitted"
+
+        sut.whileDeletingAll {
+            sut.takeAllBack(wallet, listOf(ALICE, bob)) { it() }
+            // Nor is it tried again at the removal or later, after all was sent.
+            sut.removing(wallet, ALICE) { peers.removeAt(0) }
+        }
+        now += 1.hours
+        read()
+
+        verify(wallet).withdrawListFrom(ALICE_BYTES)
+        verify(wallet).withdrawListFrom(BOB_BYTES)
+    }
+
+    @Test
+    fun `what paykit refuses for what it was asked ends no deletion of all contacts`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        val codes = listOf(
+            "usage",
+            "client_usage",
+            "invalid_input",
+            "message_too_large",
+            "body_over_cap",
+            "transport_invalid_request",
+            "dispatch_too_large",
+        )
+
+        for (code in codes) {
+            withdrawalRefusals += code
+            sut.whileDeletingAll { sut.takeAllBack(wallet, listOf(ALICE)) { it() } }
+        }
+
+        verify(wallet, times(codes.size)).withdrawListFrom(ALICE_BYTES)
+    }
+
+    @Test
+    fun `a deletion of all contacts also takes back what a contact removed before may still hold`() = test {
+        val wallet = wallet()
+        open(wallet = wallet)
+        withdrawalRefusals += "transport"
+        sut.removing(wallet, ALICE) { peers.clear() }
+        steps.clear()
+
+        sut.takeAllBack(wallet, emptyList()) { it() }
+
+        assertEquals(listOf("withdraw"), steps)
+        assertFalse(sut.hasListsToWithdraw("01"))
     }
 
     @Test

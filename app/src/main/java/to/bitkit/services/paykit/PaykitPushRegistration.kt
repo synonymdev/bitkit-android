@@ -29,7 +29,9 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.ui.areNotificationsEnabled
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
@@ -88,6 +90,11 @@ class PaykitPushRegistration internal constructor(
 
     private data class Registration(val owner: String, val token: String)
 
+    private enum class Call { REGISTER, WITHDRAW }
+
+    /** A payment opened right before a push call, which waits for that one too. */
+    private class PaymentFirst : AppError("A payment goes before the push call")
+
     private data class Pause(val owner: String, val length: Duration, val sinceMs: Long)
 
     // A sign-out may start before a cancelled registration finishes. Serialize changes to the relay and its record.
@@ -106,9 +113,9 @@ class PaykitPushRegistration internal constructor(
     @Volatile
     private var lastGeneration: ULong? = null
 
-    // After a failed call. Kept across the openings of the same app, as each such call can have held up its wallet.
-    @Volatile
-    private var pause: Pause? = null
+    // After a failed call, for the next of its kind alone: a relay that registers nobody now can still withdraw. Kept
+    // across the openings of the same app, as each such call can have held up its wallet.
+    private val pauses = ConcurrentHashMap<Call, Pause>()
 
     // The keychain keeps only identity:appId and whether a withdrawal is owed. Never persist the Firebase token.
     private fun registrations(): Map<String, Boolean> =
@@ -167,15 +174,18 @@ class PaykitPushRegistration internal constructor(
         // Revoking permission must also stop a pending retry. FCM events themselves stay in order
         // because reading the token can cause FCM to report a new registration.
         isAllowed.collectLatest { allowed ->
-            // Retry a failed withdrawal only once the same signed-in wallet is open again, never on its own.
-            if (!allowed || registrations()[owner] == true) {
+            // Retry a failed withdrawal only while the same signed-in wallet is open, never by opening it for that.
+            while (!allowed || registrations()[owner] == true) {
                 if (owner in registrations()) {
-                    awaitPause(owner)
+                    awaitPause(Call.WITHDRAW, owner)
                     awaitPayments()
                 }
-                runSuspendCatching { unregister(wallet) }.getOrElse {
+                val last = pauses[Call.WITHDRAW]
+                val error = runSuspendCatching { withdraw(wallet, isUrgent = false) }.exceptionOrNull() ?: break
+                if (error !is PaymentFirst) {
                     Logger.warn("Could not withdraw request notifications", context = TAG)
-                    return@collectLatest
+                    // Without a new pause it isn't one that may pass.
+                    if (pauses[Call.WITHDRAW] === last) return@collectLatest
                 }
             }
             if (allowed) {
@@ -188,6 +198,10 @@ class PaykitPushRegistration internal constructor(
 
     /** Keep a withdrawal owed across timeouts, unknown outcomes and restarts, until the relay confirms it. */
     suspend fun unregister(wallet: NativeWallet) {
+        withdraw(wallet, isUrgent = true)
+    }
+
+    private suspend fun withdraw(wallet: NativeWallet, isUrgent: Boolean) {
         if (relayOrigin == null) return
         val owner = owner(wallet)
         mutex.withLock {
@@ -197,10 +211,10 @@ class PaykitPushRegistration internal constructor(
             if (records[owner] != true) save(records + (owner to true))
             // The other phone now uses this app id. Unregistering here would end its pushes too.
             if (wallet.paused() != null) return
-            runSuspendCatching { requests.get().editingRecord(wallet) { wallet.unregisterPush() } }
-                .onFailure { pauseAfter(it, owner) }
+            runSuspendCatching { editing(wallet, isUrgent) { wallet.unregisterPush() } }
+                .onFailure { pauseAfter(Call.WITHDRAW, it, owner) }
                 .getOrThrow()
-            pause = null
+            pauses -= Call.WITHDRAW
             save(records - owner)
         }
     }
@@ -212,48 +226,65 @@ class PaykitPushRegistration internal constructor(
         relay: WalletPushRelay,
         token: suspend () -> String?,
     ) {
+        // The relay takes no more devices under the push key. A new key registers what Paykit kept of this call, so a
+        // token that changed since is registered after that.
+        var refused: Registration? = null
         while (true) {
-            awaitPause(owner)
+            awaitPause(Call.REGISTER, owner)
             awaitPayments()
             if (wallet.paused() != null) return
-            val registration = Registration(owner, token() ?: return)
+            val registration = refused ?: Registration(owner, token() ?: return)
+            // Firebase can take a while, in which a payment can open.
+            awaitPayments()
             val error = mutex.withLock {
                 if (registration == registered) return
                 // Even a cancelled or unanswered call can have registered the device.
                 val records = registrations()
                 if (records[owner] == true) return
                 if (owner !in records) save(records + (owner to false))
-                runSuspendCatching { registerOrRotate(wallet, relay, registration.token) }
-                    .onSuccess {
-                        registered = registration
-                        registeredAtMs = nowMs()
-                        pause = null
+                runSuspendCatching {
+                    editing(wallet) {
+                        if (refused != null) {
+                            wallet.rotatePushKey(relay)
+                        } else {
+                            wallet.registerPush(relay, relay.origin + HOOK_PATH, registration.token)
+                        }
                     }
-                    .exceptionOrNull()
+                }.onSuccess {
+                    registered = registration
+                    registeredAtMs = nowMs()
+                    pauses -= Call.REGISTER
+                }.exceptionOrNull()
             }
             if (error == null) {
                 Logger.info("Registered for Paykit pushes", context = TAG)
                 return
             }
+            if (error !is PaymentFirst) {
+                val isKeyFull = (error as? WalletException.NeedsUser)?.failure?.code() == CODE_QUOTA_EXCEEDED
+                refused = registration.takeIf { isKeyFull && refused == null }
+            }
+            // The new key waits for payments too.
+            if (error is PaymentFirst || refused != null) continue
             Logger.warn(
                 "Failed to register for Paykit pushes: '${PaykitWalletService.describe(error)}'",
                 context = TAG,
             )
-            if (!pauseAfter(error, owner)) return
+            if (!pauseAfter(Call.REGISTER, error, owner)) return
         }
     }
 
-    private suspend fun awaitPause(owner: String) {
-        val pause = pause?.takeIf { it.owner == owner } ?: return
+    private suspend fun awaitPause(call: Call, owner: String) {
+        val pause = pauses[call]?.takeIf { it.owner == owner } ?: return
         val length = pause.length.inWholeMilliseconds
         // A clock that was set back never makes it longer.
         delay((pause.sinceMs + length - nowMs()).coerceIn(0, length))
     }
 
-    /** Whether the call of [owner] that failed with [error] may pass later. The next one then waits. */
-    private fun pauseAfter(error: Throwable, owner: String): Boolean {
-        val last = pause?.takeIf { it.owner == owner }?.length ?: Duration.ZERO
-        pause = Pause(owner, nextRetryPause(error, last) ?: return false, nowMs())
+    /** Whether the [call] of [owner] that failed with [error] may pass later. The next one then waits. */
+    private fun pauseAfter(call: Call, error: Throwable, owner: String): Boolean {
+        val last = pauses[call]?.takeIf { it.owner == owner }?.length ?: Duration.ZERO
+        pauses[call] = Pause(owner, nextRetryPause(error, last) ?: return false, nowMs())
         return true
     }
 
@@ -261,17 +292,17 @@ class PaykitPushRegistration internal constructor(
     private suspend fun awaitPayments() = requests.get().run {
         awaitNothingToPay()
         awaitAutomaticPayment()
+        // One can open meanwhile.
+        awaitNothingToPay()
     }
 
-    // Each push call can read the feed by itself.
-    private suspend fun registerOrRotate(wallet: NativeWallet, relay: WalletPushRelay, token: String) =
-        requests.get().editingRecord(wallet) {
-            try {
-                wallet.registerPush(relay, relay.origin + HOOK_PATH, token)
-            } catch (e: WalletException.NeedsUser) {
-                if (e.failure.code() != CODE_QUOTA_EXCEEDED) throw e
-                // The relay takes no more devices under the push key. A new key registers this device with it.
-                wallet.rotatePushKey(relay)
+    // Each push [call] can read the feed by itself. Unless it [isUrgent], it isn't made once a payment opened since the
+    // caller waited for none, see [PaymentFirst].
+    private suspend fun editing(wallet: NativeWallet, isUrgent: Boolean = false, call: suspend () -> Unit) =
+        requests.get().run {
+            editingRecord(wallet) {
+                if (!isUrgent && isSomethingToPay) throw PaymentFirst()
+                call()
             }
         }
 

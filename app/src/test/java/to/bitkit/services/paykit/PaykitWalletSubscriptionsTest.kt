@@ -99,6 +99,7 @@ import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PaykitWalletBackup
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Action
 import to.bitkit.services.paykit.PaykitActionsUnderWay.Done
@@ -1416,6 +1417,30 @@ class PaykitWalletSubscriptionsTest {
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(subscribed))
             sut.notifyChanged()
             assertEquals(listOf(day(2), day(3)), sut.duePayments().map { it.period })
+        }
+    }
+
+    @Test
+    fun `a look at the proposals goes by a new read, without one of a blocked contact`() = runTest {
+        withDays {
+            val open = subscription(acceptedAtMs = null)
+                .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+            suspend fun listed(list: RecurringRequestList): Pair<List<String>, Boolean> {
+                nowMs++
+                whenever(wallet.recurringRequests()).thenReturn(list)
+                val listed = sut.listedProposals()
+                assertEquals(listed.isWhole, withoutPaidWith { sut.recurringForLists() }.hasAll)
+                return listed.entries.map { it.id } to listed.isWhole
+            }
+            assertEquals(listOf(REQUEST_KEY) to true, listed(recurringRequestList(open)))
+            assertEquals(emptyList<String>() to false, listed(recurringRequestList(leftOut = 1uL)))
+            assertEquals(emptyList<String>() to true, listed(recurringRequestList(subscription())))
+            val incomplete = recurringRequestList(open, complete = false)
+            assertFailsWith<PaykitRequestsError.RecordsNotListed> { listed(incomplete) }
+
+            whenever(wallet.blockedCounterparties()).thenReturn(listOf(PAYER_BYTES))
+            sut.notifyChanged()
+            assertEquals(emptyList<String>() to true, listed(recurringRequestList(open)))
         }
     }
 
@@ -3138,6 +3163,57 @@ class PaykitWalletSubscriptionsTest {
                     .thenReturn(recurringRequestList(subscription.copy(periods = listOf(beingPaid(day(0))))))
                 sut.notifyChanged()
                 assertEquals(PaykitIncomingRequest.Status.BEING_PAID, sut.duePayments().single().status, "$status")
+            }
+        }
+    }
+
+    @Test
+    fun `a period's payment goes out again by what a feed read still under way brought of it`() = runTest {
+        withDays {
+            nowMs = 1
+            val retry = PaykitSavingsRetry(sut, mock(), mock(), clock)
+            val send = refusedPaykitSend(ATTEMPT_ID)
+            sut.journal.begin(
+                PaykitMethodAttempt(
+                    attemptId = ATTEMPT_ID,
+                    endpoint = "endpoint",
+                    payload = "address",
+                    amountValue = "1",
+                    rail = PaykitMethodAttempt.Rail.ONCHAIN,
+                    createdAtMs = 0,
+                    paysFor = PaykitIncomingRequest.key(subscription().id, day(0)),
+                )
+            )
+            val open = subscription().copy(periods = listOf(beingPaid(day(0))))
+            var listed = { recurringRequestList(open) }
+            doAnswer { listed() }.whenever(wallet).recurringRequests()
+            val report = mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+            var duringRead: suspend () -> Unit = {}
+            doSuspendableAnswer {
+                duringRead()
+                report
+            }.whenever(wallet).receive()
+            val failed = { throw WalletException.RetryLater(failure("store_busy")) }
+            val cases = listOf(
+                { recurringRequestList(open.copy(status = RecurringRequestStatus.CANCELLED)) } to false,
+                { recurringRequestList(subscription(paid = listOf(day(0)))) } to false,
+                { recurringRequestList(open.copy(divergent = true)) } to false,
+                { recurringRequestList(open) } to true,
+                failed to false,
+            )
+            for ((name, prepare) in retry.lastChecks(send)) {
+                for ((brought, goesOut) in cases) {
+                    listed = { recurringRequestList(open) }
+                    sut.notifyChanged()
+                    assertTrue(retry.isOffered(send))
+                    val check = prepare()
+                    duringRead = {
+                        listed = brought
+                        if (goesOut) check() else assertFailsWith<OnchainSendBlockedError>(name) { check() }
+                    }
+
+                    sut.receive(wallet)
+                }
             }
         }
     }

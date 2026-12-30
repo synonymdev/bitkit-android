@@ -1,5 +1,6 @@
 package to.bitkit.usecases
 
+import com.synonym.bitkitcore.FeeRates
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -19,6 +20,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.BalanceState
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE
+import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.TransferType
 import to.bitkit.models.safe
 import to.bitkit.models.toAddressType
@@ -63,12 +65,14 @@ class DeriveBalanceStateUseCase @Inject constructor(
             val lingeringCoopCloseSats = getLingeringCoopCloseSats(activeTransfers, channels, balanceDetails)
 
             val totalOnchainSats = balanceDetails.totalOnchainBalanceSats
+            val rates = ReadRates()
             val channelFundableBalance = savingsLimitsFrom?.channelFundableBalance
-                ?: getMaxChannelFundableAmount(lightningRepo.getChannelFundableBalance())
+                ?: getMaxChannelFundableAmount(lightningRepo.getChannelFundableBalance(), rates)
             val afterPendingChannels = balanceDetails.totalLightningBalanceSats.safe() - pendingChannelsSats.safe()
             val afterClosingChannels = afterPendingChannels.safe() - toSavingsAmount.safe()
             val afterLingeringCoopClose = afterClosingChannels.safe() - lingeringCoopCloseSats.safe()
-            val maxSendOnchainSats = savingsLimitsFrom?.maxSendOnchainSats ?: getMaxSendAmount(balanceDetails)
+            val maxSendOnchainSats = savingsLimitsFrom?.maxSendOnchainSats
+                ?: getMaxSendAmount(balanceDetails, rates)
             val spark = sparkRepo.state.value
             val exit = sparkExitRepo.state.value
             val sparkSats = spark.shownSpendingSats.safe() + (exit.outsideExitSats ?: 0uL).safe()
@@ -202,14 +206,11 @@ class DeriveBalanceStateUseCase @Inject constructor(
             }
     }
 
-    private suspend fun getMaxChannelFundableAmount(fundableBalance: ULong): ULong {
+    private suspend fun getMaxChannelFundableAmount(fundableBalance: ULong, rates: ReadRates): ULong {
         if (fundableBalance == 0uL) return 0u
 
         val fallback = (fundableBalance.toDouble() * FALLBACK_FEE_PERCENT).toULong()
-        val speed = settingsStore.data.first().defaultTransactionSpeed
-        val fee = lightningRepo.estimateSendAllFee(
-            speed = speed,
-        ).onFailure {
+        val fee = estimateSendAllFee(rates).onFailure {
             Logger.debug("Could not calculate channel funding fee, using fallback of: $fallback", context = TAG)
         }.getOrDefault(fallback)
 
@@ -263,21 +264,33 @@ class DeriveBalanceStateUseCase @Inject constructor(
         return amount
     }
 
-    private suspend fun getMaxSendAmount(balanceDetails: BalanceDetails): ULong {
+    private suspend fun getMaxSendAmount(balanceDetails: BalanceDetails, rates: ReadRates): ULong {
         val spendableOnchainSats = balanceDetails.spendableOnchainBalanceSats
         if (spendableOnchainSats == 0uL) return 0u
 
         val fallback = (spendableOnchainSats.toDouble() * FALLBACK_FEE_PERCENT).toULong()
-        val speed = settingsStore.data.first().defaultTransactionSpeed
-
-        val fee = lightningRepo.estimateSendAllFee(
-            speed = speed,
-        ).onFailure {
+        val fee = estimateSendAllFee(rates).onFailure {
             Logger.debug("Could not calculate max send amount, using fallback of: $fallback", context = TAG)
         }.getOrDefault(fallback)
 
         return spendableOnchainSats.safe() - fee.safe()
     }
+
+    /**
+     * What sending all savings costs now. Saved rates serve only the estimate that got them, as the fee service can
+     * answer the next request.
+     */
+    private suspend fun estimateSendAllFee(rates: ReadRates): Result<ULong> {
+        val speed = settingsStore.data.first().defaultTransactionSpeed
+        // A custom speed has its rate already.
+        if (speed is TransactionSpeed.Custom) return lightningRepo.estimateSendAllFee(speed = speed)
+        val feeRates = rates.fresh ?: lightningRepo.fetchFeeRates().getOrElse { return Result.failure(it) }
+            .also { if (it.isFresh) rates.fresh = it.rates }.rates
+        return lightningRepo.estimateSendAllFee(speed = speed, feeRates = feeRates)
+    }
+
+    /** The rates the fee service gave during one read, for both savings limits. */
+    private class ReadRates(var fresh: FeeRates? = null)
 
     companion object {
         const val TAG = "DeriveBalanceStateUseCase"

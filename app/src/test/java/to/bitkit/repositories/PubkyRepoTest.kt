@@ -12251,6 +12251,12 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         verifyBlocking(pubkyService, times(2)) { deletePubkyProfile(any(), eq(VALID_SELF_KEY)) }
+        // Both tries share the time for sending to the contacts.
+        inOrder(paykitWalletService) {
+            verify(paykitWalletService).allowDeletionSend()
+            verify(paykitWalletService, times(2)).deleteAllContacts(any())
+        }
+        verify(paykitWalletService).allowDeletionSend()
     }
 
     @Test
@@ -12681,6 +12687,26 @@ class PubkyRepoTest : BaseUnitTest() {
         assertFalse(sut.sessionRestorationFailed.value)
         restore.answer = { VALID_SELF_KEY }
         assertTrue(sut.restoreSessionIfNeeded())
+    }
+
+    @Test
+    fun `deferred restoration retries after a second and then every five`() = test {
+        val restore = stubSavedSessionRestore()
+        restore.answer = { throw PubkyException.ConcurrentUpdate("Locked") }
+        sut.initialize()
+        clearInvocations(pubkyService)
+
+        val retry = launch { sut.retryDeferredSessionRestoration() }
+        advanceTimeBy(1.seconds)
+        runCurrent()
+        verify(pubkyService).importSession("saved_session")
+        advanceTimeBy(4.seconds)
+        runCurrent()
+        verify(pubkyService).importSession("saved_session")
+        advanceTimeBy(1.seconds)
+        runCurrent()
+        verify(pubkyService, times(2)).importSession("saved_session")
+        retry.cancelAndJoin()
     }
 
     @Test

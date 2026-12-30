@@ -297,7 +297,7 @@ class UsdtPaymentContentTest {
     }
 
     @Test
-    fun immediateConfirmationShowsCompletionBeforeSuccess() {
+    fun immediateConfirmationShowsSuccessAtOnce() {
         val payment = quote.copy(destination = UsdtDestination.ARBITRUM)
         val state = mutableStateOf(UsdtSendState(quote = payment, submitted = true, busy = true))
         val wallet = UsdtWalletState(transfers = persistentListOf(transfer(payment, UsdtTransferStatus.CONFIRMED)))
@@ -305,13 +305,10 @@ class UsdtPaymentContentTest {
         composeTestRule.setContent { Content(state.value, UsdtPage.AMOUNT, wallet = wallet) }
         composeTestRule.mainClock.advanceTimeByFrame()
         composeTestRule.onNodeWithTag("UsdtConfirm").assertIsDisplayed()
-        composeTestRule.runOnUiThread { state.value = state.value.copy(busy = false) }
-        composeTestRule.mainClock.advanceTimeBy(500)
-        composeTestRule.onNodeWithTag("UsdtConfirm").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("NavigationBack").assertDoesNotExist()
-        composeTestRule.onNodeWithText("Payment submitted").assertDoesNotExist()
         composeTestRule.onNodeWithTag("UsdtSendSuccess").assertDoesNotExist()
-        composeTestRule.mainClock.advanceTimeBy(700)
+        composeTestRule.runOnUiThread { state.value = state.value.copy(busy = false) }
+        composeTestRule.mainClock.advanceTimeByFrame()
+        composeTestRule.onNodeWithText("Payment submitted").assertDoesNotExist()
         composeTestRule.onNodeWithTag("UsdtConfirm").assertDoesNotExist()
         composeTestRule.onNodeWithTag("UsdtSendSuccess").assertIsDisplayed()
     }
@@ -337,11 +334,9 @@ class UsdtPaymentContentTest {
             wallet.value = wallet.value.copy(transfers = persistentListOf(payment.copy(status = UsdtTransferStatus.CONFIRMED)))
             showDetails.value = false
         }
-        composeTestRule.mainClock.advanceTimeBy(500)
+        composeTestRule.mainClock.advanceTimeByFrame()
         composeTestRule.onNodeWithTag("UsdtConfirm").assertDoesNotExist()
         composeTestRule.onNodeWithTag("NavigationBack").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("UsdtSendSuccess").assertDoesNotExist()
-        composeTestRule.mainClock.advanceTimeBy(700)
         composeTestRule.onNodeWithTag("UsdtSendSuccess").assertIsDisplayed()
     }
 
@@ -428,12 +423,8 @@ class UsdtPaymentContentTest {
         composeTestRule.runOnUiThread {
             wallet.value = wallet.value.copy(transfers = persistentListOf(transfer.copy(status = UsdtTransferStatus.CONFIRMED)))
         }
-        composeTestRule.mainClock.advanceTimeBy(500)
-        composeTestRule.onNodeWithText("Payment submitted").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("NavigationBack").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("UsdtConfirm").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("UsdtSendSuccess").assertDoesNotExist()
-        composeTestRule.mainClock.advanceTimeBy(700)
+        composeTestRule.mainClock.advanceTimeByFrame()
+        composeTestRule.onNodeWithText("Payment submitted").assertDoesNotExist()
         composeTestRule.onNodeWithTag("UsdtConfirm").assertDoesNotExist()
         composeTestRule.onNodeWithTag("UsdtSendSuccess").assertIsDisplayed()
     }
