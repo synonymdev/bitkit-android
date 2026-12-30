@@ -744,6 +744,9 @@ class PaykitWalletRequests internal constructor(
     /** Returns once no request is open to pay and nobody waits for a payment by hand. */
     suspend fun awaitNothingToPay() = awaited.awaitNoneByHandOrOpen()
 
+    /** Whether [awaitNothingToPay] would wait now. */
+    val isSomethingToPay: Boolean get() = awaited.isAnyByHandOrOpen
+
     /** Whether an Allowance is about to pay, so that what asks the wallet and can as well come after it waits. */
     val isAutomaticPaymentFirst: Boolean get() = awaited.isAutomaticFirst
 

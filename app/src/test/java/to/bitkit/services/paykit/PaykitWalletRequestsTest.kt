@@ -6860,7 +6860,9 @@ class PaykitWalletRequestsTest {
     @Test
     fun `a request open to pay keeps the next one from opening, not a decision`() = runTest {
         val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        assertFalse(sut.isSomethingToPay)
         openToPay(sut)
+        assertTrue(sut.isSomethingToPay)
 
         val nextToOpen = async { sut.awaitNothingToPay() }
         val screen = async { readingForList { sut.receivedRequests() } }
