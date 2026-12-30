@@ -337,16 +337,16 @@ internal fun LightningActivity.withPaymentUpdate(
 /**
  * Applies a pending LNURL-pay comment as the stored Lightning activity message.
  *
- * The comment replaces only an empty message or the [description] LDK reported, which for a
- * description-hash invoice is the hash itself. A comment is stored only for invoices without a
- * direct description, so an invoice's own description is never replaced.
+ * The comment replaces only an empty message, the [description] LDK or Spark reported, or a description hash, which
+ * is what LDK reports for a description-hash invoice and leaves on the row when Spark pays it on a later try. A
+ * comment is stored only for invoices without a direct description, so an invoice's own description is never replaced.
  */
 internal fun LightningActivity.withPendingMessage(
     pendingMessage: String?,
     description: String?,
 ): LightningActivity {
     if (pendingMessage.isNullOrBlank()) return this
-    if (message.isNotEmpty() && message != description) return this
+    if (message.isNotEmpty() && message != description && !message.isDescriptionHash()) return this
     return copy(message = pendingMessage)
 }
 
@@ -1211,8 +1211,7 @@ class ActivityService(
     suspend fun setLightningMessageIfEmpty(paymentHash: String, message: String) = ServiceQueue.CORE.background {
         val existing = getActivityById(walletId = defaultWalletId, activityId = paymentHash)
             as? Activity.Lightning ?: return@background
-        val descriptionHash = existing.v1.message.takeIf { it.isDescriptionHash() }
-        val updated = existing.v1.withPendingMessage(pendingMessage = message, description = descriptionHash)
+        val updated = existing.v1.withPendingMessage(pendingMessage = message, description = null)
         if (updated != existing.v1) {
             update(paymentHash, Activity.Lightning(updated))
         }
