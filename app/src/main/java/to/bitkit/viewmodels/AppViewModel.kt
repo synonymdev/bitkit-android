@@ -7212,7 +7212,14 @@ class AppViewModel @Inject constructor(
                 original.attemptId,
                 original.walletId,
                 feeRateSatsPerVByte,
-                recheckBeforeSubmission = recheckBeforeSubmission,
+                recheckBeforeSubmission = {
+                    recheckBeforeSubmission()
+                    // It moves money from Savings to Spark, as when it was sent first, and goes out right after this.
+                    if (original.isSparkFunding) {
+                        isMovingToSpark = true
+                        walletRepo.beginSparkMove()
+                    }
+                },
                 approvePrepared = { receipt ->
                     val fee = requireNotNull(receipt.miningFeeSats)
                     check(fee <= Long.MAX_VALUE.toULong())
@@ -7232,11 +7239,6 @@ class AppViewModel @Inject constructor(
                 // it.
                 sparkExitRepo.authorizePayAgain(attempt)
                 paykitSavingsRetry.authorize(attempt)
-                // It moves money from Savings to Spark, as when it was sent first.
-                if (original.isSparkFunding) {
-                    isMovingToSpark = true
-                    walletRepo.beginSparkMove()
-                }
             }
         } finally {
             if (isMovingToSpark) walletRepo.endSparkMove()
