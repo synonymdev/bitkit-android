@@ -1513,6 +1513,15 @@ class PubkyRepoTest : BaseUnitTest() {
         return ringPubky
     }
 
+    /** For the pubky signed in now, or the wallet's own one when none is. */
+    private suspend fun PubkyRepo.createIdentity(
+        name: String,
+        bio: String,
+        links: List<PubkyProfileLink>,
+        tags: List<String>,
+        avatarBytes: ByteArray?,
+    ) = createIdentity(name, bio, links, tags, avatarBytes, onlyFor = publicKey.value)
+
     private suspend fun stubSeedPubky(): String {
         val pubky = VALID_SELF_KEY.removePrefix("pubky")
         whenever(pubkyService.publicKeyFromSecret("seed_secret")).thenReturn(pubky)
@@ -1580,6 +1589,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val httpClient = identityHttpClient()
         sut = createSut(httpClient)
         deletedProfile.value = VALID_SELF_KEY
+        stubSeedPubky()
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
         whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
         whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
@@ -3303,6 +3313,7 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `createIdentity succeeds when recording its paykit v0_1 removal fails and leaves it owed`() = test {
         val stored = failLegacyRemovalRecording()
+        stubSeedPubky()
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
         whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY)
         whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
@@ -4414,6 +4425,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
     @Test
     fun `a profile isn't created with the key of a pubky that waits for ring's approval`() = test {
+        stubSeedPubky()
         val isRefused = stubRefusedOwnSession()
         whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(null)
         sut.awaitInitialization()
@@ -10830,6 +10842,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val httpClient = identityHttpClient()
         sut = createSut(httpClient)
         profileSetupPending.value = true
+        stubSeedPubky()
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
         whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
         val copyWrite = CompletableDeferred<Unit>()
@@ -10857,6 +10870,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val httpClient = identityHttpClient()
         sut = createSut(httpClient)
         profileSetupPending.value = true
+        stubSeedPubky()
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
         whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
         whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
@@ -11513,6 +11527,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val httpClient = identityHttpClient()
         sut = createSut(httpClient)
         profileSetupPending.value = true
+        stubSeedPubky()
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
         whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
         whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
@@ -11526,7 +11541,6 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue((httpClient.engine as MockEngine).requestHistory.isEmpty())
         verifyBlocking(pubkyService) { signIn("local-secret") }
         verifyBlocking(pubkyService, never()) { signUp(any(), any(), any()) }
-        verify(keychain, never()).loadString(Keychain.Key.BIP39_MNEMONIC.name)
         verify(paykitWalletService).startIfInUse()
         httpClient.close()
     }
@@ -11554,7 +11568,68 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `createIdentity for a pubky that isn't signed in any more writes nothing`() = test {
+        stubSeedPubky()
+        val ringPubky = VALID_CONTACT_KEY_A
+        authenticateForTesting(publicKey = ringPubky)
+        assertTrue(sut.abandonRingIdentity(checkNotNull(sut.currentSignIn())).getOrThrow())
+        clearInvocations(pubkyService, keychain)
+
+        val result = sut.createIdentity("Test", "", emptyList(), emptyList(), null, onlyFor = ringPubky)
+
+        assertIs<PubkyProfileIdentityChangedError>(result.exceptionOrNull())
+        assertNull(sut.publicKey.value)
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+        verifyBlocking(pubkyService, never()) { signUp(any(), any(), any()) }
+        verifyBlocking(pubkyService, never()) { publishPubkyProfile(any(), anyOrNull(), any()) }
+        verifyBlocking(keychain, never()) { delete(any()) }
+    }
+
+    @Test
+    fun `createIdentity for the wallet's own pubky writes nothing under another one`() = test {
+        stubSeedPubky()
+        profileSetupPending.value = true
+        authenticateForTesting(publicKey = VALID_CONTACT_KEY_A)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
+
+        val refused = sut.createIdentity("Test", "", emptyList(), emptyList(), null, onlyFor = null)
+
+        assertIs<PubkyProfileIdentityChangedError>(refused.exceptionOrNull())
+        verifyBlocking(pubkyService, never()) { publishPubkyProfile(any(), anyOrNull(), any()) }
+
+        // It is signed in already when an earlier try got as far as its sign-up.
+        assertTrue(sut.signOut().isSuccess)
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        sut.createIdentity("Test", "", emptyList(), emptyList(), null, onlyFor = null).getOrThrow()
+        verifyBlocking(pubkyService) { publishPubkyProfile(any(), anyOrNull(), eq(VALID_SELF_KEY)) }
+    }
+
+    @Test
+    fun `createIdentity signs in with no key of another pubky than the wallet's own`() = test {
+        stubSeedPubky()
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("other-secret")
+        whenever(pubkyService.publicKeyFromSecret("other-secret")).thenReturn(VALID_CONTACT_KEY_A)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
+        sut.awaitInitialization()
+        profileSetupPending.value = true
+        isProfileUnread.value = true
+
+        val result = sut.createIdentity("Test", "", emptyList(), emptyList(), null, onlyFor = null)
+
+        assertIs<PubkyProfileIdentityChangedError>(result.exceptionOrNull())
+        assertNull(sut.publicKey.value)
+        verifyBlocking(settingsStore, never()) { setPubkyProfileSetupPending(any()) }
+        assertTrue(profileSetupPending.value && isProfileUnread.value)
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+        verifyBlocking(pubkyService, never()) { signUp(any(), any(), any()) }
+        verifyBlocking(pubkyService, never()) { publishPubkyProfile(any(), anyOrNull(), any()) }
+        verifyBlocking(keychain, never()) { delete(any()) }
+    }
+
+    @Test
     fun `createIdentity retries local sign in without deleting the existing identity`() = test {
+        stubSeedPubky()
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
         whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY)
         whenever(pubkyService.signIn("local-secret")).thenAnswer { throw TestAppError("offline") }.thenReturn(Unit)
@@ -11602,6 +11677,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
     @Test
     fun `createIdentity preserves local recovery after cancellation`() = test {
+        stubSeedPubky()
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
         whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY)
         var cancelDuringSignIn: Boolean? = true
@@ -11958,6 +12034,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
     @Test
     fun `a new identity's profile write its session refuses fails without a refresh`() = test {
+        stubSeedPubky()
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
         whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY)
         whenever(pubkyService.signIn("local-secret")).thenReturn(Unit)
@@ -12931,6 +13008,7 @@ class PubkyRepoTest : BaseUnitTest() {
             Unit
         }
         sut = createSut()
+        stubSeedPubky()
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
         whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
         whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
