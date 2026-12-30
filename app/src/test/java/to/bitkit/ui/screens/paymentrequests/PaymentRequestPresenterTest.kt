@@ -959,14 +959,20 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         var proposals: PaykitListedProposals? = null
         whenever(requests.listedProposals())
             .thenAnswer { proposals ?: throw PaykitRequestsError.RecordsNotListed() }
-        var asks: PaykitListedAllowances? = PaykitListedAllowances(listOf(asked), hasAll = false)
+        val answered = allowance("5", lifecycle = AllowanceStatus.ACCEPTED)
+        var asks: PaykitListedAllowances? = PaykitListedAllowances(listOf(asked, answered), hasAll = false)
         whenever(allowances.listed()).thenAnswer { asks ?: throw PaykitRequestsError.RecordsNotListed() }
         assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Allowance(asked)), opened("allowance:4"))
+        val gone = PaykitNextToOpen.GoneOffer(PaykitOffer.Kind.ALLOWANCE)
+        assertEquals(listOf<PaykitNextToOpen>(gone), opened("allowance:5"))
 
         proposals = PaykitListedProposals(listOf(subscription), isWhole = false)
         asks = null
         val opened = opened("subscription:${subscription.id}")
         assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Subscription(subscription)), opened)
+        proposals = proposals.copy(listed = setOf(subscription.id, "over"))
+        val goneSubscription = PaykitNextToOpen.GoneOffer(PaykitOffer.Kind.SUBSCRIPTION)
+        assertEquals(listOf<PaykitNextToOpen>(goneSubscription), opened("subscription:over"))
         assertEquals(0, testScheduler.currentTime)
     }
 

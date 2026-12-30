@@ -1429,6 +1429,7 @@ class PaykitWalletSubscriptionsTest {
                 whenever(wallet.recurringRequests()).thenReturn(list)
                 val listed = sut.listedProposals()
                 assertEquals(listed.isWhole, withoutPaidWith { sut.recurringForLists() }.hasAll)
+                assertEquals(list.entries.map { PaykitIncomingRequest.key(it.id) }.toSet(), listed.listed)
                 return listed.entries.map { it.id } to listed.isWhole
             }
             assertEquals(listOf(REQUEST_KEY) to true, listed(recurringRequestList(open)))

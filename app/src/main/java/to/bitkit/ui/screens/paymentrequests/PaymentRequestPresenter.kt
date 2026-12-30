@@ -253,17 +253,18 @@ class PaymentRequestPresenter internal constructor(
         kind: PaykitOffer.Kind,
         areAllowancesOn: suspend () -> Boolean,
     ): Result<PaykitNextToOpen?> = runSuspendCatching {
-        val (found, isWhole) = when (kind) {
+        val (found, isGone) = when (kind) {
             PaykitOffer.Kind.SUBSCRIPTION -> requests.listedProposals().run {
-                entries.firstOrNull { it.toOffer().key == key }?.let(PaykitNextToOpen::Subscription) to isWhole
+                entries.firstOrNull { it.toOffer().key == key }?.let(PaykitNextToOpen::Subscription) to
+                    (isWhole || listed.any { PaykitOffer.key(kind, it) == key })
             }
 
             PaykitOffer.Kind.ALLOWANCE -> listedAllowances(areAllowancesOn).let { listed ->
                 listed?.entries.orEmpty().firstOrNull { it.waitsForUser && it.toOffer().key == key }
-                    ?.let(PaykitNextToOpen::Allowance) to (listed?.isWhole != false)
+                    ?.let(PaykitNextToOpen::Allowance) to (listed?.toOfferList()?.isOver(key) != false)
             }
         }
-        found ?: PaykitNextToOpen.GoneOffer(kind).takeIf { isWhole }
+        found ?: PaykitNextToOpen.GoneOffer(kind).takeIf { isGone }
     }.onFailure {
         if (it !is PaykitWalletClosedError) Logger.warn("Failed to read a tapped offer", it, context = TAG)
     }

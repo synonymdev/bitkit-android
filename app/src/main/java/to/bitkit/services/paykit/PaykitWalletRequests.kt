@@ -1009,7 +1009,11 @@ class PaykitWalletRequests internal constructor(
         val requests = list.entries.filterNot { isBlocked(it, blocked) }.mapNotNull { request ->
             PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
         }
-        PaykitListedProposals(requests.toProposals(clock.now()), isWhole = list.leftOut == 0uL)
+        PaykitListedProposals(
+            entries = requests.toProposals(clock.now()),
+            isWhole = list.leftOut == 0uL,
+            listed = list.entries.map { PaykitIncomingRequest.key(it.id) }.toSet(),
+        )
     }
 
     private suspend fun readRecurringRequests(): PaykitRecurringRead {
