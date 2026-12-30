@@ -3337,7 +3337,7 @@ class PaykitWalletRequests internal constructor(
     ) {
         val isChanged = mutateOrders(wallet) { orders ->
             val known = transfers + orders.mapNotNull { it.usdtReceived }
-            settleTransfers(requests.fold(orders, ::withCopy), known)
+            settled(requests, orders, known)
         }
         if (isChanged) notifyChanged()
     }
@@ -3358,21 +3358,34 @@ class PaykitWalletRequests internal constructor(
         return if (order == null) others + copy else others.map { if (it === order) it.filledFrom(copy) else it }
     }
 
-    // A transfer that a receipt names belongs to that receipt's request, and every other request without such a receipt
-    // gives it up. [known] has the transfers as they were before the merge. Unread receipts change nothing.
-    private fun settleTransfers(
+    // The receipts decide about the USDT transfers. One that a single request's receipt names is that request's, so
+    // nothing else chooses it. One that two name stays where it is. [known] has the transfers as they were before the
+    // merge. Unread receipts change nothing.
+    private fun settled(
+        backedUp: List<PaykitSentRequest>,
         orders: List<PaykitSentRequest>,
         known: List<PaykitUsdtReceived>,
     ): List<PaykitSentRequest> {
+        // A first merge says which receipts stay.
+        val merged = backedUp.fold(orders, ::withCopy)
         val transfers = known.associateBy { it.transfer.lowercase() }
-        if (transfers.isEmpty()) return orders
+        if (transfers.isEmpty()) return merged
         val payments = receipts.paymentsByMessage()
-        val owned = orders.flatMapTo(mutableSetOf()) { order -> order.receiptMsgId?.let(payments::get).orEmpty() }
-        return orders.map { order ->
-            val named = order.receiptMsgId?.let(payments::get)
+        fun namedBy(order: PaykitSentRequest) = order.receiptMsgId?.let(payments::get).orEmpty()
+        val namings = merged.flatMap { namedBy(it).distinct() }.groupingBy { it }.eachCount()
+        val decided = namings.filterValues { it == 1 }.keys
+        // A backup moves nothing that two receipts name and a request here holds.
+        val staying = orders.mapNotNull { it.usdtReceived?.transfer?.lowercase() }
+            .filterTo(mutableSetOf()) { (namings[it] ?: 0) > 1 }
+        fun PaykitSentRequest.without(aside: Set<String>) =
+            if (usdtReceived?.transfer?.lowercase() in aside) copy(usdtReceived = null) else this
+        val copies = backedUp.map { it.without(decided + staying) }
+        return copies.fold(orders.map { it.without(decided) }, ::withCopy).map { order ->
+            val named = namedBy(order).firstOrNull { it in decided && it in transfers }
+            val held = orders.firstOrNull { it.id == order.id }?.usdtReceived
             when {
-                named != null -> order.copy(usdtReceived = named.firstNotNullOfOrNull(transfers::get))
-                order.usdtReceived?.transfer?.lowercase() in owned -> order.copy(usdtReceived = null)
+                named != null -> order.copy(usdtReceived = transfers[named])
+                held != null && held.transfer.lowercase() in staying -> order.copy(usdtReceived = held)
                 else -> order
             }
         }

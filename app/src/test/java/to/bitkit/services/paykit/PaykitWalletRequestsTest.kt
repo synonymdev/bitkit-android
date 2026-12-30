@@ -7414,6 +7414,62 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a restore ends the same whichever request of the backup comes first`() = runTest {
+        val credited = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
+        val other = PaykitUsdtReceived("0xcd:1", units = 4uL, receivedAtMs = 9L)
+        val holder = PaykitSentRequest(
+            id = "holder",
+            payer = PAYER,
+            sats = 0uL,
+            note = "",
+            createdAtMs = 0L,
+            requestHash = OTHER_HASH.toHex(),
+            usdtUnits = 10uL,
+            usdtReceived = credited,
+        )
+        val first = holder.copy(usdtReceived = other)
+        val second = holder.copy(id = "id", requestHash = HASH.toHex(), receiptMsgId = "receipt")
+        receipts.add("receipt", listOf(credited.transfer))
+
+        for (backedUp in listOf(listOf(first, second), listOf(second, first))) {
+            orders.save(listOf(holder))
+            repeat(2) {
+                sut.restore(backedUp, wallet)
+
+                assertEquals(listOf(other, credited), orders.load().map { it.usdtReceived })
+            }
+        }
+    }
+
+    @Test
+    fun `a usdt transfer that two restored receipts name stays with the request that holds it`() = runTest {
+        val credited = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
+        val holder = PaykitSentRequest(
+            id = "holder",
+            payer = PAYER,
+            sats = 0uL,
+            note = "",
+            createdAtMs = 0L,
+            requestHash = OTHER_HASH.toHex(),
+            usdtUnits = 10uL,
+            usdtReceived = credited,
+        )
+        orders.save(listOf(holder))
+        receipts.add("first", listOf(credited.transfer))
+        receipts.add("second", listOf(credited.transfer))
+        val restored = listOf(
+            holder.copy(usdtReceived = null, receiptMsgId = "first"),
+            holder.copy(id = "id", requestHash = HASH.toHex(), usdtReceived = null, receiptMsgId = "second"),
+        )
+
+        repeat(2) {
+            sut.restore(restored, wallet)
+
+            assertEquals(listOf(credited, null), orders.load().map { it.usdtReceived })
+        }
+    }
+
+    @Test
     fun `a request paid in bitcoin keeps no usdt transfer that didn't pay it`() = runTest {
         val underpaid = PaykitUsdtReceived("0xab:1", units = 4uL, receivedAtMs = 9L)
         orders.save(
