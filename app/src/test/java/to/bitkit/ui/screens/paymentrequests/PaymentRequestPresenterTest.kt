@@ -831,6 +831,20 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a tapped payment missing while a record can't be opened isn't told to be gone, and the others open`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        val request = payable()
+        whenever(requests.incomingRequests()).thenReturn(listOf(request))
+        whenever(requests.listedKeys()).thenReturn(null)
+        val opened = mutableListOf<PaykitNextToOpen>()
+        val sut = presenter().apply { open(payable(2).key) }
+
+        sut.presentNext(withAllowances = true, { true }) { opened += it }
+
+        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Request(request, emptyList())), opened)
+    }
+
+    @Test
     fun `a tapped offer opens first once the feed is read, also one shown before, or tells that it is gone`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         val request = payable()

@@ -425,7 +425,8 @@ class PaymentRequestPresenter internal constructor(
 
     /**
      * Whether a tapped notification holds the others back: its payment opens from what the wallet stored, and one that
-     * can't be paid any more once the feed was read, as paid or dismissed elsewhere, is told to be gone.
+     * can't be paid any more once the feed was read, as paid or dismissed elsewhere, is told to be gone. One missing
+     * while Paykit can't open some records may still wait, so its tap ends without a word.
      */
     private suspend fun presentRequested(
         incoming: List<PaykitIncomingRequest>,
@@ -440,18 +441,17 @@ class PaymentRequestPresenter internal constructor(
         // Until it can open.
         if (PaykitOffer.kindOf(key) != null) return true
         val request = unpaid.firstOrNull { it.key == key && it.isOpen }
+        val listed = request ?: incoming.firstOrNull { it.key == key }
+            ?: recurring.firstNotNullOfOrNull { it.payment(key) }
+        val mayWait = isSynced && listed == null && runSuspendCatching { requests.listedKeys() }.getOrNull() == null
         if (request == null && !isSynced || !canPresent()) return true
         synchronized(lock) {
             // One tapped meanwhile is the next check's.
             if (generation != started || requested != key) return true
             requested = null
         }
-        present(
-            request?.let { PaykitNextToOpen.Request(it, destinations = null) }
-                ?: PaykitNextToOpen.Gone(
-                    incoming.firstOrNull { it.key == key } ?: recurring.firstNotNullOfOrNull { it.payment(key) },
-                ),
-        )
+        if (mayWait) return false
+        present(request?.let { PaykitNextToOpen.Request(it, destinations = null) } ?: PaykitNextToOpen.Gone(listed))
         return true
     }
 
