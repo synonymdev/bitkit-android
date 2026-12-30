@@ -35,6 +35,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -64,6 +66,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.test.memoryKeychain
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -138,7 +141,10 @@ class PaykitWalletAllowancesTest {
     private val sut by lazy { create() }
 
     // Also as after the app was closed, when only the files are left.
-    private fun create(ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined) = PaykitWalletAllowances(
+    private fun create(
+        ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+        storeWrites: () -> Long = AtomicLong()::incrementAndGet,
+    ) = PaykitWalletAllowances(
         wallet = { openWallet },
         journal = journal,
         walletBackup = walletBackup,
@@ -157,6 +163,7 @@ class PaykitWalletAllowancesTest {
         isWalletExpected = { isWalletExpected },
         onEnding = { ending += it },
         onAnswered = { answered += it },
+        storeWrites = storeWrites,
     )
 
     @Test
@@ -179,6 +186,80 @@ class PaykitWalletAllowancesTest {
         doReturn(null).whenever(wallet).ledgerAlarm()
         sut.refreshLedgerAlarm(wallet)
         assertFalse(sut.hasLedgerAlarm.value)
+    }
+
+    // Whatever made it write: most calls that do say nothing of Allowances, and one that failed can have written too.
+    @Test
+    fun `allowances listed before are given again only until Paykit writes to its store`() = runTest {
+        var writes = 0L
+        val accepted = allowanceList(allowance(AllowanceStatus.ACCEPTED))
+        var listed = allowanceList(offer())
+        whenever(wallet.allowances()).doSuspendableAnswer { listed }
+        val sut = create(storeWrites = { writes })
+        sut.refresh()
+        listed = accepted
+        writes++
+
+        assertEquals(AllowanceStatus.ACCEPTED, sut.listed(wallet, isShared = true).entries.single().lifecycle)
+
+        sut.listed(wallet, isShared = true)
+        sut.allowances(isShared = true)
+        verify(wallet, times(2)).allowances()
+    }
+
+    @Test
+    fun `allowances listed before aren't given while the wallet still makes a call that changes them`() = runTest {
+        var writes = 0L
+        var listed = allowanceList(offer())
+        val answer = CompletableDeferred<Unit>()
+        // The wallet makes one call at a time.
+        val turn = Mutex()
+        whenever(wallet.allowances()).doSuspendableAnswer { turn.withLock { listed } }
+        whenever(wallet.ledgerAlarm()).doSuspendableAnswer { turn.withLock { null } }
+        whenever(wallet.acceptAllowance(any())).doSuspendableAnswer {
+            turn.withLock {
+                answer.await()
+                listed = allowanceList(allowance(AllowanceStatus.ACCEPTED))
+                writes++
+                "message"
+            }
+        }
+        val sut = create(storeWrites = { writes })
+        sut.refresh()
+        val accepting = async { sut.accept(RECORD.toHex()) }
+        runCurrent()
+
+        val asked = async { sut.listed(wallet, isShared = true).entries.single().lifecycle }
+        runCurrent()
+        answer.complete(Unit)
+
+        assertEquals(AllowanceStatus.ACCEPTED, asked.await())
+        assertTrue(accepting.await().isSuccess)
+    }
+
+    @Test
+    fun `allowances that weren't all listed, or by another wallet or a closed one, are given to nobody`() = runTest {
+        val lacking = listOf(allowanceList(complete = false), allowanceList(leftOut = 2uL, neverOpen = 1uL))
+        // The store of the wallet before can have had as many writes.
+        val other = mock<NativeWallet>() to allowanceList()
+        for ((earlier, list) in lacking.map { wallet to it } + other) {
+            val sut = create(storeWrites = { 0L })
+            openWallet = earlier
+            doReturn(list).whenever(earlier).allowances()
+            sut.refresh()
+            openWallet = wallet
+            doReturn(allowanceList(allowance(AllowanceStatus.ACCEPTED))).whenever(wallet).allowances()
+
+            assertEquals(1, sut.listed(wallet, isShared = true).entries.size, "$list")
+        }
+
+        val sut = create(storeWrites = { 0L })
+        sut.refresh()
+        openWallet = null
+        sut.reload()
+        clearInvocations(wallet)
+        sut.listed(wallet, isShared = true)
+        verify(wallet).allowances()
     }
 
     @Test
