@@ -3720,20 +3720,31 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    /** When the server has no estimate, the app's own fast rate counts, as in a boost by replacement. */
+    /**
+     * When the server has no estimate, the app's own fast rate counts, as in a boost by replacement. When the wallet
+     * does not know what the parent paid, no rate can be worked out for both, and the child pays the fast rate.
+     */
     suspend fun calculateCpfpFeeRate(
         parentTxId: Txid,
     ): Result<ULong> = withOnchainWallet("calculateCpfpFeeRate") {
         val rate = try {
-            onchainBackend.cpfpFeeRate(parentTxId)
-        } catch (e: OnchainWalletException.FeeEstimateUnavailable) {
-            val fastRate = getFeeRateForSpeed(TransactionSpeed.Fast)
-                .onFailure { if (it is CancellationException) throw it }
-                .getOrNull()?.takeIf { it > 0uL } ?: throw e
-            Logger.info("Server has no fee estimate for a child, using the app's rate '$fastRate'", context = TAG)
-            onchainBackend.cpfpFeeRateForTarget(parentTxId, fastRate)
+            try {
+                onchainBackend.cpfpFeeRate(parentTxId)
+            } catch (e: OnchainWalletException.FeeEstimateUnavailable) {
+                onchainBackend.cpfpFeeRateForTarget(parentTxId, fastRateInsteadOf(e))
+            }
+        } catch (e: OnchainWalletException.TransactionFeeUnknown) {
+            fastRateInsteadOf(e)
         }
         Result.success(rate)
+    }
+
+    private suspend fun fastRateInsteadOf(error: OnchainWalletException): ULong {
+        val fastRate = getFeeRateForSpeed(TransactionSpeed.Fast)
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()?.takeIf { it > 0uL } ?: throw error
+        Logger.info("Using the app's rate '$fastRate' for a child: ${error::class.simpleName}", context = TAG)
+        return fastRate
     }
 
     suspend fun closeChannel(

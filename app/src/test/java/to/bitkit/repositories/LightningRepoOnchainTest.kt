@@ -239,15 +239,33 @@ class LightningRepoOnchainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `any other failure of the child's rate is not answered with a rate of the app`() = test {
+    fun `a child takes the app's fast rate itself when the fee of its parent is not known`() = test {
         val blocktank = coreService.blocktank
         whenever(blocktank.getFees()).thenReturn(Result.success(RATES))
         doSuspendableAnswer { throw OnchainWalletException.TransactionFeeUnknown() }
             .whenever(backend).cpfpFeeRate("parent")
 
+        assertEquals(RATES.fast.toULong(), sut.calculateCpfpFeeRate("parent").getOrThrow())
+
+        // The wallet cannot work out a rate for both from the app's rate either
+        doSuspendableAnswer { throw OnchainWalletException.FeeEstimateUnavailable() }
+            .whenever(backend).cpfpFeeRate("parent")
+        doSuspendableAnswer { throw OnchainWalletException.TransactionFeeUnknown() }
+            .whenever(backend).cpfpFeeRateForTarget(any(), any())
+
+        assertEquals(RATES.fast.toULong(), sut.calculateCpfpFeeRate("parent").getOrThrow())
+    }
+
+    @Test
+    fun `any other failure of the child's rate is not answered with a rate of the app`() = test {
+        val blocktank = coreService.blocktank
+        whenever(blocktank.getFees()).thenReturn(Result.success(RATES))
+        doSuspendableAnswer { throw OnchainWalletException.UneconomicalOutputs() }
+            .whenever(backend).cpfpFeeRate("parent")
+
         val error = sut.calculateCpfpFeeRate("parent").exceptionOrNull()
 
-        assertIs<OnchainWalletException.TransactionFeeUnknown>(error)
+        assertIs<OnchainWalletException.UneconomicalOutputs>(error)
         verify(backend, never()).cpfpFeeRateForTarget(any(), any())
     }
 
