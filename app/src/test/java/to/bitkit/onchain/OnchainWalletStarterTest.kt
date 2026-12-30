@@ -9,6 +9,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -24,9 +25,11 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.ProfileRemovalScope
+import to.bitkit.data.ProfileRemovalState
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
@@ -48,6 +51,7 @@ import to.bitkit.services.AppForeground
 import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.InMemoryDataStore
 import to.bitkit.utils.ServiceError
 import java.io.IOException
 import kotlin.test.assertEquals
@@ -115,7 +119,8 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     private val foreground = AppForeground()
     private val nodeService = NodeServiceFgState()
     private val keychain = mock<Keychain>()
-    private val profileRemoval = ProfileRemovalStore.inMemoryForTesting()
+    private val removalData = spy(InMemoryDataStore(ProfileRemovalState()))
+    private val profileRemoval = ProfileRemovalStore(removalData)
     private val settings = MutableStateFlow(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
     private val settingsStore = mock<SettingsStore> { on { data } doReturn settings }
     private val watchOnlyAccountStore = mock<WatchOnlyAccountStore>()
@@ -444,6 +449,18 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         advance(5.minutes)
 
         assertEquals(emptyList(), calls)
+    }
+
+    @Test
+    fun `a reset that cannot be read counts as pending, and the wallet opens once it can`() = starterTest {
+        whenever(removalData.data).thenReturn(flow { throw IOException("disk") })
+        givenStarted()
+        advance(5.minutes)
+        assertEquals(emptyList(), calls)
+
+        whenever(removalData.data).thenReturn(MutableStateFlow(ProfileRemovalState()))
+        sut.ensureOpen()
+        assertEquals(1, count("open"))
     }
 
     @Test
