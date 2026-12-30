@@ -8,6 +8,7 @@ import com.synonym.bitkitcore.UsdtPaymentRequest
 import com.synonym.bitkitcore.UsdtQuote
 import com.synonym.bitkitcore.UsdtTransfer
 import com.synonym.bitkitcore.UsdtTransferStatus
+import com.synonym.bitkitcore.UsdtWallet
 import com.synonym.bitkitcore.usdtParseAmount
 import com.synonym.bitkitcore.usdtParsePaymentRequest
 import com.synonym.bitkitcore.usdtValidateRecipient
@@ -155,11 +156,7 @@ class UsdtRepo @Inject constructor(
                     val settlement = runSuspendCatching {
                         val read = ++balanceReads
                         showBalance(address, wallet.balance(), read)
-                        val transfers = wallet.refreshTransfers().toImmutableList()
-                        _state.update { it.copy(transfers = transfers) }
-                        // The balance above can be from before these were confirmed.
-                        transfers.filter { it.isConfirmed && saved.isSendPending(it.id) }
-                            .forEach { readBalanceAfterPayment(it.id) }
+                        refreshTransfers(wallet, saved)
                     }
                     if (settlement.exceptionOrNull() is UsdtException.RateLimited) settlement.getOrThrow()
                     // With those from before the refresh, as the block that just confirmed one can be dated after now.
@@ -173,7 +170,7 @@ class UsdtRepo @Inject constructor(
                     settlement.getOrThrow()
                 }.also {
                     if (it.exceptionOrNull() is UsdtException.RateLimited) {
-                        rateLimitedUntil.set(clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds)
+                        noteRateLimit(rateLimitedUntil)
                     }
                     nextRefresh = maxOf(
                         rateLimitedUntil.get(),
@@ -186,10 +183,20 @@ class UsdtRepo @Inject constructor(
         }
     }
 
-    /** Shows the [balance] that [read] brought, which has its number from [balanceReads]. */
+    /** Checks the pending payments. The balance shown can be from before those now confirmed. */
+    private suspend fun refreshTransfers(wallet: UsdtWallet, saved: List<UsdtTransfer>) {
+        val transfers = wallet.refreshTransfers().toImmutableList()
+        _state.update { it.copy(transfers = transfers) }
+        transfers.filter { it.isConfirmed && saved.isSendPending(it.id) }.forEach { readBalanceAfterPayment(it.id) }
+    }
+
+    /**
+     * Shows the [balance] that [read] brought, which has its number from [balanceReads]. A later read can know of a
+     * payment this one doesn't, so the balance stays out of date while that is under way or once it failed.
+     */
     private suspend fun showBalance(address: String, balance: ULong, read: Long) {
         shownBalanceRead = read
-        _state.update { it.copy(balance = balance, balanceIsStale = false) }
+        _state.update { it.copy(balance = balance, balanceIsStale = read != balanceReads) }
         runSuspendCatching {
             cacheStore.update {
                 it.copy(usdtDisplayBalance = CachedUsdtBalance(address, displayCacheNetwork, balance))
@@ -200,7 +207,8 @@ class UsdtRepo @Inject constructor(
     /**
      * Reads the balance after payment [id], sent or received, was confirmed, once and without anything waiting for it.
      * The read itself is made without the wallet's lock, so the payment's proof never waits for it either. Core reads
-     * the balance from the chain alone, so other wallet work, also a wipe, can go on meanwhile.
+     * the balance from the chain alone, so other wallet work, also a wipe, can go on meanwhile. Called with the lock
+     * held, so what is noted here never mixes with a refresh or the next wallet.
      */
     internal fun readBalanceAfterPayment(id: String) {
         if (balanceReadFor.add(id)) readBalance("payment '$id'")
@@ -214,13 +222,16 @@ class UsdtRepo @Inject constructor(
         if (!balanceReadFor.containsAll(ids)) readBalance("receipts '$ids'") { balanceReadFor += ids }
     }
 
+    /** What shows is out of date from now on, until this read or a later one succeeded. */
     private fun readBalance(reason: String, onRead: () -> Unit = {}) {
+        val read = ++balanceReads
+        _state.update { it.copy(balanceIsStale = true) }
         repoScope.launch {
             runSuspendCatching {
-                var read = 0L
                 val (wallet, limitedUntil) = operation {
-                    if (isRateLimited()) return@operation null
-                    read = ++balanceReads
+                    // A later read is shown already, or the wallet was wiped.
+                    if (read <= shownBalanceRead) return@operation null
+                    if (isRateLimited()) throw UsdtException.RateLimited()
                     wallet() to rateLimitedUntil
                 }.getOrThrow() ?: return@runSuspendCatching
                 val balance = notingRateLimit(limitedUntil) { wallet.balance() }
@@ -318,7 +329,7 @@ class UsdtRepo @Inject constructor(
     fun hasStoredWallet(): Boolean = runCatching { service.hasStoredWallet }.getOrDefault(false)
 
     fun shouldRefresh(enabled: Boolean): Boolean = enabled || state.value.hasFundsOrPendingTransfers ||
-        (state.value.balance == null && hasStoredWallet())
+        (state.value.balanceIsStale && hasStoredWallet())
 
     fun backupSnapshot(): String? = service.backupSnapshot()
 
@@ -335,11 +346,9 @@ class UsdtRepo @Inject constructor(
 
     suspend fun retryTransfer(id: String): Result<Unit> = paymentOperation {
         val wallet = wallet()
-        val transfer = wallet.history().firstOrNull { it.id == id } ?: throw UsdtException.InvalidBackup()
-        if (transfer.status == UsdtTransferStatus.PENDING) {
-            val transfers = wallet.refreshTransfers().toImmutableList()
-            _state.update { it.copy(transfers = transfers) }
-        }
+        val saved = wallet.history()
+        val transfer = saved.firstOrNull { it.id == id } ?: throw UsdtException.InvalidBackup()
+        if (transfer.status == UsdtTransferStatus.PENDING) refreshTransfers(wallet, saved)
     }
 
     suspend fun restoreBackup(snapshot: String) = withContext(ioDispatcher) {
@@ -420,9 +429,15 @@ class UsdtRepo @Inject constructor(
         block: suspend () -> T,
     ): T = runSuspendCatching { block() }.onFailure {
         if (it is UsdtException.RateLimited) {
-            limitedUntil.set(clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds)
+            noteRateLimit(limitedUntil)
         }
     }.getOrThrow()
+
+    /** Two requests can end out of order, and the later end counts. */
+    private fun noteRateLimit(limitedUntil: AtomicLong) {
+        val until = clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds
+        limitedUntil.updateAndGet { maxOf(it, until) }
+    }
 
     suspend fun wipe(clearCredentials: suspend () -> Unit = {}) = withContext(ioDispatcher) {
         mutex.withLock {
@@ -430,6 +445,7 @@ class UsdtRepo @Inject constructor(
             clearCredentials()
             runSuspendCatching { service.wipe() }.also {
                 quotes.clear()
+                balanceReadFor.clear()
                 _state.update { UsdtWalletState() }
                 restoreReceiptsSince = null
                 nextRefresh = 0L
