@@ -685,7 +685,9 @@ class OnchainWalletService @Inject constructor(
             // at after it, where the server can be set back
             withContext(NonCancellable) { wallet.setElectrumServer(url) }
             currentCoroutineContext().ensureActive()
-            val synced = syncCore(open)
+            var synced = syncCore(open)
+            // An address type or an account that was loaded meanwhile ends the sync, and says nothing about the server
+            if (synced.exceptionOrNull() is OnchainWalletException.SyncSuperseded) synced = syncCore(open)
             drain(open)
             synced.getOrThrow()
             isSynced = true

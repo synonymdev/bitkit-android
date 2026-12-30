@@ -2482,6 +2482,26 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a server change repeats a sync that something else ended, once`() = test {
+        val wallet = wallet()
+        whenever(wallet.sync()).thenAnswer { throw OnchainWalletException.SyncSuperseded() }
+            .thenReturn(fullScanResult())
+        stubOpen(wallet)
+        sut.open(0)
+
+        sut.setElectrumServer(OTHER_URL)
+
+        verify(wallet, times(2)).sync()
+        verify(wallet, never()).setElectrumServer(ELECTRUM_URL)
+
+        clearInvocations(wallet)
+        whenever(wallet.sync()).thenAnswer { throw OnchainWalletException.SyncSuperseded() }
+        assertFailsWith<OnchainWalletException.SyncSuperseded> { sut.setElectrumServer(OTHER_URL) }
+        verify(wallet, times(2)).sync()
+        verify(wallet).setElectrumServer(ELECTRUM_URL)
+    }
+
+    @Test
     fun `a server change cancelled while the wallet takes the new server goes back`() = test {
         val wallet = wallet()
         val setting = CompletableDeferred<Unit>()
