@@ -58,6 +58,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -78,7 +79,9 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.filterNot
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -1860,9 +1863,15 @@ class AppViewModel @Inject constructor(
         val isOfSend = eventHash != null && failedByEvent.put(eventHash, true) == false
         val attempt = eventHash?.let { lightningAttempts[it] }
         val isAwaited = attempt?.isAwaited == true
-        if (isAwaited) attempt.failure = event
-        // The retry can have gone out since the failure was told. It ends nothing then, a QuickPay neither.
-        if (lightningRepo.isOfEarlierAttempt(event, isOfSpark)) return
+        val update = NodeEventUpdate(event, isOfSpark = isOfSpark)
+        if (isAwaited) attempt.failureUpdate.value = update
+        // The retry can have gone out since the failure was told. It ends nothing then, a QuickPay neither, and isn't
+        // kept, so that the retry's own failure is told once.
+        if (lightningRepo.isOfEarlierAttempt(event, isOfSpark)) {
+            if (isOfSend) failedByEvent.replace(eventHash, true, false)
+            attempt?.failureUpdate?.compareAndSet(update, null)
+            return
+        }
         val outcome = quickPayRepo.signalCompletion(
             paymentId = event.paymentId,
             paymentHash = event.paymentHash,
@@ -1875,11 +1884,12 @@ class AppViewModel @Inject constructor(
             // It can be an earlier attempt's, so Send itself tells the end of one it waited for then or made since.
             if (isAwaited) return
             val isUnconfirmed = lightningRepo.canStillPay(paymentHash, isOfSpark)
+            // Asked again and last, as QuickPay can send the retry while the activity is refreshed.
+            if (lightningRepo.isOfEarlierAttempt(event, isOfSpark)) return
             if (eventHash?.let { lightningAttempts[it] } !== attempt) return
             val isPending = pendingPaymentRepo.isPending(paymentHash)
-            if (isUnconfirmed && (isPending || attempt != null || lightningRepo.isSparkSend(paymentHash))) {
-                // What may still go through stays pending, and how Send ended otherwise was told. Spark tells the end
-                // of a payment that it took over meanwhile.
+            if (isUnconfirmed && (isPending || attempt != null)) {
+                // What may still go through stays pending, and how Send ended otherwise was told.
                 if (isPending) unconfirmedFailures[paymentHash] = event
                 return
             }
@@ -8079,12 +8089,12 @@ class AppViewModel @Inject constructor(
 
                 else -> null
             }
-            // The watch misses a failure that came before it, so that one is looked up.
+            // The node can fail to confirm one that came before the watch, so that one is looked up too.
             val includesFailure = attempt.failure != null
             // Wait until matching payment event is received (with timeout for hold invoices)
             val result = coroutineScope {
-                val watch = async(start = CoroutineStart.UNDISPATCHED) {
-                    lightningRepo.nodeEventUpdates.watchUntil(LightningRepo.SEND_LN_TIMEOUT) { update ->
+                fun watch(updates: Flow<NodeEventUpdate>) = async(start = CoroutineStart.UNDISPATCHED) {
+                    updates.watchUntil(LightningRepo.SEND_LN_TIMEOUT) { update ->
                         // A failure can be an earlier attempt's, after which this one can still go through.
                         outcome(update.event)
                             ?.takeIf { it.isSuccess || !lightningRepo.canStillPay(hash, update.isOfSpark) }
@@ -8092,15 +8102,17 @@ class AppViewModel @Inject constructor(
                             ?: WatchResult.Continue()
                     }
                 }
+                val told = watch(lightningRepo.nodeEventUpdates)
+                // A failure told before that is left to the attempt, by now or once it is handled.
+                val left = watch(attempt.failureUpdate.filterNotNull())
                 // A node failure comes with its reason in the watched event, which the payment list does not carry.
                 val lookUp = async {
                     lightningRepo.settledSparkSendEvent(hash, includeNodeFailure = includesFailure)?.let(::outcome)
                 }
-                select {
-                    lookUp.onAwait { it?.also { watch.cancel() } ?: watch.await() }
-                    // Once an event says how it ended, nothing has to look it up.
-                    watch.onAwait { it?.also { lookUp.cancel() } ?: lookUp.await() }
-                }
+                // The first that says how it ended, so nothing has to look it up any more.
+                listOf(told, left, lookUp).map { flow { emit(it.await()) } }.merge()
+                    .firstOrNull { it != null }
+                    .also { coroutineContext.cancelChildren() }
             }
             return result ?: Result.failure(PaymentPendingException(hash))
         }
@@ -10508,9 +10520,9 @@ private class LightningAttempt {
     @Volatile
     var isAwaited = true
 
-    /** The event that said meanwhile that the payment failed, which is left to Send. It can be an earlier attempt's. */
-    @Volatile
-    var failure: Event.PaymentFailed? = null
+    /** What said meanwhile that the payment failed, which is left to Send. It can be an earlier attempt's. */
+    val failureUpdate = MutableStateFlow<NodeEventUpdate?>(null)
+    val failure: Event.PaymentFailed? get() = failureUpdate.value?.event as? Event.PaymentFailed
 }
 
 private class LightningPaymentFailedError(

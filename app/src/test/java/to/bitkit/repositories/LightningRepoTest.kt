@@ -55,7 +55,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -2902,6 +2902,32 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a late spark failure is an earlier attempt's once spark has returned the retry as paid`() = test {
+        startNodeForTesting()
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        runCurrent()
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.success("hash"))
+        sut.payInvoice("bolt11", 1_000uL).getOrThrow()
+        val failure = Event.PaymentFailed("hash", "hash", PaymentFailureReason.UNEXPECTED_ERROR)
+        for (isPaid in listOf(false, true)) {
+            events.clear()
+            whenever(sparkRepo.isToldPaid("hash")).thenReturn(isPaid)
+
+            @Suppress("UNCHECKED_CAST")
+            (sparkRepo.nodeEvents as MutableSharedFlow<Event>).emit(failure)
+            runCurrent()
+
+            assertEquals(listOf<Event>(failure).filterNot { isPaid }, events, "Paid: $isPaid")
+            // Also for one told before, which Send reads only once its call returns.
+            assertEquals(isPaid, sut.isOfEarlierAttempt(failure, isOfSpark = true), "Paid: $isPaid")
+            assertEquals(isPaid, sut.canStillPay("hash", isOfSpark = true), "Paid: $isPaid")
+        }
+    }
+
+    @Test
     fun `a spark retry of an invoice the node failed is the send that settles it`() = test {
         startNodeForTesting()
         val events = mutableListOf<Event>()
@@ -4605,19 +4631,22 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a node send that went through settles as paid without the list of all payments`() = test {
+    fun `a node send settles by its own record without the list of all payments`() = test {
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
         whenever(lightningService.listPayments()).thenReturn(emptyList())
         whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("h")
         assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
-        whenever(lightningService.paidSend("h")).thenReturn(nodeSend("h", PaymentStatus.SUCCEEDED))
         // A wallet sync is under way.
         whenever(lightningService.listPayments()).doSuspendableAnswer { awaitCancellation() }
+        val settled = PaymentStatus.entries.associateWith { status ->
+            whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", status))
+            withTimeout(1.seconds) { sut.settledSparkSendEvent("h") }
+        }
 
-        val event = withTimeoutOrNull(1.seconds) { sut.settledSparkSendEvent("h") }
-
-        assertEquals("h", assertIs<Event.PaymentSuccessful>(event).paymentHash)
+        assertEquals("h", assertIs<Event.PaymentSuccessful>(settled[PaymentStatus.SUCCEEDED]).paymentHash)
+        assertEquals("h", assertIs<Event.PaymentFailed>(settled[PaymentStatus.FAILED]).paymentHash)
+        assertNull(settled[PaymentStatus.PENDING])
     }
 
     @Test
@@ -4674,9 +4703,9 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
         whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
         // The retry is out and its call has returned before the look-up of the earlier attempt answers.
-        whenever(lightningService.paidSend("h")).doSuspendableAnswer {
+        whenever(lightningService.sentPayment("h")).doSuspendableAnswer {
             assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
-            null
+            nodeSend("h", PaymentStatus.FAILED)
         }
 
         assertNull(sut.settledSparkSendEvent("h"))
@@ -4699,9 +4728,9 @@ class LightningRepoTest : BaseUnitTest() {
             Result.failure(PaymentPendingException("h"))
         }
         // The retry is out and its call has returned before the look-up of the earlier attempt answers.
-        whenever(lightningService.paidSend("h")).doSuspendableAnswer {
+        whenever(lightningService.sentPayment("h")).doSuspendableAnswer {
             assertIs<PaymentPendingException>(sut.payInvoice("h", 1_000uL).exceptionOrNull())
-            null
+            nodeSend("h", PaymentStatus.FAILED)
         }
 
         assertNull(sut.settledSparkSendEvent("h"))

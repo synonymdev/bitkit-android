@@ -974,7 +974,8 @@ class LightningRepo @Inject constructor(
      */
     suspend fun isOfEarlierAttempt(event: Event.PaymentFailed, isOfSpark: Boolean = false): Boolean {
         val paymentHash = event.paymentHash ?: return false
-        if (isOfSpark) return isLdkSend(paymentHash)
+        // Spark can still tell of the failure once it has returned the retry as paid.
+        if (isOfSpark) return isLdkSend(paymentHash) || sparkRepo.isToldPaid(paymentHash)
         if (isSparkSend(paymentHash)) return true
         // The node records a failure before it tells of it, so a payment it has as pending or paid was tried again.
         val status = lightningService.sentPayment(paymentHash)?.status
@@ -984,7 +985,7 @@ class LightningRepo @Inject constructor(
 
     private suspend fun onSparkEvent(event: Event) {
         if (event is Event.PaymentFailed && isOfEarlierAttempt(event, isOfSpark = true)) {
-            Logger.info("Skipped Spark failure of '${event.paymentHash}', its retry went over a channel", context = TAG)
+            Logger.info("Skipped Spark failure of '${event.paymentHash}', its retry has the payment", context = TAG)
             return
         }
         val settledReceiveInvoice = (event as? Event.PaymentReceived)?.let { invalidateSettledReceiveInvoice(it) }
@@ -2883,7 +2884,7 @@ class LightningRepo @Inject constructor(
     suspend fun canStillPay(paymentHash: String, isOfSpark: Boolean = false): Boolean =
         isLdkSend(paymentHash) && lightningService.sentPayment(paymentHash)?.status != PaymentStatus.FAILED ||
             // Asked last, as Spark can take the payment over while the node is asked.
-            !isOfSpark && isSparkSend(paymentHash)
+            if (isOfSpark) sparkRepo.isToldPaid(paymentHash) else isSparkSend(paymentHash)
 
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
@@ -4115,14 +4116,7 @@ class LightningRepo @Inject constructor(
         val sparkRecordsBefore = sparkRepo.sendRecordMark()
         val wasLive = isSendLive(paymentHash, key, ldkRecordsBefore)
         // Asked alone first: the list of all payments waits for a wallet sync.
-        lightningService.paidSend(paymentHash)?.let { return it.toPaidEvent(it.kind as PaymentKind.Bolt11) }
-        val payments = runSuspendCatching { lightningService.listPayments() }
-            .onFailure { Logger.warn("Failed to list node payments", it, context = TAG) }
-            .getOrNull()
-        val payment = payments?.firstOrNull {
-            it.direction == PaymentDirection.OUTBOUND &&
-                (it.kind as? PaymentKind.Bolt11)?.hash.equals(paymentHash, ignoreCase = true)
-        } ?: return null
+        val payment = lightningService.sentPayment(paymentHash) ?: listedNodeSend(paymentHash) ?: return null
         val kind = payment.kind as PaymentKind.Bolt11
         return when (payment.status) {
             PaymentStatus.SUCCEEDED -> payment.toPaidEvent(kind)
@@ -4135,6 +4129,15 @@ class LightningRepo @Inject constructor(
             PaymentStatus.PENDING -> null
         }
     }
+
+    private suspend fun listedNodeSend(paymentHash: String): PaymentDetails? =
+        runSuspendCatching { lightningService.listPayments() }
+            .onFailure { Logger.warn("Failed to list node payments", it, context = TAG) }
+            .getOrNull()
+            ?.firstOrNull {
+                it.direction == PaymentDirection.OUTBOUND &&
+                    (it.kind as? PaymentKind.Bolt11)?.hash.equals(paymentHash, ignoreCase = true)
+            }
 
     private fun PaymentDetails.toPaidEvent(kind: PaymentKind.Bolt11) =
         Event.PaymentSuccessful(id, kind.hash, kind.preimage, feePaidMsat)
