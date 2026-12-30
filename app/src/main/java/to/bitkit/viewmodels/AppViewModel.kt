@@ -7340,6 +7340,8 @@ class AppViewModel @Inject constructor(
                 // The event of a payment that failed on its way tells it, unless it was left to this attempt.
                 notifyPaymentFailed(failure.message)
             }
+            // An earlier attempt can still be noted as pending, as the event of its end was left to this one.
+            if (pendingPaymentRepo.isPending(paymentHash)) resolveSettledPendingSend(paymentHash)
         }
     }
 

@@ -11966,6 +11966,24 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(listOf("PaymentFailedToast"), told)
     }
 
+    @Test
+    fun `an earlier attempt noted as pending ends with the failure of the retry`() = test {
+        val pending = usePendingPayments()
+        val told = toldByToasts()
+        val lookUp = CompletableDeferred<Event?>()
+        payInOpenSend("01") { includesFailure -> if (includesFailure) failed("01") else lookUp.await() }
+        pending.track("01")
+
+        emitNodeEvent(failed("01"))
+        runCurrent()
+        assertTrue(pending.isPending("01"))
+        lookUp.complete(null)
+        runCurrent()
+
+        assertFalse(pending.isPending("01"))
+        assertEquals(emptyList(), told)
+    }
+
     /** Pays the invoice of [hash] in an open Send, which waits until it is [sent] and then for what [lookUp] says. */
     private suspend fun TestScope.payInOpenSend(
         hash: String,
