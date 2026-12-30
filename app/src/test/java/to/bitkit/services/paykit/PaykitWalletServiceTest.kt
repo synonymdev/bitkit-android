@@ -954,11 +954,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `once an identity's lists end nothing waits for an allowance's payment any more`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val isFirst = stubAutomaticPayment()
+        assertEquals(service.signInId.value, service.signedIn.first())
 
         service.endLists()
 
         assertFalse(isFirst.value)
         assertTrue(service.hasSignedOut)
+        assertNull(service.signedIn.first())
     }
 
     @Test
@@ -16183,7 +16185,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     )
 
     @Test
-    fun `a wake removes the reminders of what ended, and none while a subscription can be missing`() = test {
+    fun `a wake removes the reminders of what ended, but none of a subscription that can be missing`() = test {
         stubWakeEnrollment()
         val wallet = mock<NativeWallet>()
         val report = report()
@@ -16192,24 +16194,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(wallet.requests()).thenReturn(requestList())
 
         val duePayment = PaykitIncomingRequest.key(cancelledSubscription().id, BillingPeriod(1uL, 2uL))
-        whenever(requestNotifications.posted()).thenReturn(setOf("request", duePayment))
+        val missing = RequestId(CAROL_BYTES, ByteArray(32) { 9 })
+        val missingPayment = PaykitIncomingRequest.key(missing, BillingPeriod(1uL, 2uL))
+        whenever(requestNotifications.posted()).thenReturn(setOf("request", duePayment, missingPayment))
 
-        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(cancelledSubscription(), leftOut = 1uL))
-        assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
         whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(complete = false))
         assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
-        verifyBlocking(reminders, never()) { removeEnded(any()) }
+        verifyBlocking(reminders, never()) { removeEnded(any(), any()) }
         verify(requestNotifications, never()).removeSettled(any(), any())
 
-        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(cancelledSubscription()))
-        assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
-        verifyBlocking(reminders) { removeEnded(check { assertEquals(listOf(false), it.map { it.isRenewing }) }) }
-        verify(requestNotifications).removeSettled(setOf(duePayment), emptyList())
+        for ((leftOut, told) in listOf(1uL to setOf(duePayment), 0uL to setOf(duePayment, missingPayment))) {
+            whenever(wallet.recurringRequests())
+                .thenReturn(recurringRequestList(cancelledSubscription(), leftOut = leftOut))
+            assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
+            verifyBlocking(reminders) {
+                removeEnded(check { assertEquals(listOf(false), it.map { it.isRenewing }) }, eq(leftOut == 0uL))
+            }
+            verify(requestNotifications).removeSettled(told, emptyList())
+        }
 
         // They go by the subscriptions alone.
         whenever(wallet.requests()).thenReturn(requestList(complete = false))
         assertNull(sut.openForWake { wallet })
-        verify(requestNotifications, times(2)).removeSettled(setOf(duePayment), emptyList())
+        verify(requestNotifications, times(2)).removeSettled(setOf(duePayment, missingPayment), emptyList())
         verifyBlocking(reminders, never()) { reschedule(any()) }
     }
 
@@ -16236,7 +16243,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertEquals(true, service.openForWake { wallet }?.offers?.hasAll)
         verify(requestNotifications).removeSettled(setOf(duePayment), emptyList())
-        verifyBlocking(reminders) { removeEnded(any()) }
+        verifyBlocking(reminders) { removeEnded(any(), eq(true)) }
     }
 
     private fun deferred(): WalletEvent {

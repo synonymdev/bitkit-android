@@ -417,8 +417,8 @@ class AppViewModel @Inject constructor(
     val isOnline = connectivityRepo.isOnline
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ConnectivityState.CONNECTED)
 
-    var splashVisible by mutableStateOf(true)
-        private set
+    private val _isSplashVisible = MutableStateFlow(true)
+    val isSplashVisible = _isSplashVisible.asStateFlow()
 
     val forceCloseRemainingDuration = transferRepo.forceCloseRemainingDuration
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
@@ -1062,6 +1062,7 @@ class AppViewModel @Inject constructor(
                 toast(it)
             }
         }
+        viewModelScope.launch { isAuthenticated.collect { toastManager.setLocked(!it) } }
         viewModelScope.launch {
             // They would tell the next identity.
             paykitAppsRepo.signInEnds.collect {
@@ -1074,8 +1075,11 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            // Toasts show over the PIN screen too, and these name a contact and an amount.
-            isAuthenticated.drop(1).filterNot { it }.collect {
+            // One told before the lock doesn't come again after it. A sign-out can still wait for a last backup.
+            merge(
+                isAuthenticated.drop(1).filterNot { it },
+                paykitWalletService.signedIn.filter { it == null },
+            ).collect {
                 toastManager.dismissTagged(ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST, ALLOWANCE_OFFER_TOAST)
             }
         }
@@ -1095,7 +1099,7 @@ class AppViewModel @Inject constructor(
             delay(AUTH_CHECK_INITIAL_DELAY_MS)
             resetIsAuthenticatedState()
             delay(AUTH_CHECK_SPLASH_DELAY_MS)
-            splashVisible = false
+            _isSplashVisible.update { false }
         }
         viewModelScope.launch {
             var wasGateUp = false
@@ -4883,20 +4887,26 @@ class AppViewModel @Inject constructor(
             testTag = testTag,
             interruptible = false,
             replaceKey = replaceKey,
+            waitsForUnlock = true,
         )
-        merge(showOnceReadable(toast, signIn, onTold), paykitWalletService.signInId.filter { it != signIn }).first()
+        merge(showOnceReadable(toast, signIn, onTold), paykitWalletService.signedIn.filter { it != signIn }).first()
     }
 
-    // Emits once [toast] was on screen and [onTold] ran. While the app is locked or not in front, or once the sign-in
-    // [signIn] ended, it isn't even queued.
+    // Emits once [toast] was on screen and [onTold] ran. While nothing can show it, as when the app is locked or not in
+    // front, or once the sign-in [signIn] ended, it isn't even queued.
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun showOnceReadable(toast: Toast, signIn: Long, onTold: suspend () -> Unit): Flow<Unit> {
         var isTold = false
-        return combine(isAuthenticated, App.currentActivity?.showsToasts ?: flowOf(false)) { isUnlocked, isInFront ->
-            isUnlocked && isInFront
+        return combine(
+            isAuthenticated,
+            App.currentActivity?.showsToasts ?: flowOf(false),
+            isSplashVisible,
+            areToastsDisabled,
+        ) { isUnlocked, isInFront, isSplashVisible, areDisabled ->
+            isUnlocked && isInFront && !isSplashVisible && !areDisabled
         }.transformLatest { canRead ->
             if (canRead && !isTold && paykitWalletService.currentSignIn == signIn) {
-                showQueued(toast)
+                showQueued(toast, shownToast)
                 isTold = true
                 withContext(NonCancellable) { onTold() }
             }
@@ -9031,6 +9041,11 @@ class AppViewModel @Inject constructor(
         toast.takeUnless { disabled }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    private val shownToast = MutableStateFlow<Toast?>(null)
+
+    /** The screen shows [toast] now, which it can do later than the queue, or never. */
+    fun onToastShown(toast: Toast) = shownToast.update { toast }
+
     fun toast(
         type: Toast.ToastType,
         title: String,
@@ -9857,12 +9872,12 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    // Returns when [toast] is on screen. While others are in front of it the user can sign out or lock the app, so once
-    // canceled it leaves the queue again.
-    private suspend fun showQueued(toast: Toast) {
+    // Returns when [toast] is the one [onScreen]. While others are in front of it the user can sign out or lock the
+    // app, so once canceled it leaves the queue again.
+    private suspend fun showQueued(toast: Toast, onScreen: StateFlow<Toast?> = toastManager.currentToast) {
         toast(toast)
         try {
-            toastManager.currentToast.first { it == toast }
+            onScreen.first { it == toast }
         } catch (e: CancellationException) {
             toastManager.dismiss(toast)
             throw e

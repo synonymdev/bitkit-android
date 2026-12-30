@@ -750,7 +750,10 @@ class PaykitRecurringRead(
     val atMs: Long,
     val hasAll: Boolean = false,
     val listed: Set<String> = requests.readKeys(),
-)
+) {
+    /** Whether the subscription whose payment [key] names was read, see [listed]. */
+    fun hasRead(key: String): Boolean = listed.any { PaykitIncomingRequest.isOf(key, it) }
+}
 
 // Without what only an earlier read brought, which says nothing of now.
 private fun List<PaykitIncomingRequest>.readKeys(): Set<String> =

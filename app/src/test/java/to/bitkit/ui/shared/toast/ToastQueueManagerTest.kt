@@ -10,6 +10,7 @@ import to.bitkit.models.Toast
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.time.Duration.Companion.minutes
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ToastQueueManagerTest : BaseUnitTest() {
@@ -311,5 +312,33 @@ class ToastQueueManagerTest : BaseUnitTest() {
         advanceTimeBy(Toast.VISIBILITY_TIME_DEFAULT + 1)
 
         assertEquals(waitToast, sut.currentToast.value)
+    }
+
+    @Test
+    fun `a toast that waits for the unlock keeps its time while locked, and others go ahead of it`() = test {
+        val sut = ToastQueueManager(backgroundScope)
+        val shownToast = Toast(type = Toast.ToastType.INFO, title = "Shown", autoHide = true, waitsForUnlock = true)
+        val queuedToast = shownToast.copy(title = "Queued")
+        val lockToast = Toast(type = Toast.ToastType.ERROR, title = "Reset failed", autoHide = true)
+        sut.enqueue(shownToast.copy(interruptible = false))
+        sut.enqueue(queuedToast)
+        advanceTimeBy(Toast.VISIBILITY_TIME_DEFAULT / 2)
+
+        sut.setLocked(true)
+        assertNull(sut.currentToast.value)
+        advanceTimeBy(1.minutes)
+        sut.enqueue(lockToast)
+        assertEquals(lockToast, sut.currentToast.value)
+        advanceTimeBy(1.minutes)
+        assertNull(sut.currentToast.value)
+
+        sut.setLocked(false)
+        for (expected in listOf(shownToast.copy(interruptible = false), queuedToast)) {
+            assertEquals(expected, sut.currentToast.value)
+            advanceTimeBy(Toast.VISIBILITY_TIME_DEFAULT - 1)
+            assertEquals(expected, sut.currentToast.value)
+            advanceTimeBy(2)
+        }
+        assertNull(sut.currentToast.value)
     }
 }

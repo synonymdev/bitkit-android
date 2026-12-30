@@ -25,6 +25,7 @@ private const val MAX_QUEUE_SIZE = 5
  * - Pause/resume timer on drag interactions
  * - Auto-advance to next toast on completion
  * - Max queue size with FIFO overflow handling
+ * - Toasts that wait for the unlock stay queued while the app is locked, and the others go ahead of them
  */
 class ToastQueueManager(private val scope: CoroutineScope) {
     // Public state exposed to UI
@@ -35,6 +36,7 @@ class ToastQueueManager(private val scope: CoroutineScope) {
     private val _queue = MutableStateFlow<List<Toast>>(emptyList())
     private var timerJob: Job? = null
     private var isPaused = false
+    private var isLocked = false
 
     /**
      * Add toast to queue. If queue is full, drops the oldest that is interruptible. A shown or queued loading toast
@@ -108,6 +110,20 @@ class ToastQueueManager(private val scope: CoroutineScope) {
     }
 
     /**
+     * Follow whether the app is locked. A shown toast that waits for the unlock goes back to the front of the queue, as
+     * nobody sees the rest of its time.
+     */
+    fun setLocked(isLocked: Boolean) {
+        this.isLocked = isLocked
+        val current = _currentToast.value
+        if (isLocked && current?.waitsForUnlock == true) {
+            _queue.update { listOf(current) + it }
+            return dismissCurrentToast()
+        }
+        showNextToastIfAvailable()
+    }
+
+    /**
      * Clear all queued toasts and hide current toast.
      */
     fun clear() {
@@ -118,10 +134,10 @@ class ToastQueueManager(private val scope: CoroutineScope) {
     }
 
     private fun showNextToast() {
-        val nextToast = _queue.value.firstOrNull() ?: return
+        val nextToast = _queue.value.firstOrNull { !isLocked || !it.waitsForUnlock } ?: return
 
         // Remove from queue
-        _queue.update { it.drop(1) }
+        _queue.update { it - nextToast }
 
         // Display toast
         _currentToast.value = nextToast

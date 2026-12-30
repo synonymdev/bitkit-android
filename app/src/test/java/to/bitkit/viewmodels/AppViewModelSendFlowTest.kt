@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -372,6 +373,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val transferRepo = mock<TransferRepo>()
     private val sparkExitRepo = mock<SparkExitRepo>()
     private val signInId = MutableStateFlow(1L)
+    private val hasSignedOut = MutableStateFlow(false)
     private val paykitAppsRepo = mock<PaykitAppsRepo> {
         on { untoldOutcomes } doReturn emptyFlow()
         on { signInEnds } doReturn signInId.drop(1).map {}
@@ -426,7 +428,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
     private val paykitWalletService = mock<PaykitWalletService> {
         on { signInId } doReturn signInId
-        on { currentSignIn } doAnswer { signInId.value }
+        on { currentSignIn } doAnswer { signInId.value.takeUnless { hasSignedOut.value } }
+        on { signedIn } doReturn combine(signInId, hasSignedOut) { id, isOut -> id.takeUnless { isOut } }
     }
     private var readClock: () -> Instant = Clock.System::now
     private val paykitRequests = mock<PaykitWalletRequests> {
@@ -10386,10 +10389,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setIsAuthenticated(true)
         runCurrent()
         // The configuration of a widget is in front, too, but shows no toast.
-        app.onActivityStarted(mock<Activity>())
+        app.onActivityResumed(mock<Activity>())
         runCurrent()
         sut.setIsAuthenticated(false)
-        app.onActivityStarted(mock<MainActivity>())
+        app.onActivityResumed(mock<MainActivity>())
         runCurrent()
         verify(toastManager, never()).enqueue(any())
 
@@ -10415,6 +10418,62 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertNull(toasts.currentToast.value)
         assertEquals(setOf("a1", "a2", "offers"), told.toSet())
         verify(automaticPayments, never()).tellLater(any())
+    }
+
+    @Test
+    fun `a notice about an allowance waits behind the launch screen, another window and while messages are off`() =
+        test {
+            stubAllowanceToasts()
+            sut.viewModelScope.cancel()
+            sut = createViewModel()
+            val app = CurrentActivity()
+            App.currentActivity = app
+            val main = mock<MainActivity>()
+            val toasts = showToasts()
+            bringToFront(main)
+            val waits = listOf<Pair<() -> Unit, () -> Unit>>(
+                {} to { advanceTimeBy(2.seconds) },
+                { app.onActivityPaused(main) } to { app.onActivityResumed(main) },
+                { settingsData.value = SettingsData(isDevModeEnabled = true, disableAllToasts = true) } to
+                    { settingsData.value = SettingsData() },
+            )
+            waits.forEachIndexed { index, (begins, ends) ->
+                begins()
+                runCurrent()
+                allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a$index", testPublicKey, 4_000uL))
+                runCurrent()
+                verify(toastManager, times(index)).enqueue(any())
+
+                ends()
+                runCurrent()
+
+                verify(toastManager, times(index + 1)).enqueue(any())
+                verifyBlocking(automaticPayments) { onPaidTold("a$index") }
+                toasts.dismissCurrentToast()
+            }
+        }
+
+    @Test
+    fun `a notice about an allowance counts as told only once the screen shows it`() = test {
+        stubAllowanceToasts()
+        bringToFront()
+        val toasts = showToasts(isDrawn = false)
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
+        runCurrent()
+        val toast = checkNotNull(toasts.currentToast.value)
+
+        // It locks before that.
+        sut.setIsAuthenticated(false)
+        runCurrent()
+        assertNull(toasts.currentToast.value)
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        assertEquals(toast, toasts.currentToast.value)
+        verifyBlocking(automaticPayments, never()) { onPaidTold(any()) }
+
+        sut.onToastShown(toast)
+        runCurrent()
+        verifyBlocking(automaticPayments) { onPaidTold("a1") }
     }
 
     @Test
@@ -10523,6 +10582,44 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a message that waits for the unlock behind another one isn't lost as the app locks`() = test {
+        // The start says once more whether the app is locked.
+        advanceTimeBy(2.seconds)
+        val toasts = showToasts()
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        val first = Toast(type = Toast.ToastType.INFO, title = "First", autoHide = true, interruptible = false)
+        val waiting = Toast(type = Toast.ToastType.INFO, title = "Paired", autoHide = true, waitsForUnlock = true)
+        sut.toast(first)
+        sut.toast(waiting)
+
+        sut.setIsAuthenticated(false)
+        advanceTimeBy(1.minutes)
+        assertNull(toasts.currentToast.value)
+
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        assertEquals(waiting, toasts.currentToast.value)
+    }
+
+    @Test
+    fun `notices about allowances go as a sign-out begins, before its last backup`() = test {
+        stubAllowanceToasts()
+        bringToFront()
+        val toasts = showToasts()
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a2", testPublicKey, 4_000uL))
+        runCurrent()
+        verifyBlocking(automaticPayments) { onPaidTold("a1") }
+
+        hasSignedOut.value = true
+        runCurrent()
+
+        assertNull(toasts.currentToast.value)
+        verifyBlocking(automaticPayments, never()) { onPaidTold("a2") }
+    }
+
+    @Test
     fun `notifications about allowances go with their identity, and no other does`() = test {
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
@@ -10574,6 +10671,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             whenever(pubkyRepo.namedContacts).thenReturn(namedContacts)
             allowanceOffers.value = emptyList()
             sut = createViewModel(context = if (isPermitted) app else context)
+            advanceTimeBy(2.seconds)
             // Unlocked, a limit isn't told: its request already shows.
             sut.setIsAuthenticated(!isPermitted)
             runCurrent()
@@ -10610,7 +10708,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `limit reached behind the pin screen still notifies, once unlocked`() = test {
         stubAllowanceToasts()
-        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<MainActivity>()) }
+        App.currentActivity = CurrentActivity().also { it.onActivityResumed(mock<MainActivity>()) }
         sut.setIsAuthenticated(false)
         runCurrent()
 
@@ -10638,7 +10736,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `limit reached over the configuration of a widget is told once the app is back`() = test {
         stubAllowanceToasts()
-        val app = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        val app = CurrentActivity().also { it.onActivityResumed(mock<Activity>()) }
         App.currentActivity = app
         sut.setIsAuthenticated(true)
         runCurrent()
@@ -10646,13 +10744,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         verify(toastManager, never()).enqueue(any())
 
-        app.onActivityStarted(mock<MainActivity>())
+        app.onActivityResumed(mock<MainActivity>())
         runCurrent()
 
         verify(toastManager).enqueue(argThat { testTag == "AllowanceLimitToast" })
     }
 
-    private fun stubAllowanceToasts() {
+    private fun TestScope.stubAllowanceToasts() {
+        // The launch screen is gone by then.
+        advanceTimeBy(2.seconds)
         turnNotificationsOff()
         whenever(context.getString(R.string.subscriptions__allowance_executed_title)).thenReturn("Payment Sent")
         whenever(context.getString(R.string.subscriptions__allowance_executed_description))
@@ -10668,16 +10768,21 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .thenReturn(Result.failure(IllegalStateException("No rate")))
     }
 
-    private fun bringToFront() {
+    private fun bringToFront(main: MainActivity = mock()) {
         App.currentActivity = App.currentActivity ?: CurrentActivity()
-        App.currentActivity?.onActivityStarted(mock<MainActivity>())
+        App.currentActivity?.onActivityResumed(main)
         sut.setIsAuthenticated(true)
     }
 
-    private fun TestScope.showToasts() = ToastQueueManager(backgroundScope).also { toasts ->
+    /** The queue as it is. The screen shows its toast at once, if [isDrawn]. */
+    private fun TestScope.showToasts(isDrawn: Boolean = true) = ToastQueueManager(backgroundScope).also { toasts ->
+        if (isDrawn) {
+            backgroundScope.launch { toasts.currentToast.filterNotNull().collect { sut.onToastShown(it) } }
+        }
         whenever(toastManager.currentToast).thenReturn(toasts.currentToast)
         whenever(toastManager.enqueue(any())).thenAnswer { toasts.enqueue(it.getArgument(0)) }
         whenever(toastManager.dismiss(any())).thenAnswer { toasts.dismiss(it.getArgument(0)) }
+        whenever(toastManager.setLocked(any())).thenAnswer { toasts.setLocked(it.getArgument(0)) }
         whenever(toastManager.dismissTagged(anyVararg())).thenAnswer { call ->
             toasts.dismissTagged(*call.arguments.map { it as String }.toTypedArray())
         }
