@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.RequestId
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.builtins.ListSerializer
 import org.junit.Before
 import org.junit.Rule
@@ -80,6 +81,7 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         override fun now() = Instant.fromEpochMilliseconds(nowMs)
     }
     private var nowMs = NOW_MS
+    private val storeVersion = MutableStateFlow(0L)
     private lateinit var journal: PaykitMethodJournal
     private lateinit var requests: PaykitWalletRequests
     private lateinit var sut: PaykitSavingsRetry
@@ -93,6 +95,7 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         )
         requests = mock()
         whenever(requests.journal).thenReturn(journal)
+        whenever(requests.storeVersion).thenReturn(storeVersion)
         whenever { requests.incomingRequests() }.thenReturn(listOf(request()))
         whenever(requests.review(any())).thenAnswer {
             val request = it.getArgument<PaykitIncomingRequest>(0)
@@ -218,6 +221,26 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
 
             assertFailsWith<OnchainSendBlockedError>(attemptId) { recheck() }
         }
+    }
+
+    @Test
+    fun `a wallet closed while a payment waits for the node stops the retry of a request's payment only`() = test {
+        journal.begin(payment(paysFor = null).copy(attemptId = "contact"))
+        val rechecks = listOf(ATTEMPT, "contact").map {
+            sut.submissionCheck(send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = it))
+        }
+        rechecks.forEach { it() }
+
+        storeVersion.value++
+
+        assertEquals(listOf(false, true), rechecks.map { runCatching { it() }.isSuccess })
+    }
+
+    @Test
+    fun `a payment goes out again only by what its request says now`() = test {
+        whenever { requests.incomingRequests() }.thenReturn(listOf(request().copy(isUnread = true)))
+
+        assertEquals(listOf(false, false, false), sut.answers(send(OnchainSendEvidence.Rejected)))
     }
 
     @Test
