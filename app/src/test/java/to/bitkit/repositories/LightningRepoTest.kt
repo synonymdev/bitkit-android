@@ -5423,6 +5423,22 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice right after a payment goes by the inbound the channels hold now`() = test {
+        startNodeForTesting()
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        readyChannelWithInbound(0uL)
+        // A payment brings inbound with no channel event, so nothing syncs the state.
+        val paid = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = 60_000_000uL)
+        whenever(lightningService.channels).thenReturn(listOf(paid))
+        whenever(lightningService.receive(20_000uL, "test", 86_400u)).thenReturn("node")
+        whenever(lightningService.receiveMsats(1_000_000uL, "withdraw", 86_400u)).thenReturn("node")
+
+        assertEquals("node", sut.createInvoiceMsats(1_000_000uL, "withdraw").getOrThrow())
+        assertEquals("node", sut.createInvoice(20_000uL, "test").getOrThrow())
+        verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
+    }
+
+    @Test
     fun `spark invoice is made at once while the node starts`() = test {
         sut.setInitNodeLifecycleState()
         whenever(sparkRepo.canReceive()).thenReturn(true)
