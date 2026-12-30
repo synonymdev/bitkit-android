@@ -48,6 +48,7 @@ import to.bitkit.test.memoryKeychain
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -395,6 +396,20 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         check.join()
         presenter().presentNext({ true }) { request, _ -> shown += request.key }
         assertEquals(emptyList(), shown)
+    }
+
+    @Test
+    fun `a deletion of no contacts reads no requests, one of a contact does once`() = test {
+        whenever(requests.receivedRequests(any())).thenReturn(listOf(payable().copy(payee = BOB)))
+        val sut = presenter()
+
+        sut.markRequestsShown(emptySet())
+        verify(requests, never()).receivedRequests(any())
+        assertNull(stored)
+
+        sut.markRequestsShown(setOf(BOB))
+        verify(requests, times(1)).receivedRequests(any())
+        assertNotNull(stored)
     }
 
     @Test

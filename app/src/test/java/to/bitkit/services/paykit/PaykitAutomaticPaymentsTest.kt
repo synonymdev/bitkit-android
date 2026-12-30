@@ -23,6 +23,7 @@ import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PriorPaymentDoubt
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.RequestLists
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletEventData
@@ -124,7 +125,7 @@ class PaykitAutomaticPaymentsTest {
         private const val MINUTE = 60_000L
 
         /** The calls of the wallet that wait for a payment under an Allowance. */
-        private val REST = setOf("recurringRequests", "payments", "resumePayments")
+        private val REST = setOf("payments", "resumePayments")
     }
 
     @get:Rule
@@ -252,7 +253,9 @@ class PaykitAutomaticPaymentsTest {
             received.firstOrNull { request -> request.id == id }
                 ?: throw WalletException.Permanent(failure("not_found"))
         }
+        whenever(nativeWallet.recurringRequests()).thenReturn(recurringRequestList())
         whenever(nativeWallet.payments()).doSuspendableAnswer { payments.toList() }
+        nativeWallet.stubFromLists()
         whenever(nativeWallet.paymentOutcomes()).thenReturn(emptyList())
         whenever(nativeWallet.blockedCounterparties()).thenReturn(emptyList())
         whenever(nativeWallet.hasUnjudgedMessageFrom(any())).thenReturn(false)
@@ -6526,10 +6529,9 @@ class PaykitAutomaticPaymentsTest {
             calls += name
             answer()
         }
-        whenever(nativeWallet.requests())
-            .doSuspendableAnswer { called("requests") { requestList(*received.toTypedArray()) } }
-        whenever(nativeWallet.recurringRequests())
-            .doSuspendableAnswer { called("recurringRequests") { recurringRequestList() } }
+        doSuspendableAnswer {
+            called("requestLists") { RequestLists(requestList(*received.toTypedArray()), recurringRequestList()) }
+        }.whenever(nativeWallet).requestLists()
         whenever(nativeWallet.payments()).doSuspendableAnswer { called("payments") { payments.toList() } }
         whenever(nativeWallet.resumePayments()).doSuspendableAnswer { called("resumePayments") { emptyList() } }
         pay = { id ->

@@ -12,7 +12,9 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 import org.mockito.kotlin.mock
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
@@ -83,6 +85,82 @@ class PaykitSharedReadTest : BaseUnitTest() {
         }
         val since = sut.timed(wallet, sinceMs = 1L)
         assertEquals(2 to 1L, since.value to since.atMs)
+    }
+
+    @Test
+    fun `lists of one read are read once for all, and each counts as read once it was asked for`() = test {
+        var news = 0L
+        var reads = 0
+        val answer = CompletableDeferred<Unit>()
+        val wallet = mock<NativeWallet>()
+        val both = read({ news }) {
+            answer.await()
+            (++reads).let { it to -it }
+        }
+        val first = both.part({ emptyList() }) { it.first }
+        val second = both.part({ emptyList() }) { it.second }
+        val asked = listOf(async { first.of(wallet) }, async { second.of(wallet) })
+        runCurrent()
+        answer.complete(Unit)
+        assertEquals(listOf(1, -1), asked.map { it.await() })
+
+        news++
+        assertEquals(2, first.of(wallet))
+        assertEquals(listOf(-2, -2), List(2) { second.of(wallet) })
+        assertEquals(2, reads)
+
+        listOf(both, first, second).forEach { it.forget() }
+        first.of(wallet)
+        assertTrue(first.wasRead)
+        assertFalse(second.wasRead)
+    }
+
+    @Test
+    fun `a list never read waits for no allowance though another one of its read was`() = test {
+        var news = 0L
+        val wallet = mock<NativeWallet>()
+        val both = read({ news }) { news }
+        val first = both.part({ emptyList() }) { it }
+        val second = both.part({ emptyList() }) { it }
+        first.of(wallet)
+        news++
+        awaited.expectAutomatic()
+
+        val waiting = async { readingForList { first.of(wallet) } }
+        val shown = async { readingForList { second.of(wallet) } }
+        runCurrent()
+
+        assertTrue(waiting.isActive)
+        assertEquals(1L, shown.await())
+        awaited.endAutomatic()
+        assertEquals(1L, waiting.await())
+    }
+
+    @Test
+    fun `a list read for another one is read anew once something in it expired, also after that failed`() = test {
+        var nowMs = 1L
+        var reads = 0
+        var error: AppError? = null
+        val wallet = mock<NativeWallet>()
+        val both = read(nowMs = { nowMs }) {
+            error?.let { throw it }
+            ++reads
+        }
+        val first = both.part({ emptyList() }) { it }
+        val second = both.part({ listOf(3L) }) { it }
+        first.of(wallet)
+        nowMs = 2L
+        assertEquals(1 to 1L, second.timed(wallet).let { it.value to it.atMs })
+        nowMs = 3L
+        assertEquals(1, second.of(wallet), "Its own read has that told")
+
+        second.forget()
+        error = AppError("no answer")
+        assertFailsWith<AppError> { second.of(wallet) }
+        assertFalse(second.wasRead)
+        error = null
+        repeat(2) { assertEquals(2 to 3L, second.timed(wallet).let { it.value to it.atMs }) }
+        assertEquals(1, first.of(wallet))
     }
 
     @Test

@@ -602,14 +602,18 @@ class PaykitWalletRequests internal constructor(
 
     // Moves on with everything that can change what the wallet lists.
     private val news = AtomicLong()
-    private val oneTimeRead =
+
+    // The wallet goes through all its requests for either list, so it is asked for both at once.
+    private val requestsRead =
         PaykitSharedRead(scope, news::get, clock::nowMs, awaited) {
-            it.requests().also { list -> noteListed(list.complete) }
+            it.requestLists().also { lists -> noteListed(lists.oneTime.complete && lists.recurring.complete) }
         }
-    private val recurringRead =
-        PaykitSharedRead(scope, news::get, clock::nowMs, awaited) {
-            it.recurringRequests().also { list -> noteListed(list.complete) }
-        }
+    private val oneTimeRead: PaykitSharedRead<OneTimeRequestList> = requestsRead.part(
+        expiriesMs = { list -> list.entries.filter(::isUnanswered).mapNotNull { it.payableUntilMs } },
+    ) { it.oneTime }
+    private val recurringRead: PaykitSharedRead<RecurringRequestList> = requestsRead.part(
+        expiriesMs = { list -> list.entries.filter(::isUnanswered).mapNotNull { it.proposalExpiresAtMs?.toLong() } },
+    ) { it.recurring }
     private val paymentsRead = PaykitSharedRead(scope, news::get, clock::nowMs, awaited) { it.payments() }
     private val blockedRead = PaykitSharedRead(scope, news::get, clock::nowMs, awaited) { blockedPeers(it) }
     private val activityRead =
@@ -625,17 +629,19 @@ class PaykitWalletRequests internal constructor(
     }
 
     private val listedRequests =
-        PaykitLastListed<OneTimeRequest>(clock::nowMs, { it.status in UNANSWERED && it.receipt == null }) {
-            PaykitIncomingRequest.key(it.id)
-        }
-    private val listedRecurring = PaykitLastListed<RecurringRequest>(
-        nowMs = clock::nowMs,
-        isUnanswered = { it.status in UNANSWERED_RECURRING && !PaykitIncomingRequest.isSubscribed(it) },
-    ) { PaykitIncomingRequest.key(it.id) }
+        PaykitLastListed<OneTimeRequest>(clock::nowMs, ::isUnanswered) { PaykitIncomingRequest.key(it.id) }
+    private val listedRecurring =
+        PaykitLastListed<RecurringRequest>(clock::nowMs, ::isUnanswered) { PaykitIncomingRequest.key(it.id) }
     private val listedActivity =
         PaykitLastListed<PayeeRequest>(clock::nowMs, { it.status == PayeeStatus.REQUESTED }) {
             it.requestHash?.toHex().orEmpty()
         }
+
+    private fun isUnanswered(request: OneTimeRequest): Boolean =
+        request.status in UNANSWERED && request.receipt == null
+
+    private fun isUnanswered(request: RecurringRequest): Boolean =
+        request.status in UNANSWERED_RECURRING && !PaykitIncomingRequest.isSubscribed(request)
 
     // The requests and periods that a wallet said are in doubt only since the server lost the account. Each read of the
     // feed begins it anew.
@@ -3749,7 +3755,11 @@ class PaykitWalletRequests internal constructor(
     ) {
         // A wallet closed meanwhile, as for a sign-out or wipe, may have its store deleted: nothing of it is written.
         if (outcomes.isEmpty() || wallet() !== wallet) return
-        val payments = wallet.payments()
+        // The wallet goes through all its payments to list them, so the one of a single outcome is asked for alone.
+        val payments = when (val outcome = outcomes.singleOrNull()) {
+            null -> wallet.payments()
+            else -> listOfNotNull(wallet.payment(PaykitOutcomeRank.attemptId(outcome)))
+        }
         val handler = PaykitPaymentOutcomes(
             ledger = ledger,
             apply = { outcome ->
@@ -4304,7 +4314,7 @@ class PaykitWalletRequests internal constructor(
 
     /** The closed wallet's store goes or is replaced. Called before [onReset], which has the lists read again. */
     fun onStoreReplaced() {
-        (listReads + activityRead).forEach { it.forget() }
+        (listReads + activityRead + requestsRead).forEach { it.forget() }
         _storeVersion.update { it + 1 }
     }
 

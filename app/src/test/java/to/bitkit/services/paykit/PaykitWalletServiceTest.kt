@@ -1423,7 +1423,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `a payment by hand sends nothing once the feed brings its request's cancellation while it is prepared`() =
         feedTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
-            val wallet = mock<NativeWallet>()
+            val wallet = mock<NativeWallet>().also { it.stubFromLists() }
             val plans = PaykitPaymentPlans()
             val requests = requestsOf(wallet, plans, dispatcher)
             val service = createSut(dispatcher, requests = requests)
@@ -8195,7 +8195,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `news of a cancelled subscription moves the reminders also while a request is open to pay`() = feedTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val wallet = mock<NativeWallet>()
+        val wallet = mock<NativeWallet>().also { it.stubFromLists() }
         val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
         val service = createSut(dispatcher, requests = requests)
         stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.OPEN))
@@ -8218,7 +8218,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `granting notifications moves the reminders as news does, and reads no payments`() = feedTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val wallet = mock<NativeWallet>()
+        val wallet = mock<NativeWallet>().also { it.stubFromLists() }
         val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
         val service = createSut(dispatcher, requests = requests)
         stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.OPEN))

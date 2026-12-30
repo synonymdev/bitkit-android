@@ -38,6 +38,7 @@ import com.synonym.paykit.RequestConversion
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestDraft
 import com.synonym.paykit.RequestId
+import com.synonym.paykit.RequestLists
 import com.synonym.paykit.SentAllowance
 import com.synonym.paykit.SentRequest
 import com.synonym.paykit.ShownDestination
@@ -216,6 +217,7 @@ class PaykitWalletRequestsTest {
         whenever { wallet.requests() }.thenReturn(requestList())
         whenever { wallet.blockedCounterparties() }.thenReturn(emptyList())
         whenever { wallet.recurringRequests() }.thenReturn(recurringRequestList())
+        wallet.stubFromLists()
         sut = createSut()
     }
 
@@ -4889,8 +4891,10 @@ class PaykitWalletRequestsTest {
         assertEquals(1, sut.incomingRequests().size)
         val next = mock<NativeWallet> {
             onBlocking { requests() } doReturn requestList(leftOut = 1uL)
+            onBlocking { recurringRequests() } doReturn recurringRequestList()
             onBlocking { blockedCounterparties() } doReturn emptyList()
         }
+        next.stubFromLists()
 
         openWallet = next
         assertEquals(emptyList(), sut.incomingRequests())
@@ -5114,19 +5118,19 @@ class PaykitWalletRequestsTest {
             }
         }
         runCurrent()
-        doAnswer { throw WalletException.RetryLater(failure("transport")) }.whenever(wallet).requests()
-        var recurringReads = 0
+        // Each time the lists are told, the first two reads fail and the third one works.
+        var walletReads = 0
         doAnswer {
-            recurringReads++
+            walletReads++
             // It ends in any case, so that this fails and doesn't hang.
-            if (recurringReads % 2 == 1 && recurringReads < 20) throw WalletException.RetryLater(failure("transport"))
-            recurringRequestList()
-        }.whenever(wallet).recurringRequests()
+            if (walletReads % 3 != 0 && walletReads < 30) throw WalletException.RetryLater(failure("transport"))
+            RequestLists(expiring, recurringRequestList())
+        }.whenever(wallet).requestLists()
 
         advanceTimeBy(61.seconds)
-        assertEquals(4, recurringReads)
+        assertEquals(6, walletReads)
         advanceTimeBy(30.seconds)
-        assertEquals(6, recurringReads)
+        assertEquals(9, walletReads)
     }
 
     @Test
@@ -6563,6 +6567,41 @@ class PaykitWalletRequestsTest {
         verify(wallet, times(6)).requests()
     }
 
+    @Test
+    fun `the wallet goes through its requests once for both lists, and not again before there is news`() = runTest {
+        val lists = RequestLists(
+            requestList(request(1, OneTimeRequestStatus.OPEN)),
+            recurringRequestList(leftOut = 1uL),
+        )
+        doReturn(lists).whenever(wallet).requestLists()
+        assertEquals(1, withoutPaidWith { sut.incomingRequests() }.size)
+        assertEquals(emptyList(), sut.recurringRequests())
+        assertNull(sut.listedKeys(), "One of them lacks a record")
+        sut.readLists(wallet)
+        verify(wallet, times(1)).requestLists()
+
+        sut.notifyChanged()
+        awaitAll(async { sut.recurringRequests() }, async { sut.receivedRequests() })
+        verify(wallet, times(2)).requestLists()
+        verify(wallet, never()).requests()
+        verify(wallet, never()).recurringRequests()
+    }
+
+    @Test
+    fun `a read of both lists that failed leaves nothing for either`() = runTest {
+        val lists = RequestLists(requestList(request(1, OneTimeRequestStatus.OPEN)), recurringRequestList())
+        var error: WalletException? = WalletException.RetryLater(failure("store_busy"))
+        doAnswer { error?.let { throw it } ?: lists }.whenever(wallet).requestLists()
+        assertFailsWith<WalletException.RetryLater> { sut.receivedRequests() }
+        assertFailsWith<WalletException.RetryLater> { sut.recurringRequests() }
+        verify(wallet, times(2)).requestLists()
+
+        error = null
+        assertEquals(emptyList(), sut.recurringRequests())
+        assertEquals(1, sut.receivedRequests().size)
+        verify(wallet, times(3)).requestLists()
+    }
+
     /** What the lists read of the wallet, in order. */
     private suspend fun listReads(): MutableList<String> {
         val reads = mutableListOf<String>()
@@ -6636,7 +6675,7 @@ class PaykitWalletRequestsTest {
             assertTrue(screens.all { it.isActive } && reminders.isActive)
             // What decides something waits for nothing.
             sut.receivedRequests()
-            assertEquals(listOf("requests"), reads)
+            assertEquals(listOf("requests", "recurringRequests"), reads)
 
             sut.endAutomaticPayment()
             screens.awaitAll()
@@ -6677,11 +6716,11 @@ class PaykitWalletRequestsTest {
             requests.complete(requestList())
             runCurrent()
             assertTrue(feed.isCompleted, "The feed goes on")
-            assertEquals(listOf("requests"), reads)
+            assertEquals(listOf("requests", "recurringRequests"), reads)
             val screen = async { readingForList { sut.incomingRequests() } }
             runCurrent()
             assertTrue(screen.isActive)
-            assertEquals(listOf("requests"), reads)
+            assertEquals(listOf("requests", "recurringRequests"), reads)
 
             answer.complete(Unit)
             payment.await()
@@ -7618,6 +7657,50 @@ class PaykitWalletRequestsTest {
         File(folder.root, "outcomes.json").writeText("damaged")
 
         assertNull(sut.uncertainPayments())
+    }
+
+    /** Notes in [payments] what each outcome is applied with. */
+    private suspend fun effectsNoting(payments: MutableList<PaymentEntry?>) = mock<PaykitOutcomeEffects>().also {
+        whenever(it.apply(any(), anyOrNull(), anyOrNull(), any())).thenAnswer { call ->
+            payments += call.getArgument<PaymentEntry?>(1)
+        }
+    }
+
+    @Test
+    fun `the payment of one outcome is asked for alone, those of several all at once`() = runTest {
+        val payment = finishedPayment(isPaid = true)
+        val applied = mutableListOf<PaymentEntry?>()
+        val sut = createSut(effects = effectsNoting(applied))
+        doReturn(payment).whenever(wallet).payment("attempt")
+        doReturn(null).whenever(wallet).payment("unknown")
+
+        sut.handleOutcomes(listOf(PaymentOutcome.Uncertain("attempt")), wallet)
+        sut.handleOutcomes(listOf(PaymentOutcome.Uncertain("unknown")), wallet)
+        assertEquals(listOf(payment, null), applied)
+        verify(wallet, never()).payments()
+
+        applied.clear()
+        whenever(wallet.payments()).thenReturn(listOf(payment))
+        clearInvocations(wallet)
+        val outcomes = listOf(PaymentOutcome.Paid("other", "message"), PaymentOutcome.Paid("attempt", "message"))
+        sut.handleOutcomes(outcomes, wallet)
+        assertEquals(listOf(null, payment), applied)
+        verify(wallet, times(1)).payments()
+        verify(wallet, never()).payment(any())
+    }
+
+    @Test
+    fun `an outcome whose payment can't be read stays for later`() = runTest {
+        val applied = mutableListOf<PaymentEntry?>()
+        val sut = createSut(effects = effectsNoting(applied))
+        doAnswer { throw WalletException.RetryLater(failure("store_busy")) }.whenever(wallet).payment(any())
+
+        assertFailsWith<WalletException.RetryLater> {
+            sut.handleOutcomes(listOf(PaymentOutcome.Paid("attempt", "message")), wallet)
+        }
+
+        assertEquals(emptyList(), applied)
+        verify(wallet, never()).acknowledgePaymentOutcome(any())
     }
 
     @Test
