@@ -2057,6 +2057,24 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `verify has the wallet look for a request's payment that hasn't arrived and proves nothing by it`() = runTest {
+        val json = PaykitBitcoin.Proof.Onchain(SCRIPT).json
+        assertNull(sut.verify(onchainProof(OTHER_ADDRESS)))
+        assertNull(
+            sut.verify(methodProof(onchain, ADDRESS, PaykitBitcoin.amount(1_000uL), "a", json, PaidFor.UNREQUESTED)),
+        )
+        assertEquals(emptyList(), rails.lookedFor, "Only the payment of a request is looked for")
+
+        val proof = onchainProof(ADDRESS)
+        assertNull(sut.verify(proof))
+        assertEquals(listOf(SCRIPT to proof.attemptId), rails.lookedFor)
+
+        rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
+        assertEquals(3uL, sut.verify(proof))
+        assertEquals(1, rails.lookedFor.size, "It has arrived")
+    }
+
+    @Test
     fun `verify refuses a proof with another address`() = runTest {
         rails.receivedOnchain[SCRIPT] = 1_000uL to PaykitOnchainReceived(3L, listOf(TXID))
 
@@ -3398,6 +3416,7 @@ class PaykitWalletPaymentMethodTest {
 
         // By script, the sats received so far and when.
         val receivedOnchain = mutableMapOf<String, Pair<ULong, PaykitOnchainReceived>>()
+        val lookedFor = mutableListOf<Pair<String, String>>()
         var receivedError: Throwable? = null
         val paidAddresses = mutableSetOf<String>()
         var historyError: Throwable? = null
@@ -3539,6 +3558,10 @@ class PaykitWalletPaymentMethodTest {
             onRead()
             receivedError?.let { throw it }
             return receivedOnchain[script]?.takeIf { it.first >= sats }?.second
+        }
+
+        override fun lookForOnchain(script: String, attemptId: String) {
+            lookedFor += script to attemptId
         }
     }
 }

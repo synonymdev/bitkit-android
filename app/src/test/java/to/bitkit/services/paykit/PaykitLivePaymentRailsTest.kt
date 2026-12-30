@@ -1413,6 +1413,30 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
+    fun `the wallet looks once for a payment it doesn't see yet, however often it is asked`() = runTest {
+        val repo = mock<LightningRepo>()
+        val sut = rails(repo, service = transactions(TXID to listOf(output(SCRIPT, 1_000L))))
+        whenever(repo.sync()).thenReturn(Result.success(LightningRepo.SyncRun.Synced))
+        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+
+        repeat(3) { sut.lookForOnchain(SCRIPT, ATTEMPT) }
+        verifyBlocking(repo) { sync() }
+        sut.lookForOnchain("0014ee", "another")
+        verifyBlocking(repo, times(2)) { sync() }
+
+        // Only its block is missing, which a look doesn't bring.
+        whenever(repo.listPaymentsOrNull())
+            .thenReturn(listOf(payment(ConfirmationStatus.Unconfirmed, PaymentDirection.INBOUND)))
+        sut.lookForOnchain(SCRIPT, "seen")
+        verifyBlocking(repo, times(2)) { sync() }
+
+        // A payment of its own to that address isn't the payer's.
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(ConfirmationStatus.Unconfirmed)))
+        sut.lookForOnchain(SCRIPT, "own")
+        verifyBlocking(repo, times(3)) { sync() }
+    }
+
+    @Test
     fun `an on-chain receive counts only when confirmed and not sent by this wallet`() = runTest {
         val repo = mock<LightningRepo>()
         val sut = rails(repo, service = transactions(TXID to listOf(output(SCRIPT, 1_000L))))

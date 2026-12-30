@@ -213,6 +213,9 @@ class PaykitLivePaymentRails @Inject constructor(
     // The comment sent for each LNURL invoice, by payment hash, until the invoice is paid.
     private val sentComments = ConcurrentHashMap<String, String>()
 
+    // The payers' attempts the wallet looked at the chain for, as Paykit asks about a payment until it has arrived.
+    private val lookedFor = ConcurrentHashMap.newKeySet<String>()
+
     private val spending by lazy {
         PaykitSpendingOnchain(
             sparkRepo = sparkRepo.get(),
@@ -882,6 +885,26 @@ class PaykitLivePaymentRails @Inject constructor(
         }
         if (hasUnread) throw PaykitRailUnavailable()
         return null
+    }
+
+    override fun lookForOnchain(script: String, attemptId: String) {
+        if (!lookedFor.add(attemptId)) return
+        scope.launch {
+            if (!seesUnconfirmed(script)) lightningRepo.get().sync()
+        }
+    }
+
+    /** Whether the wallet sees a payment to [script] that only waits for its block, which no look brings sooner. */
+    private suspend fun seesUnconfirmed(script: String): Boolean {
+        val service = lightningService.get()
+        return lightningRepo.get().listPaymentsOrNull().orEmpty()
+            .filter { it.direction == PaymentDirection.INBOUND }
+            .mapNotNull { it.kind as? PaymentKind.Onchain }
+            .filter { it.status is ConfirmationStatus.Unconfirmed }
+            .any { kind ->
+                service.getTransactionDetails(kind.txid, service.currentWalletIndex)?.outputs.orEmpty()
+                    .any { it.scriptpubkey.equals(script, ignoreCase = true) }
+            }
     }
 
     /** What one transaction paid to a request's address. */

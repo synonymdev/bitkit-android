@@ -196,6 +196,13 @@ interface PaykitPaymentRails {
      * that isn't needed; null while they don't. Throws when the wallet can't tell.
      */
     suspend fun receivedOnchain(script: String, sats: ULong): PaykitOnchainReceived?
+
+    /**
+     * Has the wallet look at the chain, once for each [attemptId], for the payment to the output [script] that its
+     * payer says is made, unless it sees one there already. Nothing waits for the look, and only [receivedOnchain]
+     * tells what arrived.
+     */
+    fun lookForOnchain(script: String, attemptId: String)
 }
 
 data class PaykitSpendable(
@@ -1231,7 +1238,12 @@ class PaykitWalletPaymentMethod(
         val script = proof.payload?.let { PaykitBitcoin.script(it) } ?: return null
         val sats = PaykitBitcoin.satsRoundedUp(proof.amount) ?: return null
         if (parsed.script != script) return null
-        val received = received { rails.receivedOnchain(script, sats) } ?: return null
+        val received = received { rails.receivedOnchain(script, sats) }
+        if (received == null) {
+            // The proof can be here before the wallet's next look at the chain
+            requestAttemptId(proof)?.let { rails.lookForOnchain(script, it) }
+            return null
+        }
         tellVerified(proof, received.txids)
         return received.confirmedAtMs
     }
