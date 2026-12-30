@@ -12245,8 +12245,10 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             val cancelled = async { runCatching { service.deleteAllContacts() } }
             advanceTimeBy(1.seconds)
-            cancelled.cancelAndJoin()
+            // Not joined: what this body starts after it waited for a job runs only once it waits again.
+            cancelled.cancel()
             advanceTimeBy(5.seconds)
+            assertTrue(cancelled.isCompleted)
             verify(wallet, never()).removeKeptPeer(any())
 
             val deletion = async { runCatching { service.deleteAllContacts() } }
