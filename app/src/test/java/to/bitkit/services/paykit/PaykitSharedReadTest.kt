@@ -148,19 +148,46 @@ class PaykitSharedReadTest : BaseUnitTest() {
         }
         val first = both.part({ emptyList() }) { it }
         val second = both.part({ listOf(3L) }) { it }
+        val third = both.part({ listOf(3L) }) { it }
         first.of(wallet)
         nowMs = 2L
         assertEquals(1 to 1L, second.timed(wallet).let { it.value to it.atMs })
         nowMs = 3L
         assertEquals(1, second.of(wallet), "Its own read has that told")
 
-        second.forget()
         error = AppError("no answer")
-        assertFailsWith<AppError> { second.of(wallet) }
-        assertFalse(second.wasRead)
+        assertFailsWith<AppError> { third.of(wallet) }
+        assertFalse(third.wasRead)
         error = null
-        repeat(2) { assertEquals(2 to 3L, second.timed(wallet).let { it.value to it.atMs }) }
-        assertEquals(2, first.of(wallet), "Both go by the read made last")
+        repeat(2) { assertEquals(2 to 3L, third.timed(wallet).let { it.value to it.atMs }) }
+        assertEquals(2, first.of(wallet), "All go by the read made last")
+    }
+
+    @Test
+    fun `a list nobody waited for to the end isn't read by the read of another one`() = test {
+        var nowMs = 1L
+        var reads = 0
+        val answer = CompletableDeferred<Unit>()
+        val wallet = mock<NativeWallet>()
+        val both = read(nowMs = { nowMs }) {
+            answer.await()
+            ++reads
+        }
+        val first = both.part({ emptyList() }) { it }
+        val second = both.part({ listOf(3L) }) { it }
+        val asked = async { first.of(wallet) }
+        runCurrent()
+        val givenUp = launch { second.of(wallet) }
+        runCurrent()
+
+        givenUp.cancel()
+        answer.complete(Unit)
+        assertEquals(1, asked.await())
+        runCurrent()
+
+        assertFalse(second.wasRead)
+        nowMs = 3L
+        assertEquals(2, second.of(wallet))
     }
 
     @Test

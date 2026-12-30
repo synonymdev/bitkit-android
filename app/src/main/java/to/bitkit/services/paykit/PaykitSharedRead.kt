@@ -76,12 +76,12 @@ internal class PaykitSharedRead<T> private constructor(
             val caller = currentCoroutineContext()
             return scope.async {
                 mutex.withLock {
+                    // Given up while it waited for its turn: nobody would get what it reads.
+                    caller.ensureActive()
                     val current = news()
                     // One dated later than now is from before the clock was set back.
                     last?.takeIf { it.wallet === wallet && it.news == current && it.read.atMs in sinceMs..nowMs() }
                         ?.read?.takeIf { takes(it, false) }?.let { return@withLock it }
-                    // Given up while it waited for its turn: nobody would get what it reads.
-                    caller.ensureActive()
                     if (!mayAsk()) return@withLock null
                     val startedMs = nowMs()
                     val value = ask(wallet)
