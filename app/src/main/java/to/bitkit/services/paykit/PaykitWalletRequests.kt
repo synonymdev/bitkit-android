@@ -3407,9 +3407,14 @@ class PaykitWalletRequests internal constructor(
             }
             if (here == 1) hash to index else null
         }.toMap()
-        return others.fold(filled) { all, copy ->
+        val result = others.fold(filled) { all, copy ->
             withCopy(all, copy, byTerms[copy.requestHash] ?: indexOfCopy(all, copy))
         }
+        // The sorting only settles the matching. The new ones stay in the order the backup has them.
+        val added = result.drop(orders.size).sortedBy { order ->
+            backedUp.indexOfFirst { indexOfCopy(listOf(order), it) >= 0 }
+        }
+        return result.take(orders.size) + added
     }
 
     // All but the USDT transfers is merged first, which nothing else depends on. Then each transfer goes to one request
@@ -3431,6 +3436,7 @@ class PaykitWalletRequests internal constructor(
         fun namedBy(order: PaykitSentRequest) = order.receiptMsgId?.let(payments::get).orEmpty()
         val namings = result.flatMap { namedBy(it).distinct() }.groupingBy { it }.eachCount()
         val given = mutableSetOf<String>()
+
         // [source] is the receipt of the request or copy that has the transfer.
         fun give(transfer: PaykitUsdtReceived?, index: Int, source: String? = null) {
             val id = transfer?.transfer?.lowercase() ?: return
@@ -3449,13 +3455,14 @@ class PaykitWalletRequests internal constructor(
             indexOfCopy(result, copy).takeIf { it >= 0 }?.let { it to copy }
         }
         fun PaykitSentRequest.isPaid() = status == PaykitSentRequest.Status.PAID || paidAtMs != null
-        // Then what a request holds here. A copy that knows it is paid can name the transfer that paid it instead,
-        // unless two receipts name the one held, which then stays.
+        // Then what a request holds here. A copy that knows it is paid can name the transfer that paid it instead, if
+        // that one is still free, and unless two receipts name the one held, which then stays.
         orders.forEachIndexed { index, order ->
             val held = order.usdtReceived ?: return@forEachIndexed
             val id = held.transfer.lowercase()
             val isReplaced = (namings[id] ?: 0) < 2 && !order.isPaid() && copies.any { (at, copy) ->
-                at == index && copy.isPaid() && copy.usdtReceived?.let { it.transfer.lowercase() != id } == true
+                val other = copy.usdtReceived?.transfer?.lowercase()
+                at == index && copy.isPaid() && other != null && other != id && other !in given
             }
             if (!isReplaced) give(held, index, order.receiptMsgId)
         }

@@ -7595,8 +7595,11 @@ class PaykitWalletRequestsTest {
                 copy("4", receipt = "second"),
             ) to listOf("7" to credited, "4" to null, "5" to other, "6" to null),
             // What would replace it goes elsewhere.
-            listOf(copy("7", holding = other, isPaid = true), copy("6", receipt = "other")) to
-                listOf("7" to credited, "6" to other),
+            listOf(
+                copy("7", holding = other, isPaid = true),
+                copy("6", receipt = "other"),
+                copy("5", holding = credited),
+            ) to listOf("7" to credited, "5" to null, "6" to other),
             // A receipt whose payments can't be read says nothing about what is held.
             listOf(copy("7", receipt = "unreadable")) to listOf("7" to null),
         )
@@ -7607,7 +7610,9 @@ class PaykitWalletRequestsTest {
                 repeat(2) {
                     sut.restore(backedUp, wallet)
 
-                    assertEquals(expected, orders.load().map { it.id to it.usdtReceived }, "case $case")
+                    // Each request by its ID, as the new ones are listed in the backup's order.
+                    val kept = orders.load().map { it.id to it.usdtReceived }.sortedBy { it.first }
+                    assertEquals(expected.sortedBy { it.first }, kept, "case $case")
                 }
             }
         }
@@ -7680,6 +7685,19 @@ class PaykitWalletRequestsTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `a list that is brought back keeps its order`() = runTest {
+        val first = PaykitSentRequest("2", PAYER, 1_500uL, "coffee", 0L, requestHash = HASH.toHex())
+        val second = first.copy(id = "3", requestHash = OTHER_HASH.toHex())
+        val again = first.copy(id = "1")
+        orders.save(emptyList())
+
+        sut.restore(listOf(first, second, again), wallet)
+
+        // Two copies of one request are listed where the first is, under the smaller ID.
+        assertEquals(listOf("1" to first.requestHash, "3" to second.requestHash), orders.load().map { it.id to it.requestHash })
     }
 
     @Test
