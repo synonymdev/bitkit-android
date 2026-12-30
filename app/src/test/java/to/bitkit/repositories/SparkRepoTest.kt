@@ -2814,9 +2814,10 @@ class SparkRepoTest : BaseUnitTest() {
             address = "bcrt1qcontact",
             timestamp = 1uL,
         )
-        whenever { activityRepo.getOnchainActivityByTxId(eq("withdrawal"), any()) }.thenReturn(sent)
         whenever { sparkService.listPayments() }.thenReturn(listOf(contactWithdrawal()))
         val sut = journaledSpark()
+        // Its send is recorded only after the refresh that listed it.
+        whenever { activityRepo.getOnchainActivityByTxId(eq("withdrawal"), any()) }.thenReturn(sent)
 
         assertTrue(sut.markWithdrawalAsTransfer("withdrawal"))
         verify(activityRepo, never()).updateActivity(any(), any(), any())
