@@ -7,7 +7,6 @@ import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -247,8 +246,9 @@ class PaykitAutomaticPayments internal constructor(
      */
     fun setOpenRequest(key: String?) = openRequest.update { key }
 
-    // Kept until told: a payment can end while no screen is left to hear of it, and the app still runs.
-    private val _events = Channel<PaykitAllowanceNotice>(EVENTS_KEPT, BufferOverflow.DROP_OLDEST)
+    // Kept until told: a payment can end while no screen is left to hear of it, and the app still runs. One comes back
+    // that a listener was given just as it left.
+    private val _events: Channel<PaykitAllowanceNotice> = Channel(EVENTS_KEPT, onUndeliveredElement = ::tellLater)
 
     /** What the user is told, once and by one listener, each with the sign-in it is of still there. */
     val events: Flow<PaykitAllowanceNotice> = _events.receiveAsFlow().filter { it.signIn == signIn() }
@@ -1213,12 +1213,13 @@ class PaykitAutomaticPayments internal constructor(
     }
 
     private fun tell(event: PaykitAllowanceEvent) {
-        _events.trySend(PaykitAllowanceNotice(signIn() ?: return, event))
+        tellLater(PaykitAllowanceNotice(signIn() ?: return, event))
     }
 
     /** Keeps [notice] for the next listener of its sign-in, as this one left before the user could read it. */
     fun tellLater(notice: PaykitAllowanceNotice) {
-        _events.trySend(notice)
+        // The oldest makes way once too many wait.
+        while (_events.trySend(notice).isFailure) _events.tryReceive()
     }
 
     /**

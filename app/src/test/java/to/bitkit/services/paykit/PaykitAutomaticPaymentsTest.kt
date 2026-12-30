@@ -1883,6 +1883,30 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
+    fun `a payment given to a listener that leaves at that moment goes to the next one`() = runTest {
+        val left = mutableListOf<PaykitAllowanceNotice>()
+        val leaving = launch(StandardTestDispatcher(testScheduler)) { sut.events.collect { left += it } }
+        runCurrent()
+
+        sut.onPaid("a1", PAYEE, 1_000uL)
+        leaving.cancelAndJoin()
+
+        assertEquals(emptyList(), left)
+        val next: List<PaykitAllowanceEvent> = events()
+        assertEquals(listOf(PaykitAllowanceEvent.PaidAutomatically("a1", PAYEE, 1_000uL)), next)
+    }
+
+    @Test
+    fun `only the latest payments wait for a listener`() = runTest {
+        for (id in 1..18) sut.onPaid("a$id", PAYEE, 1_000uL)
+
+        assertEquals(
+            (3..18).map { "a$it" },
+            events().map { (it as PaykitAllowanceEvent.PaidAutomatically).attemptId },
+        )
+    }
+
+    @Test
     fun `what the user didn't hear before a sign-out is never told`() = runTest {
         sut.onPaid("a1", PAYEE, 1_000uL)
         sut.onPaid("a2", PAYEE, 2_000uL)
