@@ -249,6 +249,7 @@ class QuickPayRepo @Inject constructor(
                 else -> settings
             }
         }
+        WalletSession.requireCallerActive()
         _pendingSettingsChange.update { next }
     }
 

@@ -111,6 +111,7 @@ import to.bitkit.R
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
+import to.bitkit.data.WalletSession
 import to.bitkit.data.WalletSessionEnded
 import to.bitkit.data.WalletSessions
 import to.bitkit.data.dto.AppUpdate
@@ -8385,12 +8386,14 @@ class AppViewModel @Inject constructor(
     }
 
     private fun toastFeeChangedNotSent() {
+        val session = WalletSession.ofCaller ?: walletSessions.current
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             // A review can end while the app is in the background, where its toast would expire unseen.
             if (isPaymentRequestPollingStopped.value) {
                 isPaymentRequestPollingStopped.first { !it }
                 _isAuthenticated.first { it }
             }
+            if (session.isEnded) return@launch
             toast(
                 type = Toast.ToastType.WARNING,
                 title = context.getString(R.string.lightning__spending_confirm__fees_changed_title),

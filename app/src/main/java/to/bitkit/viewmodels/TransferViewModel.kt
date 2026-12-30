@@ -332,7 +332,7 @@ class TransferViewModel @Inject constructor(
             )
         }
         onComplete()
-    }.also { job -> job.invokeOnCompletion { _isForceTransferLoading.value = false } }
+    }.also { job -> job.invokeOnCompletion { _isForceTransferLoading.update { false } } }
 
     private suspend fun forceCloseChannels(channels: List<ChannelDetails>): List<ChannelDetails> {
         val channelsFailedToClose = coroutineScope {

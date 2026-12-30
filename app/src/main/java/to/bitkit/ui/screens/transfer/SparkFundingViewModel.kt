@@ -281,6 +281,11 @@ class SparkFundingViewModel @Inject constructor(
                     toastQuoteError()
                 }
             _uiState.update { it.copy(isQuoting = false) }
+        }.also { job ->
+            // A newer quote cancels this one and shows its own loading state.
+            job.invokeOnCompletion {
+                if (it != null && quoteJob === job) _uiState.update { state -> state.copy(isQuoting = false) }
+            }
         }
     }
 

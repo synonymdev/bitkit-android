@@ -67,8 +67,6 @@ class ExternalNodeViewModel @Inject constructor(
 
             val result = lightningRepo.connectPeer(peer)
 
-            _uiState.update { it.copy(isLoading = false) }
-
             if (result.isSuccess) {
                 _uiState.update { it.copy(peer = peer) }
                 setEffect(SideEffect.ConnectionSuccess)
@@ -79,7 +77,7 @@ class ExternalNodeViewModel @Inject constructor(
                     description = context.getString(R.string.lightning__error_add),
                 )
             }
-        }
+        }.invokeOnCompletion { _uiState.update { it.copy(isLoading = false) } }
     }
 
     fun parseNodeUri(uriString: String) {
