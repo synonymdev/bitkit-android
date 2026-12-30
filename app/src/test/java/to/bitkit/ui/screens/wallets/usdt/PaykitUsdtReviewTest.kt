@@ -9,16 +9,20 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import com.synonym.bitkitcore.UsdtDestination
 import com.synonym.bitkitcore.UsdtQuote
+import com.synonym.bitkitcore.usdtFormatAmount
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
@@ -37,6 +41,7 @@ import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.SanityWarning
 import to.bitkit.viewmodels.SendUiState
+import kotlin.test.assertEquals
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
@@ -257,6 +262,60 @@ class PaykitUsdtReviewTest {
             composeRule.onNodeWithTag("AutoPay").assertDoesNotExist()
         }
         verify(viewModel, times(2)).confirm()
+    }
+
+    @Test
+    fun `nothing can be swiped but the review can be left while a switch to another balance loads`() {
+        val viewModel = mock<UsdtViewModel>()
+        whenever(viewModel.wallet).thenReturn(MutableStateFlow(UsdtWalletState()))
+        whenever(viewModel.settings).thenReturn(MutableStateFlow(SettingsData()))
+        whenever(viewModel.state).thenReturn(MutableStateFlow(UsdtSendState(quote = quote)))
+        val request = SendUiState(
+            isPaymentRequest = true,
+            paykitUsesUsdt = true,
+            paykitAmount = "5",
+            usdtRecipient = "0xabc",
+        )
+        var uiState by mutableStateOf(request.copy(isFundingSourceLoading = true))
+        var backs = 0
+        fun swipe() {
+            composeRule.onNodeWithTag("GRAB").performTouchInput {
+                down(center)
+                repeat(12) { moveBy(Offset(x = width * 0.5f, y = 0f)) }
+                up()
+            }
+            composeRule.waitForIdle()
+        }
+        mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { usdtFormatAmount(5_000_000u) }.thenReturn("5")
+            composeRule.setContent {
+                AppThemeSurface {
+                    PaykitUsdtReview(
+                        uiState = uiState,
+                        app = mock(),
+                        onBack = { backs++ },
+                        onDone = {},
+                        onLockChange = {},
+                        viewModel = viewModel,
+                    )
+                }
+            }
+            swipe()
+            verify(viewModel, never()).confirm()
+            // Savings was taken over and its fee still loads, with this review on screen.
+            composeRule.runOnUiThread { uiState = request.copy(paykitUsesUsdt = false) }
+            composeRule.waitForIdle()
+            swipe()
+            verify(viewModel, never()).confirm()
+            ShadowSystemClock.advanceBy(1.seconds.toJavaDuration())
+            composeRule.onNodeWithTag("NavigationBack").performClick()
+            assertEquals(1, backs)
+
+            composeRule.runOnUiThread { uiState = request }
+            composeRule.waitForIdle()
+            swipe()
+            verify(viewModel).confirm()
+        }
     }
 
     private val quote = UsdtQuote(

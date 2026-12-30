@@ -135,6 +135,7 @@ internal fun UsdtPaymentContent(
     requestWarnings: ImmutableList<PaymentRequestWarning> = persistentListOf(),
     isMerchantRequest: Boolean = false,
     contact: PubkyProfile? = null,
+    isSwitching: Boolean = false,
     onDestinationChange: ((UsdtDestination) -> Unit)? = null,
     destinations: ImmutableList<UsdtDestination> = Env.usdtDestinations.toImmutableList(),
     fundingSource: (@Composable () -> Unit)? = null,
@@ -250,6 +251,7 @@ internal fun UsdtPaymentContent(
                 onConfirm = onConfirm,
                 onEditAmount = { if (amountEditable) onPageChange(UsdtPage.AMOUNT) },
                 fundingSource = fundingSource,
+                isSwitching = isSwitching,
                 showFeeNote = true,
             ) { UsdtQuoteDetails(quote, contact, isMerchantRequest, fundingSource) }
             spendingQuote != null -> UsdtConfirmation(
@@ -617,6 +619,7 @@ private fun UsdtConfirmation(
     onEditAmount: () -> Unit,
     fundingSource: (@Composable () -> Unit)?,
     showFeeNote: Boolean,
+    isSwitching: Boolean = false,
     details: @Composable () -> Unit,
 ) {
     var showDetails by rememberSaveable(reviewId) { mutableStateOf(false) }
@@ -670,8 +673,8 @@ private fun UsdtConfirmation(
             text = stringResource(R.string.wallet__send_swipe),
             color = Colors.Usdt,
             onConfirm = onConfirm,
-            enabled = !state.busy,
-            loading = state.busy,
+            enabled = !state.busy && !isSwitching,
+            loading = state.busy || isSwitching,
             confirmed = state.busy || state.authenticationRequired,
             progress = swipeProgress,
             textStyle = AppTextStyles.BodySSB.copy(letterSpacing = 0.sp),
