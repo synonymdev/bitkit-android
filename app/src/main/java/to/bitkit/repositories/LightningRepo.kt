@@ -3996,14 +3996,14 @@ class LightningRepo @Inject constructor(
      * so a caller that then checks channels sees the running node rather than a start the channel wait gives up on.
      * Returns at once when the node runs or no start is coming.
      */
-    suspend fun awaitPendingNodeStart() = awaitPendingNodeStart(NODE_RUN_WAIT_TIMEOUT)
+    suspend fun awaitPendingNodeStart() = awaitNodeStart(NODE_RUN_WAIT_TIMEOUT, isStopAwaited = true)
 
-    private suspend fun awaitPendingNodeStart(timeout: Duration) {
+    private suspend fun awaitNodeStart(timeout: Duration, isStopAwaited: Boolean) {
         val changes = combine(_lightningState, pendingStartCount) { _, _ -> }
         withTimeoutOrNull(timeout) {
             changes.first {
                 val lifecycle = _lightningState.value.nodeLifecycleState
-                val isStopping = lifecycle is NodeLifecycleState.Stopping
+                val isStopping = isStopAwaited && lifecycle is NodeLifecycleState.Stopping
                 val isComing = lifecycle.canRun() || isStopping || pendingStartCount.value > 0
                 lifecycle.isRunning() || !isComing
             }
@@ -4046,7 +4046,7 @@ class LightningRepo @Inject constructor(
             runSuspendCatching { cacheStore.data.first() }.onSuccess { data -> cached.update { it ?: data } }
         }
         getLastKnownNodeId()?.let { return it }
-        awaitPendingNodeStart(NODE_ID_WAIT_TIMEOUT)
+        awaitFirstNodeRun()
         return getNodeId()
     }
 
@@ -4058,8 +4058,11 @@ class LightningRepo @Inject constructor(
     fun isBeforeFirstNodeRun(hasAwaitedNodeId: Boolean = true): Boolean =
         getNodeId() == null && lastKnownNodeId.value == null && (!hasAwaitedNodeId || cached.value?.nodeId != null)
 
-    /** Like [awaitPendingNodeStart], but only up to [NODE_ID_WAIT_TIMEOUT]. */
-    suspend fun awaitFirstNodeRun() = awaitPendingNodeStart(NODE_ID_WAIT_TIMEOUT)
+    /**
+     * Waits, up to [NODE_ID_WAIT_TIMEOUT], until the node runs while it is starting or has a start queued. Returns at
+     * once when no start is coming, also while the node stops, as a payment may not need the node.
+     */
+    suspend fun awaitFirstNodeRun() = awaitNodeStart(NODE_ID_WAIT_TIMEOUT, isStopAwaited = false)
 
     fun getBalances(): BalanceDetails? =
         if (_lightningState.value.nodeLifecycleState.isRunning()) lightningService.balances else null

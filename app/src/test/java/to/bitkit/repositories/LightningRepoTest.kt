@@ -5986,6 +5986,25 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the node's id and first run aren't awaited while the node stops with no start coming`() = test {
+        startNodeForTesting()
+        withHeldStop { stopped ->
+            val stop = launch { sut.stop() }
+            runCurrent()
+            assertEquals(NodeLifecycleState.Stopping, sut.lightningState.value.nodeLifecycleState)
+
+            val firstRun = async { sut.awaitFirstNodeRun() }
+            val nodeId = async { sut.awaitNodeId() }
+            runCurrent()
+
+            assertTrue(firstRun.isCompleted)
+            assertTrue(nodeId.isCompleted)
+            stopped.complete(Unit)
+            stop.join()
+        }
+    }
+
+    @Test
     fun `a node that doesn't start in time ends the wait for its first run`() = test {
         sut.setInitNodeLifecycleState()
 
