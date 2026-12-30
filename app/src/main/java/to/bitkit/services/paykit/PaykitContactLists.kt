@@ -953,8 +953,8 @@ class PaykitContactLists internal constructor(
     }
 
     // The activities never show where a payment went whose event the app lost, as when it ended in that moment. The
-    // server does, with a request per address, so each is asked about once the app starts and then once a day. For lists
-    // that [areNew] it is asked however long ago the last sync was: no contact gets an address that holds money.
+    // server does, with a request per address, so each is asked about once the app starts and then once a day. Where
+    // [areNew], it is asked however long ago the last sync was: no contact gets an address that holds money.
     private suspend fun fundedLists(lists: Map<String, PaykitContactList>, areNew: Boolean = false): PaidLists {
         val nowMs = clock.nowMs()
         balanceChecks.keys.retainAll(record().lists.values.mapTo(mutableSetOf()) { it.address })
