@@ -1907,12 +1907,15 @@ class SparkRepoTest : BaseUnitTest() {
         val told = mutableListOf<Event>()
         backgroundScope.launch { sut.nodeEvents.collect { told += it } }
         val received = SdkEvent.PaymentSucceeded(receivedPayment())
+        val sent = SdkEvent.PaymentSucceeded(sentPayment(fees = 0))
         val failed = SdkEvent.PaymentFailed(sentPayment(fees = 0).copy(status = PaymentStatus.FAILED))
         // Where the wipe overtakes the event, and how many writes of its activity had begun then.
         val cases = listOf(
             Triple(received, "the refresh", 0),
             Triple(failed, "the list after the refresh", 0),
             Triple(received, "the write", 1),
+            Triple(failed, "the write", 1),
+            Triple(sent, "the write", 1),
         )
         for ((event, wipedAt, begun) in cases) {
             val gate = CompletableDeferred<Unit>()
@@ -1937,6 +1940,17 @@ class SparkRepoTest : BaseUnitTest() {
 
             assertEquals(begun, writes, wipedAt)
             assertEquals(emptyList(), told, wipedAt)
+            // The next wallet can hold a send of the same invoice.
+            verify(cacheStore, never()).removeSparkUncertainSend(any())
+            verify(cacheStore, never()).removeSparkSendHash(any())
+        }
+
+        // Each next wallet is told of the same payment, once.
+        repeat(2) { wallet ->
+            repeat(2) { sparkEvents.emit(sent) }
+            runCurrent()
+            assertEquals(wallet + 1, told.size)
+            connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
         }
     }
 
@@ -1950,9 +1964,9 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         val told = mutableListOf<Event>()
         backgroundScope.launch { sut.nodeEvents.collect { told += it } }
-        // Spark lists its failure, and the wipe comes with the list, or never had it, and the wipe comes with the end
-        // of its hold.
-        for (isListed in listOf(true, false)) {
+        // The wiped step of its settling: Spark lists its failure, or never had it when only its hold ends.
+        for (wipedAt in listOf("its list", "the end of its hold", "its write")) {
+            val isListed = wipedAt != "the end of its hold"
             whenever { sparkService.listPayments() }.thenReturn(emptyList())
             sut.start(0).getOrThrow()
             assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
@@ -1962,24 +1976,36 @@ class SparkRepoTest : BaseUnitTest() {
             val own = sentPayment(fees = 0).copy(id = sentKey(), status = PaymentStatus.FAILED)
             if (!isListed) now += 2.hours
             doSuspendableAnswer {
-                if (isListed && isEnded) gate.await()
+                if (isEnded && wipedAt == "its list") gate.await()
                 listOf(own).filter { isListed }
             }.whenever(sparkService).listPayments()
             doSuspendableAnswer {
                 isEnded = true
                 if (!isListed) gate.await()
             }.whenever(cacheStore).removeSparkUncertainSend(any())
+            var writes = 0
+            doSuspendableAnswer {
+                writes++
+                gate.await()
+                Result.success(Unit)
+            }.whenever(activityRepo).upsertActivity(any())
 
             sparkEvents.emit(SdkEvent.Synced)
             runCurrent()
-            assertTrue(isEnded, "listed $isListed")
+            assertTrue(isEnded, wipedAt)
             connectionRecovery.withIdentityChange { sut.wipe(0).getOrThrow() }
             gate.complete(Unit)
             runCurrent()
 
-            verify(activityRepo, never()).upsertActivity(any())
-            assertEquals(emptyList(), told, "listed $isListed")
+            assertEquals(if (wipedAt == "its write") 1 else 0, writes, wipedAt)
+            assertEquals(emptyList(), told, wipedAt)
         }
+
+        // The next wallet is told when the same payment is its own.
+        val failed = sentPayment(fees = 0).copy(id = sentKey(), status = PaymentStatus.FAILED)
+        sparkEvents.emit(SdkEvent.PaymentFailed(failed))
+        runCurrent()
+        assertIs<Event.PaymentFailed>(told.single())
     }
 
     @Test
@@ -3569,6 +3595,7 @@ class SparkRepoTest : BaseUnitTest() {
 
             if (isReadFirst) {
                 assertEquals(emptyList(), told)
+                assertEquals("told", steps.last())
             } else {
                 assertEquals(listOf("recorded", "hold ended", "told"), told)
                 assertEquals("next at 40000", steps.last())
@@ -3593,7 +3620,6 @@ class SparkRepoTest : BaseUnitTest() {
         runCurrent()
         val next = launch { sut.awaitBalanceAfterSend() }
         runCurrent()
-                assertEquals("told", steps.last())
         assertTrue(next.isCompleted)
     }
 

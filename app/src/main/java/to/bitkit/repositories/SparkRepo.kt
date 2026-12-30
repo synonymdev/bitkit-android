@@ -456,6 +456,7 @@ class SparkRepo @Inject constructor(
         sendsInFlight.clear()
         uncertainSends.clear()
         restoredAtStart.clear()
+        reportedSendIds.clear()
         hasRestoredAtStart = false
         hasSyncedActivities = false
         hasMergedRemoteExitState = false
@@ -1097,7 +1098,7 @@ class SparkRepo @Inject constructor(
                 reportListedSend(paymentHash, uncertain, send, listing, isReported, walletGeneration)
             SparkLightningSend.Unavailable -> Unit
         }
-        restoredAtStart.remove(key)
+        if (connectionRecovery.isCurrentGeneration(walletGeneration)) restoredAtStart.remove(key)
         return true
     }
 
@@ -1132,14 +1133,18 @@ class SparkRepo @Inject constructor(
             // A retry that entered Spark's send call since the hold was taken reports its own outcome.
             listed.status == PaymentStatus.FAILED && isHeldFrom(listed) -> Unit
             // The send's own outcome is claimed, so Spark's event for the same payment reports nothing more.
-            listed === own -> if (reportedSendIds.add(own.id)) report(own.toNodeEvent(), walletGeneration)
+            listed === own -> if (claimReport(own.id, walletGeneration)) report(own.toNodeEvent(), walletGeneration)
             // A paid attempt is claimed, so Spark's event for the same payment reports nothing more.
             listed.status == PaymentStatus.COMPLETED ->
-                if (reportedSendIds.add(listed.id)) report(listed.toNodeEvent(), walletGeneration)
+                if (claimReport(listed.id, walletGeneration)) report(listed.toNodeEvent(), walletGeneration)
             // Another attempt's failure ends the send at its expiry, so it claims no payment.
             else -> report(listed.toNodeEvent(), walletGeneration)
         }
     }
+
+    /** True for the first caller, which reports the send [id], unless the wallet of [walletGeneration] was wiped. */
+    private fun claimReport(id: String, walletGeneration: Long?): Boolean =
+        connectionRecovery.isCurrentGeneration(walletGeneration) && reportedSendIds.add(id)
 
     /** Reports [event], unless the wallet it belongs to, that of [walletGeneration], was wiped meanwhile. */
     private suspend fun report(event: Event?, walletGeneration: Long?) {
@@ -2474,6 +2479,7 @@ class SparkRepo @Inject constructor(
         }
         .toImmutableList()
 
+    // By its transaction, as an arrival has the id that the node gave it.
     private suspend fun withdrawalActivity(txid: String): OnchainActivity? =
         runSuspendCatching { activityRepo.get().getOnchainActivityByTxId(txid) }.getOrNull()
 
@@ -3176,7 +3182,7 @@ class SparkRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to refresh Spark after payment '${payment.id}'", it, context = TAG) }
     }
 
-    // Once the wallet of [walletGeneration] is wiped, nothing more of the payment is recorded or reported.
+    // Once the wallet of [walletGeneration] is wiped, nothing more of the payment is recorded, released or reported.
     private suspend fun settlePayment(payment: Payment, walletGeneration: Long?) {
         if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return
         // An earlier attempt's failure, or one during Spark's send call, leaves the send pending until its own outcome,
@@ -3204,6 +3210,7 @@ class SparkRepo @Inject constructor(
             // and saved send, and reports its own outcome.
             holdRestoreMutex.withLock {
                 if (isFailed && isHeldFrom(payment)) return@withLock true
+                if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return
                 uncertainSends.remove(hash.lowercase())
                 if (restoredAtStart.remove(hash.lowercase())) reportedSendIds.add(payment.id)
                 bestEffort("end the hold of Spark send '$hash'") { cacheStore.removeSparkUncertainSend(hash) }
@@ -3215,7 +3222,7 @@ class SparkRepo @Inject constructor(
         } ?: false
         if (isRetried) return
         // The poll may have reported this payment's outcome already.
-        if (payment.sendHash() != null && !reportedSendIds.add(payment.id)) return
+        if (payment.sendHash() != null && !claimReport(payment.id, walletGeneration)) return
         report(payment.toNodeEvent(), walletGeneration)
     }
 
