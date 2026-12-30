@@ -5276,7 +5276,6 @@ class LightningRepoTest : BaseUnitTest() {
         startNodeForTesting()
 
         verifyBlocking(lightningService) { disconnectIdlePeers() }
-        verifyBlocking(lightningService, never()) { connectPeer(any()) }
     }
 
     @Test

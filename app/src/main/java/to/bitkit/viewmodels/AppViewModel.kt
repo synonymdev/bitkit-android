@@ -1249,14 +1249,12 @@ class AppViewModel @Inject constructor(
                 onchainReadiness.state,
                 lightningRepo.lightningState,
                 migrationService.isShowingMigrationLoading,
-                migrationService.isRestoringFromRNRemoteBackup,
-            ) { state, lightning, isShowingLoading, isRestoringRemote ->
+            ) { state, lightning, isShowingLoading ->
                 listOf(
                     state.isFirstSyncOver,
                     state.syncedOnce,
                     lightning.nodeLifecycleState.isRunning(),
                     isShowingLoading,
-                    isRestoringRemote,
                 )
             }.distinctUntilChanged().collect { completeMigrationAfterFirstSync() }
         }
@@ -3171,8 +3169,8 @@ class AppViewModel @Inject constructor(
             }
     }
 
-    private suspend fun isMigrationPending(): Boolean = migrationService.isShowingMigrationLoading.value ||
-        migrationService.isRestoringFromRNRemoteBackup.value || migrationService.needsPostMigrationSync()
+    private suspend fun isMigrationPending(): Boolean =
+        migrationService.isShowingMigrationLoading.value || migrationService.needsPostMigrationSync()
 
     /**
      * What an import still has to do once the savings synced and the node, which takes the channel data, runs. When the
@@ -3185,10 +3183,7 @@ class AppViewModel @Inject constructor(
         val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
         when {
             isCompletingMigration -> Unit
-            state.syncedOnce && isNodeRunning -> when {
-                isShowingLoading || needsPostMigrationSync -> completeMigration()
-                migrationService.isRestoringFromRNRemoteBackup.value -> completeRNRemoteBackupRestore()
-            }
+            state.syncedOnce && isNodeRunning -> if (isShowingLoading || needsPostMigrationSync) completeMigration()
             isShowingLoading && state.isFirstSyncOver && !state.syncedOnce -> {
                 Logger.warn("Ended the import screen after the first sync failed", context = TAG)
                 migrationService.setShowingMigrationLoading(false)
@@ -3215,33 +3210,6 @@ class AppViewModel @Inject constructor(
             if (!migrationService.shouldRetryPendingMigrationData()) return
             migrationService.reapplyMetadataAfterSync()
             if (migrationService.canCleanupAfterMigration) migrationService.cleanupAfterMigration()
-        } finally {
-            isCompletingMigration = false
-        }
-    }
-
-    private suspend fun completeRNRemoteBackupRestore() {
-        isCompletingMigration = true
-        try {
-            if (!applyPendingChannelMigration()) {
-                finishMigrationWithError()
-                return
-            }
-
-            activityRepo.syncLdkNodePayments()
-            migrationService.reapplyMetadataAfterSync()
-            activityRepo.syncActivities()
-            walletRepo.syncBalances()
-
-            migrationService.setNeedsPostMigrationSync(false)
-            migrationService.setRestoringFromRNRemoteBackup(false)
-            if (migrationService.canCleanupAfterMigration) {
-                migrationService.cleanupAfterMigration()
-                migrationService.setShowingMigrationLoading(false)
-            } else {
-                Logger.info("Post-migration sync incomplete (remote restore), will retry on next sync", context = TAG)
-                migrationService.setShowingMigrationLoading(false)
-            }
         } finally {
             isCompletingMigration = false
         }
@@ -3324,7 +3292,6 @@ class AppViewModel @Inject constructor(
         migrationService.reapplyMetadataAfterSync()
 
         migrationService.setNeedsPostMigrationSync(false)
-        migrationService.setRestoringFromRNRemoteBackup(false)
         if (migrationService.canCleanupAfterMigration) {
             migrationService.cleanupAfterMigration()
             migrationService.setShowingMigrationLoading(false)
@@ -3343,7 +3310,6 @@ class AppViewModel @Inject constructor(
         migrationService.reapplyMetadataAfterSync()
 
         migrationService.setNeedsPostMigrationSync(false)
-        migrationService.setRestoringFromRNRemoteBackup(false)
         if (migrationService.canCleanupAfterMigration) {
             migrationService.cleanupAfterMigration()
             migrationService.setShowingMigrationLoading(false)

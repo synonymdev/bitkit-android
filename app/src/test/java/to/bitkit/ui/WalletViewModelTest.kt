@@ -141,10 +141,7 @@ class WalletViewModelTest : BaseUnitTest() {
         whenever(lightningRepo.stop()).thenReturn(Result.success(Unit))
         whenever(migrationService.isMigrationChecked()).thenReturn(true)
         whenever(migrationService.isChannelRecoveryChecked()).thenReturn(true)
-        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
         whenever(migrationService.isShowingMigrationLoading).thenReturn(MutableStateFlow(false))
-        whenever(migrationService.tryFetchMigrationPeersFromBackup()).thenReturn(emptyList())
-        whenever { migrationService.getRNRemoteBackupTimestamp() }.thenReturn(null)
         whenever { backupRepo.hasPendingWalletRestore() }.thenReturn(false)
         whenever(connectivityRepo.isOnline).thenReturn(isOnline)
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
@@ -723,7 +720,6 @@ class WalletViewModelTest : BaseUnitTest() {
 
     @Test
     fun `onBackupRestoreSuccess should reset restoreState`() = test {
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
         whenever(
             backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())
         ).thenReturn(Result.success(emptySet()))
@@ -764,7 +760,6 @@ class WalletViewModelTest : BaseUnitTest() {
             .thenReturn(flowOf(RestoredPubkySwaps(listOf("swap"), emptyList())))
         whenever(pubkySwapsRouteRepo.awaitClaim(eq("swap"), any(), anyOrNull())).thenReturn(Result.success("txid"))
         whenever(context.getString(any())).thenReturn("text")
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
         whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())).thenReturn(
             Result.success(emptySet())
         )
@@ -792,7 +787,6 @@ class WalletViewModelTest : BaseUnitTest() {
             .thenReturn(flowOf(RestoredPubkySwaps(emptyList(), listOf("swap"))))
         whenever(pubkySwapsRouteRepo.awaitClaim(eq("swap"), any(), anyOrNull())).thenReturn(Result.success("txid"))
         whenever(context.getString(any())).thenReturn("text")
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
         whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())).thenReturn(
             Result.success(emptySet())
         )
@@ -809,7 +803,6 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `leaves swap routes alone after a restore while they are off`() = test {
         whenever(pubkySwapsRouteRepo.isEnabled).thenReturn(false)
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
         whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())).thenReturn(
             Result.success(emptySet())
         )
@@ -826,7 +819,6 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `failed backup restore can retry without restarting node`() = test {
         val testError = AppError("restore failed")
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
         whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())).thenReturn(
             Result.failure(testError),
             Result.success(emptySet()),
@@ -1834,7 +1826,6 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `onProceedWithoutRestore should exit failed backup restore without stopping running node`() = test {
         val testError = AppError("restore failed")
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
         whenever(
             backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())
         ).thenReturn(Result.failure(testError))
@@ -1895,7 +1886,6 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `most recent backup restore preserves failed categories while identity activates separately`() = test {
         val failedCategories = setOf(BackupCategory.METADATA)
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
         whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull()))
             .thenReturn(Result.success(failedCategories))
         whenever(pubkyRepo.initialize()).doSuspendableAnswer { throw AppError("identity unavailable") }
@@ -1987,44 +1977,6 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `newer RN restore still restores USDT recovery and never falls back after a USDT failure`() = test {
-        whenever(migrationService.getRNRemoteBackupTimestamp()).thenReturn(2uL)
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
-        whenever(
-            backupRepo.restoreUsdtRecoveryAfterLegacyMigration(anyOrNull()),
-        ).thenReturn(Result.failure(AppError("VSS offline")))
-        whenever(walletRepo.restoreWallet(any(), anyOrNull())).thenReturn(Result.success(Unit))
-        sut.restoreWallet("mnemonic", "passphrase")
-        walletState.value = walletState.value.copy(walletExists = true)
-        advanceUntilIdle()
-        assertEquals(RestoreState.BackupFailed(1, hasPendingWalletRestore = false), sut.restoreState.value)
-        verify(migrationService).restoreFromRNRemoteBackup()
-        verify(backupRepo).restoreUsdtRecoveryAfterLegacyMigration(anyOrNull())
-        verify(backupRepo, never()).performFullRestoreFromLatestBackup(any(), anyOrNull())
-    }
-
-    @Test
-    fun `pending wallet restore retry bypasses newer RN backup`() = test {
-        whenever(backupRepo.hasPendingWalletRestore()).thenReturn(true)
-        whenever { migrationService.getRNRemoteBackupTimestamp() }.thenReturn(2uL)
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(null)
-        whenever(
-            backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())
-        ).thenReturn(Result.success(emptySet()))
-        walletState.value = walletState.value.copy(walletExists = true)
-        advanceUntilIdle()
-
-        sut.onBackupRestoreRetry()
-        advanceUntilIdle()
-
-        assertEquals(RestoreState.Completed(), sut.restoreState.value)
-        val ordered = inOrder(migrationService, backupRepo)
-        ordered.verify(migrationService).setRestoringFromRNRemoteBackup(false)
-        ordered.verify(backupRepo).performFullRestoreFromLatestBackup(any(), anyOrNull())
-        verify(migrationService, never()).restoreFromRNRemoteBackup()
-    }
-
-    @Test
     fun `cancelled wallet restore retry clears transient backup gate`() = test {
         whenever(backupRepo.hasPendingWalletRestore()).thenReturn(true)
         whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull()))
@@ -2042,7 +1994,6 @@ class WalletViewModelTest : BaseUnitTest() {
 
     @Test
     fun `restore state should transition as expected`() = test {
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
         whenever(
             backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())
         ).thenReturn(Result.success(emptySet()))
@@ -2061,7 +2012,6 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `restore should hold ordinary backups from its start until it completes`() = test {
         whenever(walletRepo.restoreWallet(any(), anyOrNull())).thenReturn(Result.success(Unit))
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
         whenever(
             backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())
         ).thenReturn(Result.success(emptySet()))
@@ -2125,7 +2075,6 @@ class WalletViewModelTest : BaseUnitTest() {
 
     @Test
     fun `backup restore should reinitialize pubky state after metadata restore`() = test {
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
         whenever(
             backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())
         ).thenReturn(Result.success(emptySet()))
@@ -2327,52 +2276,6 @@ class WalletViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(testWalletRepo, never()).refreshBip21()
-    }
-
-    @Test
-    fun `start waits out an rn remote restore instead of opening the node`() = test {
-        val testWalletRepo: WalletRepo = mock()
-        val testLightningRepo: LightningRepo = mock()
-        val testWalletState = MutableStateFlow(WalletState(walletExists = true))
-
-        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(true))
-        whenever(testWalletRepo.walletState).thenReturn(testWalletState)
-        whenever(testWalletRepo.balanceState).thenReturn(balanceState)
-        whenever(testWalletRepo.walletExists()).thenReturn(true)
-        whenever(testWalletRepo.restoreWallet(any(), anyOrNull())).thenReturn(Result.success(Unit))
-        whenever(testLightningRepo.lightningState).thenReturn(lightningState)
-        whenever(testLightningRepo.isRecoveryMode).thenReturn(isRecoveryMode)
-        stubSuccessfulNodeStart(testLightningRepo)
-
-        val testSut = WalletViewModel(
-            context = context,
-            bgDispatcher = testDispatcher,
-            walletRepo = testWalletRepo,
-            lightningRepo = testLightningRepo,
-            settingsStore = settingsStore,
-            backupRepo = backupRepo,
-            blocktankRepo = blocktankRepo,
-            pubkyRepo = pubkyRepo,
-            migrationService = migrationService,
-            connectivityRepo = connectivityRepo,
-            connectionRecovery = connectionRecovery,
-            wipeCoordinator = wipeCoordinator,
-            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
-            nodeServiceFgState = nodeServiceFgState,
-            sparkRepo = sparkRepo,
-            onchainStarter = onchainStarter,
-        )
-
-        testSut.restoreWallet("mnemonic", null)
-        testSut.start()
-        advanceTimeBy(31.seconds)
-
-        verifyNodeNotStarted(testLightningRepo)
-
-        testSut.onRestoreContinue()
-        advanceUntilIdle()
-
-        verifyNodeStarted(testLightningRepo)
     }
 
     @Test
@@ -2811,7 +2714,6 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `connection recovery cancellation preserves wallet state observation`() = test {
         val restoring = CompletableDeferred<Unit>()
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
         whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())).doSuspendableAnswer {
             restoring.complete(Unit)
             awaitCancellation()
@@ -2828,7 +2730,6 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `connection recovery cancelled restore does not strand a newly created wallet`() = test {
         val restoring = CompletableDeferred<Unit>()
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
         whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())).doSuspendableAnswer {
             restoring.complete(Unit)
             awaitCancellation()
@@ -2844,7 +2745,7 @@ class WalletViewModelTest : BaseUnitTest() {
         walletState.value = walletState.value.copy(walletExists = true)
         runCurrent()
         assertEquals(RestoreState.Initial, sut.restoreState.value)
-        assertTrue(shouldFinishWalletInitialization(NodeLifecycleState.Running, sut.restoreState.value, false))
+        assertTrue(shouldFinishWalletInitialization(NodeLifecycleState.Running, sut.restoreState.value))
     }
     private suspend fun stubRecoveryRecord(): MutableStateFlow<SettingsData> {
         val stored = MutableStateFlow(SettingsData())
@@ -2914,7 +2815,6 @@ class WalletViewModelTest : BaseUnitTest() {
 
         val releaseRestore = CompletableDeferred<Unit>()
         whenever(walletRepo.restoreWallet(any(), anyOrNull())).thenReturn(Result.success(Unit))
-        whenever(backupRepo.getLatestBackupTime()).thenReturn(1uL)
         whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())).doSuspendableAnswer {
             releaseRestore.await()
             Result.success(emptySet())
@@ -2989,7 +2889,7 @@ class WalletViewModelTest : BaseUnitTest() {
             assertEquals(null, sut.connectionStartupError.value)
             assertEquals(RestoreState.InProgress.Metadata, sut.restoreState.value)
             assertTrue(shouldPresentWalletRecovery(false, sut.restoreState.value, sut.connectionStartupError.value))
-            assertFalse(shouldFinishWalletInitialization(NodeLifecycleState.Running, sut.restoreState.value, false))
+            assertFalse(shouldFinishWalletInitialization(NodeLifecycleState.Running, sut.restoreState.value))
         } finally {
             finishRestore.complete(Unit)
         }

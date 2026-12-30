@@ -15,9 +15,6 @@ import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,7 +39,6 @@ import to.bitkit.data.WidgetsStore
 import to.bitkit.data.dto.price.GraphPeriod
 import to.bitkit.data.dto.price.TradingPair
 import to.bitkit.data.keychain.Keychain
-import to.bitkit.data.resetPin
 import to.bitkit.di.json
 import to.bitkit.env.Env
 import to.bitkit.ext.nowMillis
@@ -103,7 +99,6 @@ class MigrationService internal constructor(
     private val cacheStore: CacheStore,
     private val activityRepo: ActivityRepo,
     private val coreService: CoreService,
-    private val rnBackupClient: RNBackupClient,
     private val bip39Service: Bip39Service,
     private val saveWalletSeed: SaveWalletSeedUseCase,
     private val rnMigrationStore: DataStore<Preferences>,
@@ -122,7 +117,6 @@ class MigrationService internal constructor(
         private const val RN_PENDING_TRANSFERS_KEY = "rnPendingTransfers"
         private const val RN_PENDING_BOOSTS_KEY = "rnPendingBoosts"
         private const val RN_CHANNEL_RECOVERY_CHECKED_KEY = "rnChannelRecoveryChecked"
-        private const val RN_DID_ATTEMPT_PEER_RECOVERY_KEY = "rnDidAttemptMigrationPeerRecovery"
 
         /** Set once a node start took the channels of the RN app's channel files, then no longer their only copy. */
         private const val RN_LOCAL_CHANNEL_DATA_CONSUMED_KEY = "rnLocalChannelDataConsumed"
@@ -151,7 +145,6 @@ class MigrationService internal constructor(
         cacheStore: CacheStore,
         activityRepo: ActivityRepo,
         coreService: CoreService,
-        rnBackupClient: RNBackupClient,
         bip39Service: Bip39Service,
         saveWalletSeed: SaveWalletSeedUseCase,
     ) : this(
@@ -162,27 +155,15 @@ class MigrationService internal constructor(
         cacheStore,
         activityRepo,
         coreService,
-        rnBackupClient,
         bip39Service,
         saveWalletSeed,
         context.rnMigrationDataStore,
     )
 
-    private inline fun <reified T> decodeBackupData(data: ByteArray): T {
-        val jsonElement = json.parseToJsonElement(String(data))
-        val dataElement = jsonElement.jsonObject["data"] ?: error("Missing 'data' field")
-        return json.decodeFromJsonElement(dataElement)
-    }
-
     private val _isShowingMigrationLoading = MutableStateFlow(false)
     val isShowingMigrationLoading: StateFlow<Boolean> = _isShowingMigrationLoading.asStateFlow()
 
     fun setShowingMigrationLoading(value: Boolean) = _isShowingMigrationLoading.update { value }
-
-    private val _isRestoringFromRNRemoteBackup = MutableStateFlow(false)
-    val isRestoringFromRNRemoteBackup: StateFlow<Boolean> = _isRestoringFromRNRemoteBackup.asStateFlow()
-
-    fun setRestoringFromRNRemoteBackup(value: Boolean) = _isRestoringFromRNRemoteBackup.update { value }
 
     @Volatile
     private var pendingChannelMigration: PendingChannelMigration? = null
@@ -212,9 +193,6 @@ class MigrationService internal constructor(
     }
 
     fun peekPendingChannelMigration(): PendingChannelMigration? = pendingChannelMigration
-
-    @Volatile
-    private var pendingRemoteActivityData: List<RNActivityItem>? = null
 
     @Volatile
     private var pendingRemoteTransfers: Map<String, String>? = null
@@ -1189,93 +1167,6 @@ class MigrationService internal constructor(
         }
     }
 
-    suspend fun getRNRemoteBackupTimestamp(): ULong? = runCatching {
-        rnBackupClient.getLatestBackupTimestamp()
-    }.getOrNull()
-
-    suspend fun restoreFromRNRemoteBackup() {
-        setRestoringFromRNRemoteBackup(true)
-
-        runCatching {
-            fetchRNRemoteLdkData()
-            val bitkitFiles = rnBackupClient.listFiles(fileGroup = "bitkit")?.list ?: emptyList()
-            retrieveAndApplyBitkitBackups(bitkitFiles)
-            markMigrationCompleted()
-        }.onSuccess {
-            settingsStore.update { it.copy(backupVerified = true) }
-        }.onFailure { e ->
-            // Also when it was cancelled. What comes next, a restore from VSS or none, has no end this flag waits for.
-            setRestoringFromRNRemoteBackup(false)
-            Logger.error("RN remote backup restore failed", e, context = TAG)
-            throw e
-        }
-    }
-
-    private suspend fun retrieveAndApplyBitkitBackups(availableFiles: List<String>) = coroutineScope {
-        fun fileExists(name: String) = availableFiles.any { it.removeSuffix(".bin") == name }
-
-        suspend fun retrieve(name: String): ByteArray? {
-            if (!fileExists(name)) return null
-            return rnBackupClient.retrieve(name, fileGroup = "bitkit")
-        }
-
-        val settingsData = async { retrieve("bitkit_settings") }
-        val widgetsData = async { retrieve("bitkit_widgets") }
-        val activityData = async { retrieve("bitkit_lightning_activity") }
-        val metadataData = async { retrieve("bitkit_metadata") }
-        val walletData = async { retrieve("bitkit_wallet") }
-
-        settingsData.await()?.let { applyRNRemoteSettings(it) }
-        widgetsData.await()?.let { applyRNRemoteWidgets(it) }
-        activityData.await()?.let { applyRNRemoteActivity(it) }
-        metadataData.await()?.let { applyRNRemoteMetadata(it) }
-        walletData.await()?.let { applyRNRemoteWallet(it) }
-    }
-
-    private suspend fun markMigrationCompleted() {
-        rnMigrationStore.edit {
-            it[stringPreferencesKey(RN_MIGRATION_COMPLETED_KEY)] = "true"
-            it[stringPreferencesKey(RN_MIGRATION_CHECKED_KEY)] = "true"
-        }
-        setNeedsPostMigrationSync(true)
-        Logger.info("RN migration completed, marked for post-migration sync", context = TAG)
-    }
-
-    private suspend fun isRnMigrationCompleted(): Boolean {
-        val key = stringPreferencesKey(RN_MIGRATION_COMPLETED_KEY)
-        return rnMigrationStore.data.first()[key] == "true"
-    }
-
-    private suspend fun didAttemptPeerRecovery(): Boolean {
-        val key = stringPreferencesKey(RN_DID_ATTEMPT_PEER_RECOVERY_KEY)
-        return rnMigrationStore.data.first()[key] == "true"
-    }
-
-    private suspend fun setDidAttemptPeerRecovery() {
-        val key = stringPreferencesKey(RN_DID_ATTEMPT_PEER_RECOVERY_KEY)
-        rnMigrationStore.edit { it[key] = "true" }
-    }
-
-    suspend fun tryFetchMigrationPeersFromBackup(): List<String> {
-        if (!isRnMigrationCompleted()) return emptyList()
-        if (didAttemptPeerRecovery()) return emptyList()
-
-        setDidAttemptPeerRecovery()
-
-        return runCatching {
-            val data = rnBackupClient.retrieve("peers", fileGroup = "ldk") ?: return emptyList()
-            val peers = json.decodeFromString<List<BackupPeerEntry>>(String(data))
-            if (peers.isEmpty()) return emptyList()
-
-            val uris = peers.map { "${it.pubKey}@${it.address}:${it.port}" }
-
-            Logger.info("Migration peer recovery: fetched ${uris.size} peer(s) from remote backup", context = TAG)
-            uris
-        }.onFailure {
-            Logger.warn("Migration peer recovery failed (will not retry)", it, context = TAG)
-        }.getOrDefault(emptyList())
-    }
-
     /**
      * Removes the RN app's seed, passphrase and PIN, and its app state, for a wipe, after which nothing reads them.
      * Fails when its keystore keys or keychain file remain, as they hold the seed; the rest is best effort. Its channel
@@ -1326,185 +1217,6 @@ class MigrationService internal constructor(
         Logger.info("Post-migration cleanup completed", context = TAG)
     }
 
-    private suspend fun retrieveChannelMonitorWithRetry(
-        channelId: String,
-        maxAttempts: Int = 3,
-        baseDelayMs: Long = 1000L,
-    ): ByteArray? {
-        repeat(maxAttempts) { attempt ->
-            val result = rnBackupClient.retrieveChannelMonitor(channelId)
-            if (result != null) return result
-
-            if (attempt < maxAttempts - 1) {
-                val delayMs = baseDelayMs * (attempt + 1)
-                Logger.debug(
-                    "Retrying channel monitor retrieval for $channelId " +
-                        "(attempt ${attempt + 2}/$maxAttempts) after ${delayMs}ms",
-                    context = TAG
-                )
-                delay(delayMs)
-            }
-        }
-        return null
-    }
-
-    suspend fun fetchRNRemoteLdkData(): Boolean {
-        return runCatching {
-            val files = rnBackupClient.listFiles(fileGroup = "ldk") ?: return@runCatching true
-            if (!files.list.any { it.removeSuffix(".bin") == "channel_manager" }) return@runCatching true
-
-            val managerData = rnBackupClient.retrieve("channel_manager", fileGroup = "ldk")
-                ?: return@runCatching true
-
-            val expectedCount = files.channelMonitors.size
-            val monitorResults = coroutineScope {
-                files.channelMonitors.map { monitorFile ->
-                    async {
-                        val channelId = monitorFile.replace(".bin", "")
-                        channelId to retrieveChannelMonitorWithRetry(channelId)
-                    }
-                }.awaitAll()
-            }
-
-            val failedMonitors = monitorResults.filter { it.second == null }.map { it.first }
-            if (failedMonitors.isNotEmpty()) {
-                Logger.error(
-                    "Failed to retrieve ${failedMonitors.size}/$expectedCount channel monitors " +
-                        "after retries: ${failedMonitors.joinToString()}",
-                    context = TAG
-                )
-            }
-
-            val monitors = monitorResults.mapNotNull { it.second }
-
-            if (monitors.size < expectedCount) {
-                Logger.warn(
-                    "Channel monitor count mismatch: expected $expectedCount, got ${monitors.size}. " +
-                        "Some channels may not be recoverable.",
-                    context = TAG
-                )
-            }
-
-            if (monitors.isNotEmpty()) {
-                Logger.info("Found ${monitors.size} channel monitors", context = TAG)
-                pendingChannelMigration = PendingChannelMigration(
-                    channelManager = managerData,
-                    channelMonitors = monitors,
-                )
-            }
-
-            failedMonitors.isEmpty()
-        }.onFailure { e ->
-            Logger.error("Failed to fetch remote LDK data", e, context = TAG)
-        }.getOrDefault(false)
-    }
-
-    private suspend fun applyRNRemoteSettings(data: ByteArray) {
-        runCatching {
-            applyRNSettings(decodeBackupData<RNSettings>(data))
-            settingsStore.update { it.resetPin() }
-        }.onFailure { e ->
-            Logger.warn("Failed to decode RN remote settings backup: $e", context = TAG)
-        }
-    }
-
-    private suspend fun applyRNRemoteWidgets(data: ByteArray) {
-        runCatching {
-            val widgets = decodeBackupData<RNWidgets>(data)
-            val rawJson = runCatching { json.parseToJsonElement(String(data)) }.getOrNull()
-            val widgetOptions = rawJson?.jsonObject?.get("data")?.jsonObject?.let { dataObj ->
-                convertRNWidgetPreferences(dataObj["widgets"]?.jsonObject ?: dataObj)
-            } ?: emptyMap()
-
-            applyRNWidgets(RNWidgetsWithOptions(widgets = widgets, widgetOptions = widgetOptions))
-        }.onFailure { e ->
-            Logger.warn("Failed to decode RN remote widgets backup: $e", context = TAG)
-        }
-    }
-
-    private suspend fun applyRNRemoteActivity(data: ByteArray) {
-        runCatching {
-            val items = decodeBackupData<List<RNRemoteActivityItem>>(data).map { item ->
-                RNActivityItem(
-                    id = item.id,
-                    activityType = item.activityType,
-                    txType = item.txType,
-                    txId = item.txId,
-                    value = item.value,
-                    fee = item.fee,
-                    feeRate = item.feeRate,
-                    address = item.address,
-                    confirmed = item.confirmed,
-                    timestamp = item.timestamp,
-                    isBoosted = item.isBoosted,
-                    isTransfer = item.isTransfer,
-                    exists = item.exists,
-                    confirmTimestamp = item.confirmTimestamp,
-                    channelId = item.channelId,
-                    transferTxId = item.transferTxId,
-                    status = item.status,
-                    message = item.message,
-                    preimage = item.preimage,
-                    boostedParents = item.boostedParents,
-                )
-            }
-
-            pendingRemoteActivityData = items
-            applyRNActivities(items)
-        }.onFailure { e ->
-            Logger.warn("Failed to decode RN remote activity backup", e, context = TAG)
-        }
-    }
-
-    private suspend fun applyRNRemoteMetadata(data: ByteArray) {
-        runCatching {
-            val metadata = decodeBackupData<RNMetadata>(data)
-            persistMetadata(metadata)
-        }.onFailure { e ->
-            Logger.warn("Failed to decode RN remote metadata backup", e, context = TAG)
-        }
-    }
-
-    private suspend fun applyRNRemoteWallet(data: ByteArray) {
-        runCatching {
-            val backup = decodeBackupData<RNRemoteWalletBackup>(data)
-
-            backup.transfers?.let { transfers ->
-                val transferMap = mutableMapOf<String, String>()
-                transfers.values.flatten().forEach { transfer ->
-                    transfer.txId?.let { txId ->
-                        transfer.type?.let { type ->
-                            transferMap[txId] = type
-                        }
-                    }
-                }
-                if (transferMap.isNotEmpty()) {
-                    persistTransfers(transferMap)
-                }
-            }
-
-            backup.boostedTransactions?.let { boostedTxs ->
-                val boostMap = mutableMapOf<String, String>()
-                boostedTxs.values.forEach { networkBoosts ->
-                    networkBoosts.forEach { (oldTxId, boost) ->
-                        val childTxId = boost.childTransaction ?: boost.newTxId
-                        childTxId?.let {
-                            boostMap[oldTxId] = it
-                        }
-                    }
-                }
-                if (boostMap.isNotEmpty()) {
-                    Logger.info("Found ${boostMap.size} boosted transactions in remote backup", context = TAG)
-                    persistBoosts(boostMap)
-                } else {
-                    Logger.debug("No boosted transactions found in RN remote wallet backup", context = TAG)
-                }
-            }
-        }.onFailure { e ->
-            Logger.warn("Failed to decode RN remote wallet backup: $e", context = TAG)
-        }
-    }
-
     suspend fun reapplyMetadataAfterSync() {
         loadPersistedMigrationData()
 
@@ -1527,13 +1239,6 @@ class MigrationService internal constructor(
                     }
                 }
             }
-        }
-
-        // Handle remote backup data - apply activities FIRST
-        pendingRemoteActivityData?.let { remoteActivities ->
-            Logger.info("Applying ${remoteActivities.size} remote activities", context = TAG)
-            applyOnchainMetadata(remoteActivities)
-            pendingRemoteActivityData = null
         }
 
         pendingRemoteTransfers?.let { transfers ->
@@ -2089,13 +1794,6 @@ data class RNWidgetsWithOptions(
     val widgetOptions: Map<String, ByteArray>,
 )
 
-@Serializable
-data class BackupPeerEntry(
-    val pubKey: String,
-    val address: String,
-    val port: UShort,
-)
-
 private val Context.rnMigrationDataStore: DataStore<Preferences> by preferencesDataStore("rn_migration")
 
 @Serializable
@@ -2109,30 +1807,6 @@ private data class RNWalletData(
     val transfers: Map<String, List<RNRemoteTransfer>>? = null,
     val boostedTransactions: Map<String, Map<String, RNRemoteBoostedTx>>? = null,
     val addressType: Map<String, String>? = null,
-)
-
-@Serializable
-private data class RNRemoteActivityItem(
-    val id: String,
-    val activityType: String,
-    val txType: String,
-    val txId: String? = null,
-    val value: Long,
-    val fee: Long? = null,
-    val feeRate: Long? = null,
-    val address: String? = null,
-    val confirmed: Boolean? = null,
-    val timestamp: Long,
-    val isBoosted: Boolean? = null,
-    val isTransfer: Boolean? = null,
-    val exists: Boolean? = null,
-    val confirmTimestamp: Long? = null,
-    val channelId: String? = null,
-    val transferTxId: String? = null,
-    val status: String? = null,
-    val message: String? = null,
-    val preimage: String? = null,
-    val boostedParents: List<String>? = null,
 )
 
 @Serializable

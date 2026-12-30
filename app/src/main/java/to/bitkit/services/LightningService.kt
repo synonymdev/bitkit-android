@@ -64,7 +64,6 @@ import to.bitkit.env.Env
 import to.bitkit.ext.counterpartyNodeId
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.uByteList
-import to.bitkit.ext.uri
 import to.bitkit.models.Network
 import to.bitkit.models.msatFloorOf
 import to.bitkit.models.toAddressType
@@ -734,24 +733,6 @@ class LightningService internal constructor(
                 runCatching { node.disconnect(nodeId) }
                     .onSuccess { Logger.info("Disconnected idle peer '$nodeId'", context = TAG) }
                     .onFailure { Logger.warn("Failed to disconnect idle peer '$nodeId'", it, context = TAG) }
-            }
-        }
-    }
-
-    suspend fun connectPeer(peer: PeerDetails): Result<Unit> {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-        val uri = peer.uri
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            try {
-                Logger.debug("Connecting peer: $uri", context = TAG)
-                node.connect(peer.nodeId, peer.address, persist = true)
-                Logger.info("Peer connected: $uri", context = TAG)
-                Result.success(Unit)
-            } catch (e: NodeException) {
-                val error = LdkError(e)
-                Logger.error("Peer connect error: $uri", error, context = TAG)
-                Result.failure(error)
             }
         }
     }

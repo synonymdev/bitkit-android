@@ -237,7 +237,6 @@ class OnchainSwitchTest : BaseUnitTest() {
         walletRepo = { walletRepo },
         lightningRepo = { lightningRepo },
         backupRepo = { backupRepo },
-        migrationService = { mock() },
         connectivityRepo = mock(),
         appForeground = AppForeground(),
         nodeServiceFgState = NodeServiceFgState(),
@@ -280,7 +279,7 @@ class OnchainSwitchTest : BaseUnitTest() {
         }
         try {
             val service = MigrationService(
-                context, keychain, settingsStore, mock(), cacheStore, mock(), coreService, mock(),
+                context, keychain, settingsStore, mock(), cacheStore, mock(), coreService,
                 bip39Service = bip39Service,
                 saveWalletSeed = saveWalletSeed,
                 rnMigrationStore = store,

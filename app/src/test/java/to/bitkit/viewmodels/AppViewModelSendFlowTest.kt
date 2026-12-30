@@ -1037,7 +1037,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(migrationService.isShowingMigrationLoading).thenReturn(MutableStateFlow(false))
         whenever { migrationService.needsPostMigrationSync() }.thenReturn(false)
         whenever { migrationService.isMigrationChecked() }.thenReturn(true)
-        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
         whenever { widgetsRepo.refreshEnabledWidgets() }.thenReturn(Unit)
         whenever(pubkyRepo.sessionRestorationFailed).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.sessionRestorationNeedsUpdate).thenReturn(MutableStateFlow(false))
@@ -11077,7 +11076,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `onchain events rotate acknowledged public reservations without changing ordinary Receive`() = test {
-        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
         whenever(migrationService.shouldRetryPendingMigrationData(any())).thenReturn(false)
         val ordinaryAddress = "bcrt1qordinary"
         val addresses = listOf(
@@ -11589,7 +11587,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `background tag retry does not sweep new activities or restart the node`() = test {
-        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
         whenever(migrationService.needsPostMigrationSync()).thenReturn(false)
         whenever(migrationService.shouldRetryPendingMigrationData(any())).thenReturn(true)
         whenever(migrationService.canCleanupAfterMigration).thenReturn(false)
@@ -11605,7 +11602,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `sync events during migration backoff do not reapply metadata or rebuild payment history`() = test {
-        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
         whenever(migrationService.needsPostMigrationSync()).thenReturn(false)
         whenever(migrationService.shouldRetryPendingMigrationData(any())).thenReturn(false)
 
@@ -11622,7 +11618,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `migration completion rechecks pending channels after startup releases the lock`() = test {
-        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
         (lightningRepo.lightningState as MutableStateFlow<LightningState>).value =
             LightningState(nodeLifecycleState = NodeLifecycleState.Running)
         val startup = CompletableDeferred<Unit>()

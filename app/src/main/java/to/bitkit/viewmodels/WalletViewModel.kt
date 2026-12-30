@@ -12,7 +12,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -31,7 +30,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.ChannelDataMigration
-import org.lightningdevkit.ldknode.PeerDetails
 import to.bitkit.App
 import to.bitkit.R
 import to.bitkit.data.ConnectionRecoveryOwnerChanged
@@ -41,7 +39,6 @@ import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WalletResetRecovery
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
-import to.bitkit.ext.of
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.NodeLifecycleState
@@ -152,7 +149,6 @@ class WalletViewModel @Inject constructor(
     val isRNMigrationUnavailable = _isRNMigrationUnavailable.asStateFlow()
 
     val isShowingMigrationLoading: StateFlow<Boolean> = migrationService.isShowingMigrationLoading
-    val isRestoringFromRNRemoteBackup: StateFlow<Boolean> = migrationService.isRestoringFromRNRemoteBackup
     val isWiping: StateFlow<Boolean> = backupRepo.isWiping
 
     private val _restoreState = MutableStateFlow<RestoreState>(RestoreState.Initial)
@@ -554,14 +550,11 @@ class WalletViewModel @Inject constructor(
         }
     }
 
-    private suspend fun restoreFromBackup(
-        resumePendingWalletBackup: Boolean = false,
-        connectionSession: WalletConnectionRecovery.Session? = null,
-    ) {
+    private suspend fun restoreFromBackup(connectionSession: WalletConnectionRecovery.Session? = null) {
         if (connectionSession == null) {
             runSuspendCatching {
                 connectionRecovery.withCurrentWallet {
-                    restoreFromBackup(resumePendingWalletBackup, it)
+                    restoreFromBackup(it)
                 }
             }.onFailure {
                 Logger.error("Connection recovery restore admission failed", it, context = TAG)
@@ -574,20 +567,14 @@ class WalletViewModel @Inject constructor(
         if (!backupRestoreMutex.tryLock()) return
         val retryCount = _restoreState.value.backupRetryCount()
         _restoreState.update { RestoreState.InProgress.Metadata }
-        // An earlier try can have left it, and this one can be from VSS. A remote restore sets it again.
-        migrationService.setRestoringFromRNRemoteBackup(false)
         try {
             runSuspendCatching {
-                if (resumePendingWalletBackup) {
-                    backupRepo.performFullRestoreFromLatestBackup(
-                        onCacheRestored = walletRepo::loadFromCache,
-                        connectionSession = connectionSession,
-                    )
-                        .getOrThrow()
-                        .also { pubkyRepo.scheduleInitializationAfterRestore() }
-                } else {
-                    restoreFromMostRecentBackup(connectionSession)
-                }
+                backupRepo.performFullRestoreFromLatestBackup(
+                    onCacheRestored = walletRepo::loadFromCache,
+                    connectionSession = connectionSession,
+                )
+                    .getOrThrow()
+                    .also { pubkyRepo.scheduleInitializationAfterRestore() }
             }.onSuccess { failedCategories ->
                 _restoreState.update { RestoreState.Completed(failedCategories) }
                 restorePubkySwaps()
@@ -601,58 +588,6 @@ class WalletViewModel @Inject constructor(
             backupRepo.setRestorePending(false)
             backupRestoreMutex.unlock()
         }
-    }
-
-    private suspend fun restoreFromMostRecentBackup(
-        connectionSession: WalletConnectionRecovery.Session,
-    ): Set<BackupCategory> {
-        val (rnTimestamp, vssTimestamp) = coroutineScope {
-            val rn = async { migrationService.getRNRemoteBackupTimestamp() }
-            val vss = async { backupRepo.getLatestBackupTime() }
-            rn.await() to vss.await()
-        }
-
-        val shouldRestoreRN = when {
-            rnTimestamp == null -> false
-            vssTimestamp == null || vssTimestamp == 0uL -> true
-            else -> rnTimestamp >= vssTimestamp
-        }
-
-        val failedCategories = if (shouldRestoreRN) {
-            restoreFromRNRemoteBackup(connectionSession)
-        } else {
-            backupRepo.performFullRestoreFromLatestBackup(
-                onCacheRestored = walletRepo::loadFromCache,
-                connectionSession = connectionSession,
-            )
-                .getOrThrow()
-        }
-
-        pubkyRepo.scheduleInitializationAfterRestore()
-        return failedCategories
-    }
-
-    private suspend fun restoreFromRNRemoteBackup(
-        connectionSession: WalletConnectionRecovery.Session,
-    ): Set<BackupCategory> {
-        val legacyRestore = runSuspendCatching {
-            migrationService.restoreFromRNRemoteBackup()
-            walletRepo.loadFromCache()
-        }
-        if (legacyRestore.isSuccess) {
-            backupRepo.restoreUsdtRecoveryAfterLegacyMigration(connectionSession).getOrThrow()
-            return emptySet()
-        }
-        Logger.warn(
-            "RN remote backup restore failed, falling back to VSS",
-            legacyRestore.exceptionOrNull(),
-            context = TAG,
-        )
-        return backupRepo.performFullRestoreFromLatestBackup(
-            onCacheRestored = walletRepo::loadFromCache,
-            connectionSession = connectionSession,
-        )
-            .getOrThrow()
     }
 
     fun onRestoreContinue() {
@@ -728,7 +663,7 @@ class WalletViewModel @Inject constructor(
             }
             if (backupOnly || backupRepo.hasPendingWalletRestore()) {
                 backupRepo.setRestorePending(true)
-                restoreFromBackup(resumePendingWalletBackup = true, connectionSession = session)
+                restoreFromBackup(session)
                 if (_restoreState.value !is RestoreState.Completed) {
                     session.complete(revision)
                     // Restore failures carry their own required-state gate; optional profile work is not a node error.
@@ -910,13 +845,7 @@ class WalletViewModel @Inject constructor(
         val finished = withTimeoutOrNull(TIMEOUT_RESTORE_WAIT) {
             _restoreState.first { !it.isOngoing() }
         }
-        if (finished != null) return
-        if (migrationService.isRestoringFromRNRemoteBackup.value) {
-            Logger.warn("RN remote restore still running, waiting for channel state", context = TAG)
-            _restoreState.first { !it.isOngoing() }
-            return
-        }
-        Logger.warn("waitForRestoreIfNeeded timeout, proceeding anyway", context = TAG)
+        if (finished == null) Logger.warn("waitForRestoreIfNeeded timeout, proceeding anyway", context = TAG)
     }
 
     private fun buildChannelMigrationIfAvailable(): ChannelDataMigration? =
@@ -1005,7 +934,6 @@ class WalletViewModel @Inject constructor(
                     migrationService.consumePendingChannelMigration()
                 }
                 walletRepo.setWalletExistsState()
-                connectMigrationPeers()
                 walletRepo.syncBalances()
                 if (_restoreState.value.isIdle()) {
                     walletRepo.refreshBip21()
@@ -1027,18 +955,6 @@ class WalletViewModel @Inject constructor(
     private fun isAppOnScreen(): Boolean = App.currentActivity?.hasStartedActivity == true
 
     private var openedReceivePresentationId: String? = null
-
-    private suspend fun connectMigrationPeers() {
-        val peerUris = migrationService.tryFetchMigrationPeersFromBackup()
-        for (uri in peerUris) {
-            runCatching {
-                val peer = PeerDetails.of(uri)
-                lightningRepo.connectPeer(peer)
-            }.onFailure {
-                Logger.error("Failed to connect migration peer: $uri", it, context = TAG)
-            }
-        }
-    }
 
     fun stop() {
         if (!walletExists) return

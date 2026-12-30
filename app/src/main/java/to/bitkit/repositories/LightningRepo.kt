@@ -2067,12 +2067,6 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    suspend fun connectPeer(peer: PeerDetails): Result<Unit> = executeWhenNodeRunning("connectPeer") {
-        lightningService.connectPeer(peer).map {
-            syncState()
-        }
-    }
-
     /** Signs [message] with the node key as a Lightning signed message, zbase32 encoded. */
     suspend fun signMessage(message: String): Result<String> = executeWhenNodeRunning("signMessage") {
         runSuspendCatching { lightningService.sign(message) }

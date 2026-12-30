@@ -141,7 +141,6 @@ class RNMigrationRetryPersistenceTest : BaseUnitTest() {
             coreService,
             mock(),
             mock(),
-            mock(),
             store,
         )
     }

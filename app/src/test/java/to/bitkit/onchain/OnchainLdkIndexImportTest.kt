@@ -64,7 +64,6 @@ import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WalletState
 import to.bitkit.services.AppForeground
-import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
@@ -2462,7 +2461,6 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
         val walletRepo = mock<WalletRepo> { on { this.walletState } doReturn walletState }
         val lightningRepo = mock<LightningRepo> { on { isRecoveryMode } doReturn MutableStateFlow(false) }
         val backupRepo = mock<BackupRepo> { on { restoreInProgress } doReturn MutableStateFlow(false) }
-        val migration = mock<MigrationService> { on { isRestoringFromRNRemoteBackup } doReturn MutableStateFlow(false) }
         val network = mock<ConnectivityRepo> { on { isOnline } doReturn MutableStateFlow(ConnectivityState.CONNECTED) }
         val spark = mock<SparkRepo> { on { state } doReturn MutableStateFlow(SparkState()) }
         return OnchainWalletStarter(
@@ -2472,7 +2470,6 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
             walletRepo = { walletRepo },
             lightningRepo = { lightningRepo },
             backupRepo = { backupRepo },
-            migrationService = { migration },
             connectivityRepo = network,
             appForeground = AppForeground().also { it.set(true) },
             nodeServiceFgState = NodeServiceFgState(),
