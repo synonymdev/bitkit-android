@@ -14927,11 +14927,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `a wake whose read ends because another phone goes on finds the pause, so nobody tries again`() = test {
         stubWakeEnrollment()
         val stopped = report(stopped = true)
-        val reads = listOf<Pair<WalletPause?, () -> WalletReceiveReport>>(
-            WalletPause(1uL, 2uL) to { stopped },
-            null to { throw refusal("paused") },
+        val reads = listOf<Triple<WalletPause?, Boolean, () -> WalletReceiveReport>>(
+            Triple(WalletPause(1uL, 2uL), true, { stopped }),
+            Triple(null, true, { throw refusal("paused") }),
+            // One that only ended early is tried again.
+            Triple(null, false, { stopped }),
         )
-        for ((pause, read) in reads) {
+        for ((pause, isPaused, read) in reads) {
             val service = createSut(testDispatcher)
             val wallet = mock<NativeWallet>()
             whenever(wallet.paused()).thenReturn(pause)
@@ -14939,7 +14941,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
             assertNull(service.openForWake { wallet })
 
-            assertTrue(service.isPaused.value)
+            assertEquals(isPaused, service.isPaused.value)
             verifyBlocking(wallet, never()) { requests() }
         }
     }
