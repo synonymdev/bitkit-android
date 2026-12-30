@@ -88,11 +88,15 @@ class PaykitWalletStarter @Inject constructor(
 
     fun start() = start(scope)
 
-    /** The user opened the app: a wallet that failed to open tries again, and app approvals left open go on. */
+    /**
+     * The user opened the app: a wallet that failed to open tries again, and app approvals and a sign-in with Pubky
+     * Ring that were left open go on.
+     */
     fun onForeground() {
         isOnScreen.update { true }
         foregrounds.tryEmit(Unit)
         scope.launch { appsRepo.get().resumeIfDue() }
+        scope.launch { ringSignInRepo.get().onForeground() }
     }
 
     /** No screen of the app is left. */
