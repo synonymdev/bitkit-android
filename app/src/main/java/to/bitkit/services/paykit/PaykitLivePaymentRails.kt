@@ -49,6 +49,7 @@ import to.bitkit.ext.isDefiniteHardwarePreBroadcastFailure
 import to.bitkit.ext.isHardwareBroadcastNotSubmitted
 import to.bitkit.ext.isProvenHardwareRefusal
 import to.bitkit.ext.isSameAddress
+import to.bitkit.ext.limitComment
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.TransactionSpeed
@@ -136,7 +137,7 @@ class PaykitLivePaymentRails @Inject constructor(
 
         /** As much of [comment] as an LNURL-pay endpoint takes, null when it takes none. */
         fun acceptedComment(data: LnurlPayData, comment: String?): String? =
-            comment?.take(data.commentAllowed?.toInt() ?: 0)?.takeIf { it.isNotBlank() }
+            comment?.let(data::limitComment)?.takeIf { it.isNotBlank() }
 
         /**
          * Where the savings [send] in doubt stands, of which [candidateTxid] or a later try may have gone out. While

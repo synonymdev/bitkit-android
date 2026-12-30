@@ -273,7 +273,8 @@ fun SendConfirmScreen(
         autoPayContent = autoPayContent,
         onBack = onBack,
         onEvent = onEvent,
-        onClickAddTag = onClickAddTag,
+        // A released swipe pays with the tags on screen
+        onClickAddTag = { if (!isSwipeReleased) onClickAddTag() },
         onClickTag = onClickTag,
         onDismissRetainedSendWarning = { setLoading(false) },
         onSwipeRelease = { onSwipeRelease(uiState).also { isSwipeReleased = it } },

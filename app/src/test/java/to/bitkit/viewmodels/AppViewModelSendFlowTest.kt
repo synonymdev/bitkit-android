@@ -13961,17 +13961,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a comment that changes over a swipe is reviewed again`() = test {
+    fun `a comment or a tag that changes over a swipe is reviewed again`() = test {
         reviewCommentedLnurl()
-        swipeToPay()
-        advanceUntilIdle()
-
-        sut.setSendEvent(commentChange("other"))
-        assertEquals("other", sut.sendUiState.value.comment)
-        sut.sendEffect.test {
-            sut.setSendEvent(SendEvent.PayConfirmed)
+        for (change in listOf({ sut.setSendEvent(commentChange("other")) }, { sut.addTagToSelected("late") })) {
+            swipeToPay()
             advanceUntilIdle()
-            assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+            val swiped = sut.sendUiState.value
+
+            change()
+            assertNotEquals(swiped, sut.sendUiState.value)
+            sut.sendEffect.test {
+                sut.setSendEvent(SendEvent.PayConfirmed)
+                advanceUntilIdle()
+                assertEquals(SendEffect.ReviewAgain, expectMostRecentItem())
+            }
         }
 
         verifyBlocking(lightningRepo, never()) { fetchLnurlInvoice(any(), any(), anyOrNull()) }
