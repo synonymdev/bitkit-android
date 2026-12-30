@@ -1080,6 +1080,23 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `no allowance opens once they are switched off after it was read`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        listedAsks = listOf(allowance("4"))
+        val opened = mutableListOf<PaykitNextToOpen>()
+        val sut = presenter()
+        // On before and after the read, and off before it opens.
+        for ((key, asksBefore) in listOf(null to 3, "allowance:4" to 2)) {
+            key?.let(sut::open)
+            var asks = 0
+
+            sut.presentNext(areAllowancesOn = { asks++ < asksBefore }, { true }) { opened += it }
+        }
+
+        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.GoneOffer(PaykitOffer.Kind.ALLOWANCE)), opened)
+    }
+
+    @Test
     fun `a tapped offer waits for a wallet that closed, and a wipe doesn't wait for its read`() = test {
         val asked = allowance("4")
         var isOpen = true

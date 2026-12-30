@@ -449,6 +449,31 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an allowance isn't told once they are switched off after the read, and is once they are on again`() = test {
+        listed = emptyList()
+        offers = listOf(allowance("a"))
+        assertTrue(sut(WAKE).isSuccess)
+        offers = listOf(allowance("a"), allowance("b"), subscription("a"))
+        // The check asks for the notification permission again after the read.
+        var asks = 0
+        whenever(settingsStore.data).thenAnswer {
+            if (++asks == 2) areAllowancesOn.value = false
+            settings
+        }
+
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals("subscription:a", tapped(notifications.allNotifications.single()))
+        assertEquals(setOf("allowance:a", "subscription:a"), notifiedRequests.load(ALICE))
+
+        areAllowancesOn.value = true
+        assertTrue(sut(WAKE).isSuccess)
+        assertEquals(
+            setOf("subscription:a", "allowance:b"),
+            notifications.allNotifications.map(::tapped).toSet(),
+        )
+    }
+
+    @Test
     fun `an offer listed as over loses its alert though others can't be read`() = test {
         val ended = listOf(subscription("a"), allowance("a"))
         val waiting = listOf(subscription("b"), allowance("b"))

@@ -238,8 +238,10 @@ class PaymentRequestPresenter internal constructor(
             return false
         }
         return checkMutex.withLock {
+            // Allowances can be off since the read.
+            val isLeft = next !is PaykitNextToOpen.Allowance || areAllowancesOn()
             val isAnswered = canPresent() && answer()
-            if (isAnswered) present(next)
+            if (isAnswered) present(if (isLeft) next else PaykitNextToOpen.GoneOffer(kind))
             isAnswered
         }
     }
@@ -444,7 +446,14 @@ class PaymentRequestPresenter internal constructor(
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load Allowances", it, context = TAG)
                 return false
             }
-            return presentUnseen(asked, PaykitWalletBackup::presentedAllowances, { it.id }, PaykitNextToOpen::Allowance)
+            return presentUnseen(
+                asked,
+                PaykitWalletBackup::presentedAllowances,
+                { it.id },
+                PaykitNextToOpen::Allowance,
+                // They can be off since the read.
+                areStillAsked = areAllowancesOn,
+            )
         }
 
         suspend fun presentSubscription(recurring: List<PaykitIncomingRequest>): Boolean = presentUnseen(
@@ -459,6 +468,7 @@ class PaymentRequestPresenter internal constructor(
             shown: PaykitWalletBackup.(ByteArray) -> Set<String>,
             key: (T) -> String,
             toOpen: (T) -> PaykitNextToOpen,
+            areStillAsked: suspend () -> Boolean = { true },
         ): Boolean {
             if (asked.isEmpty() || isNotificationTapped()) return false
             val identity = PubkyPublicKeyFormat.toBytes(identity) ?: return false
@@ -470,7 +480,7 @@ class PaymentRequestPresenter internal constructor(
                 return false
             }
             val next = asked.firstOrNull { key(it) !in shownBefore } ?: return false
-            if (!canPresent()) return false
+            if (!areStillAsked() || !canPresent()) return false
             val isCurrent = synchronized(lock) { generation == started && requested == null }
             if (isCurrent) present(toOpen(next))
             return isCurrent

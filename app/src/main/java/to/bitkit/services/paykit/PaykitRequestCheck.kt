@@ -170,13 +170,14 @@ class PaykitRequestCheck @Inject constructor(
         val kept = notified.filter { isLeft(it, read.listed, offers) }.toSet()
         if (!settingsStore.data.first().notificationsGranted || !context.areNotificationsEnabled()) return
         notifyMutex.withLock {
+            // They can be off since the read. Then none waits.
+            val allowances = offers?.allowances?.takeIf { settingsStore.areAllowancesEnabled.first() }
+                ?: PaykitOfferList(PaykitOffer.Kind.ALLOWANCE)
             if (requests.isWalletPaused) return
             // Wiped, signed out or switched meanwhile: these are not the user's any more.
             if (generation != started || pubkyRepo.publicKey.value != identity || isOnScreen) return
             val new = PaymentRequestPresenter.unshown(incoming, known)
-            // While Allowances are off, none waits.
-            val offerLists = offers
-                ?.run { listOf(subscriptions, allowances ?: PaykitOfferList(PaykitOffer.Kind.ALLOWANCE)) }.orEmpty()
+            val offerLists = offers?.let { listOf(it.subscriptions, allowances) }.orEmpty()
             val newOffers = offerLists.flatMap { it.waiting }
                 .filter { it.key !in notified && it.key !in reviewed.orEmpty() }
             // A sign-out either clears these posts or gets here first and prevents them.
