@@ -437,6 +437,12 @@ class CacheStore internal constructor(
         store.updateData { if (isCurrent()) it.copy(knownChannelCount = count) else it }
     }
 
+    /** Keeps the node's ID, or forgets it with null, unless [isCurrent] says no, as after its wallet was wiped. */
+    suspend fun setNodeId(nodeId: String?, isCurrent: () -> Boolean = { true }) {
+        if (store.data.first().nodeId == nodeId) return
+        store.updateData { if (isCurrent()) it.copy(nodeId = nodeId) else it }
+    }
+
     /**
      * After a restore, keeps [paymentHashes], the node's pending and paid sends from its own list, once, and nothing
      * unless [isWalletCurrent], as [seedLdkSendHashes] does.
@@ -686,6 +692,12 @@ data class AppCacheData(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val ldkSendHashesCompleteAt: Long? = null,
+    /**
+     * The node's ID, which the recovery phrase sets, so it is known before the node runs. Null before it first ran and
+     * after a wipe. Written only when known, as the backup leaves it out.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val nodeId: String? = null,
 ) {
     fun isContactDetached(activityId: String, walletId: String): Boolean =
         scopedActivityId(walletId, activityId) in detachedActivityContacts
@@ -700,9 +712,9 @@ data class AppCacheData(
     /**
      * The cache without what only means something on this phone, which the backup leaves out and whose changes
      * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers, the
-     * number of channels, when the node's sends were complete and the deposits this install sent. The receive address
-     * stays, since a restore keeps it out of reuse, and so does the Spark withdrawal in flight, which a restored
-     * install needs to record and settle it.
+     * number of channels, when the node's sends were complete, the node's ID and the deposits this install sent. The
+     * receive address stays, since a restore keeps it out of reuse, and so does the Spark withdrawal in flight, which a
+     * restored install needs to record and settle it.
      */
     fun withoutDeviceOnlyFields() = copy(
         cachedRates = listOf(),
@@ -719,6 +731,7 @@ data class AppCacheData(
         sparkRestoredAt = null,
         knownChannelCount = null,
         ldkSendHashesCompleteAt = null,
+        nodeId = null,
     )
 
     fun resetBip21() = copy(bip21 = "", bolt11 = "", bolt11PaymentHash = "", onchainAddress = "")

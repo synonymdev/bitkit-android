@@ -2463,6 +2463,8 @@ class BackupRepo @Inject constructor(
                 sparkRestoredAt = restoredAt,
                 // A deposit's claim is followed by the install that sent it, never started again from a backup.
                 sparkSentDeposits = it.sparkSentDeposits,
+                // The node may have told it already, and tells it only once per launch.
+                nodeId = it.nodeId,
                 // The higher index of each wallet, so an exit never funds from an address an earlier one used.
                 sparkExitNextFundingIndexes = SparkExitMath.mergeFundingIndexes(
                     it.sparkExitNextFundingIndexes,
