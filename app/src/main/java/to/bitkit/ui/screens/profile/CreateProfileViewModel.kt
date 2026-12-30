@@ -103,17 +103,17 @@ class CreateProfileViewModel @Inject constructor(
     }
 
     private suspend fun checkForExistingProfile(publicKey: String, isSignedUp: Boolean) {
-        var holdsOnFailure = isSignedUp
-        if (!isSignedUp) {
+        // After a read that failed, a look could miss the record found before, so only a read ends the hold.
+        var holdsOnFailure = isSignedUp || _uiState.value.remoteLookupFailed
+        if (!holdsOnFailure) {
             val hasNoRecord = lookForNoRecord(publicKey)
             // A new pubky without a record has no profile to read.
             if (hasNoRecord == true) {
                 _uiState.update { it.copy(isLoading = false, remoteLookupFailed = false) }
                 return
             }
-            // A found record means the pubky has signed up. So does one found before, as a look that fails now
-            // doesn't tell there is none.
-            holdsOnFailure = hasNoRecord == false || _uiState.value.remoteLookupFailed
+            // A found record means the pubky has signed up.
+            holdsOnFailure = hasNoRecord == false
         }
         pubkyRepo.fetchRemoteProfile(publicKey)
             .onSuccess { profile ->
