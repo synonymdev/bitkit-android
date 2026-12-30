@@ -26,7 +26,12 @@ internal class UsdtEndpointTestWallet(dispatcher: CoroutineDispatcher) : AutoClo
     var derivationAvailable = true
     private val keychain = mock<Keychain>()
     private val native = mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt"))
-    val repo = UsdtRepo(UsdtService(keychain, mock()), CacheStore(InMemoryDataStore(AppCacheData())), dispatcher, WalletSessions())
+    val repo = UsdtRepo(
+        UsdtService(keychain, mock()),
+        CacheStore(InMemoryDataStore(AppCacheData())),
+        dispatcher,
+        WalletSessions(),
+    )
 
     init {
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenAnswer {

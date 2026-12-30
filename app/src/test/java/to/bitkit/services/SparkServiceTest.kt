@@ -87,7 +87,9 @@ class SparkServiceTest {
         store.withAccess(attempt, ProfileRemovalScope.WALLET_WIPE) { store.begin(attempt) }
         val sut = SparkService(keychain, store, mock())
 
-        assertIs<ProfileRemovalPending>(runCatching { WalletSessions().bound { sut.connect(0, isExiting = true) } }.exceptionOrNull())
+        val result = runCatching { WalletSessions().bound { sut.connect(0, isExiting = true) } }
+
+        assertIs<ProfileRemovalPending>(result.exceptionOrNull())
 
         assertFalse(sut.isConnected)
         verifyNoInteractions(keychain)

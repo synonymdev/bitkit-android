@@ -177,6 +177,7 @@ import kotlin.time.Instant
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
 class BackupRepoTest : BaseUnitTest() {
     private val walletSessions = WalletSessions()
+
     @get:Rule
     val tempFolder = TemporaryFolder()
 
