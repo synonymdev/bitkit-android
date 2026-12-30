@@ -561,7 +561,7 @@ class ActivityRepoTest : BaseUnitTest() {
             )
         }.thenReturn(emptyList())
 
-        whenever { lightningRepo.sync() }.thenReturn(Result.success(Unit))
+        whenever { lightningRepo.sync() }.thenReturn(Result.success(LightningRepo.SyncRun.Synced))
         whenever { lightningRepo.getPayments() }.thenReturn(Result.success(emptyList()))
 
         val result = sut.findActivityByPaymentId(

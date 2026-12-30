@@ -1498,14 +1498,20 @@ class SparkRepo @Inject constructor(
     /**
      * Moves the whole Spark balance to the on-chain [address], fees included, for Spending to Savings. Fails with
      * [SparkError.WithdrawalFeeChanged] when its fee is above [confirmedFeeSats], the fee the user confirmed, and with
-     * [SparkError.WithdrawalTooSmall] when what reaches [address] would be dust.
+     * [SparkError.WithdrawalTooSmall] when what reaches [address] would be dust. [onSend] is called right before the
+     * money goes out.
      */
-    suspend fun withdrawAll(address: String, confirmedFeeSats: ULong): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun withdrawAll(
+        address: String,
+        confirmedFeeSats: ULong,
+        onSend: suspend () -> Unit = {},
+    ): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
             ensureNotExiting()
             val prepared = prepareWithdrawAll(address)
             if (prepared.feeSats() > confirmedFeeSats) throw SparkError.WithdrawalFeeChanged()
             val payment = spending {
+                onSend()
                 // Preparing suspends, so an exit can start meanwhile.
                 ensureNotExiting()
                 sparkService.send(prepared.response)

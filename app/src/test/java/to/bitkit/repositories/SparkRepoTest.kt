@@ -3885,6 +3885,28 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal tells its caller right before spark sends it`() = test {
+        val steps = mutableListOf<String>()
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.getInfo() }.thenReturn(info(10_000uL))
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenAnswer {
+            steps += "quote"
+            withdrawal(expiresAt = now.epochSeconds.toULong() + 600uL)
+        }
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer {
+            steps += "send"
+            sentPayment(fees = 500)
+        }
+        val sut = createSut()
+
+        sut.withdrawAll(ADDRESS, confirmedFeeSats = 499uL) { steps += "tell" }
+        assertEquals(listOf("quote"), steps, "one refused for its fee isn't sent")
+
+        sut.withdrawAll(ADDRESS, confirmedFeeSats = 500uL) { steps += "tell" }.getOrThrow()
+        assertEquals(listOf("quote", "tell", "send"), steps)
+    }
+
+    @Test
     fun `a failed withdrawal keeps the balance shown while spark reads zero`() = test {
         whenever(sparkService.isConnected).thenReturn(true)
         whenever { sparkService.getInfo() }.thenReturn(info(10_000uL))
