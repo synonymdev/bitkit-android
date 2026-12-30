@@ -106,6 +106,19 @@ class PaykitReceiptsTest {
     }
 
     @Test
+    fun `a restored sent payment shows as sent beside a receipt here that failed`() = runTest {
+        sut.add("here", listOf("x", "y"))
+        val failed = mock<MessageDelivery.Failed>()
+        whenever(wallet.messageDelivery("here")).thenReturn(failed)
+        sut.refresh(wallet)
+
+        sut.restore(listOf("x"), listOf(PaykitReceipt(listOf("x", "z"), "there", PaykitReceiptStatus.UNKNOWN)))
+
+        assertEquals(mapOf("x" to PaykitReceiptStatus.SENT, "y" to PaykitReceiptStatus.FAILED), sut.statuses.first())
+        assertEquals(listOf("x"), sut.sent().filter { it.status == PaykitReceiptStatus.SENT }.flatMap { it.payments })
+    }
+
+    @Test
     fun `a backup that knows an unknown receipt as sent shows it as sent`() = runTest {
         sut.add("by-message", listOf("one"))
         sut.add("by-payment", listOf("two"))

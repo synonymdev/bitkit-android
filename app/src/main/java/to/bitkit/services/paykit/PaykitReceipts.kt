@@ -143,8 +143,11 @@ class PaykitReceipts internal constructor(
             if (receipt.status != PaykitReceiptStatus.UNKNOWN || !wasSent) return@map receipt
             receipt.copy(status = PaykitReceiptStatus.SENT)
         }
-        // A payment listed as sent stays so beside an unknown receipt that it paid in part, which shows no line.
-        val shown = all.filter { it.status != PaykitReceiptStatus.UNKNOWN }
+        // A payment listed as sent stays so beside a receipt that it paid in part and that isn't known as sent.
+        val shown = all.filter {
+            it.status == PaykitReceiptStatus.SENT ||
+                it.status != PaykitReceiptStatus.UNKNOWN && restored.containsAll(it.payments)
+        }
         val rest = restored - shown.flatMapTo(mutableSetOf()) { it.payments }
         if (rest.isEmpty()) all else all + PaykitReceipt(rest, status = PaykitReceiptStatus.SENT)
     }
