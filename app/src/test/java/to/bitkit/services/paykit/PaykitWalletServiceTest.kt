@@ -15809,7 +15809,39 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
         verifyBlocking(reminders) { removeEnded(check { assertEquals(listOf(false), it.map { it.isRenewing }) }) }
         verify(requestNotifications).removeSettled(setOf(duePayment), emptyList())
+
+        // They go by the subscriptions alone.
+        whenever(wallet.requests()).thenReturn(requestList(complete = false))
+        assertNull(sut.openForWake { wallet })
+        verify(requestNotifications, times(2)).removeSettled(setOf(duePayment), emptyList())
         verifyBlocking(reminders, never()) { reschedule(any()) }
+    }
+
+    @Test
+    fun `a wake that can't read the subscriptions in time isn't done, and the next one removes the reminders`() = test {
+        stubWakeEnrollment()
+        val wallet = mock<NativeWallet>()
+        val report = report()
+        whenever(wallet.receive()).thenReturn(report)
+        whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+        whenever(wallet.requests()).thenReturn(requestList())
+        whenever(settingsStore.areAllowancesEnabled).thenReturn(MutableStateFlow(false))
+        val duePayment = PaykitIncomingRequest.key(cancelledSubscription().id, BillingPeriod(1uL, 2uL))
+        whenever(requestNotifications.posted()).thenReturn(setOf(duePayment))
+        var takes = PaykitWakeRead.REST_TIMEOUT + 1.seconds
+        whenever(wallet.recurringRequests()).doSuspendableAnswer {
+            delay(takes)
+            recurringRequestList(cancelledSubscription())
+        }
+        val service = createSut(testDispatcher)
+
+        assertEquals(false, service.openForWake { wallet }?.offers?.hasAll)
+        verify(requestNotifications, never()).removeSettled(any(), any())
+
+        takes = 0.seconds
+        assertEquals(true, service.openForWake { wallet }?.offers?.hasAll)
+        verify(requestNotifications).removeSettled(setOf(duePayment), emptyList())
+        verifyBlocking(reminders) { removeEnded(any()) }
     }
 
     private fun deferred(): WalletEvent {
@@ -16080,7 +16112,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             delay(PaykitWakeRead.REST_TIMEOUT * 2)
             requestList()
         }
-        // Read for the reminders first.
         whenever(wallet.recurringRequests()).doSuspendableAnswer { awaitCancellation() }
         whenever(settingsStore.areAllowancesEnabled).thenReturn(MutableStateFlow(true))
         whenever(allowances.listed(wallet)).doSuspendableAnswer {

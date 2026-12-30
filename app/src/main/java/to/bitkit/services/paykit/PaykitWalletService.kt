@@ -1525,15 +1525,21 @@ class PaykitWalletService @Inject constructor(
         return false
     }
 
-    // The next open schedules the others. A subscription that can be missing keeps its own.
-    private suspend fun removeEndedReminders(wallet: NativeWallet) = runSuspendCatching {
+    // The subscriptions, null while they can't be read. A wallet that is open for a wake alone removes the reminders of
+    // what ended with them, and the next open schedules the others.
+    private suspend fun subscriptionsOnWake(wallet: NativeWallet): RecurringRequestList? {
         val posted = requestNotifications.posted().filter(PaykitIncomingRequest::isPeriod).toSet()
-        val list = kindOnWake("subscriptions") { wallet.recurringRequests().whole(wallet) }
-        if (list == null || list.leftOut != 0uL) return@runSuspendCatching
-        val requests = list.received(nowMillis())
-        reminders.get().removeEnded(requests)
-        requestNotifications.removeSettled(posted, requests.allDuePayments())
-    }.onFailure { Logger.warn("Failed to remove ended reminders: '${describe(it)}'", context = TAG) }
+        val list = kindOnWake("subscriptions") { wallet.recurringRequests().whole(wallet) } ?: return null
+        // A subscription that can be missing keeps its own.
+        if (wallet === wakeWallet && list.leftOut == 0uL) removeEndedReminders(list.received(nowMillis()), posted)
+        return list
+    }
+
+    private suspend fun removeEndedReminders(requests: List<PaykitIncomingRequest>, posted: Set<String>) =
+        runSuspendCatching {
+            reminders.get().removeEnded(requests)
+            requestNotifications.removeSettled(posted, requests.allDuePayments())
+        }.onFailure { Logger.warn("Failed to remove ended reminders: '${describe(it)}'", context = TAG) }
 
     private fun RecurringRequestList.received(nowMs: Long): List<PaykitIncomingRequest> =
         entries.mapNotNull { request ->
@@ -1555,10 +1561,16 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    private suspend fun readOnWake(wallet: NativeWallet): PaykitWakeRead? =
-        runSuspendCatching {
+    private suspend fun readOnWake(wallet: NativeWallet): PaykitWakeRead? {
+        var isRead = false
+        val read = runSuspendCatching {
             PaykitWakeRead.inTime(
-                requests = { requestsOnWake(wallet) },
+                requests = {
+                    isRead = receiveForWake(wallet)
+                    // Its requests are the other phone's to answer. A read that ended early may be due to that, too.
+                    if (checkPause(wallet)) isRead = false
+                    if (isRead) requestsOnWake(wallet) else null
+                },
                 unpaid = { unpaidOnWake(wallet, it) },
                 offers = { offersOnWake(wallet) },
             )
@@ -1566,12 +1578,12 @@ class PaykitWalletService @Inject constructor(
             if (isFromPause(it)) pause()
             Logger.warn("Failed to read Paykit for a wake: '${describe(it)}'", context = TAG)
         }.getOrNull()
+        // The reminders of what ended go without the requests as well.
+        if (read == null && isRead) runSuspendCatching { subscriptionsOnWake(wallet) }
+        return read
+    }
 
-    private suspend fun requestsOnWake(wallet: NativeWallet): PaykitWakeRead? {
-        val isRead = receiveForWake(wallet)
-        // Its requests are the other phone's to answer. A read that ended early may be due to that, too.
-        if (checkPause(wallet) || !isRead) return null
-        removeEndedReminders(wallet)
+    private suspend fun requestsOnWake(wallet: NativeWallet): PaykitWakeRead {
         val blocked = blockedOn(wallet)
         val nowMs = nowMillis()
         val list = wallet.requests().whole(wallet)
@@ -1621,7 +1633,7 @@ class PaykitWalletService @Inject constructor(
      * read.
      */
     suspend fun offersOnWake(wallet: NativeWallet): PaykitWakeOffers? = runSuspendCatching {
-        val recurring = kindOnWake("subscriptions") { wallet.recurringRequests().whole(wallet) }
+        val recurring = subscriptionsOnWake(wallet)
         val listed = PaykitListedAllowances.whileOn({ settingsStore.areAllowancesEnabled.first() }) {
             kindOnWake("Allowances") { allowances.get().listed(wallet) }
                 ?: PaykitListedAllowances(emptyList(), hasAll = false)
