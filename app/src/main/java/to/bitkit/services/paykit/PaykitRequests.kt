@@ -914,8 +914,11 @@ data class PaykitSentRequest(
         },
     )
 
-    /** With what [other], the same request from a wallet backup, knows and this one lacks. */
-    fun filledFrom(other: PaykitSentRequest): PaykitSentRequest {
+    /**
+     * With what [other], the same request from a wallet backup, knows and this one lacks. [receiptPayments] is what the
+     * payment of the receipt it then has is known by.
+     */
+    fun filledFrom(other: PaykitSentRequest, receiptPayments: List<String> = emptyList()): PaykitSentRequest {
         val isUnclear = isSendUnclear && other.requestHash != null
         val isPaidUnknown = paidAtMs == null && status != Status.PAID && other.status == Status.PAID
         // The one that says what paid the request, a receipt first. Paykit's record may not be on this phone to say so,
@@ -923,6 +926,9 @@ data class PaykitSentRequest(
         val paid = if (receiptMsgId == null && (isPaidUnknown || other.receiptMsgId != null)) other else this
         // A restored one has no message on this phone that says how its send ended.
         val isOpen = status == Status.REQUESTED || status == Status.SENDING && msgId == null
+        // Over another one, the transfer that the receipt's payments name.
+        val named = listOfNotNull(usdtReceived, other.usdtReceived)
+            .firstOrNull { it.transfer.lowercase() in receiptPayments }
         return copy(
             requestHash = if (isUnclear) other.requestHash else requestHash,
             status = when {
@@ -934,7 +940,7 @@ data class PaykitSentRequest(
             paidWith = if (isPaidUnknown) other.paidWith else paidWith,
             paidAtMs = if (isPaidUnknown) other.paidAtMs else paidAtMs,
             receiptMsgId = paid.receiptMsgId,
-            usdtReceived = paid.usdtReceived
+            usdtReceived = named ?: paid.usdtReceived
                 ?: (usdtReceived ?: other.usdtReceived).takeIf { receiptMsgId == other.receiptMsgId },
         )
     }

@@ -3340,15 +3340,24 @@ class PaykitWalletRequests internal constructor(
         val order = orders.firstOrNull { it.id == backedUp.id || hash != null && it.requestHash == hash }
             // Or this phone doesn't know that it went out.
             ?: orders.filter { hash != null && it.isSendUnclear && it.hasCarriedTermsOf(backedUp) }.singleOrNull()
-        // One transfer shows with one request only: the one it was credited to.
-        val holders = orders.filter {
-            it !== order && it.usdtReceived != null && it.usdtReceived.transfer == backedUp.usdtReceived?.transfer
+        // One transfer shows with one request only: the one it was credited to, which the receipt that names it says.
+        val transfer = backedUp.usdtReceived?.transfer
+        val holders = orders.filter { it !== order && it.usdtReceived != null && it.usdtReceived.transfer == transfer }
+        val isNamed = transfer != null && isNamedByReceipt(backedUp, transfer)
+        val isHeld = transfer != null && holders.any {
+            isNamedByReceipt(it, transfer) || !isNamed && (backedUp.receiptMsgId == null || it.receiptMsgId != null)
         }
-        val isHeld = holders.any { backedUp.receiptMsgId == null || it.receiptMsgId != null }
         val copy = if (isHeld) backedUp.copy(usdtReceived = null) else backedUp
         val others = if (isHeld) orders else orders.map { if (it in holders) it.copy(usdtReceived = null) else it }
-        return if (order == null) others + copy else others.map { if (it === order) it.filledFrom(copy) else it }
+        if (order == null) return others + copy
+        // The receipt the request has once filled.
+        val payments = (order.receiptMsgId ?: copy.receiptMsgId)?.let(receipts::payments).orEmpty()
+        return others.map { if (it === order) it.filledFrom(copy, payments) else it }
     }
+
+    // Whether the receipt of [order] says that [transfer] paid it.
+    private fun isNamedByReceipt(order: PaykitSentRequest, transfer: String): Boolean =
+        order.receiptMsgId?.let { transfer.lowercase() in receipts.payments(it) } == true
 
     // The other phone can have listed it from Paykit's record, which has the note as it was carried.
     private fun PaykitSentRequest.hasCarriedTermsOf(other: PaykitSentRequest): Boolean =
@@ -4069,14 +4078,23 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    // It stays with the first request whose proof names it, as one transfer never shows with two. A paid request keeps
-    // what paid it, whatever an older proof names.
+    // It stays with the first request whose proof names it, as one transfer never shows with two, unless only this
+    // one's receipt names it. A paid request keeps what paid it, whatever an older proof names, and takes only the one
+    // its receipt names, which it can lack after a restore.
     private fun keepUncredited(received: PaykitUsdtReceived, hash: String, wallet: NativeWallet): Boolean =
         mutateOrders(wallet) { orders ->
-            if (orders.any { it.usdtReceived?.transfer == received.transfer }) return@mutateOrders orders
+            val order = orders.firstOrNull { it.requestHash == hash } ?: return@mutateOrders orders
+            val isNamed = isNamedByReceipt(order, received.transfer)
+            val isOpen = order.receiptMsgId == null && order.status != PaykitSentRequest.Status.PAID
+            if (!isNamed && !isOpen) return@mutateOrders orders
+            val holders = orders.filter { it !== order && it.usdtReceived?.transfer == received.transfer }
+            if (holders.any { !isNamed || isNamedByReceipt(it, received.transfer) }) return@mutateOrders orders
             orders.map {
-                val isOpen = it.receiptMsgId == null && it.status != PaykitSentRequest.Status.PAID
-                if (it.requestHash == hash && isOpen) it.copy(usdtReceived = received) else it
+                when {
+                    it === order -> it.copy(usdtReceived = received)
+                    it in holders -> it.copy(usdtReceived = null)
+                    else -> it
+                }
             }
         }
 
