@@ -4607,6 +4607,32 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an open node send that a spark send finds after a restart ends by the node's word`() = test {
+        startNodeForTesting()
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.PENDING)))
+
+        assertIs<PaymentPendingException>(sut.payInvoice("h", 1_000uL).exceptionOrNull())
+
+        assertTrue(sut.canNodeStillPay("h"))
+        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
+        assertEquals("h", assertIs<Event.PaymentFailed>(sut.settledSparkSendEvent("h")).paymentHash)
+        verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `an open node send listed while spark prepares its invoice ends by the node's word`() = test {
+        holdNodeListing()
+        launchWhileNodeStarts()
+        stubSparkSend(whilePreparing = { listNodeSend(PaymentStatus.PENDING) })
+
+        val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) { true }
+
+        assertIs<PaymentPendingException>(payment.exceptionOrNull())
+        assertTrue(sut.canNodeStillPay("bolt11"))
+    }
+
+    @Test
     fun `a late channel failure never fails a spark retry of the invoice`() = test {
         val onEvent = startNodeAndCaptureEvents()
         val events = mutableListOf<Event>()

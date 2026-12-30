@@ -2364,8 +2364,8 @@ class LightningRepo @Inject constructor(
                     )
                 }
                 ?.let {
-                    // The node paid it, so its caller settles from the node's payment, as its event already fired.
-                    if (it is EarlierSend.Paid) recordSendRail(it.paymentHash, LightningRail.Ldk)
+                    // The node has it, also from before a restart, so its caller settles from the node's payment.
+                    recordSendRail(it.paymentHash, LightningRail.Ldk)
                     return it.toResult()
                 }
             var isAdmitted = false
@@ -2582,8 +2582,12 @@ class LightningRepo @Inject constructor(
      * The refusal of [recheck] in place of Spark's answer that it was told not to send. A pending answer stays, as
      * then a repeat was refused, and the try before it may have gone out.
      */
-    private fun Result<PaymentId>.orRefusalOf(recheck: NodeRecheck): Result<PaymentId> =
-        recheck.refusal?.takeIf { exceptionOrNull() !is PaymentPendingException }?.let { Result.failure(it) } ?: this
+    private fun Result<PaymentId>.orRefusalOf(recheck: NodeRecheck): Result<PaymentId> {
+        val refusal = recheck.refusal?.takeIf { exceptionOrNull() !is PaymentPendingException } ?: return this
+        // The node has a send of it, so its caller settles from the node's payment.
+        if (refusal is PaymentPendingException) recordSendRail(refusal.paymentHash, LightningRail.Ldk)
+        return Result.failure(refusal)
+    }
 
     private suspend fun settledSparkSendOutcome(
         paymentHash: String,
