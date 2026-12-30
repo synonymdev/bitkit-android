@@ -6,10 +6,12 @@ import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -346,6 +348,8 @@ class CreateProfileViewModelTest : BaseUnitTest() {
 
     @Test
     fun `save should still create a new pubky when the lookup fails before sign-up`() = test {
+        whenever(pubkyRepo.prepareSignUp(any()))
+            .thenReturn(Result.failure(CreateProfileTestAppError("no relay")))
         whenever(pubkyRepo.fetchRemoteProfile(any()))
             .thenReturn(Result.failure(CreateProfileTestAppError("no homeserver")))
         whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull()))
@@ -452,6 +456,80 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(pubkyRepo, times(2)).prepareSignUp(any())
+    }
+
+    @Test
+    fun `a new pubky with a record that can't be read is held until the profile is read`() = test {
+        clearInvocations(pubkyRepo)
+        // The second look fails, which doesn't undo what the first one found.
+        whenever(pubkyRepo.prepareSignUp(any()))
+            .thenReturn(Result.success(false), Result.failure(CreateProfileTestAppError("no relay")))
+        whenever(pubkyRepo.fetchRemoteProfile(any()))
+            .thenReturn(Result.failure(CreateProfileTestAppError("timeout")))
+        val toasts = mutableListOf<Toast>()
+        val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        sut = createPage()
+        sut.onNameChange("Alice")
+        advanceUntilIdle()
+
+        repeat(2) {
+            sut.save()
+            advanceUntilIdle()
+        }
+
+        verify(pubkyRepo, times(3)).prepareSignUp("pubkyalice")
+        verify(pubkyRepo, times(3)).fetchRemoteProfile("pubkyalice")
+        verify(pubkyRepo, never()).createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull())
+        assertTrue(sut.uiState.value.remoteLookupFailed)
+        assertEquals("Error", toasts.last().title)
+
+        toastJob.cancel()
+    }
+
+    @Test
+    fun `an answer that comes after the page was left is discarded`() = test {
+        clearInvocations(pubkyRepo)
+        val answered = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.prepareSignUp(any())).doSuspendableAnswer {
+            withContext(NonCancellable) { answered.await() }
+            Result.success(true)
+        }
+        val store = ViewModelStore()
+        store.put("page", createPage())
+        advanceUntilIdle()
+        store.clear()
+        verify(pubkyRepo).discardPreparedSignUp()
+
+        answered.complete(Unit)
+        advanceUntilIdle()
+
+        verify(pubkyRepo, times(2)).discardPreparedSignUp()
+    }
+
+    @Test
+    fun `a renewal that answers after the profile was saved is discarded`() = test {
+        clearInvocations(pubkyRepo)
+        val renewed = CompletableDeferred<Unit>()
+        var looks = 0
+        whenever(pubkyRepo.prepareSignUp(any())).doSuspendableAnswer {
+            if (++looks > 1) renewed.await()
+            Result.success(true)
+        }
+        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull()))
+            .thenReturn(Result.success(Unit))
+        sut = createPage()
+        advanceUntilIdle()
+        advanceTimeBy(CreateProfileViewModel.LOOK_RENEW_AFTER)
+        sut.onNameChange("Alice")
+        advanceUntilIdle()
+        sut.save()
+        advanceUntilIdle()
+        verify(pubkyRepo).discardPreparedSignUp()
+
+        renewed.complete(Unit)
+        advanceUntilIdle()
+
+        verify(pubkyRepo, times(2)).discardPreparedSignUp()
     }
 
     @Test

@@ -56,6 +56,9 @@ class CreateProfileViewModel @Inject constructor(
     // When the look that found no record answered, until the answer is renewed once.
     private var foundNoRecordAt: Instant? = null
 
+    // Once the profile is created or the page is left, no answer of a look is kept: a sign-up link could still use it.
+    private var isDone = false
+
     // The pubky that was signed in when the page opened, or null for the wallet's own one when none was. The page looks
     // up and creates a profile for no other one, also once Android restored it.
     private val openedFor: String? = if (OPENED_FOR_KEY in savedStateHandle) {
@@ -100,10 +103,17 @@ class CreateProfileViewModel @Inject constructor(
     }
 
     private suspend fun checkForExistingProfile(publicKey: String, isSignedUp: Boolean) {
-        // A new pubky without a record has no profile to read.
-        if (!isSignedUp && hasNoRecord(publicKey)) {
-            _uiState.update { it.copy(isLoading = false, remoteLookupFailed = false) }
-            return
+        var holdsOnFailure = isSignedUp
+        if (!isSignedUp) {
+            val hasNoRecord = lookForNoRecord(publicKey)
+            // A new pubky without a record has no profile to read.
+            if (hasNoRecord == true) {
+                _uiState.update { it.copy(isLoading = false, remoteLookupFailed = false) }
+                return
+            }
+            // A found record means the pubky has signed up. So does one found before, as a look that fails now
+            // doesn't tell there is none.
+            holdsOnFailure = hasNoRecord == false || _uiState.value.remoteLookupFailed
         }
         pubkyRepo.fetchRemoteProfile(publicKey)
             .onSuccess { profile ->
@@ -126,7 +136,7 @@ class CreateProfileViewModel @Inject constructor(
                 }
             }
             .onFailure { error ->
-                if (!isSignedUp) {
+                if (!holdsOnFailure) {
                     Logger.debug("No existing remote profile found for '$publicKey'", context = TAG)
                     _uiState.update { it.copy(isLoading = false) }
                     return@onFailure
@@ -141,12 +151,18 @@ class CreateProfileViewModel @Inject constructor(
             }
     }
 
-    private suspend fun hasNoRecord(publicKey: String): Boolean {
+    private suspend fun lookForNoRecord(publicKey: String): Boolean? {
         foundNoRecordAt = null
-        val hasNone = pubkyRepo.prepareSignUp(publicKey).getOrDefault(false)
+        val hasNone = lookAhead(publicKey).getOrNull()
         // The minute the sign-up takes the answer for begins with the answer.
-        if (hasNone) foundNoRecordAt = clock.now()
+        if (hasNone == true) foundNoRecordAt = clock.now()
         return hasNone
+    }
+
+    private suspend fun lookAhead(publicKey: String): Result<Boolean> = try {
+        pubkyRepo.prepareSignUp(publicKey)
+    } finally {
+        if (isDone) pubkyRepo.discardPreparedSignUp()
     }
 
     /** Looks once more when the answer got old while the user still types. */
@@ -158,10 +174,13 @@ class CreateProfileViewModel @Inject constructor(
         val age = clock.now() - foundAt
         if (state.isSaving || age in Duration.ZERO..<LOOK_RENEW_AFTER) return
         foundNoRecordAt = null
-        viewModelScope.launch { pubkyRepo.prepareSignUp(publicKey) }
+        viewModelScope.launch { lookAhead(publicKey) }
     }
 
-    override fun onCleared() {
+    override fun onCleared() = discardLook()
+
+    private fun discardLook() {
+        isDone = true
         pubkyRepo.discardPreparedSignUp()
     }
 
@@ -290,6 +309,7 @@ class CreateProfileViewModel @Inject constructor(
     }
 
     private suspend fun completeCreate() {
+        discardLook()
         publicPaykitRepo.enableForNewProfile()
             .onFailure { Logger.warn("Failed to enable public payments for new profile", it, context = TAG) }
         _effects.emit(CreateProfileEffect.CreateSuccess)
