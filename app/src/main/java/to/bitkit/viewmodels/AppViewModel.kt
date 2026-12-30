@@ -131,6 +131,7 @@ import to.bitkit.ext.hasOneAmount
 import to.bitkit.ext.isFixedAmount
 import to.bitkit.ext.isHwUserCancellation
 import to.bitkit.ext.isNodeUnavailable
+import to.bitkit.ext.limitComment
 import to.bitkit.ext.maxSendableSat
 import to.bitkit.ext.maxWithdrawableSat
 import to.bitkit.ext.minSendableSat
@@ -9747,10 +9748,8 @@ data class SendUiState(
         get() = lnurl is LnurlParams.LnurlPay && payMethod == SendMethod.LIGHTNING
 
     /** [comment], cut to the length its LNURL takes. */
-    fun limitComment(comment: String): String {
-        val limit = (lnurl as? LnurlParams.LnurlPay)?.data?.commentAllowed ?: 0u
-        return comment.take(limit.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt())
-    }
+    fun limitComment(comment: String): String =
+        (lnurl as? LnurlParams.LnurlPay)?.data?.limitComment(comment).orEmpty()
 
     val awaitsSparkMaxFee: Boolean
         get() = isAmountlessLightningInvoice && pendingSparkMaxInvoice != null &&
