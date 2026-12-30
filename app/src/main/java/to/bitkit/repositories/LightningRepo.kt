@@ -2104,7 +2104,7 @@ class LightningRepo @Inject constructor(
         amountSats: ULong?,
         isContactEndpoint: Boolean,
         // Goes by what the channels hold now, not at the last sync: a payment brings inbound with no channel event.
-        channels: List<ChannelDetails> = getChannels() ?: _lightningState.value.channels,
+        channels: List<ChannelDetails> = getChannels().orEmpty(),
     ): Boolean {
         val readyChannels = channels.filter { it.isChannelReady }
         val neededSats = amountSats?.takeIf { it > 0uL } ?: AMOUNTLESS_NODE_INBOUND_SATS.takeIf { isContactEndpoint }

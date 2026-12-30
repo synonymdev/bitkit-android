@@ -5439,6 +5439,18 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice asked of a stopping node goes to spark, not by the channels it had`() = test {
+        startNodeForTesting()
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        readyChannelWithInbound(50_000uL)
+        whenever(lightningService.channels).thenReturn(null)
+        whenever(sparkRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success("spark"))
+
+        assertEquals("spark", sut.createInvoice(20_000uL, "test").getOrThrow())
+        assertEquals("spark", sut.createInvoiceMsats(1_000_000uL, "withdraw").getOrThrow())
+    }
+
+    @Test
     fun `spark invoice is made at once while the node starts`() = test {
         sut.setInitNodeLifecycleState()
         whenever(sparkRepo.canReceive()).thenReturn(true)
