@@ -6781,6 +6781,7 @@ class PaykitWalletRequestsTest {
         val listed = mutableListOf(request(1, OneTimeRequestStatus.OPEN))
         whenever(wallet.requests()).doSuspendableAnswer { requestList(*listed.toTypedArray()) }
         val told = changesSeen()
+
         // As a look at what to open and the feed's start do.
         suspend fun look() = withoutPaidWith { sut.recurringForLists().requests + sut.incomingRead().requests }
         assertEquals(1, look().size)
