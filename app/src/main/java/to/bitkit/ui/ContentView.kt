@@ -948,13 +948,12 @@ fun ContentView(
                         currentSheet,
                         currentRoute,
                     ) {
-                        val canNavigate = currentSheet == null &&
-                            currentDestination?.hasRoute<Routes.CreateProfile>() != true
                         if (pubkyProfileSetupNavigation.shouldNavigate(
                                 isEnabled = isPaykitEnabled,
                                 isPending = isPubkyProfileSetupPending,
                                 isAuthenticated = isProfileAuthenticated,
-                                canNavigate = canNavigate,
+                                canNavigate = currentSheet == null,
+                                isOpen = currentDestination?.hasRoute<Routes.CreateProfile>() == true,
                             )
                         ) {
                             navController.navigateTo(Routes.CreateProfile)
@@ -1031,11 +1030,14 @@ internal class PubkyProfileSetupNavigation {
         isPending: Boolean,
         isAuthenticated: Boolean,
         canNavigate: Boolean,
+        isOpen: Boolean,
     ): Boolean {
         if (!isPending) {
             didResume = false
             return false
         }
+        // Whatever opened it, leaving it doesn't open it again.
+        if (isOpen) didResume = true
         if (didResume) return false
         if (!isEnabled || !isAuthenticated || !canNavigate) return false
         didResume = true

@@ -30,6 +30,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.repositories.UsdtDisableError
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
@@ -42,6 +43,7 @@ class SettingsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settingsStore: SettingsStore,
     private val pubkyRepo: PubkyRepo,
+    ringSignInRepo: RingSignInRepo,
     private val widgetsStore: WidgetsStore,
     private val widgetsRepo: WidgetsRepo,
     private val usdtPreferences: UsdtPreferencesRepo,
@@ -162,7 +164,11 @@ class SettingsViewModel @Inject constructor(
     val hasSeenProfileIntro = settingsStore.data.map { it.hasSeenProfileIntro }
         .asStateFlow(initialValue = false)
 
-    val isPubkyProfileSetupPending = settingsStore.isPubkyProfileSetupPending
+    /** Whether the signed-in pubky has a profile to set up, which waits until its sign-in through Ring is decided. */
+    val isPubkyProfileSetupPending = combine(
+        settingsStore.isPubkyProfileSetupPending,
+        ringSignInRepo.isSignInUndecided,
+    ) { isPending, isUndecided -> isPending && !isUndecided }
         .asStateFlow(initialValue = false)
 
     fun setHasSeenProfileIntro(value: Boolean) {

@@ -208,22 +208,30 @@ class ContentViewTest {
     fun `pending profile opens once and rearms after completion or cold start`() {
         val navigation = PubkyProfileSetupNavigation()
 
-        assertTrue(navigation.shouldNavigate(true, true, true, true))
-        assertFalse(navigation.shouldNavigate(true, true, true, false))
-        assertFalse(navigation.shouldNavigate(true, true, true, true))
-        assertFalse(navigation.shouldNavigate(true, false, true, true))
-        assertTrue(navigation.shouldNavigate(true, true, true, true))
-        assertTrue(PubkyProfileSetupNavigation().shouldNavigate(true, true, true, true))
+        assertTrue(navigation.shouldNavigate(true, true, true, true, isOpen = false))
+        assertFalse(navigation.shouldNavigate(true, true, true, true, isOpen = true))
+        assertFalse(navigation.shouldNavigate(true, true, true, true, isOpen = false))
+        assertFalse(navigation.shouldNavigate(true, false, true, true, isOpen = false))
+        assertTrue(navigation.shouldNavigate(true, true, true, true, isOpen = false))
+        assertTrue(PubkyProfileSetupNavigation().shouldNavigate(true, true, true, true, isOpen = false))
+    }
+
+    @Test
+    fun `pending profile doesn't open again after leaving a page something else opened`() {
+        val navigation = PubkyProfileSetupNavigation()
+
+        assertFalse(navigation.shouldNavigate(true, true, true, true, isOpen = true))
+        assertFalse(navigation.shouldNavigate(true, true, true, true, isOpen = false))
     }
 
     @Test
     fun `pending profile waits for auth feature and sheet gates`() {
         val navigation = PubkyProfileSetupNavigation()
 
-        assertFalse(navigation.shouldNavigate(false, true, true, true))
-        assertFalse(navigation.shouldNavigate(true, true, false, true))
-        assertFalse(navigation.shouldNavigate(true, true, true, false))
-        assertTrue(navigation.shouldNavigate(true, true, true, true))
+        assertFalse(navigation.shouldNavigate(false, true, true, true, isOpen = false))
+        assertFalse(navigation.shouldNavigate(true, true, false, true, isOpen = false))
+        assertFalse(navigation.shouldNavigate(true, true, true, false, isOpen = false))
+        assertTrue(navigation.shouldNavigate(true, true, true, true, isOpen = false))
     }
 
     @Test

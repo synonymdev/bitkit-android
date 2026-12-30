@@ -24,6 +24,7 @@ import to.bitkit.data.WatchLinkGate
 import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.WidgetsStore
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.test.BaseUnitTest
@@ -38,6 +39,9 @@ class SettingsViewModelTest : BaseUnitTest() {
     private val context = mock<Context>()
     private val settingsStore = mock<SettingsStore>()
     private val pubkyRepo = mock<PubkyRepo>()
+    private val ringSignInRepo = mock<RingSignInRepo>()
+    private val isSignInUndecided = MutableStateFlow(false)
+    private val isProfileSetupPending = MutableStateFlow(false)
     private val widgetsStore = mock<WidgetsStore>()
     private val widgetsRepo = mock<WidgetsRepo>()
     private val usdtEnabled = MutableStateFlow(false)
@@ -56,7 +60,8 @@ class SettingsViewModelTest : BaseUnitTest() {
         whenever(settingsStore.isPaykitEnabled).thenReturn(isPaykitEnabled)
         whenever(settingsStore.isPaykitSwitchOn).thenReturn(MutableStateFlow(true))
         whenever(settingsStore.isWatchLinkEnabled).thenReturn(flowOf(true))
-        whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(MutableStateFlow(false))
+        whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(isProfileSetupPending)
+        whenever(ringSignInRepo.isSignInUndecided).thenReturn(isSignInUndecided)
         whenever { settingsStore.update(any()) }.thenAnswer {
             val transform = it.getArgument<(SettingsData) -> SettingsData>(0)
             settingsData.value = transform(settingsData.value)
@@ -69,6 +74,21 @@ class SettingsViewModelTest : BaseUnitTest() {
         whenever(settingsStore.areAllowancesEnabled).thenReturn(flowOf(true))
 
         sut = createViewModel()
+    }
+
+    @Test
+    fun `a profile to set up waits until the sign-in through ring is decided`() = test {
+        isSignInUndecided.value = true
+        isProfileSetupPending.value = true
+
+        sut.isPubkyProfileSetupPending.test {
+            assertFalse(awaitItem())
+            advanceUntilIdle()
+            expectNoEvents()
+            isSignInUndecided.value = false
+            assertTrue(awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 
     @Test
@@ -172,6 +192,7 @@ class SettingsViewModelTest : BaseUnitTest() {
         context = context,
         settingsStore = settingsStore,
         pubkyRepo = pubkyRepo,
+        ringSignInRepo = ringSignInRepo,
         widgetsStore = widgetsStore,
         widgetsRepo = widgetsRepo,
         usdtPreferences = usdtPreferences,

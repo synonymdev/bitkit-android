@@ -212,7 +212,19 @@ class RingSignInRepoTest : BaseUnitTest() {
 
     @Test
     fun `an identity ring manages is signed in only once ring approved bitkit`() = test {
-        whenever(paykitWalletService.start()).thenReturn(true)
+        val undecided = mutableListOf<Boolean>()
+        whenever(pubkyRepo.adoptRingIdentity(eq(PUBKY), any())).doSuspendableAnswer {
+            undecided += sut.isSignInUndecided.value
+            Result.success(true)
+        }
+        whenever(paykitWalletService.start()).thenAnswer {
+            undecided += sut.isSignInUndecided.value
+            true
+        }
+        whenever(pubkyRepo.abandonRingIdentity(adopted)).doSuspendableAnswer {
+            undecided += sut.isSignInUndecided.value
+            Result.success(true)
+        }
 
         val result = async { sut.signIn(PUBKY) }
         runCurrent()
@@ -222,6 +234,8 @@ class RingSignInRepoTest : BaseUnitTest() {
             verify(pubkyRepo).abandonRingIdentity(adopted)
             verify(sharedPubkyClient).openRing(LINK)
         }
+        assertEquals(listOf(true, true, true), undecided)
+        assertFalse(sut.isSignInUndecided.value)
         verify(pubkyRepo, times(1)).adoptRingIdentity(any(), any())
         // The adoption Ring took back leaves the identity's Paykit v0.1 endpoints to its other devices.
         verify(pubkyRepo, never()).completeRingAdoption()
@@ -234,6 +248,8 @@ class RingSignInRepoTest : BaseUnitTest() {
         verify(pubkyRepo).completeRingAdoption()
         verify(paykitWalletService).startIfInUse()
         assertFalse(sut.isWaitingForRing.value)
+        // Ring approved the second one, so it is decided from its start.
+        assertEquals(listOf(true, true, true, false), undecided)
     }
 
     @Test

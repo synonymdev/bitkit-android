@@ -73,6 +73,11 @@ class RingSignInRepo @Inject constructor(
     /** Whether [signIn] or [retryPaykitWallet] opened Ring and waits for its approval. */
     val isWaitingForRing: StateFlow<Boolean> = _isWaitingForRing.asStateFlow()
 
+    private val _isSignInUndecided = MutableStateFlow(false)
+
+    /** Whether [signIn] signed in with a pubky it signs out again if Ring has to approve Bitkit for it first. */
+    val isSignInUndecided: StateFlow<Boolean> = _isSignInUndecided.asStateFlow()
+
     /**
      * Signs in with [pubky], as [PubkyRepo.adoptRingIdentity] does, and answers whether it has a profile, or null when
      * the user cancelled in Ring or the sign-in ended meanwhile, as in a wipe. A caller that stops waiting for Ring
@@ -103,8 +108,13 @@ class RingSignInRepo @Inject constructor(
                 // Once Ring is known to have to approve Bitkit, only that signs in, never the key it shares.
                 if (!ringSignIn.isOpenFor(pubky) && !paykitWalletService.needsApproval(pubky)) {
                     ringSignIn.cancel()
-                    val hasProfile = pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow()
-                    val isLeftToRing = leaveToRing() ?: return@inTurn null
+                    _isSignInUndecided.update { true }
+                    val (hasProfile, isLeftToRing) = try {
+                        pubkyRepo.adoptRingIdentity(pubky, knownProfile).getOrThrow() to leaveToRing()
+                    } finally {
+                        _isSignInUndecided.update { false }
+                    }
+                    if (isLeftToRing == null) return@inTurn null
                     if (!isLeftToRing) {
                         pubkyRepo.completeRingAdoption()
                         return@inTurn hasProfile

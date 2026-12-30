@@ -35,6 +35,7 @@ import to.bitkit.repositories.OnchainSendAttemptStore
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.PendingPaymentRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.services.paykit.PaykitSavingsRetry
@@ -68,6 +69,8 @@ class SendPendingObservationDeviceTest {
     @Inject lateinit var settingsStore: SettingsStore
 
     @Inject lateinit var pubkyRepo: PubkyRepo
+
+    @Inject lateinit var ringSignInRepo: RingSignInRepo
 
     @Inject lateinit var widgetsStore: WidgetsStore
 
@@ -121,6 +124,7 @@ class SendPendingObservationDeviceTest {
                 context,
                 settingsStore,
                 pubkyRepo,
+                ringSignInRepo,
                 widgetsStore,
                 widgetsRepo,
                 usdtPreferences,
