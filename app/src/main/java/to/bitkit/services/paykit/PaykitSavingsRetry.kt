@@ -47,8 +47,8 @@ class PaykitSavingsRetry @Inject constructor(
 
     /**
      * The last check of a retry of [attempt], which runs right before the broadcast as the first send's does: the
-     * request can end, or the wallet be paused or closed, while the transaction waits for the node. Throws when the
-     * request can't be read.
+     * request can end, or the wallet be paused or closed, while the transaction waits for the node. It reads the
+     * request anew, as a feed read still under way ends the reviewed one only later. Throws when it can't be read.
      */
     suspend fun submissionCheck(attempt: OnchainSendAttempt): suspend () -> Unit {
         val attemptId = attempt.paykitAttemptId ?: return {}
@@ -59,8 +59,10 @@ class PaykitSavingsRetry @Inject constructor(
             requests.review(request(it, isLastCheck = true) ?: throw OnchainSendBlockedError(attempt))
         }
         return {
+            val isOpen = isOpen(attempt, isLastCheck = true)
+            // Last, as the wallet can close or pause, or the request end, during that read.
             val hasEnded = reviewed != null && (reviewed.refusal != null || !isWalletOpen())
-            if (requests.isWalletPaused || hasEnded) throw OnchainSendBlockedError(attempt)
+            if (!isOpen || requests.isWalletPaused || hasEnded) throw OnchainSendBlockedError(attempt)
         }
     }
 
@@ -76,25 +78,39 @@ class PaykitSavingsRetry @Inject constructor(
      */
     private suspend fun isOpen(attempt: OnchainSendAttempt, isLastCheck: Boolean): Boolean {
         if (attempt.releaseApproved || requests.isWalletPaused) return false
-        val payment = attempt.paykitAttemptId?.let { runCatching { requests.journal.attempt(it) }.getOrNull() }
-        if (payment?.state != PaykitMethodAttempt.State.SUBMITTING) return false
+        val payment = undecided(attempt) ?: return false
         val paysFor = payment.paysFor ?: return true
-        val request = request(paysFor, isLastCheck)
-        return request != null && request.expiresAtMs?.let { it <= nowMillis(clock) } != true
+        val request = request(paysFor, isLastCheck) ?: return false
+        // Again, as it can be decided during that read.
+        return request.expiresAtMs?.let { it <= nowMillis(clock) } != true && undecided(attempt) != null
     }
+
+    private fun undecided(attempt: OnchainSendAttempt): PaykitMethodAttempt? =
+        attempt.paykitAttemptId?.let { runCatching { requests.journal.attempt(it) }.getOrNull() }
+            ?.takeIf { it.state == PaykitMethodAttempt.State.SUBMITTING }
 
     /**
      * The request, or the due Billing Period of one, that [paysFor] names, unless Paykit pays nothing of it: it is
      * over, its record contradicts itself or can't be read now, or its payee is blocked. The lists keep those a payment
      * may have gone out for. They are read anew for the [isLastCheck] before it goes out: a read of the feed still
-     * under way can have brought its end since the last time. The offer, checked again and again, goes by what was read
-     * last.
+     * under way can have brought its end since the last time, and brings it between two calls of this read as well. The
+     * offer, checked again and again, goes by what was read last.
      */
     private suspend fun request(paysFor: String, isLastCheck: Boolean): PaykitIncomingRequest? = runSuspendCatching {
-        if (isLastCheck) requests.expireReads()
+        if (!isLastCheck) return@runSuspendCatching listed(paysFor)
+        var request: PaykitIncomingRequest?
+        do {
+            requests.expireReads()
+            val asked = requests.timesExpired
+            request = listed(paysFor)
+        } while (requests.timesExpired != asked)
+        request
+    }.getOrNull()
+
+    private suspend fun listed(paysFor: String): PaykitIncomingRequest? {
         val isPeriod = PaykitIncomingRequest.isPeriod(paysFor)
         val listed = if (isPeriod) requests.duePayments() else requests.incomingRequests()
-        listed.firstOrNull { it.key == paysFor && !it.isOver && !it.isContradictory && !it.isUnread }
+        return listed.firstOrNull { it.key == paysFor && !it.isOver && !it.isContradictory && !it.isUnread }
             ?.takeUnless { requests.isPayeeBlocked(it) }
-    }.getOrNull()
+    }
 }

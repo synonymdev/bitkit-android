@@ -2916,11 +2916,12 @@ class PaykitWalletRequestsTest {
         var listed = { open }
         doAnswer { listed() }.whenever(wallet).requests()
         val failed = { throw WalletException.RetryLater(failure("store_busy")) }
-        for ((name, check) in retry.lastChecks(send)) {
+        for ((name, prepare) in retry.lastChecks(send)) {
             for ((brought, goesOut) in listOf({ canceled } to false, { open } to true, failed to false)) {
                 listed = { open }
                 sut.notifyChanged()
                 assertTrue(retry.isOffered(send))
+                val check = prepare()
 
                 read {
                     listed = brought
@@ -2931,6 +2932,36 @@ class PaykitWalletRequestsTest {
             }
         }
     }
+
+    @Test
+    fun `a payment stays here when a feed read ends its request while the last check still asks for its payee`() =
+        runTest {
+            val retry = PaykitSavingsRetry(sut, mock(), mock(), Clock.System)
+            val send = refusedPaykitSend("attempt")
+            val open = request(1, OneTimeRequestStatus.MAY_BE_PAID)
+            paysInDoubt(open)
+            val report = receiveReport()
+            doReturn(report).whenever(wallet).receive()
+            for ((name, prepare) in retry.lastChecks(send)) {
+                var listed = requestList(open)
+                var isListed = false
+                doAnswer {
+                    isListed = true
+                    listed
+                }.whenever(wallet).requests()
+                val check = prepare()
+                isListed = false
+                doSuspendableAnswer {
+                    if (isListed && listed.entries.single() == open) {
+                        listed = requestList(request(1, OneTimeRequestStatus.CANCELLED))
+                        sut.receive(wallet)
+                    }
+                    emptyList<ByteArray>()
+                }.whenever(wallet).blockedCounterparties()
+
+                assertFailsWith<OnchainSendBlockedError>(name) { check() }
+            }
+        }
 
     @Test
     fun `a payment offered again stays here once its payee is blocked`() = runTest {
