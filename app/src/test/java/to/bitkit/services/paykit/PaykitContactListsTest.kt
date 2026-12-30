@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Before
@@ -158,8 +159,9 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
     private var isInvoiceFailing = false
 
-    /** Which of the invoices asked for fail, counted from one. */
+    /** Which of the invoices asked for fail, counted from one, and which of those made have no route hints. */
     private val failingInvoices = mutableSetOf<Int>()
+    private val hintlessInvoices = mutableSetOf<String>()
     private var askedInvoices = 0
 
     /** What happens before an invoice is made. */
@@ -287,7 +289,8 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         val hop = RouteHintHop("node", SCID, 0u, null, null, RoutingFees(0u, 0u))
         return mock {
             on { paymentHash() } doReturn bolt11.replace("invoice", "HASH")
-            on { routeHints() } doReturn if (hasRouteHints) listOf(listOf(hop)) else emptyList()
+            on { routeHints() } doReturn
+                if (hasRouteHints && bolt11 !in hintlessInvoices) listOf(listOf(hop)) else emptyList()
             on { secondsSinceEpoch() } doReturn now.epochSeconds.toULong()
             on { expiryTimeSeconds() } doReturn EXPIRY_SECONDS
         }
@@ -545,6 +548,35 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(sut.hasListsToWithdraw("01"), "The next sign-in takes them back")
         sut.withdrawAll(wallet)
         verify(wallet).queueLists(withdrawing(ALICE, BOB))
+        assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
+    fun `an invoice still being made as a sign-out takes all lists back ends in no list`() = test {
+        val wallet = wallet()
+        var invoice = CompletableDeferred<Unit>()
+        onInvoice = { invoice.await() }
+        open(wallet = wallet)
+
+        sut.withdrawAll(wallet)
+        invoice.complete(Unit)
+        runCurrent()
+        assertEquals(1, askedInvoices)
+        assertEquals(0, addresses)
+
+        // Nor does one being added.
+        peers.clear()
+        invoice = CompletableDeferred()
+        sut.contactsSaving(wallet, listOf(BOB))
+        sut.contactSaved(wallet, BOB)
+        runCurrent()
+        sut.withdrawAll(wallet)
+        invoice.complete(Unit)
+        runCurrent()
+
+        assertEquals(2, askedInvoices)
+        assertEquals(0, addresses)
+        assertEquals(emptyList(), seen())
         assertFalse(sut.hasListsToWithdraw("01"))
     }
 
@@ -1219,6 +1251,67 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         read()
 
         assertEquals(listOf(ALICE to list(2)), seen())
+    }
+
+    @Test
+    fun `spark makes four invoices at a time, and the node one`() = test {
+        manyContacts()
+        for ((isSpark, atOnce) in listOf(true to 4, false to 1)) {
+            goesToSpark = isSpark
+            var making = 0
+            var most = 0
+            onInvoice = {
+                most = maxOf(most, ++making)
+                delay(1.seconds)
+                making--
+            }
+            folder.root.resolve("contact-lists.json").delete()
+
+            val following = open(createSut())
+            advanceTimeBy(1.hours)
+
+            assertEquals(peers.size, seen().size)
+            assertEquals(atOnce, most)
+            close(following)
+        }
+    }
+
+    @Test
+    fun `an invoice that fails keeps the ones made beside it, and no more are asked for`() = test {
+        val contacts = manyContacts()
+        goesToSpark = true
+        failingInvoices += 2
+
+        open()
+
+        assertEquals(contacts.take(4) - contacts[1], seen().map { it.first })
+        assertEquals(4, askedInvoices)
+        assertEquals(3, addresses)
+        read()
+        assertEquals((contacts - contacts.take(4).toSet() + contacts[1]).toSet(), seen().map { it.first }.toSet())
+    }
+
+    @Test
+    fun `one invoice without route hints leaves the next lists theirs when others beside it had some`() = test {
+        peers += (4..10).map { n -> AllowedPeer(ByteArray(32) { n.toByte() }, kept = true, reply = null) }
+        goesToSpark = true
+        hintlessInvoices += "invoice4"
+
+        open()
+
+        assertEquals(List(8) { if (it == 3) 1 else 2 }, seen().map { (_, endpoints) -> endpoints.size })
+    }
+
+    @Test
+    fun `a removal waits for no invoice still being made, and takes no address for the contact`() = test {
+        val wallet = wallet()
+        onInvoice = { awaitCancellation() }
+        val following = open(wallet = wallet)
+
+        withTimeoutOrNull(1.seconds) { sut.removing(wallet, ALICE) { peers.clear() } } ?: error("It waited")
+
+        close(following)
+        assertEquals(0, addresses)
     }
 
     @Test
@@ -2821,7 +2914,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a list being made as a deletion of all contacts begins is taken back and never sent`() = test {
+    fun `an invoice being made as a deletion of all contacts begins ends in no list`() = test {
         val wallet = wallet()
         val answer = CompletableDeferred<Unit>()
         whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).doSuspendableAnswer {
@@ -2838,7 +2931,7 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         deletion.join()
         runCurrent()
 
-        assertEquals(1, steps.count { it == "withdraw" })
+        assertEquals(0, addresses)
         assertEquals(emptyList(), seen())
     }
 
