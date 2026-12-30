@@ -1,6 +1,7 @@
 package to.bitkit.ui.screens.profile
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -137,6 +138,30 @@ class CreateProfileViewModelTest : BaseUnitTest() {
 
         assertEquals(listOf<CreateProfileEffect>(CreateProfileEffect.CreateSuccess), effects)
         verify(pubkyRepo, times(2)).createIdentity(any(), any(), any(), any(), anyOrNull())
+
+        effectsJob.cancel()
+    }
+
+    @Test
+    fun `save works again after it was cancelled at its end`() = test {
+        whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
+        var isCancelled = true
+        whenever { publicPaykitRepo.enableForNewProfile() }.doSuspendableAnswer {
+            if (isCancelled) throw CancellationException("cancelled")
+            Result.success(Unit)
+        }
+        val effects = mutableListOf<CreateProfileEffect>()
+        val effectsJob = launch { sut.effects.collect { effects.add(it) } }
+
+        sut.save()
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isSaving)
+        assertTrue(effects.isEmpty())
+        isCancelled = false
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals(listOf<CreateProfileEffect>(CreateProfileEffect.CreateSuccess), effects)
 
         effectsJob.cancel()
     }

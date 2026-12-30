@@ -195,42 +195,49 @@ class CreateProfileViewModel @Inject constructor(
         // Set before the launch and kept until the outcome is out, so a second tap can't create or navigate again.
         _uiState.update { it.copy(isSaving = true) }
         viewModelScope.launch {
-            val state = _uiState.value
-            pubkyRepo.createIdentity(
-                name = state.name,
-                bio = state.bio,
-                links = state.links.map { PubkyProfileLink(label = it.label, url = it.url) },
-                tags = state.tags,
-                avatarBytes = state.avatarBytes,
-            ).onSuccess {
-                completeCreate()
-            }.onFailure {
-                if (it is PubkyProfileTagsNotSavedError) {
-                    ToastEventBus.send(
-                        type = Toast.ToastType.ERROR,
-                        title = context.getString(R.string.profile__edit_tags_error),
-                    )
-                    completeCreate()
-                    return@onFailure
-                }
-                if (it == PubkyContactError.SignInChanged) {
-                    Logger.info("Stopped creating the profile after the Pubky sign-in ended", context = TAG)
-                    return@onFailure
-                }
-                Logger.error("Failed to create identity", it, context = TAG)
-                val changed = it is PubkyProfileChangedError
+            try {
+                createProfile()
+            } finally {
+                _uiState.update { it.copy(isSaving = false) }
+            }
+        }
+    }
+
+    private suspend fun createProfile() {
+        val state = _uiState.value
+        pubkyRepo.createIdentity(
+            name = state.name,
+            bio = state.bio,
+            links = state.links.map { PubkyProfileLink(label = it.label, url = it.url) },
+            tags = state.tags,
+            avatarBytes = state.avatarBytes,
+        ).onSuccess {
+            completeCreate()
+        }.onFailure {
+            if (it is PubkyProfileTagsNotSavedError) {
                 ToastEventBus.send(
                     type = Toast.ToastType.ERROR,
-                    title = context.getString(R.string.profile__create_error),
-                    description = if (changed) {
-                        context.getString(R.string.profile__edit_changed_error)
-                    } else {
-                        it.toastDescription(context)
-                    },
+                    title = context.getString(R.string.profile__edit_tags_error),
                 )
-                if (changed) deriveAndCheckRemote()
+                completeCreate()
+                return@onFailure
             }
-            _uiState.update { it.copy(isSaving = false) }
+            if (it == PubkyContactError.SignInChanged) {
+                Logger.info("Stopped creating the profile after the Pubky sign-in ended", context = TAG)
+                return@onFailure
+            }
+            Logger.error("Failed to create identity", it, context = TAG)
+            val changed = it is PubkyProfileChangedError
+            ToastEventBus.send(
+                type = Toast.ToastType.ERROR,
+                title = context.getString(R.string.profile__create_error),
+                description = if (changed) {
+                    context.getString(R.string.profile__edit_changed_error)
+                } else {
+                    it.toastDescription(context)
+                },
+            )
+            if (changed) deriveAndCheckRemote()
         }
     }
 

@@ -6721,9 +6721,12 @@ class PubkyRepoTest : BaseUnitTest() {
         // The second try's empty answer is final.
         stubProfileReads(VALID_CONTACT_KEY_B, { throw TestAppError("Network error") }, { null })
 
-        val fetched = sut.fetchContactProfile(VALID_CONTACT_KEY_B)
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_B).isSuccess)
 
-        assertEquals(PubkyProfile.placeholder(VALID_CONTACT_KEY_B), fetched.getOrNull())
+        assertEquals(
+            setOf("Alice", placeholderName(VALID_CONTACT_KEY_B)),
+            sut.contacts.value.map { it.name }.toSet(),
+        )
         verify(pubkyService, times(2)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)
     }
 
@@ -6735,7 +6738,8 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(sut.addContact(VALID_CONTACT_KEY_A).isSuccess)
 
-        assertEquals(listOf(placeholderName(VALID_CONTACT_KEY_A)), sut.contacts.value.map { it.name })
+        assertEquals(listOf(PubkyProfile.placeholder(VALID_CONTACT_KEY_A)), sut.contacts.value)
+        verify(paykitWalletService).keepContacts(eq(listOf(VALID_CONTACT_KEY_A)), any())
         assertEquals(startedAt, testScheduler.currentTime)
         verify(pubkyService, times(1)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
         verify(pubkyService, times(1)).fetchBitkitProfileCopy(VALID_CONTACT_KEY_A)
