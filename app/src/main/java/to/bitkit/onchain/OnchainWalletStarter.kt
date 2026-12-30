@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.async.appScope
+import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.keychain.Keychain
@@ -99,6 +100,7 @@ class OnchainWalletStarter @Inject constructor(
     private val appForeground: AppForeground,
     private val nodeServiceFgState: NodeServiceFgState,
     private val keychain: Keychain,
+    private val profileRemovalStore: ProfileRemovalStore,
     private val settingsStore: SettingsStore,
     private val watchOnlyAccountStore: WatchOnlyAccountStore,
     private val watchOnlyAccountRepo: Provider<WatchOnlyAccountRepo>,
@@ -254,7 +256,7 @@ class OnchainWalletStarter @Inject constructor(
         withContext(lane) { openOrJoin(walletIndex) }?.join()
     }
 
-    private fun openOrJoin(walletIndex: Int): Job? {
+    private suspend fun openOrJoin(walletIndex: Int): Job? {
         if (isGateUp()) return null
         val running = opening?.takeIf { it.isActive }
         if (running != null && openingSession == session) return running
@@ -277,6 +279,8 @@ class OnchainWalletStarter @Inject constructor(
             if (wallet.openWalletIndex != walletIndex) openMovingAside(walletIndex)
         }
         if (openedIn != session) return
+        // The wipe ended this open, and the end of the wipe asks for the next one
+        if (result.isFailure && (isGateUp() || openedIn != session)) return
         result.onSuccess { onOpened() }.onFailure { onOpenFailed(walletIndex, it) }
     }
 
@@ -302,8 +306,6 @@ class OnchainWalletStarter @Inject constructor(
     }
 
     private fun onOpenFailed(walletIndex: Int, error: Throwable) {
-        // The wipe ended this open, and the end of the wipe asks for the next one
-        if (isGateUp()) return
         if (error is WalletBackupRestorePendingError) {
             // Not a fault of the wallet: it opens once that restore ended
             Logger.info("Waiting for a pending restore to open on-chain wallet '$walletIndex'", context = TAG)
@@ -346,9 +348,13 @@ class OnchainWalletStarter @Inject constructor(
 
     private fun walletExists(): Boolean = walletRepo.get().walletState.value.walletExists
 
-    // Nothing before the start either: its caller decides that the savings are in this wallet
-    private fun isGateUp(): Boolean =
-        !isStarted.get() || isWiping || isRecoveryMode || keychain.isWipePendingOrUnreadable()
+    // Nothing before the start either: its caller decides that the savings are in this wallet. A reset that is pending
+    // or cannot be read keeps the wallet closed, as it does the node. What can change while that is read comes after it.
+    private suspend fun isGateUp(): Boolean = !isStarted.get() || !isWalletAvailable() ||
+        isWiping || isRecoveryMode || keychain.isWipePendingOrUnreadable()
+
+    private suspend fun isWalletAvailable(): Boolean =
+        runSuspendCatching { profileRemovalStore.requireWalletAvailable() }.isSuccess
 
     private fun endSession() {
         session++
@@ -639,7 +645,7 @@ class OnchainWalletStarter @Inject constructor(
         requestAt = timeSource.markNow()
     }
 
-    private fun syncOrJoin(reason: OnchainSyncReason): Deferred<Result<Unit>> {
+    private suspend fun syncOrJoin(reason: OnchainSyncReason): Deferred<Result<Unit>> {
         if (isGateUp()) return CompletableDeferred(Result.failure(OnchainWalletNotOpen()))
         if (readiness.state.value.isScanRunning) return CompletableDeferred(Result.failure(OnchainScanRunning()))
         val running = syncing?.takeIf { it.isActive }

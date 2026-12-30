@@ -25,6 +25,8 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.ProfileRemovalScope
+import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchOnlyAccountStore
@@ -61,6 +63,7 @@ import kotlin.time.ExperimentalTime
 @OptIn(ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     private companion object {
+        const val RESET = "00000000-0000-0000-0000-000000000001"
         const val OTHER_SERVER = "tcp://other:50001"
         val DONE = OnchainWalletFacts(
             syncedOnce = true,
@@ -106,6 +109,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
     private val foreground = AppForeground()
     private val nodeService = NodeServiceFgState()
     private val keychain = mock<Keychain>()
+    private val profileRemoval = ProfileRemovalStore.inMemoryForTesting()
     private val settings = MutableStateFlow(SettingsData(addressTypesToMonitor = listOf("nativeSegwit")))
     private val settingsStore = mock<SettingsStore> { on { data } doReturn settings }
     private val watchOnlyAccountStore = mock<WatchOnlyAccountStore>()
@@ -139,6 +143,7 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
             appForeground = foreground,
             nodeServiceFgState = nodeService,
             keychain = keychain,
+            profileRemovalStore = profileRemoval,
             settingsStore = settingsStore,
             watchOnlyAccountStore = watchOnlyAccountStore,
             watchOnlyAccountRepo = { watchOnlyAccountRepo },
@@ -396,6 +401,48 @@ class OnchainWalletStarterTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.setWiping(false)
         settle()
         assertEquals(0, openIndex)
+    }
+
+    @Test
+    fun `nothing opens or syncs while a reset is pending, and the end of the reset opens`() = starterTest {
+        profileRemoval.withAccess(RESET, ProfileRemovalScope.WALLET_WIPE) { profileRemoval.begin(RESET) }
+        givenStarted()
+
+        sut.ensureOpen()
+        sut.retry()
+        assertIs<OnchainWalletNotOpen>(sut.sync(OnchainSyncReason.PULL_TO_REFRESH).exceptionOrNull())
+        advance(5.minutes)
+        assertEquals(emptyList(), calls)
+
+        sut.setWiping(true)
+        profileRemoval.withAccess(RESET, ProfileRemovalScope.WALLET_WIPE) { profileRemoval.complete(RESET) }
+        sut.setWiping(false)
+        settle()
+        assertEquals(1, count("open"))
+        assertTrue(count("sync") > 0)
+    }
+
+    @Test
+    fun `an open wallet neither syncs nor scans while a reset is pending`() = starterTest {
+        givenStarted()
+        calls.clear()
+        facts = OWING
+        profileRemoval.withAccess(RESET, ProfileRemovalScope.WALLET_WIPE) { profileRemoval.begin(RESET) }
+
+        assertIs<OnchainWalletNotOpen>(sut.sync(OnchainSyncReason.PULL_TO_REFRESH).exceptionOrNull())
+        assertFalse(sut.isHistoryComplete())
+        advance(5.minutes)
+
+        assertEquals(emptyList(), calls)
+    }
+
+    @Test
+    fun `the removal of a profile alone holds nothing back`() = starterTest {
+        profileRemoval.withAccess(RESET, ProfileRemovalScope.PROFILE) { profileRemoval.begin(RESET) }
+        givenStarted()
+
+        assertEquals(1, count("open"))
+        assertTrue(count("sync") > 0)
     }
 
     @Test

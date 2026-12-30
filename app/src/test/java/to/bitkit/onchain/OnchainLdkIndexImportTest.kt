@@ -48,6 +48,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchOnlyAccountStore
@@ -2477,6 +2478,7 @@ class OnchainLdkIndexImportTest : BaseUnitTest() {
             appForeground = AppForeground().also { it.set(true) },
             nodeServiceFgState = NodeServiceFgState(),
             keychain = keychain,
+            profileRemovalStore = ProfileRemovalStore.inMemoryForTesting(),
             settingsStore = settingsStore,
             watchOnlyAccountStore = watchOnlyAccountStore,
             watchOnlyAccountRepo = { mock() },
