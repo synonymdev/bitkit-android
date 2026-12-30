@@ -4539,6 +4539,31 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed node send settles nothing when spark sends a retry of it while it is asked for alone`() = test {
+        startNodeForTesting()
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        whenever(lightningService.listPayments()).thenReturn(emptyList())
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("h")
+        assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
+        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        stubSparkSendRecords()
+        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
+            check(it.getArgument<suspend () -> Boolean>(4)())
+            recordSparkSend()
+            Result.failure(PaymentPendingException("h"))
+        }
+        // The retry is out and its call has returned before the look-up of the earlier attempt answers.
+        whenever(lightningService.paidSend("h")).doSuspendableAnswer {
+            assertIs<PaymentPendingException>(sut.payInvoice("h", 1_000uL).exceptionOrNull())
+            null
+        }
+
+        assertNull(sut.settledSparkSendEvent("h"))
+        assertTrue(sut.isSparkSend("h"))
+    }
+
+    @Test
     fun `a failed node send is left to its event when the caller can still get it`() = test {
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))

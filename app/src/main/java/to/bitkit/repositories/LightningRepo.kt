@@ -4004,14 +4004,14 @@ class LightningRepo @Inject constructor(
         }
 
     private suspend fun settledNodeSendEvent(paymentHash: String, includeFailure: Boolean): Event? {
-        // Asked alone first: the list of all payments waits for a wallet sync.
-        lightningService.paidSend(paymentHash)?.let { return it.toPaidEvent(it.kind as PaymentKind.Bolt11) }
         val key = paymentHash.lowercase()
         // Read before the row too, so a retry that ends while it is read still counts as live. The marks come first,
         // so a send they count as recorded is already admitted or in flight when liveness is read.
         val ldkRecordsBefore = ldkSendRecordedAt[key] ?: 0L
         val sparkRecordsBefore = sparkRepo.sendRecordMark()
         val wasLive = isSendLive(paymentHash, key, ldkRecordsBefore)
+        // Asked alone first: the list of all payments waits for a wallet sync.
+        lightningService.paidSend(paymentHash)?.let { return it.toPaidEvent(it.kind as PaymentKind.Bolt11) }
         val payments = runSuspendCatching { lightningService.listPayments() }
             .onFailure { Logger.warn("Failed to list node payments", it, context = TAG) }
             .getOrNull()
@@ -4025,7 +4025,7 @@ class LightningRepo @Inject constructor(
             PaymentStatus.FAILED -> {
                 // A failed row can be an earlier attempt's while a retry of it on either rail can still pay it.
                 val isLive = wasLive || isSendLive(paymentHash, key, ldkRecordsBefore) ||
-                    sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash)
+                    sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash) || !isLdkSend(paymentHash)
                 Event.PaymentFailed(payment.id, kind.hash, null).takeIf { includeFailure && !isLive }
             }
             PaymentStatus.PENDING -> null
