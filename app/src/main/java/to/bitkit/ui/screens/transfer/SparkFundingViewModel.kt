@@ -376,8 +376,8 @@ class SparkFundingViewModel @Inject constructor(
     private suspend fun send(quote: Quote) {
         val state = _uiState.value
         runSuspendCatching {
-            walletRepo.forgetSparkSplit()
             val sent = try {
+                walletRepo.beginSparkMove()
                 lightningRepo.sendOnChain(
                     address = quote.address,
                     sats = quote.amountSats.toULong(),
@@ -389,7 +389,7 @@ class SparkFundingViewModel @Inject constructor(
                     approvedMiningFeeSats = quote.networkFeeSats.toULong(),
                 )
             } finally {
-                walletRepo.forgetSparkSplit()
+                walletRepo.endSparkMove()
             }
             val outcome = sent.getOrThrow()
             if (outcome !is OnchainSendOutcome.Accepted) {

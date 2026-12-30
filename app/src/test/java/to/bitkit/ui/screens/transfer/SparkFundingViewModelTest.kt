@@ -280,7 +280,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
 
         // Before the money leaves Savings and once the send ended, the balance forgets Spark's part.
         inOrder(walletRepo, lightningRepo) {
-            verify(walletRepo).forgetSparkSplit()
+            verify(walletRepo).beginSparkMove()
             verify(lightningRepo).sendOnChain(
                 any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
                 any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
@@ -292,7 +292,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 onPrepared = any(),
                 paykitAttemptId = anyOrNull(),
             )
-            verify(walletRepo).forgetSparkSplit()
+            verify(walletRepo).endSparkMove()
         }
         assertEquals("Changed", toasts.single().title)
         assertTrue(toasts.single().description.orEmpty().startsWith("rose "), "${toasts.single().description}")
@@ -423,7 +423,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
 
         // Before the money leaves Savings and once the send ended, the balance forgets Spark's part.
         inOrder(walletRepo, lightningRepo) {
-            verify(walletRepo).forgetSparkSplit()
+            verify(walletRepo).beginSparkMove()
             verify(lightningRepo).sendOnChain(
                 eq("bcrt1qspark"), eq(50_000uL), eq(TransactionSpeed.Fast), anyOrNull(), eq(feeRates), eq(true),
                 anyOrNull(), eq(false), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
@@ -435,7 +435,7 @@ class SparkFundingViewModelTest : BaseUnitTest() {
                 onPrepared = any(),
                 paykitAttemptId = anyOrNull(),
             )
-            verify(walletRepo).forgetSparkSplit()
+            verify(walletRepo).endSparkMove()
         }
         verify(sparkRepo).onDepositBroadcast("txid", 50_000uL)
         verify(sparkRepo).followDepositClaim("txid", SparkClaimSpeed.Later, 1_350uL)

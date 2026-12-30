@@ -7135,11 +7135,11 @@ class AppViewModel @Inject constructor(
                 // It moves money from Savings to Spark, as when it was sent first.
                 if (original.isSparkFunding) {
                     isMovingToSpark = true
-                    walletRepo.forgetSparkSplit()
+                    walletRepo.beginSparkMove()
                 }
             }
         } finally {
-            if (isMovingToSpark) walletRepo.forgetSparkSplit()
+            if (isMovingToSpark) walletRepo.endSparkMove()
         }
         if (result.getOrNull() is OnchainSendOutcome.Accepted) {
             runSuspendCatching {

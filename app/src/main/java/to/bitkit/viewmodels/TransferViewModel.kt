@@ -228,11 +228,11 @@ class TransferViewModel @Inject constructor(
             _isSparkWithdrawFailed.update { true }
             return
         }
-        walletRepo.forgetSparkSplit()
         val result = try {
+            walletRepo.beginSparkMove()
             sparkRepo.withdrawAll(address, confirmedFeeSats)
         } finally {
-            walletRepo.forgetSparkSplit()
+            walletRepo.endSparkMove()
         }
         result
             .onSuccess {

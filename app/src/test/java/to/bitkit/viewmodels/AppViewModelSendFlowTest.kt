@@ -11620,17 +11620,18 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 invocation.getArgument<suspend (to.bitkit.repositories.OnchainPreparedReceipt) -> Unit>(4)(receipt)
                 invocation.getArgument<suspend (OnchainSendAttempt) -> Unit>(5)(funding)
                 // By now it is dispatched.
-                verify(walletRepo).forgetSparkSplit()
+                verify(walletRepo).beginSparkMove()
+                verify(walletRepo, never()).endSparkMove()
                 throw CancellationException("The screen closed")
             }
 
         assertFailsWith<CancellationException> {
             sut.retryOriginalOnchainSend(funding, 2uL) { _, _ -> throw CancellationException("Not approved") }
         }
-        verify(walletRepo, never()).forgetSparkSplit()
+        verify(walletRepo, never()).beginSparkMove()
 
         assertFailsWith<CancellationException> { sut.retryOriginalOnchainSend(funding, 2uL) }
-        verify(walletRepo, times(2)).forgetSparkSplit()
+        verify(walletRepo).endSparkMove()
     }
 
     @Test
@@ -11657,7 +11658,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(sparkExitRepo.authorizePayAgain(any())).thenThrow(IllegalStateException("funded"))
         assertTrue(sut.retryOriginalOnchainSend(original, 2uL).isFailure)
         assertEquals(1, dispatched, "Paid again once the exit no longer asked")
-        verify(walletRepo, never()).forgetSparkSplit()
+        verify(walletRepo, never()).beginSparkMove()
     }
 
     @Test

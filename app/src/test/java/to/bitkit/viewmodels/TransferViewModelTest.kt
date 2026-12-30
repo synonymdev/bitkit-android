@@ -270,9 +270,9 @@ class TransferViewModelTest : BaseUnitTest() {
             sut.closeSelectedChannels()
 
             inOrder(walletRepo, sparkRepo) {
-                verify(walletRepo).forgetSparkSplit()
+                verify(walletRepo).beginSparkMove()
                 verify(sparkRepo).withdrawAll(any(), any())
-                verify(walletRepo).forgetSparkSplit()
+                verify(walletRepo).endSparkMove()
             }
         }
     }

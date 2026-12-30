@@ -824,7 +824,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
         whenever(deriveBalanceStateUseCase.invoke())
             .thenReturn(Result.failure(NodeNotRunningError("getBalancesAsync", NodeLifecycleState.Stopped)))
-        val transfer: suspend (MutableStateFlow<SparkState>) -> Unit = { sut.forgetSparkSplit() }
+        val transfer: suspend (MutableStateFlow<SparkState>) -> Unit = { sut.moveSparkMoney() }
         // It can end before the app opens again.
         val exit: suspend (MutableStateFlow<SparkState>) -> Unit = { spark ->
             spark.update { it.copy(isReady = true, isExiting = true) }
@@ -878,7 +878,7 @@ class WalletRepoTest : BaseUnitTest() {
                 sparkState.update { it.copy(isReady = true, isExiting = true) }
                 testScheduler.runCurrent()
             } else {
-                sut.forgetSparkSplit()
+                sut.moveSparkMoney()
             }
             val read = balanceWithSpark.copy(totalOnchainSats = 150_000uL)
             fullRead.complete(read)
@@ -890,6 +890,40 @@ class WalletRepoTest : BaseUnitTest() {
             sut.syncBalances()
             assertEquals(read, sut.balanceState.value, "exit: $isExit")
         }
+    }
+
+    @Test
+    fun `balances read while money moves between Savings and Spark aren't shown or kept`() = test {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(node)
+        var read = Result.success(balanceWithSpark)
+        whenever(deriveBalanceStateUseCase.invoke()).doSuspendableAnswer { read }
+        val store = CacheStore(InMemoryDataStore(AppCacheData()))
+        val sparkState = MutableStateFlow(SparkState(hasSynced = true, hasReadSinceSync = true))
+        sut = createSut(spark = sparkRepoWith(sparkState), cache = store)
+        sut.syncBalances()
+
+        // Spark has sent the money off and the node hasn't heard of it.
+        val left = balanceWithSpark.copy(totalLightningSats = 20_000uL, sparkBalanceSats = 0uL)
+        sut.beginSparkMove()
+        read = Result.success(left)
+        sut.syncBalances()
+        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
+        val keptMeanwhile = store.data.first()
+
+        sut.endSparkMove()
+        sut.syncBalances()
+        assertEquals(left, sut.balanceState.value)
+
+        // The app was closed during the move instead, and the node doesn't start the next time.
+        node.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
+        read = Result.failure(NodeNotRunningError("getBalancesAsync", NodeLifecycleState.Stopped))
+        sparkState.update { it.copy(isReady = true) }
+        sut = createSut(spark = sparkRepoWith(sparkState), cache = CacheStore(InMemoryDataStore(keptMeanwhile)))
+        sut.loadFromCache()
+        testScheduler.runCurrent()
+        assertEquals(balanceWithSpark.totalSats, sut.balanceState.value.totalSats)
     }
 
     @Test
@@ -930,7 +964,7 @@ class WalletRepoTest : BaseUnitTest() {
         val timeout = runCatching { withTimeout(0) {} }.exceptionOrNull()
 
         // A sync that began before it tells nothing of it, nor does one that failed.
-        sync(Result.success(Unit), readAfter = left) { sut.forgetSparkSplit() }
+        sync(Result.success(Unit), readAfter = left) { sut.moveSparkMoney() }
         assertEquals(kept, sut.balanceState.value)
         for (error in listOf(AppError("offline"), requireNotNull(timeout))) {
             assertEquals(kept, sync(Result.failure(error)))
@@ -948,10 +982,15 @@ class WalletRepoTest : BaseUnitTest() {
         launch { sut.syncBalances() }
         testScheduler.runCurrent()
         sync(Result.failure(AppError("offline")), readAfter = arrived) {
-            sut.forgetSparkSplit()
+            sut.moveSparkMoney()
             held.complete(Unit)
         }
         assertEquals(left.withoutSparkSplit(), sut.balanceState.value)
+    }
+
+    private suspend fun WalletRepo.moveSparkMoney() {
+        beginSparkMove()
+        endSparkMove()
     }
 
     private val balanceWithSpark = BalanceState(
