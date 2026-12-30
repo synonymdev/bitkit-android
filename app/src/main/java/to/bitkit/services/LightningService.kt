@@ -1792,18 +1792,23 @@ class LightningService internal constructor(
     /** The node's record of [paymentId] now, without waiting for its other work, for a check on the LDK queue. */
     fun payment(paymentId: PaymentId): PaymentDetails? = node?.payment(paymentId)
 
+    /** The node's own Lightning payment of [paymentHash] if it went through, see [sentPayment]. */
+    suspend fun paidSend(paymentHash: String): PaymentDetails? =
+        sentPayment(paymentHash)?.takeIf { it.status == PaymentStatus.SUCCEEDED }
+
     /**
-     * The node's own Lightning payment of [paymentHash] if it went through, which the node records before it tells of
-     * it. Unlike [listPayments] it waits for no wallet sync. Null says nothing of the payment: only the list does then.
+     * The node's own Lightning payment of [paymentHash] as it stands. The node records how it ended before it tells of
+     * it, and a retry replaces the record. Unlike [listPayments] it waits for no wallet sync. Null says nothing of the
+     * payment: only the list does then.
      */
-    suspend fun paidSend(paymentHash: String): PaymentDetails? {
+    suspend fun sentPayment(paymentHash: String): PaymentDetails? {
         val node = this.node ?: return null
         val payment = paymentLookUpLock.withLock {
             if (this.node !== node || stoppingNode === node) return null
             withContext(ioDispatcher) { runSuspendCatching { node.payment(paymentHash) }.getOrNull() }
         }
         return payment?.takeIf {
-            it.direction == PaymentDirection.OUTBOUND && it.status == PaymentStatus.SUCCEEDED &&
+            it.direction == PaymentDirection.OUTBOUND &&
                 (it.kind as? PaymentKind.Bolt11)?.hash.equals(paymentHash, ignoreCase = true)
         }
     }
