@@ -1238,10 +1238,13 @@ class SparkRepoTest : BaseUnitTest() {
         createSut().start(0).getOrThrow()
 
         sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 2)))
+        assertEquals(listOf("thanks"), recordedMessages(), "The write that fails")
+        assertEquals(mapOf("hash" to "thanks"), cacheData.value.pendingLightningMessages)
         whenever { sparkService.listPayments() }.thenReturn(listOf(sentPayment(fees = 2)))
         sparkEvents.emit(SdkEvent.Synced)
 
-        assertEquals("thanks", recordedMessages().last())
+        assertEquals(listOf("thanks", "thanks"), recordedMessages(), "The write is tried again")
+        assertTrue(cacheData.value.pendingLightningMessages.isEmpty(), "The comment on the activity is still pending")
     }
 
     private fun savePendingComment(comment: String) {
