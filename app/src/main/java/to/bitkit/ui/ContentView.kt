@@ -25,6 +25,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -601,6 +603,7 @@ fun ContentView(
         val hasSeenProfileIntro by settingsViewModel.hasSeenProfileIntro.collectAsStateWithLifecycle()
         val isPubkyProfileSetupPending by settingsViewModel.isPubkyProfileSetupPending.collectAsStateWithLifecycle()
         val isProfileAuthenticated by settingsViewModel.isPubkyAuthenticated.collectAsStateWithLifecycle()
+        val profilePublicKey by settingsViewModel.pubkyPublicKey.collectAsStateWithLifecycle()
         val isPaykitEnabled by settingsViewModel.isPaykitEnabled.collectAsStateWithLifecycle()
         val arePaykitPaymentsOn by settingsViewModel.arePaykitPaymentsOn.collectAsStateWithLifecycle()
         val isPaykitSwitchOn by settingsViewModel.isPaykitSwitchOn.collectAsStateWithLifecycle()
@@ -919,7 +922,6 @@ fun ContentView(
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     var isHomeCalculatorInputActive by remember { mutableStateOf(false) }
-                    val pubkyProfileSetupNavigation = remember { PubkyProfileSetupNavigation() }
 
                     RootNavHost(
                         navController = navController,
@@ -939,27 +941,21 @@ fun ContentView(
                     )
 
                     val currentDestination = navBackStackEntry?.destination
-                    val currentRoute = currentDestination?.route
                     val isOnHome = currentDestination?.hasRoute<Routes.Home>() == true
-                    LaunchedEffect(
-                        isPaykitEnabled,
-                        isPubkyProfileSetupPending,
-                        isProfileAuthenticated,
-                        currentSheet,
-                        currentRoute,
-                    ) {
-                        val canNavigate = currentSheet == null &&
-                            currentDestination?.hasRoute<Routes.CreateProfile>() != true
-                        if (pubkyProfileSetupNavigation.shouldNavigate(
-                                isEnabled = isPaykitEnabled,
-                                isPending = isPubkyProfileSetupPending,
-                                isAuthenticated = isProfileAuthenticated,
-                                canNavigate = canNavigate,
-                            )
-                        ) {
-                            navController.navigateTo(Routes.CreateProfile)
-                        }
-                    }
+                    PubkyProfileSetupEffect(
+                        isEnabled = isPaykitEnabled,
+                        isPending = isPubkyProfileSetupPending,
+                        publicKey = profilePublicKey,
+                        canNavigate = currentSheet == null,
+                        openPageId = navBackStackEntry
+                            ?.takeIf { it.destination.hasRoute<Routes.CreateProfile>() }?.id,
+                        onNavigate = {
+                            // A page still there is for another pubky.
+                            navController.navigateTo(Routes.CreateProfile) {
+                                popUpTo<Routes.CreateProfile> { inclusive = true }
+                            }
+                        },
+                    )
                     val currentHardwareWalletId = navBackStackEntry
                         ?.takeIf { it.destination.hasRoute<Routes.HardwareWallet>() }
                         ?.toRoute<Routes.HardwareWallet>()
@@ -1023,22 +1019,54 @@ fun ContentView(
     }
 }
 
-internal class PubkyProfileSetupNavigation {
-    private var didResume = false
+/** Opens Create Profile for a signed-in pubky that has no profile yet, once each. [isPending] is null until read. */
+@Composable
+internal fun PubkyProfileSetupEffect(
+    isEnabled: Boolean,
+    isPending: Boolean?,
+    publicKey: String?,
+    canNavigate: Boolean,
+    openPageId: String?,
+    onNavigate: () -> Unit,
+) {
+    // Kept with the pages Android restores, so what was open stays as it was.
+    val navigation = rememberSaveable(saver = PubkyProfileSetupNavigation.Saver) { PubkyProfileSetupNavigation() }
+    LaunchedEffect(isEnabled, isPending, publicKey, canNavigate, openPageId) {
+        if (navigation.shouldNavigate(isEnabled, isPending, publicKey, canNavigate, openPageId)) onNavigate()
+    }
+}
+
+internal class PubkyProfileSetupNavigation(
+    private var resumedFor: String? = null,
+    // The id of the page last open and the pubky it was opened for, null for the wallet's own one.
+    private var openPage: Pair<String, String?>? = null,
+) {
+    companion object {
+        val Saver = Saver<PubkyProfileSetupNavigation, Pair<String?, Pair<String, String?>?>>(
+            save = { it.resumedFor to it.openPage },
+            restore = { (resumedFor, openPage) -> PubkyProfileSetupNavigation(resumedFor, openPage) },
+        )
+    }
 
     fun shouldNavigate(
         isEnabled: Boolean,
-        isPending: Boolean,
-        isAuthenticated: Boolean,
+        isPending: Boolean?,
+        publicKey: String?,
         canNavigate: Boolean,
+        openPageId: String?,
     ): Boolean {
+        if (openPageId != null) {
+            openPage = openPage?.takeIf { it.first == openPageId } ?: (openPageId to publicKey)
+        }
+        if (isPending == null) return false
         if (!isPending) {
-            didResume = false
+            resumedFor = null
             return false
         }
-        if (didResume) return false
-        if (!isEnabled || !isAuthenticated || !canNavigate) return false
-        didResume = true
+        // Whatever opened it, leaving it doesn't open it again. One for another pubky doesn't count.
+        if (openPageId != null && openPage?.second == publicKey) resumedFor = publicKey
+        if (!isEnabled || publicKey == null || !canNavigate || resumedFor == publicKey) return false
+        resumedFor = publicKey
         return true
     }
 }
