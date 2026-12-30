@@ -59,10 +59,10 @@ class PaykitSavingsRetry @Inject constructor(
             requests.review(request(it, isLastCheck = true) ?: throw OnchainSendBlockedError(attempt))
         }
         return {
-            val isPayable = payment.paysFor == null || isPayable(payment.paysFor, isLastCheck = true)
-            // Last, as the wallet can close or the request end during that read.
+            val isOpen = isOpen(attempt, isLastCheck = true)
+            // Last, as the wallet can close or pause, or the request end, during that read.
             val hasEnded = reviewed != null && (reviewed.refusal != null || !isWalletOpen())
-            if (!isPayable || requests.isWalletPaused || hasEnded) throw OnchainSendBlockedError(attempt)
+            if (!isOpen || requests.isWalletPaused || hasEnded) throw OnchainSendBlockedError(attempt)
         }
     }
 
@@ -81,10 +81,6 @@ class PaykitSavingsRetry @Inject constructor(
         val payment = attempt.paykitAttemptId?.let { runCatching { requests.journal.attempt(it) }.getOrNull() }
         if (payment?.state != PaykitMethodAttempt.State.SUBMITTING) return false
         val paysFor = payment.paysFor ?: return true
-        return isPayable(paysFor, isLastCheck)
-    }
-
-    private suspend fun isPayable(paysFor: String, isLastCheck: Boolean): Boolean {
         val request = request(paysFor, isLastCheck)
         return request != null && request.expiresAtMs?.let { it <= nowMillis(clock) } != true
     }

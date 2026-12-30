@@ -215,6 +215,17 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment decided while its transaction waits for the node stops the retry`() = test {
+        val sent = send(OnchainSendEvidence.Rejected)
+        val recheck = sut.submissionCheck(sent)
+        sut.authorize(sent)
+
+        journal.update(ATTEMPT) { it.copy(state = PaykitMethodAttempt.State.PAID) }
+
+        assertFailsWith<OnchainSendBlockedError> { recheck() }
+    }
+
+    @Test
     fun `a wallet that closes during the last read of the request stops the retry`() = test {
         val recheck = sut.submissionCheck(send(OnchainSendEvidence.Rejected))
         whenever { requests.incomingRequests() }.thenAnswer {
