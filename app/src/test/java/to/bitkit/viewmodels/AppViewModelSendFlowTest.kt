@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -372,6 +373,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val transferRepo = mock<TransferRepo>()
     private val sparkExitRepo = mock<SparkExitRepo>()
     private val signInId = MutableStateFlow(1L)
+    private val hasSignedOut = MutableStateFlow(false)
     private val paykitAppsRepo = mock<PaykitAppsRepo> {
         on { untoldOutcomes } doReturn emptyFlow()
         on { signInEnds } doReturn signInId.drop(1).map {}
@@ -426,7 +428,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
     private val paykitWalletService = mock<PaykitWalletService> {
         on { signInId } doReturn signInId
-        on { currentSignIn } doAnswer { signInId.value }
+        on { currentSignIn } doAnswer { signInId.value.takeUnless { hasSignedOut.value } }
+        on { signedIn } doReturn combine(signInId, hasSignedOut) { id, isOut -> id.takeUnless { isOut } }
     }
     private var readClock: () -> Instant = Clock.System::now
     private val paykitRequests = mock<PaykitWalletRequests> {
@@ -10555,6 +10558,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         assertNull(toasts.currentToast.value)
         verifyBlocking(automaticPayments, never()) { onPaidTold(any()) }
+    }
+
+    @Test
+    fun `notices about allowances go as a sign-out begins, before its last backup`() = test {
+        stubAllowanceToasts()
+        bringToFront()
+        val toasts = showToasts()
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a1", testPublicKey, 4_000uL))
+        allowanceEvents.emit(PaykitAllowanceEvent.PaidAutomatically("a2", testPublicKey, 4_000uL))
+        runCurrent()
+        verifyBlocking(automaticPayments) { onPaidTold("a1") }
+
+        hasSignedOut.value = true
+        runCurrent()
+
+        assertNull(toasts.currentToast.value)
+        verifyBlocking(automaticPayments, never()) { onPaidTold("a2") }
     }
 
     @Test

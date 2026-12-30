@@ -1072,8 +1072,11 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            // Toasts show over the PIN screen too, and these name a contact and an amount.
-            isAuthenticated.drop(1).filterNot { it }.collect {
+            // Behind the lock they aren't drawn and would hold up others. A sign-out can still wait for a last backup.
+            merge(
+                isAuthenticated.drop(1).filterNot { it },
+                paykitWalletService.signedIn.filter { it == null },
+            ).collect {
                 toastManager.dismissTagged(ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST, ALLOWANCE_OFFER_TOAST)
             }
         }
@@ -4878,7 +4881,7 @@ class AppViewModel @Inject constructor(
             replaceKey = replaceKey,
             waitsForUnlock = true,
         )
-        merge(showOnceReadable(toast, signIn, onTold), paykitWalletService.signInId.filter { it != signIn }).first()
+        merge(showOnceReadable(toast, signIn, onTold), paykitWalletService.signedIn.filter { it != signIn }).first()
     }
 
     // Emits once [toast] was on screen and [onTold] ran. While nothing can show it, as when the app is locked or not in

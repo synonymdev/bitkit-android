@@ -954,11 +954,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `once an identity's lists end nothing waits for an allowance's payment any more`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val isFirst = stubAutomaticPayment()
+        assertEquals(service.signInId.value, service.signedIn.first())
 
         service.endLists()
 
         assertFalse(isFirst.value)
         assertTrue(service.hasSignedOut)
+        assertNull(service.signedIn.first())
     }
 
     @Test
