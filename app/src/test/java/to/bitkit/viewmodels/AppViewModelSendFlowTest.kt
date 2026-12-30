@@ -253,6 +253,7 @@ import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
+import to.bitkit.services.paykit.PaykitOffer
 import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPayment
 import to.bitkit.services.paykit.PaykitPaymentFailure
@@ -10291,14 +10292,47 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `a tapped notification leaves the review it names open, and asks for any other`() = test {
         sut.setIsAuthenticated(true)
         val request = paymentRequest(1)
-        sut.showSheet(Sheet.Send(SendRoute.Confirm, request = request))
+        val reviews = listOf(
+            Sheet.Send(SendRoute.Confirm, request = request) to request.key,
+            Sheet.Subscription(SubscriptionRoute.Review("1")) to "subscription:1",
+            Sheet.Allowance(AllowanceRoute.Review("1")) to "allowance:1",
+        )
+        for ((sheet, key) in reviews) {
+            clearInvocations(paymentRequestPresenter)
+            sut.showSheet(sheet)
+            advanceUntilIdle()
+
+            sut.onPaykitNotificationTapped(key)
+            verify(paymentRequestPresenter, never()).open(any())
+
+            for (other in listOf("subscription:2", "allowance:2") + reviews.map { it.second } - key) {
+                sut.onPaykitNotificationTapped(other)
+                verify(paymentRequestPresenter).open(other)
+            }
+        }
+        sut.showSheet(Sheet.Subscription(SubscriptionRoute.Details("1")))
         advanceUntilIdle()
+        clearInvocations(paymentRequestPresenter)
+        sut.onPaykitNotificationTapped("subscription:1")
+        verify(paymentRequestPresenter).open("subscription:1")
+    }
 
-        sut.onPaykitNotificationTapped(request.key)
-        verify(paymentRequestPresenter, never()).open(any())
+    @Test
+    fun `a tapped offer that waits no more says so`() = test {
+        whenever(context.getString(R.string.subscriptions__unavailable)).thenReturn("no subscription")
+        whenever(context.getString(R.string.subscriptions__allowance_error_unavailable)).thenReturn("no allowance")
+        val texts = mapOf(
+            PaykitOffer.Kind.SUBSCRIPTION to "no subscription",
+            PaykitOffer.Kind.ALLOWANCE to "no allowance",
+        )
+        for ((kind, text) in texts) {
+            clearInvocations(toastManager)
 
-        sut.onPaykitNotificationTapped("other")
-        verify(paymentRequestPresenter).open("other")
+            sut.toastGoneOffer(kind)
+            advanceUntilIdle()
+
+            verify(toastManager).enqueue(check { assertEquals(text, it.description) })
+        }
     }
 
     @Test

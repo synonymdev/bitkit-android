@@ -319,6 +319,9 @@ class PaykitWalletAllowances internal constructor(
         )
     }
 
+    /** The Allowances the open wallet has right now, also for a look that shows nothing. */
+    suspend fun listed(): PaykitListedAllowances = withContext(ioDispatcher) { listed(openWallet()) }
+
     /** The ID of this wallet's app, null while no app pays under one of [views]. */
     private suspend fun ownAppId(views: List<AllowanceView>, wallet: NativeWallet): ByteArray? =
         if (views.any { it.executorAppId != null }) wallet.appId() else null

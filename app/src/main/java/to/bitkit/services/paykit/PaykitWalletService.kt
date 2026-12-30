@@ -16,6 +16,7 @@ import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentMethod
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.ReconciliationFinish
+import com.synonym.paykit.RecurringRequestList
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.WalletConfig
 import com.synonym.paykit.WalletEnrollment
@@ -114,6 +115,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -1397,11 +1399,12 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * Opens the wallet for a push wake, as from a WorkManager worker in a cold process: it reads the feed and returns
-     * the requests that can be paid, then always shuts down. It resumes no payment, pays nothing and acknowledges no
-     * event, so the app's own open handles them. Null while the app holds the wallet or once it asks for it, when
-     * payments are off, the identity isn't enrolled on this device, or the open or the read fails.
+     * the requests that can be paid and the offers to answer, then always shuts down. It resumes no payment, pays
+     * nothing and acknowledges no event, so the app's own open handles them. Null while the app holds the wallet or
+     * once it asks for it, when payments are off, the identity isn't enrolled on this device, or the open or the read
+     * fails.
      */
-    suspend fun openForWake(): List<PaykitIncomingRequest>? = withContext(ioDispatcher) {
+    suspend fun openForWake(): PaykitWakeRead? = withContext(ioDispatcher) {
         if (!PaykitFeatureFlags.arePaymentsAvailable || Env.paykitDispatchOrigin == null) return@withContext null
         openForWake(loadInstalled)
     }
@@ -1415,7 +1418,7 @@ class PaykitWalletService @Inject constructor(
     @VisibleForTesting
     internal suspend fun openForWake(
         load: suspend (PaykitEnrollmentState) -> NativeWallet,
-    ): List<PaykitIncomingRequest>? =
+    ): PaykitWakeRead? =
         withContext(ioDispatcher) {
             val startedAt = generation.get()
             if (nativeWallet != null || isTearingDown || keychain.isWipePendingOrUnreadable()) {
@@ -1497,19 +1500,19 @@ class PaykitWalletService @Inject constructor(
     private suspend fun removeEndedReminders(wallet: NativeWallet) = runSuspendCatching {
         val list = wallet.recurringRequests().whole(wallet)
         if (list.leftOut != 0uL) return@runSuspendCatching
-        val nowMs = nowMillis()
-        reminders.get().removeEnded(
-            list.entries.mapNotNull { request ->
-                PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
-            },
-        )
+        reminders.get().removeEnded(list.received(nowMillis()))
     }.onFailure { Logger.warn("Failed to remove ended reminders: '${describe(it)}'", context = TAG) }
 
-    private suspend fun readForWake(wallet: NativeWallet): List<PaykitIncomingRequest>? = try {
+    private fun RecurringRequestList.received(nowMs: Long): List<PaykitIncomingRequest> =
+        entries.mapNotNull { request ->
+            PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
+        }
+
+    private suspend fun readForWake(wallet: NativeWallet): PaykitWakeRead? = try {
         wakeWallet = wallet
         // The app that opens meanwhile waits for the wallet, and reads the feed itself.
         merge(
-            flow<List<PaykitIncomingRequest>?> { emit(payableOnWake(wallet)) },
+            flow<PaykitWakeRead?> { emit(payableOnWake(wallet)?.let { PaykitWakeRead(it, offersOnWake(wallet)) }) },
             startsUnderway.filter { it > 0 && isInUse }.map { null },
         ).first()
     } finally {
@@ -1526,7 +1529,7 @@ class PaykitWalletService @Inject constructor(
             // Its requests are the other phone's to answer.
             if (checkPause(wallet)) return@runSuspendCatching null
             removeEndedReminders(wallet)
-            val blocked = wallet.blockedCounterparties().mapNotNullTo(mutableSetOf(), PubkyPublicKeyFormat::fromBytes)
+            val blocked = blockedOn(wallet)
             val nowMs = nowMillis()
             val list = wallet.requests().whole(wallet)
             if (list.leftOut != 0uL) return@runSuspendCatching null
@@ -1552,6 +1555,28 @@ class PaykitWalletService @Inject constructor(
         return incoming.filterNot { request -> checks.any { it.isFor(request) } }
             .map { if (it.key in covered) it.copy(awaitsAutomaticPayment = true) else it }
     }
+
+    /**
+     * What contacts offered [wallet] that the user can answer now, also what they saw before. Null while some of it
+     * can't be read: one missing here may still wait.
+     */
+    suspend fun offersOnWake(wallet: NativeWallet): List<PaykitOffer>? = runSuspendCatching {
+        val recurring = wallet.recurringRequests().whole(wallet)
+        val listed = if (settingsStore.areAllowancesEnabled.first()) allowances.get().listed(wallet) else null
+        if (recurring.leftOut != 0uL || listed?.hasAll == false) return@runSuspendCatching null
+        val blocked = blockedOn(wallet)
+        val nowMs = nowMillis()
+        val now = Instant.fromEpochMilliseconds(nowMs)
+        // One a restore left open is told in its review only, as with the requests.
+        val subscriptions = recurring.received(nowMs)
+            .filter { it.status == PaykitIncomingRequest.Status.PAYABLE && it.payee !in blocked }
+            .mapNotNull { it.toSubscription() }
+            .filter { it.isProposalActionable(now) }
+        subscriptions.map { it.toOffer() } + listed?.entries.orEmpty().filter { it.waitsForUser }.map { it.toOffer() }
+    }.onFailure { Logger.warn("Failed to read offers for a wake: '${describe(it)}'", context = TAG) }.getOrNull()
+
+    private suspend fun blockedOn(wallet: NativeWallet): Set<String> =
+        wallet.blockedCounterparties().mapNotNullTo(mutableSetOf(), PubkyPublicKeyFormat::fromBytes)
 
     /** Paykit refused [wallet] a call because another phone goes on with it, which says nothing of one opened since. */
     fun onPaused(wallet: NativeWallet) {

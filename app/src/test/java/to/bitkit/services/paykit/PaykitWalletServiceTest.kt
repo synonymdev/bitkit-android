@@ -6,11 +6,13 @@ import com.synonym.paykit.AccountLoss
 import com.synonym.paykit.AccountLossReason
 import com.synonym.paykit.AccountStart
 import com.synonym.paykit.AllowList
+import com.synonym.paykit.AllowanceStatus
 import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.Amount
 import com.synonym.paykit.AppApprovalOutcome
 import com.synonym.paykit.AppStandingView
 import com.synonym.paykit.AppSummaryView
+import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.DeliveryEvent
 import com.synonym.paykit.DispatchAlarm
 import com.synonym.paykit.EndpointCandidate
@@ -42,6 +44,7 @@ import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PaymentStage
 import com.synonym.paykit.ReconciliationFinish
 import com.synonym.paykit.RecordBaseCause
+import com.synonym.paykit.RecurrenceUnit
 import com.synonym.paykit.RecurringRequest
 import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.ReplyGrant
@@ -118,6 +121,7 @@ import org.mockito.AdditionalAnswers
 import org.mockito.InOrder
 import org.mockito.Mockito.after
 import org.mockito.Mockito.mockConstruction
+import org.mockito.Mockito.mockStatic
 import org.mockito.Mockito.timeout
 import org.mockito.Mockito.withSettings
 import org.mockito.kotlin.any
@@ -142,6 +146,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import org.mockito.stubbing.Answer
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
@@ -218,6 +223,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         private const val RING_NOTE = "PAYKIT_RING_NOTE"
         private const val DAMAGED = "{"
         private const val ADDRESS = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+
+        /** The JVM class holding Paykit's top-level functions, which Kotlin cannot name. */
+        private const val PAYKIT_FUNCTIONS_CLASS = "com.synonym.paykit.PaykitKt"
 
         /** The position of `beforeSubmit` among `PaykitPaymentRails.payLightning`'s arguments. */
         private const val BEFORE_SUBMIT = 5
@@ -15248,6 +15256,77 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         )
     }
 
+    @Test
+    fun `a wake tells of the offers the user has to answer, and none while one can't be read`() = test {
+        val wallet = mock<NativeWallet>()
+        whenever(wallet.blockedCounterparties()).thenReturn(listOf(CAROL_BYTES))
+        val nowMs = Clock.System.now().toEpochMilliseconds()
+        val open = proposal(1).copy(proposalExpiresAtMs = (nowMs + 60_000).toULong())
+        val left = listOf(
+            proposal(2, payee = CAROL_BYTES),
+            proposal(3).copy(proposalExpiresAtMs = (nowMs - 1).toULong()),
+            proposal(4).copy(status = RecurringRequestStatus.HELD),
+            proposal(5).copy(status = RecurringRequestStatus.REJECTED),
+            proposal(6).copy(status = RecurringRequestStatus.DIVERGENT),
+            proposal(7).copy(recurrence = open.recurrence.copy(unit = RecurrenceUnit.HOUR)),
+            // Bitkit pays no such amount.
+            proposal(8).copy(amount = Amount("eur", "5")),
+            cancelledSubscription(),
+        )
+        whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open, *left.toTypedArray()))
+        val asked = allowance("a")
+        val others = listOf(
+            allowance("b").copy(isBlocked = true),
+            allowance("c").copy(isProposedByMe = true),
+            allowance("d").copy(role = PaykitAllowance.Role.ALLOWEE),
+            allowance("e").copy(lifecycle = AllowanceStatus.ACCEPTED),
+        )
+        whenever(allowances.listed(wallet)).thenReturn(PaykitListedAllowances(others + asked, hasAll = true))
+        val areAllowancesEnabled = MutableStateFlow(true)
+        whenever(settingsStore.areAllowancesEnabled).thenReturn(areAllowancesEnabled)
+        val period = BillingPeriod(1uL, 2uL)
+        val answer = Answer<Any?> { period.takeIf { _ -> it.method.name.startsWith("billingPeriodAt") } }
+
+        mockStatic(Class.forName(PAYKIT_FUNCTIONS_CLASS), answer).use {
+            val subscription = PaykitOffer(
+                kind = PaykitOffer.Kind.SUBSCRIPTION,
+                id = PaykitIncomingRequest.key(open.id),
+                counterparty = BOB,
+                expiresAt = Instant.fromEpochMilliseconds(nowMs + 60_000),
+            )
+            val allowance = PaykitOffer(PaykitOffer.Kind.ALLOWANCE, "a", BOB)
+            assertEquals(listOf(subscription, allowance), sut.offersOnWake(wallet))
+            areAllowancesEnabled.value = false
+            assertEquals(listOf(subscription), sut.offersOnWake(wallet))
+
+            areAllowancesEnabled.value = true
+            whenever(allowances.listed(wallet)).thenReturn(PaykitListedAllowances(listOf(asked), hasAll = false))
+            assertNull(sut.offersOnWake(wallet))
+            whenever(allowances.listed(wallet)).thenReturn(PaykitListedAllowances(listOf(asked), hasAll = true))
+            for (list in listOf(recurringRequestList(open, leftOut = 1uL), recurringRequestList(complete = false))) {
+                whenever(wallet.recurringRequests()).thenReturn(list)
+                assertNull(sut.offersOnWake(wallet))
+            }
+        }
+    }
+
+    private fun proposal(seed: Int, payee: ByteArray = BOB_BYTES) = cancelledSubscription().copy(
+        id = RequestId(payee, ByteArray(32) { seed.toByte() }),
+        acceptanceCreatedAtMs = null,
+        status = RecurringRequestStatus.OPEN,
+        recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L),
+    )
+
+    private fun allowance(id: String) = PaykitAllowance(
+        id = id,
+        counterparty = BOB,
+        role = PaykitAllowance.Role.ALLOWER,
+        lifecycle = AllowanceStatus.PROPOSED,
+        isProposedByMe = false,
+        perPaymentMaxSats = 1uL,
+        monthlyLimitSats = 2uL,
+    )
+
     private fun incoming(seed: Int) = PaykitIncomingRequest(
         id = RequestId(ByteArray(32), ByteArray(32) { seed.toByte() }),
         payee = BOB,
@@ -15269,13 +15348,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(wallet.requests()).thenReturn(requestList())
 
         whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(cancelledSubscription(), leftOut = 1uL))
-        assertEquals(emptyList(), sut.openForWake { wallet })
+        assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
         whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(complete = false))
-        assertEquals(emptyList(), sut.openForWake { wallet })
+        assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
         verifyBlocking(reminders, never()) { removeEnded(any()) }
 
         whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(cancelledSubscription()))
-        assertEquals(emptyList(), sut.openForWake { wallet })
+        assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
         verifyBlocking(reminders) { removeEnded(check { assertEquals(listOf(false), it.map { it.isRenewing }) }) }
         verifyBlocking(reminders, never()) { reschedule(any()) }
     }
@@ -15299,7 +15378,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(wallet.requests()).thenReturn(requestList(*held.toTypedArray()))
         var loaded: String? = null
 
-        val requests = sut.openForWake { enrollment -> wallet.also { loaded = enrollment.appId } }
+        val requests = sut.openForWake { enrollment -> wallet.also { loaded = enrollment.appId } }?.requests
 
         assertEquals(listOf(BOB), requests?.map { it.payee })
         assertEquals("0102", loaded)
@@ -15320,7 +15399,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
         whenever(wallet.requests()).thenReturn(requestList())
 
-        assertEquals(emptyList(), sut.openForWake { wallet })
+        assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
 
         val order = inOrder(requests, wallet)
         order.verify(requests).receiveAside(wallet)
@@ -15376,7 +15455,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         val check = PaykitPaymentCheck("attempt", requestHash = "01".repeat(32))
         whenever(leftRecords.paymentChecks(any())).thenReturn(listOf(check))
 
-        assertEquals(emptyList(), sut.openForWake { wallet })
+        assertEquals(emptyList(), sut.openForWake { wallet }?.requests)
     }
 
     @Test

@@ -30,7 +30,7 @@ const val ID_NOTIFICATION_WAKE = 2
 const val ID_NOTIFICATION_PAYKIT_WAKE = 3
 const val EXTRA_SPARK_EXIT = "spark_exit"
 
-/** The key of the payment request or subscription payment a notification is for, which its tap opens. */
+/** The key of the payment request, subscription payment or offer a notification is for, which its tap opens. */
 const val EXTRA_PAYKIT_PAYMENT = "paykit_payment"
 
 /**
