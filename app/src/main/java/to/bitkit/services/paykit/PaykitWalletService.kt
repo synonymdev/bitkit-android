@@ -558,7 +558,8 @@ class PaykitWalletService @Inject constructor(
 
     /** Whether the last sign-in ended, though the identity's key may still be here, see [isWalletExpected]. */
     @Volatile
-    private var hasSignedOut = false
+    var hasSignedOut = false
+        private set
 
     private val isSignerRestoreAllowed = AtomicBoolean(false)
 

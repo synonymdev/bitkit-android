@@ -175,6 +175,8 @@ class PaykitAutomaticPaymentsTest {
 
     /** The wallet is open without paying by itself, as for a push message alone. */
     private var isOpenAside = false
+
+    private var hasSignedOut = false
     private var keptPeer = KeptPeer.KEPT
 
     /** The contacts of whom a message waits to be judged. */
@@ -225,10 +227,11 @@ class PaykitAutomaticPaymentsTest {
         var isReady = true
         var nodeRuns = true
         var funds = 1_000_000uL
+        var onAsked: () -> Unit = {}
         override val becameReady = MutableSharedFlow<Unit>()
         override fun isNodeRunning() = nodeRuns
         override fun isReady(sats: ULong) = isReady
-        override fun canSend(sats: ULong) = sats <= funds
+        override fun canSend(sats: ULong) = (sats <= funds).also { onAsked() }
     }
 
     @After
@@ -1871,6 +1874,18 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(emptyList(), heard)
         // The same identity signs in again, and Paykit's outcome comes only now.
         sut.onPaid("a1", PAYEE, 1_000uL)
+        assertEquals(1, heard.size)
+    }
+
+    @Test
+    fun `what comes once the sign-in ended is told to nobody, though the wallet is still open`() = runTest {
+        val heard = events()
+        sut.onPaid("a1", PAYEE, 1_000uL)
+        assertEquals(1, heard.size)
+
+        hasSignedOut = true
+        sut.onPaid("a2", PAYEE, 2_000uL)
+
         assertEquals(1, heard.size)
     }
 
@@ -4172,6 +4187,8 @@ class PaykitAutomaticPaymentsTest {
     @Test
     fun `an earlier payment paykit could tell of is looked up once, and a limit after that is the user's`() = runTest {
         startPaying()
+        // As above: the payment takes a read of its own, newer than the look-up's.
+        nowMs += MINUTE
         entries.value = unfinished(700uL)
         pay = { refused(WalletException.RetryLater(failure("allowance_limit"))) }
         val request = receive(1)
@@ -4484,9 +4501,13 @@ class PaykitAutomaticPaymentsTest {
         pay = { refused(held) }
         val unread = receive(1)
         sut.afterReceive()
+        val waits = mutableListOf<Boolean>()
+        payingWallet.onAsked = { waits += requests.isAutomaticPaymentFirst }
         repeat(2) { sut.pay() }
+        payingWallet.onAsked = {}
         assertPaidByAllowance(unread)
         assertEquals(1, paid.count { it.first == unread }, "Nothing was read since")
+        assertEquals(setOf(false), waits.toSet(), "Nothing waits for it")
 
         pay = { paidResult(it) }
         sut.afterReceive()
@@ -6944,6 +6965,7 @@ class PaykitAutomaticPaymentsTest {
         isBeingDeleted = { it == leaving },
         checks = { checks() },
         isOpenHere = { isOpenAside || it === openWallet() },
+        hasSignedOut = { hasSignedOut },
         clock = clock,
     )
 

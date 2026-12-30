@@ -293,6 +293,8 @@ import to.bitkit.ui.sheets.SendRetryRoute
 import to.bitkit.ui.sheets.SendRoute
 import to.bitkit.ui.sheets.hardware.HardwareRoute
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
+import to.bitkit.ui.utils.ALLOWANCE_LIMIT_TOAST
+import to.bitkit.ui.utils.ALLOWANCE_PAID_TOAST
 import to.bitkit.ui.utils.PAUSED_TOAST
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.UNCONFIRMED_TOAST
@@ -959,8 +961,11 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            // It would tell the next identity.
-            paykitAppsRepo.signInEnds.collect { toastManager.dismissTagged(UNCONFIRMED_TOAST) }
+            // They would tell the next identity.
+            paykitAppsRepo.signInEnds.collect {
+                listOf(UNCONFIRMED_TOAST, ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST)
+                    .forEach(toastManager::dismissTagged)
+            }
         }
         viewModelScope.launch {
             // Only the latest one is kept until the unlock.
@@ -4532,7 +4537,7 @@ class AppViewModel @Inject constructor(
                     description = context.getString(R.string.subscriptions__allowance_executed_description)
                         .replace("{amount}", allowanceFiatAmount(event.amountSats))
                         .replace("{name}", allowanceContactName(event.counterparty)),
-                    testTag = "AllowancePaidToast",
+                    testTag = ALLOWANCE_PAID_TOAST,
                 )
                 automaticPayments.onPaidTold(event.attemptId)
             }
@@ -4546,7 +4551,7 @@ class AppViewModel @Inject constructor(
                     description = context.getString(R.string.subscriptions__allowance_limit_description)
                         .replace("{amount}", allowanceFiatAmount(event.amountSats))
                         .replace("{name}", allowanceContactName(event.counterparty)),
-                    testTag = "AllowanceLimitToast",
+                    testTag = ALLOWANCE_LIMIT_TOAST,
                 )
             }
         }
