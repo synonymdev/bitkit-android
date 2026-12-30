@@ -7470,58 +7470,57 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a restore gives no usdt transfer to a request whose receipt names another payment`() = runTest {
+    fun `a restore gives the usdt transfers alike in any order of the copies, and again`() = runTest {
         val credited = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
+        val other = PaykitUsdtReceived("0xcd:1", units = 4uL, receivedAtMs = 9L)
         val holder = PaykitSentRequest(
-            id = "holder",
+            id = "7",
             payer = PAYER,
             sats = 0uL,
             note = "",
             createdAtMs = 0L,
-            requestHash = OTHER_HASH.toHex(),
+            requestHash = "77".repeat(32),
             usdtUnits = 10uL,
             usdtReceived = credited,
         )
-        orders.save(listOf(holder))
         receipts.add("bitcoin", listOf("11".repeat(32)))
+        receipts.add("another transfer", listOf("0xef:1"))
         receipts.add("first", listOf(credited.transfer))
         receipts.add("second", listOf(credited.transfer))
-        val restored = listOf(
-            holder.copy(usdtReceived = null, receiptMsgId = "bitcoin"),
-            holder.copy(id = "one", requestHash = HASH.toHex(), usdtReceived = null, receiptMsgId = "first"),
-            holder.copy(id = "two", requestHash = "44".repeat(32), usdtReceived = null, receiptMsgId = "second"),
+        fun copy(
+            id: String,
+            holding: PaykitUsdtReceived? = null,
+            receipt: String? = null,
+            isPaid: Boolean = false,
+        ) = holder.copy(
+            id = id,
+            requestHash = id.repeat(64),
+            status = if (isPaid || receipt != null) PaykitSentRequest.Status.PAID else holder.status,
+            usdtReceived = holding,
+            receiptMsgId = receipt,
+        )
+        // The request with the ID 7 holds `credited` here, and nothing else does.
+        val cases = listOf(
+            listOf(copy("7", receipt = "bitcoin"), copy("6", receipt = "first"), copy("4", receipt = "second")) to
+                emptyMap(),
+            listOf(copy("7", receipt = "bitcoin"), copy("6", holding = credited)) to mapOf("6" to credited),
+            listOf(copy("7", receipt = "another transfer"), copy("6", holding = credited)) to mapOf("6" to credited),
+            listOf(
+                copy("7", holding = other, isPaid = true),
+                copy("5", holding = other),
+                copy("6", receipt = "first"),
+                copy("4", receipt = "second"),
+            ) to mapOf("7" to credited, "5" to other),
         )
 
-        repeat(2) {
-            sut.restore(restored, wallet)
+        cases.forEachIndexed { case, (backup, holds) ->
+            for (backedUp in listOf(backup, backup.reversed())) {
+                orders.save(listOf(holder))
+                repeat(2) {
+                    sut.restore(backedUp, wallet)
 
-            assertEquals(listOf(null, null, null), orders.load().map { it.usdtReceived })
-        }
-    }
-
-    @Test
-    fun `a restore moves a transfer that a receipt gives up alike in any order of the copies`() = runTest {
-        val credited = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
-        val holder = PaykitSentRequest(
-            id = "holder",
-            payer = PAYER,
-            sats = 0uL,
-            note = "",
-            createdAtMs = 0L,
-            requestHash = OTHER_HASH.toHex(),
-            usdtUnits = 10uL,
-            usdtReceived = credited,
-        )
-        val receipted = holder.copy(usdtReceived = null, receiptMsgId = "bitcoin")
-        val other = holder.copy(id = "id", requestHash = HASH.toHex())
-        receipts.add("bitcoin", listOf("11".repeat(32)))
-
-        for (backedUp in listOf(listOf(other, receipted), listOf(receipted, other))) {
-            orders.save(listOf(holder))
-            repeat(2) {
-                sut.restore(backedUp, wallet)
-
-                assertEquals(listOf(null, credited), orders.load().map { it.usdtReceived })
+                    orders.load().forEach { assertEquals(holds[it.id], it.usdtReceived, "case $case: ${it.id}") }
+                }
             }
         }
     }

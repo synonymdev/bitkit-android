@@ -934,8 +934,6 @@ data class PaykitSentRequest(
             paidWith = if (isPaidUnknown) other.paidWith else paidWith,
             paidAtMs = if (isPaidUnknown) other.paidAtMs else paidAtMs,
             receiptMsgId = paid.receiptMsgId,
-            usdtReceived = paid.usdtReceived
-                ?: (usdtReceived ?: other.usdtReceived).takeIf { receiptMsgId == other.receiptMsgId },
         )
     }
 
