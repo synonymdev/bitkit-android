@@ -1298,7 +1298,8 @@ class AppViewModel @Inject constructor(
                 .map { state -> state.channels.any { it.isUsable } }
                 .distinctUntilChanged()
                 .filter { it }
-                .collect { settleTransfersAndReadBalances() }
+                // A child per read: one that a wallet change cancels leaves the collection running.
+                .collect { coroutineScope { launch { settleTransfersAndReadBalances() } } }
         }
     }
 

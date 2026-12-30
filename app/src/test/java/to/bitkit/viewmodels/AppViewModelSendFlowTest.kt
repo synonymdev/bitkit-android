@@ -1074,6 +1074,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a usable channel is still read after the read before it was cancelled`() = test {
+        val channel = justStartedChannel(sats = 1_000u, isUsable = false)
+        lightningState.update { it.copy(channels = persistentListOf(channel)) }
+        runCurrent()
+        var isCancelled = true
+        // As a wallet reset does to a read under way.
+        whenever { walletRepo.syncBalances() }.doSuspendableAnswer {
+            if (isCancelled) throw CancellationException()
+        }
+        lightningState.update { it.copy(channels = persistentListOf(channel.copy(isUsable = true))) }
+        runCurrent()
+        isCancelled = false
+        lightningState.update { it.copy(channels = persistentListOf(channel)) }
+        runCurrent()
+        clearInvocations(transferRepo, walletRepo)
+
+        lightningState.update { it.copy(channels = persistentListOf(channel.copy(isUsable = true))) }
+        runCurrent()
+
+        verify(transferRepo).syncTransferStates()
+        verify(walletRepo).syncBalances()
+    }
+
+    @Test
     fun `onUsbDeviceAttached forwards to the hardware wallet repo`() = test {
         sut.onUsbDeviceAttached()
 
