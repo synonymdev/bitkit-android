@@ -63,6 +63,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.SparkSendAttempt
 import to.bitkit.data.WalletSession
+import to.bitkit.data.WalletSessionEnded
 import to.bitkit.data.WalletSessions
 import to.bitkit.data.WatchGuardState
 import to.bitkit.di.BgDispatcher
@@ -300,8 +301,8 @@ class SparkRepo @Inject constructor(
     private val _state = MutableStateFlow(SparkState(isSupported = sparkService.isSupported))
     val state: StateFlow<SparkState> = _state.asStateFlow()
 
-    private val _nodeEvents = MutableSharedFlow<Event>(extraBufferCapacity = 64)
-    val nodeEvents: SharedFlow<Event> = _nodeEvents.asSharedFlow()
+    private val _nodeEvents = MutableSharedFlow<SparkNodeEvent>(extraBufferCapacity = 64)
+    val nodeEvents: SharedFlow<SparkNodeEvent> = _nodeEvents.asSharedFlow()
 
     private val _exitStateGeneration = MutableStateFlow(0L)
     private val _withdrawalSettlements = MutableSharedFlow<SparkWithdrawalSettlement>(extraBufferCapacity = 8)
@@ -367,14 +368,17 @@ class SparkRepo @Inject constructor(
 
     /** Binds Spark to the wallet of a failed wipe again, which ended its session; nothing when Spark never started. */
     suspend fun resumeAfterFailedWipe() {
-        if (startedSession != null) start(walletIndex)
+        if (hasStarted) start(walletIndex)
     }
 
-    /** Drops the state that work of a wiped wallet left here after its wipe, before the caller's wallet uses Spark. */
+    /**
+     * Drops the state that work of a wiped wallet left here after its wipe, before the caller's wallet uses Spark. A
+     * wipe that failed before it got to Spark left the wallet and its state in place, so that state stays.
+     */
     private suspend fun adoptSession() {
-        val session = WalletSession.ofCaller
-        if (startedSession != null && startedSession !== session) forgetWallet()
-        startedSession = session
+        if (wasWiped) forgetWallet()
+        wasWiped = false
+        hasStarted = true
     }
 
     /** Holds Spark's start off for the whole wallet wipe. */
@@ -385,6 +389,7 @@ class SparkRepo @Inject constructor(
      * connected for the life of the process otherwise, so a node stopped in background keeps Lightning available.
      */
     suspend fun wipe(walletIndex: Int): Result<Unit> = withContext(bgDispatcher) {
+        wasWiped = true
         forgetWallet()
         val storage = runSuspendCatching { sparkService.wipeStorage(walletIndex) }
         val exitRecords = runSuspendCatching {
@@ -425,9 +430,13 @@ class SparkRepo @Inject constructor(
         _state.update { SparkState(isSupported = sparkService.isSupported) }
     }
 
-    /** The wallet Spark last started for, by its session. */
+    /** Whether Spark started for a wallet in this process. */
     @Volatile
-    private var startedSession: WalletSession? = null
+    private var hasStarted = false
+
+    /** Set by a [wipe] until the next wallet uses Spark. */
+    @Volatile
+    private var wasWiped = false
 
     /** Set when a reconnect for an exit disconnected Spark and then failed, so [reconnectForExit] connects it again. */
     @Volatile
@@ -812,6 +821,8 @@ class SparkRepo @Inject constructor(
                         sendRetryingLeafSelection(prepared, attemptId, paymentDeadlineAt, onBeforeSend)
                     }
                 }
+                // Whatever the send of a wiped wallet returned, nothing of it is settled in the next one.
+                WalletSession.requireCallerActive()
                 val payment = sent.getOrElse {
                     // The SDK checks the expiry again before anything goes out, so an expired invoice left nothing.
                     // Under a key an earlier attempt used, that attempt may have committed a transfer before the
@@ -1620,6 +1631,10 @@ class SparkRepo @Inject constructor(
                     if (!sendReturned) endWithdrawalSend()
                     isClaimingWithdrawal.set(false)
                 }
+                if (WalletSession.ofCaller?.isEnded == true) {
+                    endWithdrawalSend()
+                    throw WalletSessionEnded()
+                }
                 val payment = sent.getOrElse {
                     endWithdrawalSend()
                     // Spark selects the leaves to spend before anything goes to the operators, so a short balance left
@@ -1749,6 +1764,8 @@ class SparkRepo @Inject constructor(
                 sparkService.send(quote.prepared, idempotencyKey = journal.transferId)
             }
         }
+        // The send ran to its end, but a wiped wallet settles nothing, so the next one isn't held back by its syncs.
+        WalletSession.requireCallerActive()
         val payment = sent.getOrElse { error ->
             if (error.isRefusedBeforeSend()) {
                 clearUsdtSendJournal(journal)
@@ -1788,12 +1805,14 @@ class SparkRepo @Inject constructor(
     suspend fun hasOpenUsdtSend(recipient: String): Boolean = heldUsdtSend(recipient) != null
 
     /** Why a payment to [recipient] waits, as in [hasOpenUsdtSend], or null when it can go. */
-    suspend fun heldUsdtSend(recipient: String): UsdtSpendingError? = withContext(bgDispatcher) {
-        if (!isSendingUsdt.compareAndSet(false, true)) return@withContext UsdtSpendingError.Pending()
-        try {
-            usdtSendHold(recipient)
-        } finally {
-            isSendingUsdt.set(false)
+    suspend fun heldUsdtSend(recipient: String): UsdtSpendingError? = walletSessions.bound {
+        withContext(bgDispatcher) {
+            if (!isSendingUsdt.compareAndSet(false, true)) return@withContext UsdtSpendingError.Pending()
+            try {
+                usdtSendHold(recipient)
+            } finally {
+                isSendingUsdt.set(false)
+            }
         }
     }
 
@@ -2893,6 +2912,7 @@ class SparkRepo @Inject constructor(
                 else -> Unit
             }
         }.onFailure {
+            if (it is WalletSessionEnded) throw it
             // An event's payment can carry an Orchestra read token, so only its type is logged.
             Logger.error("Failed to handle Spark event '${event::class.simpleName}'", it, context = TAG)
         }
@@ -2943,7 +2963,7 @@ class SparkRepo @Inject constructor(
 
     private suspend fun announce(event: Event) {
         WalletSession.requireCallerActive()
-        _nodeEvents.emit(event)
+        _nodeEvents.emit(SparkNodeEvent(event, WalletSession.ofCaller ?: walletSessions.current))
     }
 
     /**
@@ -3238,6 +3258,9 @@ private class PreparedWithdrawal(
     val balanceSats: ULong,
     val response: PrepareSendPaymentResponse,
 )
+
+/** A payment [event] of the Spark wallet open in [session]. */
+data class SparkNodeEvent(val event: Event, val session: WalletSession)
 
 data class SparkState(
     val isSupported: Boolean = false,

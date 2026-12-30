@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.lightningdevkit.ldknode.Txid
+import to.bitkit.data.WalletSessions
 import to.bitkit.ext.BoostType
 import to.bitkit.ext.boostType
 import to.bitkit.ext.nowTimestamp
@@ -41,6 +42,7 @@ class BoostTransactionViewModel @Inject constructor(
     private val activityRepo: ActivityRepo,
     private val blocktankRepo: BlocktankRepo,
     private val rbfBoostRepo: RbfBoostRepo,
+    private val walletSessions: WalletSessions,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(BoostTransactionUiState())
@@ -297,7 +299,7 @@ class BoostTransactionViewModel @Inject constructor(
         }
 
         _uiState.update { it.copy(boosting = true) }
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             runSuspendCatching { handleCpfpBoost(currentActivity) }.onFailure {
                 handleError("Unexpected error during boost", it, currentActivity)
             }

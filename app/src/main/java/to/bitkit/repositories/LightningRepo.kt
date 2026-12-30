@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
@@ -76,6 +77,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSession
 import to.bitkit.data.WalletSessions
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.backup.VssClientCoordinator
@@ -165,7 +167,9 @@ class LightningRepo @Inject constructor(
 
     private val _nodeEventUpdates = MutableSharedFlow<NodeEventUpdate>(extraBufferCapacity = 64)
     val nodeEventUpdates = _nodeEventUpdates.asSharedFlow()
-    val nodeEvents = nodeEventUpdates.map { it.event }
+
+    /** Every payment event of the wallet open now; one still buffered when its wallet was wiped is dropped. */
+    val nodeEvents = nodeEventUpdates.filterNot { it.session.isEnded }.map { it.event }
 
     /** Whether Spark is connected and can send and receive Lightning payments. */
     val isSparkReady: Flow<Boolean> get() = sparkRepo.state.map { it.isReady }.distinctUntilChanged()
@@ -260,7 +264,11 @@ class LightningRepo @Inject constructor(
 
     init {
         observeConnectivityForSyncRetry()
-        scope.launch { sparkRepo.nodeEvents.collect { walletSessions.runBound { onSparkEvent(it) } } }
+        scope.launch {
+            sparkRepo.nodeEvents.collect { (event, session) ->
+                walletSessions.runWithin(session) { onSparkEvent(event) }
+            }
+        }
     }
 
     private fun observeConnectivityForSyncRetry() {
@@ -617,7 +625,7 @@ class LightningRepo @Inject constructor(
                             it.copy(isConnectingChainSource = true, hasChainSourceConnected = false)
                         }
                         try {
-                            lightningService.start(timeout, ::onEvent)
+                            lightningService.start(timeout, ::onNodeEvent)
                             reachedChainSourceUrl = chainSourceUrl
                             _lightningState.update { it.copy(hasChainSourceConnected = true) }
                         } finally {
@@ -794,7 +802,7 @@ class LightningRepo @Inject constructor(
         }
         queueWatchOnlyAccountsLoad()
         scheduleOrdinaryFollowupRetry()
-        return lightningService.startEventListener(::onEvent).onFailure {
+        return lightningService.startEventListener(::onNodeEvent).onFailure {
             Logger.warn("Failed to start event listener", it, context = TAG)
         }
     }
@@ -848,13 +856,19 @@ class LightningRepo @Inject constructor(
         }
 
         Logger.info("LDK node start skipped, lifecycle state: $lifecycleState", context = TAG)
-        lightningService.startEventListener(::onEvent)
+        lightningService.startEventListener(::onNodeEvent)
         return Result.success(Unit)
     }
 
     fun removeEventHandler(handler: NodeEventHandler) {
         _eventHandlers.remove(handler)
     }
+
+    /**
+     * Handles [event] bound to the wallet open as it fires. The wipe stops the node before the next wallet can open, so
+     * no event of a wiped wallet's node binds to that one.
+     */
+    private suspend fun onNodeEvent(event: Event) = walletSessions.runBound { onEvent(event) }
 
     private suspend fun onEvent(event: Event) {
         // An earlier channel attempt's failure never fails a retry Spark is paying.
@@ -925,6 +939,7 @@ class LightningRepo @Inject constructor(
                 event = event,
                 settledReceiveInvoice = settledReceiveInvoice,
                 settledReceiveAddress = settledReceiveAddress,
+                session = WalletSession.ofCaller ?: walletSessions.current,
             ),
         )
     }
@@ -939,7 +954,13 @@ class LightningRepo @Inject constructor(
         _eventHandlers.toList().forEach {
             runCatching { it.invoke(event) }
         }
-        _nodeEventUpdates.emit(NodeEventUpdate(event = event, settledReceiveInvoice = settledReceiveInvoice))
+        _nodeEventUpdates.emit(
+            NodeEventUpdate(
+                event = event,
+                settledReceiveInvoice = settledReceiveInvoice,
+                session = WalletSession.ofCaller ?: walletSessions.current,
+            ),
+        )
     }
 
     private suspend fun invalidateSettledReceiveInvoice(event: Event.PaymentReceived): SettledReceiveInvoice? {
@@ -4246,8 +4267,10 @@ class PaymentAbortedBeforeSend : AppError("Payment aborted before send")
 class LnurlPayInvoiceMismatchError : AppError("The invoice did not match the requested payment. Payment cancelled.")
 class PaymentRoutingRefreshTimeoutError : AppError("Timeout waiting for payment routing data refresh")
 
+/** An [event] of the wallet open in [session], with the receive invoice or address it settled. */
 data class NodeEventUpdate(
     val event: Event,
+    val session: WalletSession,
     val settledReceiveInvoice: SettledReceiveInvoice? = null,
     val settledReceiveAddress: SettledReceiveAddress? = null,
 )

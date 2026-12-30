@@ -42,6 +42,7 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.OpenedSparkSdk
+import to.bitkit.services.SparkError
 import to.bitkit.services.SparkSdkOpener
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
@@ -49,8 +50,10 @@ import to.bitkit.test.FakeWatchGuardState
 import to.bitkit.test.InMemoryDataStore
 import java.math.BigInteger
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
@@ -169,8 +172,8 @@ class SparkWipeTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wallet that a failed wipe left in place pays again`() = test {
-        whenever { nextWallet.sendPayment(any()) }
+    fun `a wallet that a failed wipe left in place pays again over the same connection`() = test {
+        whenever { firstWallet.sendPayment(any()) }
             .doSuspendableAnswer { throw SdkException.SparkException("network error") }
         val sut = createSut()
         sut.start(0).getOrThrow()
@@ -181,9 +184,39 @@ class SparkWipeTest : BaseUnitTest() {
         val sent = async { sut.payInvoice(INVOICE, 100uL) }
         runCurrent()
 
-        verify(firstWallet).disconnect()
-        verify(nextWallet).sendPayment(any())
+        verify(firstWallet, never()).disconnect()
+        verify(firstWallet).sendPayment(any())
         sent.cancel()
+    }
+
+    @Test
+    fun `a failed wipe keeps the payment spark still has in doubt`() = test {
+        whenever { firstWallet.sendPayment(any()) }
+            .doSuspendableAnswer { throw SdkException.SparkException("network error") }
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        assertIs<PaymentPendingException>(sut.payInvoice(INVOICE, 100uL).exceptionOrNull())
+
+        walletSessions.end()
+        walletSessions.open()
+        sut.resumeAfterFailedWipe()
+
+        assertTrue(cacheStore.data.first().sparkUncertainSends.isNotEmpty())
+        assertTrue(sut.state.value.isReady)
+    }
+
+    @Test
+    fun `nothing uses spark for a wallet whose wipe has begun`() = test {
+        val service = createService()
+        walletSessions.bound { service.connect(0) }
+        val recovering = checkNotNull(service.exitRecovering())
+
+        walletSessions.end()
+
+        assertFailsWith<SparkError.NotConnected> { service.syncWallet() }
+        assertFailsWith<SparkError.NotConnected> { service.sendKey(PAYMENT_HASH, 0) }
+        assertNull(service.exitRecovering())
+        assertFailsWith<WalletSessionEnded> { recovering.exportExitState() }
     }
 
     @Test
@@ -224,7 +257,7 @@ class SparkWipeTest : BaseUnitTest() {
 
     private fun createSut() = SparkRepo(
         bgDispatcher = testDispatcher,
-        sparkService = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting(), sdkOpener),
+        sparkService = createService(),
         activityRepo = { activityRepo },
         cacheStore = cacheStore,
         contactResolver = { mock() },
@@ -237,6 +270,8 @@ class SparkWipeTest : BaseUnitTest() {
         nodeServiceFgState = NodeServiceFgState(),
         walletSessions = walletSessions,
     )
+
+    private fun createService() = SparkService(keychain, ProfileRemovalStore.inMemoryForTesting(), sdkOpener)
 
     private fun info() = GetInfoResponse(
         identityPubkey = "pubkey",

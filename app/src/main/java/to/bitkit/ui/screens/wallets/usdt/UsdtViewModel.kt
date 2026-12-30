@@ -730,7 +730,8 @@ class UsdtViewModel @Inject constructor(
     }
 
     /** Launches a payment bound to its wallet; one that a wipe stops leaves no trace on the next wallet's screen. */
-    private fun launchSend(block: suspend CoroutineScope.() -> Unit) = walletSessions.launchIn(viewModelScope, block)
+    private fun launchSend(block: suspend CoroutineScope.() -> Unit) = walletSessions
+        .launchIn(viewModelScope, block = block)
         .also { job -> job.invokeOnCompletion { if (it is CancellationException) _state.update { UsdtSendState() } } }
 
     private fun send(quote: UsdtQuote) = launchSend {

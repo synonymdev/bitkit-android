@@ -133,6 +133,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkSendAttempt
 import to.bitkit.data.UsdtPreference
 import to.bitkit.data.WalletConnectionRecovery
+import to.bitkit.data.WalletSession
 import to.bitkit.data.WalletSessions
 import to.bitkit.data.dto.PlatformDetails
 import to.bitkit.data.dto.Platforms
@@ -1285,6 +1286,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     ) {
         nodeEventUpdates.emit(
             NodeEventUpdate(
+                session = WalletSession(1),
                 event = event,
                 settledReceiveInvoice = settledReceiveInvoice,
                 settledReceiveAddress = settledReceiveAddress,

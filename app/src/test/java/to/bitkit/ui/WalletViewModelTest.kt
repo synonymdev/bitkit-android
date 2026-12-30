@@ -7,6 +7,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -220,6 +221,26 @@ class WalletViewModelTest : BaseUnitTest() {
 
         isOver.complete(Unit)
         taps.joinAll()
+
+        assertFalse(sut.isOpeningWallet.value)
+        verify(walletRepo).createWallet(anyOrNull())
+    }
+
+    @Test
+    fun `a wallet still opens when the screen that asked for it goes away meanwhile`() = test {
+        val isOver = CompletableDeferred<Unit>()
+        whenever(walletRepo.awaitPreviousWallet()).doSuspendableAnswer {
+            isOver.await()
+            Result.success(Unit)
+        }
+        whenever(walletRepo.createWallet(anyOrNull())).thenReturn(Result.success(Unit))
+        val tap = launch { sut.createWallet(null) }
+        runCurrent()
+
+        tap.cancelAndJoin()
+        assertTrue(sut.isOpeningWallet.value)
+        isOver.complete(Unit)
+        runCurrent()
 
         assertFalse(sut.isOpeningWallet.value)
         verify(walletRepo).createWallet(anyOrNull())

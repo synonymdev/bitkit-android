@@ -346,6 +346,29 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an event of a wiped wallet never reaches the next one`() = test {
+        val onEvent = startNodeAndCaptureEvents()
+        val updates = mutableListOf<NodeEventUpdate>()
+        backgroundScope.launch { sut.nodeEventUpdates.collect { updates += it } }
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        runCurrent()
+        val wiped = walletSessions.current
+        val received = Event.PaymentReceived("hash", "hash", 1_000_000uL, emptyList())
+
+        onEvent(received)
+        walletSessions.end()
+        onEvent(received)
+        walletSessions.open()
+        @Suppress("UNCHECKED_CAST")
+        (sparkRepo.nodeEvents as MutableSharedFlow<SparkNodeEvent>).emit(SparkNodeEvent(received, wiped))
+        runCurrent()
+
+        assertEquals(listOf(wiped), updates.map { it.session })
+        assertEquals(listOf<Event>(received), events)
+    }
+
+    @Test
     fun `a payment spark received reaches the node event stream`() = test {
         startNodeForTesting()
         val events = mutableListOf<Event>()
@@ -354,7 +377,8 @@ class LightningRepoTest : BaseUnitTest() {
         val received = Event.PaymentReceived("hash", "hash", 1_000_000uL, emptyList())
 
         @Suppress("UNCHECKED_CAST")
-        (sparkRepo.nodeEvents as MutableSharedFlow<Event>).emit(received)
+        (sparkRepo.nodeEvents as MutableSharedFlow<SparkNodeEvent>)
+            .emit(SparkNodeEvent(received, walletSessions.current))
         runCurrent()
 
         assertTrue(received in events)
@@ -2746,8 +2770,12 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.send("bolt11", 1_000uL)).thenReturn("hash")
         assertEquals("hash", sut.payInvoice("bolt11", 1_000uL).getOrThrow())
         @Suppress("UNCHECKED_CAST")
-        (sparkRepo.nodeEvents as MutableSharedFlow<Event>)
-            .emit(Event.PaymentFailed("hash", "hash", PaymentFailureReason.UNEXPECTED_ERROR))
+        (sparkRepo.nodeEvents as MutableSharedFlow<SparkNodeEvent>).emit(
+            SparkNodeEvent(
+                Event.PaymentFailed("hash", "hash", PaymentFailureReason.UNEXPECTED_ERROR),
+                walletSessions.current,
+            ),
+        )
         runCurrent()
 
         assertTrue(events.none { it is Event.PaymentFailed })
@@ -2773,7 +2801,8 @@ class LightningRepoTest : BaseUnitTest() {
         sut.payInvoice("bolt11", 1_000uL).getOrThrow()
         val succeeded = Event.PaymentSuccessful("hash", "hash", "preimage", 0uL)
         @Suppress("UNCHECKED_CAST")
-        (sparkRepo.nodeEvents as MutableSharedFlow<Event>).emit(succeeded)
+        (sparkRepo.nodeEvents as MutableSharedFlow<SparkNodeEvent>)
+            .emit(SparkNodeEvent(succeeded, walletSessions.current))
         runCurrent()
 
         assertTrue(sut.isSparkSend("hash"))

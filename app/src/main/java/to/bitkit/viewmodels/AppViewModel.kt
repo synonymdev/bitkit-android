@@ -2921,9 +2921,12 @@ class AppViewModel @Inject constructor(
         }
     }
 
+    /** Names the screen models that outlive their screen, so each wallet gets its own, without a wiped one's state. */
+    val walletKey: String get() = "wallet-${walletSessions.current.id}"
+
     private fun handleLdkEvent(update: NodeEventUpdate) {
         val event = update.event
-        if (!walletRepo.walletExists()) return
+        if (update.session.isEnded || !walletRepo.walletExists()) return
         val isStoredIdentityCurrent = pubkyRepo.storedIdentityGuard()
         val signIn = pubkyRepo.currentSignIn()
         val isPaykitIdentityCurrent = {
@@ -2937,7 +2940,7 @@ class AppViewModel @Inject constructor(
             context.isSettledBy(update) && _currentSheet.value === context.sheet
         }
 
-        walletSessions.launchIn(viewModelScope) {
+        walletSessions.launchIn(viewModelScope, update.session) {
             runCatching {
                 when (event) {
                     is Event.BalanceChanged -> handleBalanceChanged()
@@ -3069,7 +3072,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun handleSyncCompleted(event: Event.SyncCompleted, canPublish: () -> Boolean) {
         val onActivitiesSynced: suspend () -> Unit = {
-            viewModelScope.launch { refreshPublicPaykitAddressAfterActivitySync(canPublish) }
+            walletSessions.launchIn(viewModelScope) { refreshPublicPaykitAddressAfterActivitySync(canPublish) }
         }
         // Recorded before suspending, so a node restart that follows clears it.
         recordOnchainSync(event)
@@ -3352,7 +3355,7 @@ class AppViewModel @Inject constructor(
     private suspend fun schedulePublicPaykitRefreshAfterActivitySync(canPublish: () -> Boolean) {
         if (!canPublish() || !isPaykitEnabled.value || !settingsStore.data.first().sharesPublicPaykitEndpoints) return
         walletRepo.debounceSyncByEvent {
-            viewModelScope.launch { refreshPublicPaykitAddressAfterActivitySync(canPublish) }
+            walletSessions.launchIn(viewModelScope) { refreshPublicPaykitAddressAfterActivitySync(canPublish) }
         }
     }
 
@@ -3408,7 +3411,7 @@ class AppViewModel @Inject constructor(
         )
         val paymentHash = event.paymentHash ?: outcome.invoicePaymentHash ?: event.paymentId
         if (paymentHash != null) {
-            viewModelScope.launch {
+            walletSessions.launchIn(viewModelScope) {
                 paykitPaymentProofRepo.failLightningPayment(paymentHash)
                 refreshIncomingPaykitPaymentRequests()
             }
@@ -3526,7 +3529,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun handlePaymentSuccessful(event: Event.PaymentSuccessful) {
         val paymentHash = event.paymentHash
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             paykitPaymentProofRepo.completeLightningPayment(paymentHash, event.paymentPreimage)
             refreshIncomingPaykitPaymentRequests()
         }
@@ -3655,7 +3658,7 @@ class AppViewModel @Inject constructor(
         val walletGeneration = connectionRecovery.currentGeneration() ?: return
         val receiptKey = walletGeneration to paymentId
         if (!canPresent() || !deferredLightningReceiptIds.add(receiptKey)) return
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             try {
                 runSuspendCatching {
                     deferredLightningReceiptMutex.withLock {
@@ -3682,7 +3685,7 @@ class AppViewModel @Inject constructor(
 
     private fun reconcilePaykitReceipts(canReconcile: () -> Boolean = { true }) {
         if (!isPaykitEnabled.value) return
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             if (canReconcile()) paykitReceiptRepo.reconcile()
         }
     }
@@ -9431,12 +9434,12 @@ class AppViewModel @Inject constructor(
                 )
             }
         }
-        viewModelScope.launch {
+        walletSessions.launchIn(viewModelScope) {
             val lnurl = _sendUiState.value.lnurl as? LnurlParams.LnurlWithdraw
 
             if (lnurl == null) {
                 onWithdrawFailed()
-                return@launch
+                return@launchIn
             }
 
             val invoice = if (lnurl.data.isFixedAmount()) {
@@ -9459,7 +9462,7 @@ class AppViewModel @Inject constructor(
 
             if (invoice == null) {
                 onWithdrawFailed()
-                return@launch
+                return@launchIn
             }
 
             lightningRepo.requestLnurlWithdraw(

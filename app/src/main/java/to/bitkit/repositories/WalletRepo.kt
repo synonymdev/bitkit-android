@@ -147,7 +147,7 @@ class WalletRepo @Inject constructor(
         repoScope.launch {
             lightningRepo.nodeEventUpdates.collect { update ->
                 if (!walletExists()) return@collect
-                walletSessions.runBound {
+                walletSessions.runWithin(update.session) {
                     runSuspendCatching {
                         refreshBip21ForEvent(
                             event = update.event,

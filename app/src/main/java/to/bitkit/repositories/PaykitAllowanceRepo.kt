@@ -218,19 +218,21 @@ class PaykitAllowanceRepo @Inject constructor(
     }
 
     init {
-        scope.launch { executor.events.collect { onAllowanceEvent(it) } }
+        scope.launch { executor.events.collect { walletSessions.runBound { onAllowanceEvent(it) } } }
         // Apart from the events, so a slow event never delays backing up a spend.
-        scope.launch { executor.spendBackups.collect { backUpSpend() } }
-        scope.launch { lightningRepo.nodeEvents.collect { onNodeEvent(it) } }
+        scope.launch { executor.spendBackups.collect { walletSessions.runBound { backUpSpend() } } }
+        scope.launch { lightningRepo.nodeEvents.collect { walletSessions.runBound { onNodeEvent(it) } } }
         scope.launch {
             lightningRepo.lightningState
                 .map { it.nodeLifecycleState.isRunning() }
                 .distinctUntilChanged()
                 .filter { it }
-                .collect { settleAttemptsLeftOpen() }
+                .collect { walletSessions.runBound { settleAttemptsLeftOpen() } }
         }
         // Attempts recovery left open while the node or Spark could not list payments are settled once both can.
-        scope.launch { lightningRepo.isSparkSynced.filter { it }.collect { settleAttemptsLeftOpen() } }
+        scope.launch {
+            lightningRepo.isSparkSynced.filter { it }.collect { walletSessions.runBound { settleAttemptsLeftOpen() } }
+        }
     }
 
     private suspend fun settleAttemptsLeftOpen() {
@@ -741,6 +743,7 @@ class PaykitAllowanceRepo @Inject constructor(
                     walletSessions.bound { executor.autoPay(request, _allowances.value, identity) }
                 } catch (_: WalletSessionEnded) {
                     // The wallet these requests belong to was wiped, so the rest of the pass is over too.
+                    passRequestIds.update { emptySet() }
                     return handledAny
                 }
                 Logger.info("Decided '$result' for an incoming request covered by an allowance", context = TAG)

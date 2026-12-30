@@ -1181,14 +1181,19 @@ class WalletViewModel @Inject constructor(
     suspend fun restoreWallet(mnemonic: String, bip39Passphrase: String?) =
         openOneWallet { openRestoredWallet(mnemonic, bip39Passphrase) }
 
-    /** Runs [open] unless a wallet is already being opened, so a second tap cannot replace the first one's phrase. */
+    /**
+     * Runs [open] unless a wallet is already being opened, so a second tap cannot replace the first one's phrase. It
+     * runs to its end also when the screen that asked goes away, as on a rotation.
+     */
     private suspend fun openOneWallet(open: suspend () -> Unit) {
         if (!_isOpeningWallet.compareAndSet(expect = false, update = true)) return
-        try {
-            open()
-        } finally {
-            _isOpeningWallet.update { false }
-        }
+        viewModelScope.async {
+            try {
+                open()
+            } finally {
+                _isOpeningWallet.update { false }
+            }
+        }.await()
     }
 
     private suspend fun openNewWallet(bip39Passphrase: String?) {

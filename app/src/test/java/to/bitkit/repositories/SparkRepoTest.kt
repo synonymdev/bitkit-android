@@ -2962,7 +2962,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
         whenever { sparkService.getInfo() }.thenAnswer { throw SdkException.Generic("offline") }
 
@@ -3056,7 +3056,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever { sparkService.importExitState(any()) }.thenReturn(ImportUnilateralExitStateResponse(2u, 0u, 0u, 0u))
         val sut = createSut()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.restoreExitBackup(SparkExitBackupV1(createdAt = 1, network = "regtest", exitState = "s"), 0).getOrThrow()
 
         emitSpark(SdkEvent.PaymentSucceeded(sentPayment(fees = 0)))
@@ -3712,7 +3712,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         val sut = createSut()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
 
         val error = sut.payInvoice("lnbc1", 100uL).exceptionOrNull()
@@ -3993,7 +3993,7 @@ class SparkRepoTest : BaseUnitTest() {
         )
         val sut = createSut()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
 
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
@@ -4239,7 +4239,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
         // An earlier attempt of the invoice failed, and from here every wallet sync fails without throwing.
         whenever { sparkService.listPayments() }
@@ -4308,7 +4308,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         advanceUntilIdle()
         clearInvocations(activityRepo)
@@ -4339,7 +4339,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.payInvoice("lnbc1", 100uL)
         advanceUntilIdle()
         clearInvocations(activityRepo)
@@ -4368,7 +4368,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.payInvoice("lnbc1", 100uL)
         advanceUntilIdle()
 
@@ -4563,7 +4563,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut(store)
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         isArmed = true
 
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
@@ -4592,7 +4592,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         advanceUntilIdle()
 
@@ -4616,7 +4616,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         emitSpark(SdkEvent.PaymentFailed(earlier))
         advanceUntilIdle()
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
@@ -4641,7 +4641,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         val own = sentPayment(fees = 0).copy(
             id = sentKey(),
@@ -4727,7 +4727,7 @@ class SparkRepoTest : BaseUnitTest() {
             }
             records.clear()
             val events = mutableListOf<Event>()
-            backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+            backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
 
             emitSpark(SdkEvent.PaymentFailed(failed))
             advanceUntilIdle()
@@ -4755,7 +4755,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         var isArmed = false
         var isRetrying = false
         whenever { cacheStore.removeSparkUncertainSend(any()) }.doSuspendableAnswer {
@@ -4798,7 +4798,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         val startedAt = now.epochSeconds.toULong()
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         advanceUntilIdle()
@@ -4831,7 +4831,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         // Spark dates the failure before the send started, so it may be an earlier attempt's.
         val failed = sentPayment(fees = 0).copy(status = PaymentStatus.FAILED, timestamp = 1uL)
@@ -4921,7 +4921,7 @@ class SparkRepoTest : BaseUnitTest() {
         now += 5.seconds
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.Generic("timeout") }
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         advanceUntilIdle()
         clearInvocations(activityRepo)
@@ -4945,7 +4945,7 @@ class SparkRepoTest : BaseUnitTest() {
         }
         val sut = createSut(store)
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         var isArmed = true
         // The send starts while the sync writes its list, and its invoice expires before the sync settles holds.
         whenever { activityRepo.upsertActivity(any()) }.doSuspendableAnswer {
@@ -5197,7 +5197,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
         advanceUntilIdle()
@@ -5256,7 +5256,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
         // Every sync after the failure reaches Spark, yet Spark lists no such send: resuming it may have failed.
         whenever { sparkService.getInfo() }.thenReturn(
@@ -5355,7 +5355,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut(store)
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
         runCurrent()
 
@@ -5421,7 +5421,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever(sparkService.listPayments()).thenReturn(listOf(failed))
         val sut = createSut(store)
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
 
         sut.start(0).getOrThrow()
@@ -5457,7 +5457,7 @@ class SparkRepoTest : BaseUnitTest() {
         val sut = createSut()
         sut.start(0).getOrThrow()
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         runCurrent()
 
         val result = sut.payInvoice("lnbc1", 100uL)
@@ -5986,7 +5986,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw leafSelectionFailure() }
         val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.start(0).getOrThrow()
 
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
@@ -6015,7 +6015,7 @@ class SparkRepoTest : BaseUnitTest() {
         }
         val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.start(0).getOrThrow()
         assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
 
@@ -6181,7 +6181,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever(sparkService.listPayments()).thenReturn(emptyList())
         val sut = createSut(store)
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.start(0).getOrThrow()
         emitSpark(SdkEvent.Synced)
         advanceUntilIdle()
@@ -6214,7 +6214,7 @@ class SparkRepoTest : BaseUnitTest() {
         whenever(sparkService.getInfo()).thenReturn(info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()))
         val sut = createSut(store)
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.start(0).getOrThrow()
         advanceUntilIdle()
 
@@ -6258,7 +6258,7 @@ class SparkRepoTest : BaseUnitTest() {
         }
         val sut = createSut(store)
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         val starting = launch { sut.start(0) }
         runCurrent()
         assertEquals(2, writes, "the settled row's write never started")
@@ -6362,7 +6362,7 @@ class SparkRepoTest : BaseUnitTest() {
         val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
         val sut = createSut(store)
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.start(0).getOrThrow()
         val send = launch { sut.payInvoice("lnbc1", 100uL) }
         runCurrent()
@@ -6450,7 +6450,7 @@ class SparkRepoTest : BaseUnitTest() {
         // The cache can't keep the failure whose row didn't save either.
         val sut = createSut(ownFailureWriteFailingStore(AppCacheData()))
         val events = mutableListOf<Event>()
-        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        backgroundScope.launch { sut.nodeEvents.collect { events += it.event } }
         sut.start(0).getOrThrow()
 
         val result = sut.payInvoice("lnbc1", 100uL)

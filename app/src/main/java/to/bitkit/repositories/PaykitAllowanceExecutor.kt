@@ -32,12 +32,12 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentStatus
+import to.bitkit.data.WalletSessions
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PaykitAsset
@@ -207,6 +207,7 @@ class PaykitAllowanceExecutor @Inject constructor(
     private val store: PaykitAllowanceStore,
     private val payer: PaykitAllowancePayer,
     private val clock: Clock,
+    private val walletSessions: WalletSessions,
 ) {
     companion object {
         private const val TAG = "PaykitAllowanceExecutor"
@@ -254,8 +255,9 @@ class PaykitAllowanceExecutor @Inject constructor(
         store: PaykitAllowanceStore,
         payer: PaykitAllowancePayer,
         clock: Clock,
+        walletSessions: WalletSessions,
         accountingAmount: (String, String) -> AccountingAmount,
-    ) : this(ioDispatcher, paykitSdkService, store, payer, clock) {
+    ) : this(ioDispatcher, paykitSdkService, store, payer, clock, walletSessions) {
         this.accountingAmount = accountingAmount
     }
 
@@ -662,7 +664,7 @@ class PaykitAllowanceExecutor @Inject constructor(
     private fun sendQueuedAcceptance(entry: JournalEntry?) {
         if (entry?.isAutomatic != true) return
         val counterparty = entry.requestId.counterparty
-        scope.launch { sendQueuedMessages(counterparty) }
+        walletSessions.launchIn(scope) { sendQueuedMessages(counterparty) }
     }
 
     /**

@@ -42,6 +42,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
+import to.bitkit.data.WalletSessionEnded
 import to.bitkit.data.WalletSessions
 import to.bitkit.env.Env
 import to.bitkit.models.PaykitUsdt
@@ -118,6 +119,20 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
             val transform = it.getArgument<(AppCacheData) -> AppCacheData>(0)
             cacheData.update(transform)
         }
+    }
+
+    @Test
+    fun `a send that ends after its wallet is wiped settles nothing`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
+            walletSessions.end()
+            error("network error")
+        }
+
+        val result = createSut().sendUsdt(quote)
+
+        assertIs<WalletSessionEnded>(result.exceptionOrNull())
+        verify(sparkService, never()).listPayments()
+        verify(sparkService, never()).getInfo()
     }
 
     @Test

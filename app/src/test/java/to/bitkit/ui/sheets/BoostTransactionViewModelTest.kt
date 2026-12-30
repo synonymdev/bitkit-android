@@ -34,6 +34,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletSessions
 import to.bitkit.ext.create
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.repositories.ActivityRepo
@@ -125,6 +126,7 @@ class BoostTransactionViewModelTest : BaseUnitTest() {
         activityRepo = activityRepo,
         blocktankRepo = blocktankRepo,
         rbfBoostRepo = rbfBoostRepo,
+        walletSessions = WalletSessions(),
     )
 
     @Test

@@ -251,8 +251,12 @@ class SparkExitRepo @Inject constructor(
      * Reads what each watched earlier exit address holds: kept change, and a cancelled exit's address for about four
      * weeks after the cancel, so a late payment or change spent by hand shows with its balance.
      */
-    suspend fun refreshEarlierAddresses() = withContext(bgDispatcher) {
-        val chain = chain ?: return@withContext
+    suspend fun refreshEarlierAddresses() = walletSessions.runBound {
+        withContext(bgDispatcher) { readEarlierAddresses() }
+    }
+
+    private suspend fun readEarlierAddresses() {
+        val chain = chain ?: return
         runSuspendCatching { recoverFunding(chain) }
             .onFailure { Logger.warn("Failed to look for earlier exits' funding after a restore", it, context = TAG) }
         val now = clock.nowMs()
@@ -563,7 +567,10 @@ class SparkExitRepo @Inject constructor(
 
     private fun rememberLostLeaves(record: SparkExitRecord?) {
         val ids = record?.lostLeaves?.map { it.leafId }?.takeIf { it.isNotEmpty() } ?: return
-        runCatching { lostLeafStore.add(ids) }
+        runCatching {
+            WalletSession.requireCallerActive()
+            lostLeafStore.add(ids)
+        }
             .onFailure { Logger.warn("Failed to keep the lost Spark exit leaves '$ids'", it, context = TAG) }
     }
 

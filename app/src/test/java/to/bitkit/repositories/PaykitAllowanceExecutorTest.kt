@@ -48,6 +48,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
+import to.bitkit.data.WalletSessions
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PaykitAllowanceStateBackup
@@ -126,6 +127,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             store = PaykitAllowanceStore(keychain),
             payer = payer,
             clock = clock,
+            walletSessions = WalletSessions(),
             accountingAmount = { _, _ -> amount },
         )
     }
@@ -1931,6 +1933,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             store = PaykitAllowanceStore(keychain),
             payer = payer,
             clock = clock,
+            walletSessions = WalletSessions(),
             accountingAmount = { _, _ -> fixtures.accountingAmount("0.00001") },
         )
 
@@ -1962,6 +1965,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             store = PaykitAllowanceStore(keychain),
             payer = payer,
             clock = clock,
+            walletSessions = WalletSessions(),
             accountingAmount = { _, _ -> fixtures.accountingAmount("0.00001") },
         )
         restarted.recover(identity)
@@ -2025,6 +2029,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
             store = PaykitAllowanceStore(keychain),
             payer = payer,
             clock = clock,
+            walletSessions = WalletSessions(),
             accountingAmount = { _, _ -> fixtures.accountingAmount("0.00001") },
         )
 

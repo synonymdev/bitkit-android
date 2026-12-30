@@ -112,11 +112,8 @@ class WalletSessions @Inject constructor() {
     }
 
     /** Like [bound], for work without a result, which ends quietly once its wallet is wiped. */
-    suspend fun runBound(block: suspend CoroutineScope.() -> Unit) = try {
-        bound(block)
-    } catch (_: WalletSessionEnded) {
-        Logger.debug("Ended work of a wiped wallet", context = TAG)
-    }
+    suspend fun runBound(block: suspend CoroutineScope.() -> Unit) =
+        runWithin(WalletSession.ofCaller ?: current, block)
 
     /** Like [bound], for work that belongs to [session]. */
     suspend fun <T> within(session: WalletSession, block: suspend CoroutineScope.() -> T): T = try {
@@ -130,12 +127,22 @@ class WalletSessions @Inject constructor() {
         throw e
     }
 
+    /** Like [runBound], for work that belongs to [session], such as handling an event of its wallet. */
+    suspend fun runWithin(session: WalletSession, block: suspend CoroutineScope.() -> Unit) = try {
+        within(session, block)
+    } catch (_: WalletSessionEnded) {
+        Logger.debug("Ended work of wiped wallet session '${session.id}'", context = TAG)
+    }
+
     /**
-     * Launches [block] in [scope], which can outlive its caller, bound to the wallet its caller belongs to, else to the
-     * current one.
+     * Launches [block] in [scope], which can outlive its caller, bound to [session]: the wallet its caller belongs to,
+     * else the current one.
      */
-    fun launchIn(scope: CoroutineScope, block: suspend CoroutineScope.() -> Unit): Job {
-        val session = WalletSession.ofCaller ?: current
+    fun launchIn(
+        scope: CoroutineScope,
+        session: WalletSession = WalletSession.ofCaller ?: current,
+        block: suspend CoroutineScope.() -> Unit,
+    ): Job {
         val job = scope.launch(session, CoroutineStart.LAZY) {
             try {
                 block()
