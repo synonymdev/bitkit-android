@@ -3330,47 +3330,47 @@ class PaykitWalletRequests internal constructor(
      * records by request hash. [wallet] is the open one, null while none is.
      */
     fun restore(requests: List<PaykitSentRequest>, wallet: NativeWallet?) {
-        // Read once, and only if a request has a USDT transfer.
-        val payments = lazy { receipts.paymentsByMessage() }
         val isChanged = mutateOrders(wallet) { orders ->
-            requests.fold(orders) { all, backedUp -> withCopy(all, backedUp, payments) }
+            settleTransfers(requests.fold(orders, ::withCopy), before = requests + orders)
         }
         if (isChanged) notifyChanged()
     }
 
-    private fun withCopy(
-        orders: List<PaykitSentRequest>,
-        backedUp: PaykitSentRequest,
-        receiptPayments: kotlin.Lazy<Map<String, List<String>>>,
-    ): List<PaykitSentRequest> {
+    private fun withCopy(orders: List<PaykitSentRequest>, backedUp: PaykitSentRequest): List<PaykitSentRequest> {
         val hash = backedUp.requestHash
         // One here already can have another ID there: a phone without its order lists it anew from Paykit's record.
         val order = orders.firstOrNull { it.id == backedUp.id || hash != null && it.requestHash == hash }
             // Or this phone doesn't know that it went out.
             ?: orders.filter { hash != null && it.isSendUnclear && it.hasCarriedTermsOf(backedUp) }.singleOrNull()
-        // One transfer shows with one request only: the one it was credited to, which the receipt that names it says.
-        val transfer = backedUp.usdtReceived?.transfer
-        val holders = orders.filter { it !== order && it.usdtReceived != null && it.usdtReceived.transfer == transfer }
-        val isNamed = transfer != null && backedUp.isNamedByReceipt(transfer, receiptPayments)
-        val isHeld = transfer != null && holders.any {
-            it.isNamedByReceipt(transfer, receiptPayments) ||
-                !isNamed && (backedUp.receiptMsgId == null || it.receiptMsgId != null)
+        // One transfer shows with one request only: the one it was credited to.
+        val holders = orders.filter {
+            it !== order && it.usdtReceived != null && it.usdtReceived.transfer == backedUp.usdtReceived?.transfer
         }
+        val isHeld = holders.any { backedUp.receiptMsgId == null || it.receiptMsgId != null }
         val copy = if (isHeld) backedUp.copy(usdtReceived = null) else backedUp
         val others = if (isHeld) orders else orders.map { if (it in holders) it.copy(usdtReceived = null) else it }
-        if (order == null) return others + copy
-        // The receipt the request has once filled, which only matters with a transfer to pick.
-        val hasTransfer = order.usdtReceived != null || copy.usdtReceived != null
-        val message = (order.receiptMsgId ?: copy.receiptMsgId).takeIf { hasTransfer }
-        val payments = message?.let { receiptPayments.value[it] }.orEmpty()
-        return others.map { if (it === order) it.filledFrom(copy, payments) else it }
+        return if (order == null) others + copy else others.map { if (it === order) it.filledFrom(copy) else it }
     }
 
-    // Whether its receipt says that [transfer] paid it.
-    private fun PaykitSentRequest.isNamedByReceipt(
-        transfer: String,
-        receiptPayments: kotlin.Lazy<Map<String, List<String>>>,
-    ): Boolean = receiptMsgId?.let { receiptPayments.value[it]?.contains(transfer.lowercase()) } == true
+    // A transfer that a receipt names belongs to that receipt's request, and every other request without such a receipt
+    // gives it up. [before] has the transfers as they were before the merge. Unread receipts change nothing.
+    private fun settleTransfers(
+        orders: List<PaykitSentRequest>,
+        before: List<PaykitSentRequest>,
+    ): List<PaykitSentRequest> {
+        val transfers = before.mapNotNull { it.usdtReceived }.associateBy { it.transfer.lowercase() }
+        if (transfers.isEmpty()) return orders
+        val payments = receipts.paymentsByMessage()
+        val owned = orders.flatMapTo(mutableSetOf()) { order -> order.receiptMsgId?.let(payments::get).orEmpty() }
+        return orders.map { order ->
+            val named = order.receiptMsgId?.let(payments::get)
+            when {
+                named != null -> order.copy(usdtReceived = named.firstNotNullOfOrNull(transfers::get))
+                order.usdtReceived?.transfer?.lowercase() in owned -> order.copy(usdtReceived = null)
+                else -> order
+            }
+        }
+    }
 
     // The other phone can have listed it from Paykit's record, which has the note as it was carried.
     private fun PaykitSentRequest.hasCarriedTermsOf(other: PaykitSentRequest): Boolean =
@@ -4097,12 +4097,14 @@ class PaykitWalletRequests internal constructor(
     private fun keepUncredited(received: PaykitUsdtReceived, hash: String, wallet: NativeWallet): Boolean =
         mutateOrders(wallet) { orders ->
             val order = orders.firstOrNull { it.requestHash == hash } ?: return@mutateOrders orders
-            val payments = lazy { receipts.paymentsByMessage() }
-            val isNamed = order.isNamedByReceipt(received.transfer, payments)
+            val payments by lazy { receipts.paymentsByMessage() }
+            fun isNamedByReceipt(of: PaykitSentRequest) =
+                of.receiptMsgId?.let { payments[it]?.contains(received.transfer.lowercase()) } == true
+            val isNamed = isNamedByReceipt(order)
             val isOpen = order.receiptMsgId == null && order.status != PaykitSentRequest.Status.PAID
             if (!isNamed && !isOpen) return@mutateOrders orders
             val holders = orders.filter { it !== order && it.usdtReceived?.transfer == received.transfer }
-            if (holders.any { !isNamed || it.isNamedByReceipt(received.transfer, payments) }) return@mutateOrders orders
+            if (holders.any { !isNamed || isNamedByReceipt(it) }) return@mutateOrders orders
             orders.map {
                 when {
                     it === order -> it.copy(usdtReceived = received)

@@ -68,6 +68,13 @@ class PaykitReceiptsTest {
     }
 
     @Test
+    fun `a restored unknown receipt whose payment the backup lists as sent is sent at once`() = runTest {
+        sut.restore(listOf("one"), listOf(PaykitReceipt(listOf("one"), "msg", PaykitReceiptStatus.UNKNOWN)))
+
+        assertEquals(PaykitReceiptStatus.SENT, sut.status("one"))
+    }
+
+    @Test
     fun `a backup that knows an unknown receipt as sent shows it as sent`() = runTest {
         sut.add("by-message", listOf("one"))
         sut.add("by-payment", listOf("two"))

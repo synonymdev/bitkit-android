@@ -209,6 +209,17 @@ class PaykitWalletBackupTest {
     }
 
     @Test
+    fun `of two usdt transfers the one that the receipt names stays, whichever copy has it`() {
+        fun backup(transfer: String) = Json.decodeFromString<PaykitWalletBackup>(
+            """{"sentRequests":{"me":{"request":{"status":"paid",""" +
+                """"receipt":{"msgId":"m","payments":["named"]},"usdtReceived":{"transfer":"$transfer"}}}}}""",
+        )
+
+        assertEquals(backup("named"), backup("other") + backup("named"))
+        assertEquals(backup("named"), backup("named") + backup("other"))
+    }
+
+    @Test
     fun `whom the user added since is no contact of 3_2, whichever phone says so`() {
         val named = PaykitWalletBackup().withLegacyNames(identity, mapOf("a" to "Alice"), blocked = emptySet())
         val added = named.withLegacyAdded(identity, setOf("a", "b"))

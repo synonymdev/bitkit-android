@@ -129,12 +129,11 @@ class PaykitReceipts internal constructor(
         val sentMessages = receipts.filter { it.status == PaykitReceiptStatus.SENT }.mapNotNullTo(mutableSetOf()) {
             it.msgId
         }
-        val settled = here.map { receipt ->
+        val all = (here + receipts.filter { it.msgId !in known }).map { receipt ->
             val wasSent = receipt.msgId in sentMessages || receipt.payments.any(restored::contains)
             if (receipt.status != PaykitReceiptStatus.UNKNOWN || !wasSent) return@map receipt
             receipt.copy(status = PaykitReceiptStatus.SENT)
         }
-        val all = settled + receipts.filter { it.msgId !in known }
         val rest = restored - all.flatMapTo(mutableSetOf()) { it.payments }
         if (rest.isEmpty()) all else all + PaykitReceipt(rest, status = PaykitReceiptStatus.SENT)
     }

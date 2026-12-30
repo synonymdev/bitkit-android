@@ -7390,6 +7390,29 @@ class PaykitWalletRequestsTest {
         assertEquals(listOf(credited), orders.load().map { it.usdtReceived })
     }
 
+    // Neither copy of the request whose receipt names the transfer has it: only the one that holds it does.
+    @Test
+    fun `a restored receipt takes its usdt transfer from the request that holds it`() = runTest {
+        val credited = PaykitUsdtReceived("0xab:1", units = 5uL, receivedAtMs = 9L)
+        val holder = PaykitSentRequest(
+            id = "holder",
+            payer = PAYER,
+            sats = 0uL,
+            note = "",
+            createdAtMs = 0L,
+            requestHash = OTHER_HASH.toHex(),
+            usdtUnits = 10uL,
+            usdtReceived = credited,
+        )
+        orders.save(listOf(holder))
+        receipts.add("receipt", listOf(credited.transfer))
+        val restored = holder.copy(id = "id", requestHash = HASH.toHex(), usdtReceived = null, receiptMsgId = "receipt")
+
+        sut.restore(listOf(restored), wallet)
+
+        assertEquals(listOf(null, credited), orders.load().map { it.usdtReceived })
+    }
+
     @Test
     fun `a request paid in bitcoin keeps no usdt transfer that didn't pay it`() = runTest {
         val underpaid = PaykitUsdtReceived("0xab:1", units = 4uL, receivedAtMs = 9L)

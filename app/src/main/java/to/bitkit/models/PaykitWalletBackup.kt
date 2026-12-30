@@ -38,6 +38,8 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
         private const val RECEIPT = "receipt"
         private const val MSG_ID = "msgId"
         private const val DELIVERY_UNKNOWN = "deliveryUnknown"
+        private const val PAYMENTS = "payments"
+        private const val TRANSFER = "transfer"
         private const val USDT_RECEIVED = "usdtReceived"
         private val UNANSWERED = setOf("sending", "requested")
         private val UNPAYABLE = setOf("failed", "cancelled")
@@ -358,7 +360,12 @@ value class PaykitWalletBackup(private val parts: JsonObject = JsonObject(emptyM
             val here = own.receipt
             val there = theirs.receipt
             val isSent = here != null && there != null && here[MSG_ID] == there[MSG_ID] && DELIVERY_UNKNOWN !in there
-            if (isSent) own.withReceipt(here - DELIVERY_UNKNOWN) else own
+            val settled = if (isSent) own.withReceipt(here - DELIVERY_UNKNOWN) else own
+            // Of two transfers the one that the receipt names.
+            val named = (here ?: there)?.get(PAYMENTS) as? JsonArray
+            val transfer = (theirs as? JsonObject)?.get(USDT_RECEIVED) as? JsonObject
+            val isNamed = named?.contains(transfer?.get(TRANSFER) ?: JsonNull) == true
+            if (transfer != null && isNamed) JsonObject((settled as JsonObject) + (USDT_RECEIVED to transfer)) else settled
         }
         val theirs = other.mapRequests(this) { theirs, own ->
             val there = theirs.receipt

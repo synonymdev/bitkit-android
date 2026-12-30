@@ -157,8 +157,7 @@ data class PaykitBackedUpRequest(
             paidAtMs = paidAt,
             paidWith = paidWith?.let { PaykitMethodAttempt.Rail.valueOf(it.name) },
             usdtUnits = usdtUnits,
-            usdtReceived = usdtReceived?.takeIf { receipt == null || it.transfer in receipt.payments }
-                ?.let { PaykitUsdtReceived(it.transfer, it.units, it.receivedAt) },
+            usdtReceived = usdtReceived?.let { PaykitUsdtReceived(it.transfer, it.units, it.receivedAt) },
             receiptMsgId = receipt?.msgId,
         )
     }
