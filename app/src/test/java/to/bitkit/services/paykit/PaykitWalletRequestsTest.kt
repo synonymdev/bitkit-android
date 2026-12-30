@@ -1478,6 +1478,7 @@ class PaykitWalletRequestsTest {
             walletBackup = walletBackup,
             settingsStore = mock { on { areAllowancesEnabled } doReturn flowOf(true) },
             underWay = PaykitActionsUnderWay(),
+            store = mock { on { writes } doReturn MutableStateFlow(0L) },
             ioDispatcher = Dispatchers.Unconfined,
         )
     }
