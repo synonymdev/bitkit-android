@@ -2762,6 +2762,11 @@ class AppViewModel @Inject constructor(
                 }
                 awaitFirstNodeRun(lnInv.amountSatoshis.coerceAtLeast(1u))
                 waitForUsableChannels(walletGeneration, lnInv.amountSatoshis.coerceAtLeast(1u))
+                // The waits can outlast the invoice
+                if (lnInv.hasExpiredByNow()) {
+                    Logger.debug("Unified invoice expired during its scan, defaulting to onchain-only", context = TAG)
+                    return@takeIf false
+                }
                 val isOwnSparkInvoice = lnInv.isOwnSparkInvoice()
                 requireCurrentPaymentPreparation(walletGeneration)
                 if (isOwnSparkInvoice) {

@@ -9111,28 +9111,56 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an invoice that expires while its scan waits for the node isn't offered for review`() = test {
-        val scannedAt = (Clock.System.now() - 1.days).epochSeconds.toULong()
+    fun `an invoice that expires while its scan waits for the node is neither paid nor offered for review`() = test {
+        enableQuickPay()
         whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
         sut.setIsAuthenticated(true)
-        for (isTracked in listOf(true, false)) {
-            val bolt11 = "lnbcrt1expireswhilewaiting$isTracked"
+        for ((isTracked, isSuppressed) in listOf(true to true, false to true, false to false)) {
+            val name = "tracked: $isTracked, suppressed: $isSuppressed"
+            val bolt11 = "lnbcrt1expireswhilewaiting$isTracked$isSuppressed"
             whenever { quickPayRepo.hasOpen(any()) }.thenReturn(isTracked)
             val nodeStarted = stubStartingNode(bolt11)
             whenever(lightningRepo.canSend(any())).thenReturn(true)
-            // Not expired when it was decoded, and past its expiry once the node runs
-            val invoice = lightningInvoice(bolt11, 2_000u).copy(timestampSeconds = scannedAt, expirySeconds = 60u)
-            whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(invoice))
+            stubExpiringInvoice(bolt11)
             clearInvocations(toastManager)
 
-            sut.onScannerSheetResult(bolt11, suppressQuickPay = true)
+            sut.onScannerSheetResult(bolt11, suppressQuickPay = isSuppressed)
             advanceTimeBy(1.seconds)
-            assertTrue(sut.isSendWaitingForNode.value, "Tracked: $isTracked")
+            assertTrue(sut.isSendWaitingForNode.value, name)
 
             nodeStarted.complete(Unit)
             advanceUntilIdle()
-            assertNull(sut.currentSheet.value, "Tracked: $isTracked")
+            assertNull(sut.quickPayData.value, name)
+            assertNull(sut.currentSheet.value, name)
             verify(toastManager).enqueue(argThat { testTag == "ExpiredLightningToast" })
+        }
+    }
+
+    @Test
+    fun `a unified code whose invoice expires while its scan waits for the node is paid from savings`() = test {
+        enableQuickPay()
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        sut.setIsAuthenticated(true)
+        for (isSuppressed in listOf(true, false)) {
+            val bolt11 = "lnbcrt1expireswhilewaitingunified$isSuppressed"
+            val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00002&lightning=$bolt11"
+            val nodeStarted = stubStartingNode(bolt11)
+            stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 2_000u, payeeNodeId = null)
+            whenever(lightningRepo.canSend(any())).thenReturn(true)
+            stubExpiringInvoice(bolt11)
+
+            sut.onScannerSheetResult(uri, suppressQuickPay = isSuppressed)
+            advanceTimeBy(1.seconds)
+            assertTrue(sut.isSendWaitingForNode.value, "Suppressed: $isSuppressed")
+
+            nodeStarted.complete(Unit)
+            advanceUntilIdle()
+            assertNull(sut.quickPayData.value, "Suppressed: $isSuppressed")
+            assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value, "Suppressed: $isSuppressed")
+            assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod, "Suppressed: $isSuppressed")
+            assertNull(sut.sendUiState.value.decodedInvoice, "Suppressed: $isSuppressed")
+            sut.hideSheet()
+            advanceUntilIdle()
         }
     }
 
@@ -13626,6 +13654,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { coreService.decode(bolt11) }
             .thenReturn(Scanner.Lightning(lightningInvoice(bolt11, amountSats, payeeNodeId)))
         whenever(lightningRepo.canSend(amountSats)).thenReturn(true)
+    }
+
+    // Not expired when it is decoded, and past its expiry when it is asked again.
+    private suspend fun stubExpiringInvoice(bolt11: String) {
+        val scannedAt = (Clock.System.now() - 1.days).epochSeconds.toULong()
+        val invoice = lightningInvoice(bolt11, 2_000u).copy(timestampSeconds = scannedAt, expirySeconds = 60u)
+        whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(invoice))
     }
 
     private suspend fun stubUnifiedScan(uri: String, bolt11: String, amountSats: ULong, payeeNodeId: ByteArray?) {
