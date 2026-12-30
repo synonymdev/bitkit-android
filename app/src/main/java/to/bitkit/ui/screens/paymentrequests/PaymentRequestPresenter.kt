@@ -391,13 +391,19 @@ class PaymentRequestPresenter internal constructor(
         private val canPresent: suspend () -> Boolean,
         private val present: (PaykitNextToOpen) -> Unit,
     ) {
-        /** An offered Allowance costs this wallet nothing, so it needs no answer. */
+        /**
+         * An offered Allowance costs this wallet nothing, so it needs no answer. One opens only as Paykit lists it now:
+         * its contact can be blocked, or its record not open any more, since the last read.
+         */
         suspend fun presentAllowance(): Boolean {
             if (isNotificationTapped()) return false
-            val asked = runSuspendCatching { allowances.allowances() }.getOrElse {
+            val asked = runSuspendCatching {
+                val last = allowances.allowances(isShared = true).filter { it.isAnswerable && it.isAllower }
+                if (last.isEmpty()) last else allowances.listed().entries.filter { it.waitsForUser }
+            }.getOrElse {
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load Allowances", it, context = TAG)
                 return false
-            }.filter { it.waitsForUser }
+            }
             return presentUnseen(asked, PaykitWalletBackup::presentedAllowances, { it.id }, PaykitNextToOpen::Allowance)
         }
 
