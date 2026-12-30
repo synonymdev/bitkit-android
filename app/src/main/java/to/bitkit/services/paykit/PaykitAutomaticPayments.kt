@@ -375,7 +375,7 @@ class PaykitAutomaticPayments internal constructor(
      * paused, a message can have been judged that no look saw waiting. So every new Allowance counts as stopped at the
      * next one, and starts only anew until then, see [review]. This fails, and the read isn't made, when a wallet that
      * could pay by itself can't keep that, or that a contact is gone, whom the read can bring back. One that is open
-     * for the read alone looks as any other, but not for long, as what the read brings waits for it.
+     * for the read alone looks as any other.
      *
      * A payment by hand can wait for this read, so this never waits for [reviewMutex], and only asks about new ones
      * whether a message waits. It waits for the stored requests as well, which the payment needs too, see [noteStored].
@@ -386,31 +386,20 @@ class PaykitAutomaticPayments internal constructor(
         try {
             if (!isOpenHere(wallet)) return@withContext
             logged("Failed to note which allowances have to wait") {
-                val sawAll = if (wallet === wallet()) {
-                    look(wallet, missed)
-                } else {
-                    val inTime = withTimeoutOrNull(PaykitWakeRead.REST_TIMEOUT) { look(wallet, missed) }
-                    checkNotNull(inTime) { "The look took too long" }
-                }
-                isComplete = sawAll && isAlone()
+                val enabledSince = enabledAtMs.first()
+                val listed = allowances.listed(wallet, isShared = true)
+                noteRemoved(listed.entries, wallet)
+                val kept = journal.read()
+                val new = listed.entries.filter { it.isAllower && it.acceptedAtMs != null && kept.isNew(it) }
+                startAnew(new.filter { missed != null || kept.hasMissedLook || it.awaitsMessage(wallet) }, wallet)
+                // After that, as one that has to wait covers nothing that is stored.
+                val isStoredNoted = noteStored(wallet)
+                val wasEnabled = isEnabled.first() && enabledAtMs.first() == enabledSince
+                isComplete = isStoredNoted && listed.hasAll && wasEnabled && isAlone()
             }
         } finally {
             noteLook(wallet, missed, isComplete)
         }
-    }
-
-    // Whether it saw every Allowance and noted what is stored, with Allowances on all the time, see [onReading].
-    private suspend fun look(wallet: NativeWallet, missed: Any?): Boolean {
-        val enabledSince = enabledAtMs.first()
-        val listed = allowances.listed(wallet, isShared = true)
-        noteRemoved(listed.entries, wallet)
-        val kept = journal.read()
-        val new = listed.entries.filter { it.isAllower && it.acceptedAtMs != null && kept.isNew(it) }
-        startAnew(new.filter { missed != null || kept.hasMissedLook || it.awaitsMessage(wallet) }, wallet)
-        // After that, as one that has to wait covers nothing that is stored.
-        val isStoredNoted = noteStored(wallet)
-        val wasEnabled = isEnabled.first() && enabledAtMs.first() == enabledSince
-        return isStoredNoted && listed.hasAll && wasEnabled
     }
 
     // Kept before the read goes on, as the app can close before the next look. [missed] is the one that wasn't complete

@@ -5297,26 +5297,16 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `a push message is read also when the look before it takes too long, which counts as missed`() = runTest {
+    fun `a push message is read only once the look before it is done, however long that takes`() = runTest {
         ioDispatcher = UnconfinedTestDispatcher(testScheduler)
         openWallet = { null }
         isOpenAside = true
         whenever(allowances.listed(any(), any())).doSuspendableAnswer { awaitCancellation() }
 
-        assertNotNull(withTimeoutOrNull(1.minutes) { requests.receiveAside(nativeWallet) })
+        assertNull(withTimeoutOrNull(PaykitWakeRead.TIMEOUT) { requests.receiveAside(nativeWallet) })
 
-        assertEquals(PaykitWakeRead.REST_TIMEOUT, currentTime.milliseconds)
+        verify(nativeWallet, never()).receive()
         assertTrue(journal.read().hasMissedLook)
-
-        // The app itself waits for its look.
-        openWallet = { nativeWallet }
-        isOpenAside = false
-        whenever(allowances.listed(any(), any())).doSuspendableAnswer {
-            delay(PaykitWakeRead.REST_TIMEOUT * 2)
-            PaykitListedAllowances(emptyList(), hasAll = true)
-        }
-        sut.onReading(nativeWallet) { true }
-        assertFalse(journal.read().hasMissedLook)
     }
 
     @Test
