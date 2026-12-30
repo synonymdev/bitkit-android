@@ -268,6 +268,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
                 ?: throw WalletException.Permanent(notFound)
         }
         whenever(wallet.recurringRequests()).thenReturn(recurringRequestList())
+        wallet.stubFromLists()
         whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
         whenever(wallet.keptPeer(any())).thenReturn(KeptPeer.KEPT)
         whenever(wallet.notices()).thenReturn(emptyList())

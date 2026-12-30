@@ -188,6 +188,7 @@ class PaykitWalletSubscriptionsTest {
         whenever { wallet.paymentOutcomes() }.thenReturn(emptyList())
         whenever { wallet.requests() }.thenReturn(requestList())
         whenever { wallet.recurringRequests() }.thenReturn(recurringRequestList())
+        wallet.stubFromLists()
         whenever { wallet.blockedCounterparties() }.thenReturn(emptyList())
         whenever { wallet.acceptSubscription(any(), anyOrNull()) }
             .thenReturn(SentMessage("message", MessageDelivery.Queued(0uL, null)))
@@ -730,6 +731,38 @@ class PaykitWalletSubscriptionsTest {
                 sut.notifyChanged()
 
                 assertEquals(setOfNotNull(PAYER.takeIf { isActive }), sut.activeSubscriptions(), "$request")
+            }
+        }
+    }
+
+    @Test
+    fun `a subscription that a feed read still under way brought is active, whatever was read before`() = runTest {
+        withDays {
+            for (clockMoves in listOf(0L, -1L, 1L)) {
+                nowMs = DAY / 2
+                var subscriptions = recurringRequestList()
+                whenever(wallet.recurringRequests()).thenAnswer { subscriptions }
+                sut.notifyChanged()
+                assertTrue(sut.receivedRequests().isEmpty())
+                assertTrue(sut.recurringRequests().isEmpty())
+                val answer = CompletableDeferred<Unit>()
+                whenever(wallet.receive()).doSuspendableAnswer {
+                    subscriptions = recurringRequestList(subscription())
+                    answer.await()
+                    mock<WalletReceiveReport> { on { events } doReturn emptyList() }
+                }
+                val receive = launch(Dispatchers.Unconfined) { sut.receive(wallet) }
+                nowMs += clockMoves
+                clearInvocations(wallet)
+
+                assertEquals(setOf(PAYER), sut.activeSubscriptions(), "$clockMoves")
+                assertTrue(receive.isActive)
+                sut.receivedRequests()
+                verify(wallet).requestLists()
+                verify(wallet, never()).payments()
+
+                answer.complete(Unit)
+                receive.join()
             }
         }
     }
@@ -1462,6 +1495,23 @@ class PaykitWalletSubscriptionsTest {
                 sut.notifyChanged()
                 assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.recurringRequests().single().status)
             }
+        }
+    }
+
+    @Test
+    fun `a proposal that expired since the one-time requests were read is read anew, and only once`() = runTest {
+        withDays {
+            val open = subscription(acceptedAtMs = null)
+                .copy(status = RecurringRequestStatus.OPEN, proposalExpiresAtMs = DAY.toULong())
+            whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open))
+            nowMs = DAY / 2
+            sut.receivedRequests()
+
+            nowMs = DAY
+            repeat(2) {
+                assertEquals(PaykitIncomingRequest.Status.EXPIRED, sut.recurringRequests().single().status)
+            }
+            verify(wallet, times(2)).requestLists()
         }
     }
 
@@ -3082,11 +3132,14 @@ class PaykitWalletSubscriptionsTest {
             advanceTimeBy((DAY / 2 + 1).milliseconds)
             assertEquals(1, changes)
 
-            // The screens read the lists together, so the due payment isn't shown when the second read fails.
-            whenever(wallet.requests()).thenAnswer { throw WalletException.Closed() }
+            // The screens read the lists together, so the due payment isn't shown when the first read fails.
+            var isClosed = true
+            whenever(wallet.requests()).thenAnswer { if (isClosed) throw WalletException.Closed() else requestList() }
             for (told in 1..3) {
-                assertEquals(listOf<BillingPeriod?>(day(1)), sut.duePayments().map { it.period })
+                isClosed = true
                 assertFailsWith<WalletException.Closed> { sut.incomingRequests() }
+                isClosed = false
+                assertEquals(listOf<BillingPeriod?>(day(1)), sut.duePayments().map { it.period })
                 assertEquals(told, changes)
                 advanceTimeBy(31.seconds)
                 assertEquals(told + 1, changes)

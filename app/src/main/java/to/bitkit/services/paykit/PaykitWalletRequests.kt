@@ -616,14 +616,18 @@ class PaykitWalletRequests internal constructor(
 
     // Moves on with everything that can change what the wallet lists.
     private val news = AtomicLong()
-    private val oneTimeRead =
+
+    // The wallet goes through all its requests for either list, so it is asked for both at once.
+    private val requestsRead =
         PaykitSharedRead(scope, news::get, clock::nowMs, awaited) {
-            it.requests().also { list -> noteListed(list.complete) }
+            it.requestLists().also { lists -> noteListed(lists.oneTime.complete && lists.recurring.complete) }
         }
-    private val recurringRead =
-        PaykitSharedRead(scope, news::get, clock::nowMs, awaited) {
-            it.recurringRequests().also { list -> noteListed(list.complete) }
-        }
+    private val oneTimeRead: PaykitSharedRead<OneTimeRequestList> = requestsRead.part(
+        expiriesMs = { list -> list.entries.filter(::isUnanswered).mapNotNull { it.payableUntilMs } },
+    ) { it.oneTime }
+    private val recurringRead: PaykitSharedRead<RecurringRequestList> = requestsRead.part(
+        expiriesMs = { list -> list.entries.filter(::isUnanswered).mapNotNull { it.proposalExpiresAtMs?.toLong() } },
+    ) { it.recurring }
     private val paymentsRead = PaykitSharedRead(scope, news::get, clock::nowMs, awaited) { it.payments() }
     private val blockedRead = PaykitSharedRead(scope, news::get, clock::nowMs, awaited) { blockedPeers(it) }
     private val activityRead =
@@ -639,17 +643,19 @@ class PaykitWalletRequests internal constructor(
     }
 
     private val listedRequests =
-        PaykitLastListed<OneTimeRequest>(clock::nowMs, { it.status in UNANSWERED && it.receipt == null }) {
-            PaykitIncomingRequest.key(it.id)
-        }
-    private val listedRecurring = PaykitLastListed<RecurringRequest>(
-        nowMs = clock::nowMs,
-        isUnanswered = { it.status in UNANSWERED_RECURRING && !PaykitIncomingRequest.isSubscribed(it) },
-    ) { PaykitIncomingRequest.key(it.id) }
+        PaykitLastListed<OneTimeRequest>(clock::nowMs, ::isUnanswered) { PaykitIncomingRequest.key(it.id) }
+    private val listedRecurring =
+        PaykitLastListed<RecurringRequest>(clock::nowMs, ::isUnanswered) { PaykitIncomingRequest.key(it.id) }
     private val listedActivity =
         PaykitLastListed<PayeeRequest>(clock::nowMs, { it.status == PayeeStatus.REQUESTED }) {
             it.requestHash?.toHex().orEmpty()
         }
+
+    private fun isUnanswered(request: OneTimeRequest): Boolean =
+        request.status in UNANSWERED && request.receipt == null
+
+    private fun isUnanswered(request: RecurringRequest): Boolean =
+        request.status in UNANSWERED_RECURRING && !PaykitIncomingRequest.isSubscribed(request)
 
     // The requests and periods that a wallet said are in doubt only since the server lost the account. Each read of the
     // feed begins it anew.
@@ -1281,12 +1287,14 @@ class PaykitWalletRequests internal constructor(
     /**
      * The other side of each subscription still running, whichever side pays it. Only one the Subscriptions screen
      * shows counts, as the user can end no other: not one of a blocked contact, nor one without an order here. One the
-     * user is just subscribing to counts as well.
+     * user is just subscribing to counts as well. The lists are read anew: a read of the feed still under way can have
+     * brought one since the last time.
      */
     suspend fun activeSubscriptions(): Set<String> {
         // Before the lists, which show one whose acceptance is over by then.
         val accepting = underWay.accepting().mapNotNull(PaykitIncomingRequest::payee)
-        return (shownActive().map { it.counterparty } + accepting).toSet()
+        expireReads()
+        return (withoutPaidWith { shownActive() }.map { it.counterparty } + accepting).toSet()
     }
 
     private suspend fun shownActive(): List<PaykitSubscription> {
@@ -3922,7 +3930,11 @@ class PaykitWalletRequests internal constructor(
     ) {
         // A wallet closed meanwhile, as for a sign-out or wipe, may have its store deleted: nothing of it is written.
         if (outcomes.isEmpty() || wallet() !== wallet) return
-        val payments = wallet.payments()
+        // The wallet goes through all its payments to list them, so the one of a single outcome is asked for alone.
+        val payments = when (val outcome = outcomes.singleOrNull()) {
+            null -> wallet.payments()
+            else -> listOfNotNull(wallet.payment(PaykitOutcomeRank.attemptId(outcome)))
+        }
         val handler = PaykitPaymentOutcomes(
             ledger = ledger,
             apply = { outcome ->

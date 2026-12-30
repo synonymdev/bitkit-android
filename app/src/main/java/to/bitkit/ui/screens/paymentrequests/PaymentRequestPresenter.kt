@@ -584,6 +584,7 @@ class PaymentRequestPresenter internal constructor(
      * never waits for a check, which can wait for another contact. The check looks for new marks before it presents.
      */
     suspend fun markRequestsShown(payees: Set<String>) {
+        if (payees.isEmpty()) return
         val started = synchronized(lock) { generation }
         val identity = identity() ?: return
         // Nothing depends on it, so it never keeps a contact from being deleted.
