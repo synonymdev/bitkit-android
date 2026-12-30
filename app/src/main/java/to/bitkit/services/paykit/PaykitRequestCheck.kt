@@ -44,7 +44,7 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * What a push wake found: the [requests], the keys of all that are [listed], also of those left out of them, as of a
  * blocked contact, and the [offers], null while they can't be read. With [hasAll] no key is missing. Unless it
- * [isSure], a request may be left to an Allowance only because Paykit can't read each of those.
+ * [isSure], a request may be left to an Allowance only because it can't be told whether one pays it.
  */
 data class PaykitWakeRead(
     val requests: List<PaykitIncomingRequest>,
@@ -54,19 +54,27 @@ data class PaykitWakeRead(
     val isSure: Boolean = true,
 ) {
     companion object {
-        /** How long a wallet may take to read the message a wake is for, and then the offers. */
+        /** How long a wallet may take to read the message a wake is for and list the requests. */
         val TIMEOUT = 20.seconds
 
-        /** How long each read may take that the requests can be told without. */
+        /**
+         * How long each read may take that the requests can be told without. All of them end within the minute that
+         * Android gives the job of a wake at least.
+         */
         val REST_TIMEOUT = 5.seconds
 
-        /** Reads both, each in its own time, null without the [requests]. The [offers] never cost those. */
+        /**
+         * Reads each in its own time, null without the [requests]. What follows never costs those: neither which of
+         * them [unpaid] leaves to the user nor the [offers].
+         */
         suspend fun inTime(
             requests: suspend () -> PaykitWakeRead?,
+            unpaid: suspend (PaykitWakeRead) -> PaykitWakeRead,
             offers: suspend () -> PaykitWakeOffers?,
         ): PaykitWakeRead? {
-            val read = withTimeoutOrNull(TIMEOUT) { requests() } ?: return null
-            return read.copy(offers = withTimeoutOrNull(TIMEOUT) { offers() })
+            val read = unpaid(withTimeoutOrNull(TIMEOUT) { requests() } ?: return null)
+            // The subscriptions, the Allowances and who is blocked.
+            return read.copy(offers = withTimeoutOrNull(REST_TIMEOUT * 3) { offers() })
         }
     }
 }
@@ -164,7 +172,7 @@ class PaykitRequestCheck @Inject constructor(
         val read = read()
         val incoming = read.requests
         val reviewed = reviewedOffers(identity)
-        val offers = read.offers.takeIf { reviewed != null }
+        val offers = read.offers
         val kept = notified.filter { isLeft(it, read, offers) }.toSet()
         if (!settingsStore.data.first().notificationsGranted || !context.areNotificationsEnabled()) return
         notifyMutex.withLock {
@@ -176,8 +184,9 @@ class PaykitRequestCheck @Inject constructor(
             if (generation != started || pubkyRepo.publicKey.value != identity || isOnScreen) return
             val new = PaymentRequestPresenter.unshown(incoming, known)
             val offerLists = offers?.let { listOf(it.subscriptions, allowances) }.orEmpty()
+            // Without what was reviewed before none is new for sure.
             val newOffers = offerLists.flatMap { it.waiting }
-                .filter { !it.isHeld && it.key !in notified && it.key !in reviewed.orEmpty() }
+                .filter { reviewed != null && !it.isHeld && it.key !in notified && it.key !in reviewed }
             // A sign-out either clears these posts or gets here first and prevents them.
             synchronized(notifications) {
                 if (session != notifications.generation) return
@@ -194,7 +203,7 @@ class PaykitRequestCheck @Inject constructor(
             }
         }
         // What was read doesn't wait for the rest, which the next try tells.
-        check(read.hasAll && read.isSure && offers?.hasAll == true) {
+        check(read.hasAll && read.isSure && offers?.hasAll == true && reviewed != null) {
             "Not all requests and offers could be read"
         }
     }
@@ -222,11 +231,9 @@ class PaykitRequestCheck @Inject constructor(
                 // The store can still list requests that were paid or withdrawn since.
                 walletService.awaitWakeRead()
                 val received = requests.receivedRead()
-                walletService.unpaidOnWake(opened, received.requests, requests.triedRequests()).copy(
-                    listed = received.requests.filterNot { it.isUnread }.map { it.key }.toSet(),
-                    hasAll = received.hasAll,
-                )
+                PaykitWakeRead(received.requests, received.listed, received.hasAll)
             },
+            unpaid = { walletService.unpaidOnWake(opened, it, requests.triedRequests()) },
             offers = { walletService.offersOnWake(opened) },
         )
         checkNotNull(read) { "Paykit's feed wasn't read in time" }
