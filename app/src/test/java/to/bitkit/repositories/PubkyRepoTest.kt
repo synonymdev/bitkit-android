@@ -11992,9 +11992,16 @@ class PubkyRepoTest : BaseUnitTest() {
             var copy = PubkyProfileData(name = "Test", bio = "", tags = listOf("old"))
             var isOffline = true
             val late = Held()
+            var isReadCancelled = false
             whenever { pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY) }.doSuspendableAnswer {
                 if (isOffline && "can't be read" in case) throw TestAppError("offline")
-                if ("late read" in case) late.release.await()
+                if ("late read" in case) {
+                    try {
+                        late.release.await()
+                    } finally {
+                        isReadCancelled = !late.release.isCompleted
+                    }
+                }
                 copy
             }
             whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer {
@@ -12012,6 +12019,7 @@ class PubkyRepoTest : BaseUnitTest() {
             val result = sut.createIdentity("Test", "", emptyList(), tags, null)
             assertIs<PubkyProfileTagsNotSavedError>(result.exceptionOrNull())
             runCurrent()
+            assertEquals("late read" in case, isReadCancelled)
 
             isOffline = false
             if ("another phone" in case) copy = copy.copy(tags = listOf("other"))
@@ -12477,6 +12485,54 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(first.await().isSuccess && second.await().isSuccess && creation.await().isSuccess)
         runCurrent()
         assertEquals(listOf("Second edit"), copies)
+    }
+
+    @Test
+    fun `a photo that fails leaves a copy that isn't an earlier profile's`() = test {
+        listOf("an earlier profile's", "saved on another phone", "can't be read").forEachCase({ it }) { case ->
+            resetForCase()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            profileSetupPending.value = true
+            stubPubkyApp(mutableListOf())
+            whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+                .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test")))
+            val uploading = Held()
+            whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.doSuspendableAnswer {
+                uploading.started.complete(Unit)
+                uploading.release.await()
+                throw TestAppError("offline")
+            }
+            var copy = PubkyProfileData(name = "Test", bio = "", tags = listOf("old"))
+            var isOffline = false
+            whenever { pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY) }.thenAnswer {
+                if (isOffline) throw TestAppError("offline")
+                copy
+            }
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer {
+                copy = it.getArgument(0)
+                Unit
+            }
+            val wallet = CompletableDeferred<Unit>()
+            whenever(paykitWalletService.startIfInUse()).thenAnswer { wallet.complete(Unit) }
+            val creation = async { sut.createIdentity("Test", "", emptyList(), emptyList(), byteArrayOf(1)) }
+            uploading.started.await()
+
+            if ("another phone" in case) copy = copy.copy(tags = listOf("other"))
+            isOffline = case == "can't be read"
+            uploading.release.complete(Unit)
+            creation.await().getOrThrow()
+            // It opens once the copy without the photo is written, or isn't needed.
+            wallet.await()
+
+            val expected = if ("another phone" in case) listOf("other") else emptyList()
+            assertEquals(if (isOffline) listOf("old") else expected, copy.tags)
+            // One that couldn't be read is looked at again by the next load.
+            isOffline = false
+            sut.loadProfile()
+            runCurrent()
+            assertEquals(expected, sut.profile.value?.tags)
+            assertEquals(expected, copy.tags)
+        }
     }
 
     @Test

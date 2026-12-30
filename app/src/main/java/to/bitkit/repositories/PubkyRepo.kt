@@ -2765,7 +2765,7 @@ class PubkyRepo @Inject constructor(
         val writes = profileWrites(signIn.publicKey)
         return writes.copyOrder.withLock {
             writes.pendingCopy?.join()
-            if (onlyIfMissing && writes.missingCopy == null) return@withLock null
+            if (onlyIfMissing && !isStoredCopyMissing(signIn.publicKey)) return@withLock null
             scope.launch { publishProfileCopy(copy, signIn.publicKey, generation, signIn) }
                 .also { writes.pendingCopy = it }
         }
@@ -2841,14 +2841,26 @@ class PubkyRepo @Inject constructor(
 
     // While a new profile's copy isn't there, the one in its place can be an earlier profile's, with that one's tags.
     // Any other one was saved since, as on another phone, and is the profile's.
-    private suspend fun readProfileCopy(publicKey: String): PubkyProfileData? {
+    private suspend fun readProfileCopy(publicKey: String): PubkyProfileData? =
+        profileWrites[publicKey]?.missingCopy?.profile?.takeIf { isCopyToCome(publicKey) }
+            ?: readStoredCopy(publicKey)
+
+    private suspend fun readStoredCopy(publicKey: String): PubkyProfileData? {
         val writes = profileWrites[publicKey]
         val missing = writes?.missingCopy ?: return pubkyService.fetchBitkitProfileCopy(publicKey)
-        if (isCopyToCome(publicKey)) return missing.profile
         val stored = pubkyService.fetchBitkitProfileCopy(publicKey)
         if (stored == null || stored == missing.earlier) return missing.profile
         if (writes.missingCopy === missing) writes.missingCopy = null
         return stored
+    }
+
+    // Whether the server is known to hold no copy of a profile just created, as one from another phone would be newer.
+    private suspend fun isStoredCopyMissing(publicKey: String): Boolean {
+        val writes = profileWrites(publicKey)
+        if (writes.missingCopy == null) return false
+        return runSuspendCatching { readStoredCopy(publicKey) }
+            .onFailure { Logger.warn("Failed to read Bitkit profile copy", it, context = TAG) }
+            .isSuccess && writes.missingCopy != null
     }
 
     // Whether the copy of a profile just created is still to be written.
