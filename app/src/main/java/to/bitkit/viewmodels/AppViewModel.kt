@@ -6619,6 +6619,7 @@ class AppViewModel @Inject constructor(
                 source = it.selectedFundingSource(),
                 onchainFee = it.onchainFeeUi,
                 comment = it.comment,
+                tags = it.selectedTags,
                 needsConfirmation = it.initialSubscriptionPaymentNeedsConfirmation,
             )
         }
@@ -6645,13 +6646,13 @@ class AppViewModel @Inject constructor(
     private fun isSwipeOfEarlierSend() = swipedSend?.let { it.session != sendSession } == true
 
     /**
-     * Whether the amount, the balance or the comment is another one than the swipe of this send approved, or the
-     * balance was for a while in a first payment that goes out by itself.
+     * Whether the amount, the balance, the comment or a tag is another one than the swipe of this send approved, or
+     * the balance was for a while in a first payment that goes out by itself.
      */
     private fun SendUiState.differsFromSwiped() = swipedSend?.takeIf { it.session == session }
         ?.let {
             amount != it.amount || selectedFundingSource() != it.source || comment != it.comment ||
-                initialSubscriptionPaymentNeedsConfirmation != it.needsConfirmation
+                selectedTags != it.tags || initialSubscriptionPaymentNeedsConfirmation != it.needsConfirmation
         } == true
 
     private suspend fun whileSendSwipeRuns(session: Long, block: suspend () -> Unit) {
@@ -10021,6 +10022,7 @@ private data class SwipedSend(
     val source: SendFundingSource,
     val onchainFee: OnchainFeeUi,
     val comment: String,
+    val tags: List<String>,
     /** [SendUiState.initialSubscriptionPaymentNeedsConfirmation] at the swipe. */
     val needsConfirmation: Boolean,
 )
