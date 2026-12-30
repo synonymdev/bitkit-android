@@ -462,6 +462,55 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `no list goes out any more once a sign-out took all back while an invoice was made`() = test {
+        peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
+        val wallet = wallet()
+        refusals += listOf("transport", "transport")
+        close(open(wallet = wallet))
+        now += 1.days + 1.seconds
+        val invoice = CompletableDeferred<Result<String>>()
+        whenever(lightningRepo.createInvoice(anyOrNull(), eq(""), eq(EXPIRY_SECONDS.toUInt()), eq(true)))
+            .doSuspendableAnswer { invoice.await() }
+        open(wallet = wallet)
+
+        sut.withdrawAll(wallet)
+        invoice.complete(Result.success("invoice3"))
+        runCurrent()
+
+        assertEquals(emptyList(), seen())
+        verify(wallet, never()).queueLists(withdrawing(ALICE, BOB))
+        assertTrue(sut.hasListsToWithdraw("01"), "The next sign-in takes them back")
+        sut.withdrawAll(wallet)
+        verify(wallet).queueLists(withdrawing(ALICE, BOB))
+        assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
+    fun `a list paykit refused isn't tried again as it was once a sign-out took all back`() = test {
+        val wallet = wallet()
+        refusals += "transport"
+        close(open(wallet = wallet))
+        now += 1.days + 1.seconds
+        held = list(1)
+        val answer = CompletableDeferred<Unit>()
+        doSuspendableAnswer {
+            answer.await()
+            queue(it.getArgument(0))
+        }.whenever(wallet).queueLists(publishing(listOf(ALICE)))
+        clearInvocations(wallet)
+        open(wallet = wallet)
+
+        sut.withdrawAll(wallet)
+        answer.complete(Unit)
+        runCurrent()
+
+        verify(wallet).queueLists(any())
+        sut.withdrawAll(wallet)
+        verify(wallet).queueLists(withdrawing(ALICE))
+        assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
     fun `only the contact whose endpoint was reused gets a new address`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
         val wallet = wallet()
