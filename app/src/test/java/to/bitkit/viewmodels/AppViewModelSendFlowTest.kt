@@ -108,6 +108,7 @@ import org.lightningdevkit.ldknode.TxOutput
 import org.mockito.Mockito
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.anyVararg
 import org.mockito.kotlin.argThat
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeast
@@ -10192,14 +10193,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         verify(toastManager, never()).enqueue(any())
 
-        // A lock takes those back that wait behind another.
+        // A lock hides the one that shows, also for later, and takes those back that wait behind it.
         sut.setIsAuthenticated(true)
         runCurrent()
         assertEquals("AllowanceLimitToast", toasts.currentToast.value?.testTag)
         verify(toastManager, times(5)).enqueue(any())
         sut.setIsAuthenticated(false)
         runCurrent()
-        toasts.dismissCurrentToast()
         assertNull(toasts.currentToast.value)
         assertEquals(emptyList(), told)
 
@@ -10461,7 +10461,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(toastManager.currentToast).thenReturn(toasts.currentToast)
         whenever(toastManager.enqueue(any())).thenAnswer { toasts.enqueue(it.getArgument(0)) }
         whenever(toastManager.dismiss(any())).thenAnswer { toasts.dismiss(it.getArgument(0)) }
-        whenever(toastManager.dismissTagged(any())).thenAnswer { toasts.dismissTagged(it.getArgument(0)) }
+        whenever(toastManager.dismissTagged(anyVararg())).thenAnswer { call ->
+            toasts.dismissTagged(*call.arguments.map { it as String }.toTypedArray())
+        }
         clearInvocations(toastManager)
     }
 
@@ -15826,12 +15828,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         runCurrent()
         pubkyPublicKey.value = testPublicKey
         runCurrent()
-        verify(toastManager, never()).dismissTagged(any())
+        verify(toastManager, never()).dismissTagged(anyVararg())
 
         signInId.update { it + 1 }
         runCurrent()
 
-        verify(toastManager).dismissTagged("PaymentRequestUnconfirmedToast")
+        verify(toastManager).dismissTagged(
+            "PaymentRequestUnconfirmedToast",
+            "AllowancePaidToast",
+            "AllowanceLimitToast",
+            "AllowanceOfferAcceptedToast",
+        )
     }
 
     @Test

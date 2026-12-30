@@ -971,8 +971,18 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             // They would tell the next identity.
             paykitAppsRepo.signInEnds.collect {
-                listOf(UNCONFIRMED_TOAST, ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST, ALLOWANCE_OFFER_TOAST)
-                    .forEach(toastManager::dismissTagged)
+                toastManager.dismissTagged(
+                    UNCONFIRMED_TOAST,
+                    ALLOWANCE_PAID_TOAST,
+                    ALLOWANCE_LIMIT_TOAST,
+                    ALLOWANCE_OFFER_TOAST,
+                )
+            }
+        }
+        viewModelScope.launch {
+            // Toasts show over the PIN screen too, and these name a contact and an amount.
+            isAuthenticated.drop(1).filterNot { it }.collect {
+                toastManager.dismissTagged(ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST, ALLOWANCE_OFFER_TOAST)
             }
         }
         viewModelScope.launch {
