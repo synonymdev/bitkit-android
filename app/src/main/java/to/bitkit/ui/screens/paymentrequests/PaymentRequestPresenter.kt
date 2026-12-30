@@ -296,7 +296,7 @@ class PaymentRequestPresenter internal constructor(
         /** An offered Allowance costs this wallet nothing, so it needs no answer. */
         suspend fun presentAllowance(): Boolean {
             if (isReminderTapped()) return false
-            val asked = runSuspendCatching { allowances.allowances() }.getOrElse {
+            val asked = runSuspendCatching { allowances.allowances(isShared = true) }.getOrElse {
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load Allowances", it, context = TAG)
                 return false
             }.filter { it.isAnswerable && it.isAllower }
