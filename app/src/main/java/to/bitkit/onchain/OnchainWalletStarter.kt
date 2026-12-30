@@ -119,7 +119,7 @@ class OnchainWalletStarter @Inject constructor(
 
         val ADDRESS_POLL_INTERVAL = 5.seconds
 
-        /** How long [watchAddress] waits for one answer. bitkit-core sets no limit for the connection. */
+        /** How long [watchAddress] waits for one answer. bitkit-core itself can wait much longer. */
         val ADDRESS_POLL_LIMIT = 10.seconds
 
         /** From here on a sync counts as slow, see [OnchainReadinessState.isSyncSlow]. */
