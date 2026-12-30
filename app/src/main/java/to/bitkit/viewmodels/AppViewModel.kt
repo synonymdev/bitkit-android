@@ -617,7 +617,8 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var fundingSourceWait: FundingSourceWait? = null
 
-    /** The look for an earlier payment before the fee picker opens; see [onSpeedAndFeeClick]. */
+    /** The look for an earlier payment before the fee picker opens, which the next send event ends. */
+    @Volatile
     private var speedAndFeeJob: Job? = null
 
     /** What a contact payment waits for before its review can be swiped; see [quoteContact]. */
@@ -727,7 +728,6 @@ class AppViewModel @Inject constructor(
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitch == sendSession) return
                 fundingSourceSwitch = sendSession
-                speedAndFeeJob?.cancel()
                 onAmountOrBalancePicked()
             }
 
@@ -2319,6 +2319,8 @@ class AppViewModel @Inject constructor(
                 if (it.event is SendEvent.AmountContinue) amountContinuePending = false
                 null
             }.collect {
+                // It runs beside the events, and what the user did since goes on instead.
+                speedAndFeeJob?.cancel()
                 try {
                     when (it) {
                         SendEvent.EnterManually -> onEnterManuallyClick()
@@ -2347,7 +2349,8 @@ class AppViewModel @Inject constructor(
 
                         is SendEvent.CommentChange -> Unit // Applied in setSendEvent
 
-                        SendEvent.SpeedAndFee -> onSpeedAndFeeClick()
+                        // Beside the other events, so a swipe made meanwhile doesn't wait behind it.
+                        SendEvent.SpeedAndFee -> speedAndFeeJob = viewModelScope.launch { onSpeedAndFeeClick() }
                         is SendEvent.SwipeToPay -> onSwipeToPay(it.session)
                         SendEvent.StartInitialSubscriptionPayment -> onStartInitialSubscriptionPayment()
                         SendEvent.CancelInitialSubscriptionPayment -> onCancelInitialSubscriptionPayment()
@@ -2379,22 +2382,19 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    /** Runs beside the other send events, so a swipe made meanwhile doesn't wait behind it, but ends it. */
-    private fun onSpeedAndFeeClick() {
-        speedAndFeeJob?.cancel()
-        speedAndFeeJob = viewModelScope.launch { openSpeedAndFee() }
-    }
-
-    private suspend fun openSpeedAndFee() {
-        if (_sendUiState.value.isRetainedHardwarePayment) return
+    private suspend fun onSpeedAndFeeClick() {
+        val state = _sendUiState.value
+        // Without an address it is only a Lightning payment, which has no speed: its fee row can't be tapped.
+        val isLightningOnly = state.payMethod == SendMethod.LIGHTNING && state.address.isEmpty()
+        if (state.isRetainedHardwarePayment || isLightningOnly) return
         val swiped = swipedSend
         val screen = sendScreen
-        // A speed picked for a Lightning payment moves it to Savings.
-        if (staysOnLightning()) return
 
-        // A payment swiped or a review left since the tap goes on instead.
-        fun isStillReviewed() = screen == sendScreen && swiped === swipedSend && !isSendApprovalPending.value
-        if (!isStillReviewed()) return
+        // A payment swiped, a balance picked or a review left since the tap goes on instead.
+        fun isStillReviewed() = screen == sendScreen && swiped === swipedSend && !isSendApprovalPending.value &&
+            fundingSourceSwitch != sendSession
+        // A speed picked for a Lightning payment moves it to Savings.
+        if (!isStillReviewed() || staysOnLightning() || !isStillReviewed()) return
         if (_sendUiState.value.onchainFeeUi.estimates.isEmpty()) {
             val generation = sendStateGeneration
             val walletGeneration = connectionRecovery.currentGeneration()
@@ -5334,6 +5334,7 @@ class AppViewModel @Inject constructor(
      */
     fun endFundingSourceWait() {
         sendScreen++
+        speedAndFeeJob?.cancel()
         val wait = fundingSourceWait ?: return
         fundingSourceWait = null
         wait.job.cancel()
@@ -5420,12 +5421,12 @@ class AppViewModel @Inject constructor(
         val isUnified = activeContactPayment == null && state.address.isNotEmpty()
         val invoice = state.decodedInvoice?.takeIf { isUnified && state.payMethod == SendMethod.LIGHTNING }
         val wasSentBefore = if (invoice != null) invoice.wasSentBefore() else false
-        if (wasSentBefore == false) return state.session != sendSession
+        if (state.session != sendSession) return true
         if (wasSentBefore == true) {
             _sendUiState.update { if (it.session == state.session) it.copy(address = "", isUnified = false) else it }
             updateCanSwitchWallet()
         }
-        return true
+        return wasSentBefore != false
     }
 
     /** The amount can't be converted, so the payment stays on its source, whose fee may still have been loading. */
@@ -7066,7 +7067,6 @@ class AppViewModel @Inject constructor(
             setSendEffect(SendEffect.ReviewAgain)
             return
         }
-        speedAndFeeJob?.cancel()
         swipedSend = approved ?: _sendUiState.value.let {
             SwipedSend(
                 session = session,
