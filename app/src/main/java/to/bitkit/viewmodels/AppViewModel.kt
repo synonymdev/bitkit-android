@@ -83,6 +83,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.retryWhen
@@ -591,7 +592,8 @@ class AppViewModel @Inject constructor(
             }
         }
 
-    private val sendEvents = MutableSharedFlow<SendEvent>()
+    /** The events of Send in their order. */
+    private val sendEvents = MutableSharedFlow<QueuedSendEvent>()
     private var amountContinuePending = false
 
     /**
@@ -599,19 +601,30 @@ class AppViewModel @Inject constructor(
      * still waiting can tell.
      */
     private var amountResets = 0L
-    private var fundingSourceSwitchPending = false
+
+    /** The session of the send whose balance is being switched. */
+    @Volatile
+    private var fundingSourceSwitch: Long? = null
+
+    /** The switch that still loads something; see [waitForFundingSource]. */
+    @Volatile
+    private var fundingSourceWait: FundingSourceWait? = null
 
     /** What a contact payment waits for before its review can be swiped; see [quoteContact]. */
     private var contactQuoteJob: Job? = null
     private var onchainSendRefreshJob: Job? = null
+
+    /** The load of the fee rates, with the [sendSession] it is for; see [startFeeRatesLoad]. */
+    @Volatile
+    private var feeRatesLoad: Pair<Long, Job>? = null
 
     @Volatile
     private var sendStateGeneration = 0L
     private var paykitAmountConversion = PaykitAmountConversion()
 
     /** Bumped only when a new send starts, unlike [sendStateGeneration], which edits within one send also bump. */
-    @Volatile
-    private var sendSession = 0L
+    private val sendSessions = MutableStateFlow(0L)
+    private val sendSession: Long get() = sendSessions.value
 
     /** The Paykit attempt and the transfer of the USDT payment this send made. */
     @Volatile
@@ -664,9 +677,14 @@ class AppViewModel @Inject constructor(
         contactQuoteJob?.cancel()
     }
 
-    /** Another amount or balance was picked, so a contact's quote and the Continue that waits for it end. */
-    private fun endContactQuote() {
-        if (activeContactPayment != null) onAmountLeft()
+    /**
+     * Another amount or balance was picked, so a contact's quote and the Continue that waits end. So does a switch to
+     * USDT, whose amount is another unit than the one being typed.
+     */
+    private fun onAmountOrBalancePicked() {
+        if (activeContactPayment == null && contactQuoteJob == null) return
+        onAmountLeft()
+        if (fundingSourceWait?.source == SendFundingSource.Usdt) endFundingSourceWait()
     }
 
     private fun isNewAmount(amount: ULong): Boolean =
@@ -687,8 +705,8 @@ class AppViewModel @Inject constructor(
             }
 
             SendEvent.AmountReset -> onAmountLeft()
-            is SendEvent.AmountChange -> if (isNewAmount(event.amount)) endContactQuote()
-            is SendEvent.AmountMax -> if (isNewAmount(event.amount)) endContactQuote()
+            is SendEvent.AmountChange -> if (isNewAmount(event.amount)) onAmountOrBalancePicked()
+            is SendEvent.AmountMax -> if (isNewAmount(event.amount)) onAmountOrBalancePicked()
 
             // Read at the swipe itself, whose event waits for a balance that is still being switched.
             is SendEvent.SwipeToPay -> if (event.session == sendSession) keepSwipedContactWay()
@@ -697,14 +715,26 @@ class AppViewModel @Inject constructor(
             is SendEvent.CommentChange -> return onCommentChange(event)
 
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
-                if (fundingSourceSwitchPending) return
-                fundingSourceSwitchPending = true
-                endContactQuote()
+                if (fundingSourceSwitch == sendSession) return
+                fundingSourceSwitch = sendSession
+                onAmountOrBalancePicked()
             }
 
             else -> Unit
         }
-        viewModelScope.launch { sendEvents.emit(event) }
+        val queued = QueuedSendEvent(event, sendSession, sendVisit, sendScreen)
+        viewModelScope.launch { sendEvents.emit(queued) }
+    }
+
+    /** Whether [this] still counts at its turn, behind an event that took long. */
+    private fun QueuedSendEvent.isCurrent() = when (event) {
+        // A paste or read must not start a payment once Send was closed.
+        SendEvent.Paste, is SendEvent.AddressContinue -> visit == sendVisit
+        SendEvent.SpeedAndFee -> screen == sendScreen
+        // An amount or a balance is only for the payment it was picked for.
+        is SendEvent.AmountChange, is SendEvent.AmountMax, SendEvent.AmountContinue, SendEvent.PaymentMethodSwitch,
+        is SendEvent.PaymentMethodSelect, is SendEvent.FundingSourceReady -> session == sendSession
+        else -> true
     }
 
     private fun keepSwipedContactWay() {
@@ -909,6 +939,13 @@ class AppViewModel @Inject constructor(
      * enters a request manually.
      */
     private var sendVisitScanJob: Job? = null
+
+    /** Counts the visits of Send, which end when it is closed or opened anew, not when a scan resets its payment. */
+    @Volatile
+    private var sendVisit = 0L
+
+    /** Bumped when Send shows another screen, so the fee picker asked for on the one before never opens over it. */
+    private var sendScreen = 0L
 
     /**
      * True from Enter Manually, Contacts or Send closing until the recipient screen shows again. A read the screen
@@ -2245,7 +2282,11 @@ class AppViewModel @Inject constructor(
 
     private fun observeSendEvents() {
         viewModelScope.launch {
-            sendEvents.collect {
+            sendEvents.mapNotNull {
+                if (it.isCurrent()) return@mapNotNull it.event
+                if (it.event is SendEvent.AmountContinue) amountContinuePending = false
+                null
+            }.collect {
                 try {
                     when (it) {
                         SendEvent.EnterManually -> onEnterManuallyClick()
@@ -2264,34 +2305,17 @@ class AppViewModel @Inject constructor(
                         } finally {
                             amountContinuePending = false
                         }
-                        SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> try {
-                            onPaymentMethodSwitch((it as? SendEvent.PaymentMethodSelect)?.source)
-                        } finally {
-                            fundingSourceSwitchPending = false
-                            _sendUiState.update { state -> state.copy(isFundingSourceLoading = false) }
+                        SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
+                            val requested = (it as? SendEvent.PaymentMethodSelect)?.source
+                            if (!waitForFundingSource(requested)) onPaymentMethodSwitch(requested)
                         }
 
+                        is SendEvent.FundingSourceReady -> onFundingSourceReady(it)
                         is SendEvent.CoinSelectionContinue -> onCoinSelectionContinue(it.utxos)
 
                         is SendEvent.CommentChange -> Unit // Applied in setSendEvent
 
-                        SendEvent.SpeedAndFee -> {
-                            if (_sendUiState.value.isRetainedHardwarePayment) return@collect
-                            if (_sendUiState.value.onchainFeeUi.estimates.isEmpty()) {
-                                val generation = sendStateGeneration
-                                val walletGeneration = connectionRecovery.currentGeneration()
-                                launchOnchainFeeRefresh(generation, walletGeneration) {
-                                    refreshOnchainFeeUi(walletGeneration)
-                                    val refreshJob = currentCoroutineContext().job
-                                    setSendEffect(SendEffect.NavigateToFee) {
-                                        refreshJob.isActive && generation == sendStateGeneration &&
-                                            connectionRecovery.isCurrentGeneration(walletGeneration)
-                                    }.join()
-                                }
-                            } else {
-                                setSendEffect(SendEffect.NavigateToFee)
-                            }
-                        }
+                        SendEvent.SpeedAndFee -> onSpeedAndFeeClick()
                         is SendEvent.SwipeToPay -> onSwipeToPay(it.session)
                         SendEvent.StartInitialSubscriptionPayment -> onStartInitialSubscriptionPayment()
                         SendEvent.CancelInitialSubscriptionPayment -> onCancelInitialSubscriptionPayment()
@@ -2320,6 +2344,30 @@ class AppViewModel @Inject constructor(
                     currentCoroutineContext().ensureActive()
                 }
             }
+        }
+    }
+
+    private fun onSpeedAndFeeClick() {
+        if (_sendUiState.value.isRetainedHardwarePayment) return
+        if (_sendUiState.value.onchainFeeUi.estimates.isEmpty()) {
+            val generation = sendStateGeneration
+            val walletGeneration = connectionRecovery.currentGeneration()
+            val swiped = swipedSend
+            val screen = sendScreen
+            launchOnchainFeeRefresh(generation, walletGeneration) {
+                // The refresh this one replaces may not have checked the maximum yet.
+                refreshMaxSendOnchain()
+                refreshOnchainFeeUi(walletGeneration)
+                val refreshJob = currentCoroutineContext().job
+                setSendEffect(SendEffect.NavigateToFee) {
+                    // A payment swiped or a review left since the tap goes on instead.
+                    refreshJob.isActive && generation == sendStateGeneration && screen == sendScreen &&
+                        swiped === swipedSend && !isSendApprovalPending.value &&
+                        connectionRecovery.isCurrentGeneration(walletGeneration)
+                }.join()
+            }
+        } else {
+            setSendEffect(SendEffect.NavigateToFee)
         }
     }
 
@@ -3257,8 +3305,7 @@ class AppViewModel @Inject constructor(
         if (currentSheet.value !== sheet) return
         activeContactPayment = payment
         requireCurrentPaymentPreparation(walletGeneration)
-        if (usdtRepo.shouldRefresh(isUsdtEnabled.value)) usdtRepo.refresh(history = false)
-        requireCurrentPaymentPreparation(walletGeneration)
+        refreshUsdtBalance(route)
         applyPaykitRoute(payment, route)
         if (currentSheet.value !== sheet || activeContactPayment !== payment) return
         if (sheet is Sheet.Send) {
@@ -3554,7 +3601,7 @@ class AppViewModel @Inject constructor(
         }
         untilSparkAlonePays(payment, route, walletGeneration) { awaitRouteBalances(route, walletGeneration) }
         if (currentSheet.value !== sheet || activeContactPayment !== payment) return
-        if (usdtRepo.shouldRefresh(isUsdtEnabled.value)) usdtRepo.refresh(history = false)
+        refreshUsdtBalance(route)
         requireCurrentPaymentPreparation(walletGeneration)
         untilSparkAlonePays(payment, route, walletGeneration) { awaitRunningNode(payment, route, walletGeneration) }
         if (currentSheet.value !== sheet || activeContactPayment !== payment) return
@@ -3754,6 +3801,42 @@ class AppViewModel @Inject constructor(
     private fun isPaidFromSpendingOnly(route: PaykitRouteUi): Boolean =
         route.onchainSats == null && (route.usdtUnits == null || !isUsdtEnabled.value)
 
+    private fun refreshUsdtBalance(route: PaykitRouteUi) {
+        if (!usdtRepo.shouldRefresh(isUsdtEnabled.value) || route.usdtUnits == null) return
+        viewModelScope.launch { usdtRepo.refresh(history = false) }
+    }
+
+    /**
+     * Waits for the current USDT balance, where that decides: the review of bitcoin opens without it. A refresh waits
+     * for one that runs, and does nothing soon after one.
+     */
+    private suspend fun awaitUsdtBalance(session: Long = sendSession) {
+        if (usdtRepo.shouldRefresh(isUsdtEnabled.value)) whileSendLasts(session) { usdtRepo.refresh(history = false) }
+    }
+
+    /**
+     * Waits for a [read] the send of [session] needs. Once that send is closed or replaced the wait ends its caller at
+     * once, also when the read itself can't be stopped.
+     */
+    private suspend fun whileSendLasts(session: Long, read: suspend () -> Unit) {
+        val walletGeneration = connectionRecovery.currentGeneration()
+        val reading = viewModelScope.launch { read() }
+        try {
+            coroutineScope {
+                val ended = launch { sendSessions.first { it != session } }
+                select {
+                    reading.onJoin {}
+                    ended.onJoin {}
+                }
+                ended.cancel()
+            }
+        } finally {
+            reading.cancel()
+        }
+        requireCurrentPaymentPreparation(walletGeneration)
+        if (session != sendSession) throw CancellationException("Send state changed")
+    }
+
     private fun applyPaykitEndpoints(payment: ContactPaymentContext, route: PaykitRouteUi) {
         val address = payment.destinations.firstOrNull { it.rail == PaykitMethodAttempt.Rail.ONCHAIN }?.payload
         val recipient = payment.destinations.firstOrNull { it.rail == PaykitMethodAttempt.Rail.USDT }
@@ -3776,10 +3859,11 @@ class AppViewModel @Inject constructor(
      * unless its invoice names one.
      */
     private suspend fun applyPaykitRoute(payment: ContactPaymentContext, route: PaykitRouteUi) {
-        applyPaykitEndpoints(payment, route)
         val isRequest = payment.request != null
         val asked = if (isRequest) payment.request.amount.toPaykitAmount()?.asset else PaykitAsset.BTC
+        // It can wait for the USDT balance, so nothing of the payment changes before.
         val usesUsdt = prefersUsdt(route, asked)
+        applyPaykitEndpoints(payment, route)
         // Its own Send pays from the hardware wallet it was opened on.
         val isHardware = _sendUiState.value.hardwareWalletId != null
         val payMethod = if (isHardware) SendMethod.ONCHAIN else preferredPayMethod(route)
@@ -3802,19 +3886,29 @@ class AppViewModel @Inject constructor(
     /** USDT pays first what is asked in dollars or USDT, else only when no bitcoin balance can pay. */
     private suspend fun prefersUsdt(route: PaykitRouteUi, asked: PaykitAsset?): Boolean {
         if (route.usdtUnits == null || !isUsdtEnabled.value) return false
-        if (route.lightningSats == null && route.onchainSats == null) return true
+        if (route.lightningSats == null && route.onchainSats == null) {
+            // The balance tells whether it can be paid at all.
+            awaitUsdtBalance()
+            return true
+        }
         if (asked != PaykitAsset.BTC) return paysUsdtFirst(route, asked)
+        // Bitcoin that arrives while the USDT balance is read still pays.
+        return !canPayBitcoin(route) && coversUsdt(route) && !canPayBitcoin(route)
+    }
+
+    private suspend fun canPayBitcoin(route: PaykitRouteUi): Boolean {
         val canUseSavings = route.onchainSats != null &&
             walletRepo.balanceState.value.maxSendOnchainSats > Defaults.dustLimit.toULong()
-        return coversUsdt(route) && !canUseSavings && !canPayLightning(route)
+        return canUseSavings || canPayLightning(route)
     }
 
     /** Whether USDT pays whatever the bitcoin balances are. */
-    private fun paysUsdtFirst(route: PaykitRouteUi, asked: PaykitAsset?): Boolean =
+    private suspend fun paysUsdtFirst(route: PaykitRouteUi, asked: PaykitAsset?): Boolean =
         asked != PaykitAsset.BTC && coversUsdt(route)
 
-    private fun coversUsdt(route: PaykitRouteUi): Boolean {
+    private suspend fun coversUsdt(route: PaykitRouteUi): Boolean {
         val units = route.usdtUnits?.takeIf { isUsdtEnabled.value } ?: return false
+        awaitUsdtBalance()
         return (usdtRepo.state.value.balance ?: 0uL) >= units
     }
 
@@ -3913,8 +4007,9 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Runs [block], which asks where the active contact payment goes and what that costs, and ends it with null once
-     * the user leaves or changes the payment, or did since [resets] was read. Only for what comes before a swipe.
+     * Runs [block], which asks where the active contact payment goes and what that costs, or loads the fee rates of
+     * another one, and ends it with null once the user leaves or changes the payment, or did since [resets] was read.
+     * Only for what comes before a swipe.
      */
     private suspend fun <T : Any> quoteContact(resets: Long, block: suspend () -> T): T? = coroutineScope {
         if (resets != amountResets) return@coroutineScope null
@@ -5015,8 +5110,10 @@ class AppViewModel @Inject constructor(
         refreshOnchainSendIfNeeded(walletGeneration) {
             val shouldResetUtxos = when (settingsStore.data.first().coinSelectAuto) {
                 true -> {
-                    val currentSatsPerVByte = previous.feeRates?.getSatsPerVByteFor(previous.speed)
-                    val newSatsPerVByte = previous.feeRates?.getSatsPerVByteFor(speed)
+                    // Not the rates of the earlier state, which may still have been loading.
+                    val feeRates = _sendUiState.value.feeRates
+                    val currentSatsPerVByte = feeRates?.getSatsPerVByteFor(previous.speed)
+                    val newSatsPerVByte = feeRates?.getSatsPerVByteFor(speed)
                     currentSatsPerVByte != newSatsPerVByte
                 }
 
@@ -5064,7 +5161,76 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private suspend fun onPaymentMethodSwitch(requested: SendFundingSource? = null) {
+    /**
+     * Loads what the balance [requested] needs before the payment switches to it: the current USDT balance, or the fee
+     * rates of this send. False when there is nothing to load. It runs beside the other send events, so nothing the
+     * user does meanwhile waits behind it, and ends with the screen it was picked on: the balance picked before stays
+     * then.
+     */
+    private fun waitForFundingSource(requested: SendFundingSource?): Boolean {
+        val state = _sendUiState.value
+        if (state.isRetainedHardwarePayment || isSendApprovalPending.value) return false
+        val source = nextFundingSource(state, requested) ?: return false
+        val isLoaded = when (source) {
+            SendFundingSource.Spending -> true
+            SendFundingSource.Usdt -> !usdtRepo.shouldRefresh(isUsdtEnabled.value)
+            SendFundingSource.Savings, is SendFundingSource.Hardware -> state.feeRates != null
+        }
+        if (isLoaded) return false
+        _sendUiState.update {
+            if (it.session != state.session) return@update it
+            it.copy(
+                isFundingSourceLoading = true,
+                // A first payment never goes out by itself from the balance the user is leaving.
+                initialSubscriptionPaymentNeedsConfirmation = it.isInitialSubscriptionPayment,
+            )
+        }
+        val wait = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            if (source == SendFundingSource.Usdt) awaitUsdtBalance(state.session) else loadFeeRates(state.session)
+            val ready = SendEvent.FundingSourceReady(source, currentCoroutineContext().job)
+            sendEvents.emit(QueuedSendEvent(ready, state.session, sendVisit, sendScreen))
+        }
+        fundingSourceWait = FundingSourceWait(source, state.session, wait)
+        wait.invokeOnCompletion { cause ->
+            if (cause != null && fundingSourceWait?.job === wait) endFundingSourceWait()
+        }
+        wait.start()
+        return true
+    }
+
+    private suspend fun onFundingSourceReady(event: SendEvent.FundingSourceReady) {
+        if (fundingSourceWait?.job !== event.wait) return
+        fundingSourceWait = null
+        onPaymentMethodSwitch(event.source)
+    }
+
+    /**
+     * Send shows another screen, so what was picked on the one before and still loads ends: a switch, or opening the
+     * fee picker, whose fees go on loading.
+     */
+    fun endFundingSourceWait() {
+        sendScreen++
+        val wait = fundingSourceWait ?: return
+        fundingSourceWait = null
+        wait.job.cancel()
+        endFundingSourceSwitch(wait.session)
+    }
+
+    private fun endFundingSourceSwitch(session: Long) {
+        if (fundingSourceSwitch == session) fundingSourceSwitch = null
+        _sendUiState.update { if (it.session == session) it.copy(isFundingSourceLoading = false) else it }
+    }
+
+    private suspend fun onPaymentMethodSwitch(requested: SendFundingSource?) {
+        val session = sendSession
+        try {
+            switchFundingSource(requested)
+        } finally {
+            endFundingSourceSwitch(session)
+        }
+    }
+
+    private suspend fun switchFundingSource(requested: SendFundingSource?) {
         val resets = amountResets
         val current = _sendUiState.value
         if (current.isRetainedHardwarePayment || isSendApprovalPending.value) return
@@ -5073,15 +5239,9 @@ class AppViewModel @Inject constructor(
         val converted = try {
             paymentAmountForSource(current, nextSource)
         } catch (_: PaykitAmountError.RateUnavailable) {
-            ++sendStateGeneration
-            cancelOnchainSendRefresh()
-            _sendUiState.update { it.copy(paykitRateUnavailable = true) }
-            return
+            return stayOnFundingSource(isRateUnavailable = true)
         } catch (_: PaykitAmountError) {
-            ++sendStateGeneration
-            cancelOnchainSendRefresh()
-            _sendUiState.update { it.copy(paykitRateUnavailable = false) }
-            return
+            return stayOnFundingSource(isRateUnavailable = false)
         }
         val generation = ++sendStateGeneration
         cancelOnchainSendRefresh()
@@ -5089,6 +5249,11 @@ class AppViewModel @Inject constructor(
             val nextAmount = if (target == PaykitAsset.BTC) converted?.atomic ?: 0u else it.amount
             it.copy(
                 isFundingSourceLoading = nextSource is SendFundingSource.Hardware,
+                // Nothing prices Savings anymore once the payment leaves it.
+                onchainFeeUi = it.onchainFeeUi.copy(
+                    isLoading = it.onchainFeeUi.isLoading &&
+                        nextSource != SendFundingSource.Spending && nextSource != SendFundingSource.Usdt,
+                ),
                 initialSubscriptionPaymentNeedsConfirmation = it.isInitialSubscriptionPayment,
                 paykitUsesUsdt = target == PaykitAsset.USDT,
                 paykitRateUnavailable = false,
@@ -5117,6 +5282,14 @@ class AppViewModel @Inject constructor(
         }
         updateCanSwitchWallet()
         onContactPaymentSourceChanged(current, resets)
+    }
+
+    /** The amount can't be converted, so the payment stays on its source, whose fee may still have been loading. */
+    private fun stayOnFundingSource(isRateUnavailable: Boolean) {
+        ++sendStateGeneration
+        cancelOnchainSendRefresh()
+        _sendUiState.update { it.copy(paykitRateUnavailable = isRateUnavailable) }
+        if (_sendUiState.value.onchainFeeUi.isLoading) refreshOnchainSendIfNeeded()
     }
 
     private fun nextFundingSource(current: SendUiState, requested: SendFundingSource?): SendFundingSource? {
@@ -5224,8 +5397,9 @@ class AppViewModel @Inject constructor(
         amount: ULong,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
     ): Boolean {
-        val state = _sendUiState.value
         val wallets = hwWalletRepo.wallets.value.sortedByDescending { it.fundingBalanceSats }
+        if (wallets.isNotEmpty()) loadFeeRates()
+        val state = _sendUiState.value
         // A retained send was fundable when signed, so its retry goes out at the original fee, not today's.
         val retainedWallet = wallets.firstOrNull { retainedRetry(it.id, state.address)?.amountSats == amount }
         for (wallet in listOfNotNull(retainedWallet) + wallets) {
@@ -5444,6 +5618,7 @@ class AppViewModel @Inject constructor(
     private suspend fun prepareCoinSelection(session: Long): Boolean {
         val state = _sendUiState.value
         val generation = sendStateGeneration
+        val resets = amountResets
         val sheet = currentSheet.value
         if (
             state.hardwareWalletId != null ||
@@ -5454,6 +5629,14 @@ class AppViewModel @Inject constructor(
         }
 
         val coinSelectAuto = settingsStore.data.first().coinSelectAuto
+        if (!coinSelectAuto && state.feeRates == null) {
+            // The review opens on the coins picked next, so its fee rates load before those can be changed.
+            quoteContact(resets) {
+                _sendUiState.update { it.copy(isLoading = true) }
+                loadFeeRates()
+                _sendUiState.update { it.copy(isLoading = false) }
+            } ?: return false
+        }
         val current = _sendUiState.value
         val paymentChanged = current.selectedFundingSource() != state.selectedFundingSource() ||
             current.address != state.address || current.amount != state.amount
@@ -7953,7 +8136,7 @@ class AppViewModel @Inject constructor(
         val state = _sendUiState.value
         if (state.session != shown.session || state.session != sendSession || !state.canSwipeToPay()) return false
         // A switched balance has no fee until its switch is done.
-        if (fundingSourceSwitchPending || state.differsFrom(shown)) return false
+        if (fundingSourceSwitch == sendSession || state.differsFrom(shown)) return false
         onSendApprovalChange(true)
         return true
     }
@@ -8059,7 +8242,10 @@ class AppViewModel @Inject constructor(
         }
         updateOnchainFeeUi { it.copy(isLoading = true) }
         cancelOnchainSendRefresh()
-        val job = viewModelScope.launch(bgDispatcher, start = CoroutineStart.LAZY) { refresh() }
+        val job = viewModelScope.launch(bgDispatcher, start = CoroutineStart.LAZY) {
+            if (generation == sendStateGeneration) loadFeeRates()
+            if (generation == sendStateGeneration) refresh()
+        }
         onchainSendRefreshJob = job
         job.invokeOnCompletion { cause ->
             if (cause != null) {
@@ -8362,8 +8548,11 @@ class AppViewModel @Inject constructor(
     }
 
     private fun endSendSession() {
-        sendSession++
+        endFundingSourceWait()
+        sendSessions.update { it + 1 }
         contactQuoteJob?.cancel()
+        // One of the new session can have begun already.
+        feeRatesLoad?.let { (session, load) -> if (session != sendSession) load.cancel() }
         refreshSendSwipeRunning()
         usdtPayment?.let { (attemptId, _) ->
             // Its screen showed what the transfer says, which can end before Paykit asks for it.
@@ -8396,9 +8585,10 @@ class AppViewModel @Inject constructor(
         if (!canPrepareSend(walletGeneration)) return false
         val speed = settingsStore.data.first().defaultTransactionSpeed
         if (!canPrepareSend(walletGeneration)) return false
-        blocktankRepo.refreshInfo()
-        if (!canPrepareSend(walletGeneration)) return false
-        val rates = blocktankRepo.blocktankState.value.info?.onchain?.feeRates
+        // A hardware wallet's own Send opens on what that wallet can spend at these rates. Any other opens while they
+        // load.
+        if (hardwareWalletId != null) blocktankRepo.refreshInfo()
+        val rates = if (hardwareWalletId != null) knownFeeRates() else null
         val hardwareAvailableSats = hardwareWalletId?.let { hardwareEstimatedAvailable(it, speed, rates) } ?: 0uL
         if (!canPrepareSend(walletGeneration)) return false
         if (payment == null) dropPaymentPreparation()
@@ -8424,7 +8614,6 @@ class AppViewModel @Inject constructor(
                     hwWalletRepo.wallets.value.find { it.id == walletId }?.name
                 },
                 hardwareAvailableSats = hardwareAvailableSats,
-                isFundingSourceLoading = it.isFundingSourceLoading,
                 selectedTags = selectedTags,
                 isPaymentRequest = request != null,
                 isMerchantPaymentRequest = request?.isMerchantRequest == true,
@@ -8436,7 +8625,31 @@ class AppViewModel @Inject constructor(
                 initialSubscriptionPaymentAutoStartPending = payment?.isFirstPayment == true,
             )
         }
+        if (hardwareWalletId == null) startFeeRatesLoad()
         return true
+    }
+
+    private fun knownFeeRates(): FeeRates? = blocktankRepo.blocktankState.value.info?.onchain?.feeRates
+
+    /** Loads the current fee rates once for each send, from its start. Only a price that needs them waits for it. */
+    @Synchronized
+    private fun startFeeRatesLoad(session: Long = sendSession): Job {
+        feeRatesLoad?.let { (loadSession, load) ->
+            if (loadSession >= session) return load
+            load.cancel()
+        }
+        return viewModelScope.launch { blocktankRepo.refreshInfo() }.also { feeRatesLoad = session to it }
+    }
+
+    /**
+     * Waits for the fee rates of this send before the first on-chain price needs them. Its state has none until then,
+     * so the ones from before never price a payment meanwhile. A failed load leaves those.
+     */
+    private suspend fun loadFeeRates(session: Long = sendSession) {
+        if (_sendUiState.value.feeRates != null) return
+        val load = startFeeRatesLoad(session)
+        whileSendLasts(session) { load.join() }
+        _sendUiState.update { if (it.session == session) it.copy(feeRates = knownFeeRates()) else it }
     }
 
     fun contactProfile(publicKey: String): PubkyProfile = namedContact(publicKey) ?: PubkyProfile.placeholder(publicKey)
@@ -8656,8 +8869,11 @@ class AppViewModel @Inject constructor(
             receiveSheetContext = null
             if (_currentSheet.value != null && !continuesSubscription(sheetType)) {
                 val replacesTimedSheet = _currentSheet.value is Sheet.TimedSheet
-                // A send that starts anew has ended the one before it already.
-                if (_currentSheet.value is Sheet.Send && sheetType !is Sheet.Send) endSendSession()
+                if (_currentSheet.value is Sheet.Send) {
+                    sendVisit++
+                    // A send that starts anew has ended the one before it already.
+                    if (sheetType !is Sheet.Send) endSendSession()
+                }
                 _currentSheet.update { null }
                 if (replacesTimedSheet) dismissTimedSheet()
                 delay(SCREEN_TRANSITION_DELAY)
@@ -8698,6 +8914,7 @@ class AppViewModel @Inject constructor(
             if (isRunningScan.get() != true) cancelSendVisitScan() else sendVisitScanJob = null
             cancelAddressValidation()
             hasLeftSendRecipient = true
+            sendVisit++
             sendStateGeneration++
             // A closed send is over: a swap failing for it later gives no contact back to whatever comes next.
             endSendSession()
@@ -10119,6 +10336,9 @@ sealed interface SendEvent {
     data object SpeedAndFee : SendEvent
     data object PaymentMethodSwitch : SendEvent
     data class PaymentMethodSelect(val source: SendFundingSource) : SendEvent
+
+    /** What the balance [source] needs was loaded by [wait], so the payment switches to it. */
+    data class FundingSourceReady(val source: SendFundingSource, val wait: Job) : SendEvent
     data class ConfirmAmountWarning(val warning: SanityWarning) : SendEvent
     data class EstimateMaxRoutingFee(val bolt11: String, val maxSendSats: ULong) : SendEvent
     data object DismissAmountWarning : SendEvent
@@ -10129,6 +10349,12 @@ sealed interface SendEvent {
     data object NavToAddress : SendEvent
     data object Contacts : SendEvent
 }
+
+/** [event] with the send session, the visit of Send and the screen it was sent in. */
+private data class QueuedSendEvent(val event: SendEvent, val session: Long, val visit: Long, val screen: Long)
+
+/** The [job] that loads what a switch to [source] needs, for the send of [session]. */
+private class FundingSourceWait(val source: SendFundingSource, val session: Long, val job: Job)
 
 private fun SendEvent.changesReviewedSend(): Boolean = when (this) {
     SendEvent.SpeedAndFee, SendEvent.BackToAmount, SendEvent.NavToAddress, SendEvent.PaymentMethodSwitch,
