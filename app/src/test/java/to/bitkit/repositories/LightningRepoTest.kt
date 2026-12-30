@@ -346,6 +346,26 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an accepted retry lists a spark funding's deposit before it returns, and no other send's`() = test {
+        val txid = "ab".repeat(32)
+        val send = pendingSendAttempt().copy(txid = txid, evidence = OnchainSendEvidence.Accepted)
+        whenever(coreService.activity).thenReturn(mock())
+        whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
+        startNodeForTesting()
+        suspend fun retry(attempt: OnchainSendAttempt) {
+            whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
+            whenever(onchainSendAttemptStore.currentDurable()).thenReturn(attempt)
+            assertTrue(sut.retryOriginalOnchainSend(attempt.attemptId, attempt.walletId, 2uL) {}.isSuccess)
+        }
+
+        retry(send)
+        verify(sparkRepo, never()).onDepositBroadcast(any(), any(), anyOrNull())
+
+        retry(send.copy(isTransfer = true))
+        verify(sparkRepo).onDepositBroadcast(txid, 1_000uL)
+    }
+
+    @Test
     fun `a recovered spark funding keeps the claim the funding screen chose`() = test {
         val txid = "ab".repeat(32)
         val funding = pendingSendAttempt().copy(isTransfer = true, txid = txid, evidence = OnchainSendEvidence.Observed)

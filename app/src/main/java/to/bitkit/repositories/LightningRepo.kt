@@ -3327,6 +3327,8 @@ class LightningRepo @Inject constructor(
         if (accepted != null) {
             runSuspendCatching {
                 onchainSendAttemptStore.current()?.takeIf { it.hasPositiveEvidence }?.let {
+                    // Listed before this returns, as a total read after that would miss what left Savings.
+                    if (it.isSparkFunding) sparkRepo.onDepositBroadcast(accepted.txid, it.amountSats)
                     finishOnchainSendLocally(
                         it
                     )

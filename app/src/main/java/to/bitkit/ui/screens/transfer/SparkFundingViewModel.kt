@@ -396,7 +396,12 @@ class SparkFundingViewModel @Inject constructor(
                         }
                     },
                     onPrepared = { isPrepared = true },
-                )
+                ).onSuccess {
+                    // Before the move ends, as a total read after that would miss what left Savings.
+                    if (it is OnchainSendOutcome.Accepted) {
+                        sparkRepo.onDepositBroadcast(it.txid, it.amountSats ?: quote.amountSats.toULong())
+                    }
+                }
             } finally {
                 if (isMoving) walletRepo.endSparkMove()
             }
@@ -437,7 +442,10 @@ class SparkFundingViewModel @Inject constructor(
         _uiState.update { it.copy(isSending = false) }
     }
 
-    /** With [ceilingSats] 0, as for a funding no swipe on this screen approved, an early claim asks first. */
+    /**
+     * Follows the deposit, which is listed by now. With [ceilingSats] 0, as for a funding no swipe on this screen
+     * approved, an early claim asks first.
+     */
     private suspend fun onFundingAccepted(
         txid: String,
         amountSats: ULong,
@@ -446,7 +454,6 @@ class SparkFundingViewModel @Inject constructor(
     ) {
         val speed = _uiState.value.speed
         withContext(NonCancellable) {
-            sparkRepo.onDepositBroadcast(txid, amountSats)
             sparkRepo.followDepositClaim(txid, speed, ceilingSats)
         }
         Logger.info("Funded Spark with '$amountSats' sats in '$txid'", context = TAG)
@@ -490,7 +497,9 @@ class SparkFundingViewModel @Inject constructor(
                     it.attemptId == retained.attemptId && it.address == quote.address &&
                         it.hasPositiveEvidence && it.localFollowupComplete && it.txid != null
                 }
-            onFundingAccepted(requireNotNull(completed.txid), completed.amountSats, quote, ceilingSats)
+            val txid = requireNotNull(completed.txid)
+            sparkRepo.onDepositBroadcast(txid, completed.amountSats)
+            onFundingAccepted(txid, completed.amountSats, quote, ceilingSats)
         }
     }
 

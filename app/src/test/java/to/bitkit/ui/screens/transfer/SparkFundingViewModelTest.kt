@@ -20,6 +20,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -451,9 +452,11 @@ class SparkFundingViewModelTest : BaseUnitTest() {
             onPrepared = any(),
             paykitAttemptId = anyOrNull(),
         )
-        verify(walletRepo).endSparkMove()
-        verify(sparkRepo).onDepositBroadcast("txid", 50_000uL)
-        verify(sparkRepo).followDepositClaim("txid", SparkClaimSpeed.Later, 1_350uL)
+        inOrder(walletRepo, sparkRepo) {
+            verify(sparkRepo).onDepositBroadcast("txid", 50_000uL)
+            verify(walletRepo).endSparkMove()
+            verify(sparkRepo).followDepositClaim("txid", SparkClaimSpeed.Later, 1_350uL)
+        }
         assertEquals("txid", sut.uiState.value.txid)
         assertTrue(sut.uiState.value.claim == SparkDepositClaim.Later)
     }
