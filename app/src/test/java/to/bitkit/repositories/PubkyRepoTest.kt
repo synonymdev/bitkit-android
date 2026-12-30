@@ -12129,9 +12129,10 @@ class PubkyRepoTest : BaseUnitTest() {
             verifyBlocking(pubkyService, never()) { ensureDispatchSession(any()) }
 
             if (ending == "cancelled") creation.cancelAndJoin() else sut.signOut().getOrThrow()
-            runCurrent()
+            val endedAt = currentTime
+            wallet.join()
 
-            assertTrue(wallet.isCompleted)
+            assertEquals(endedAt, currentTime)
             assertEquals(if (ending == "cancelled") listOf(null) else emptyList(), copies)
             uploading.release.complete(Unit)
             creation.join()
@@ -12209,12 +12210,16 @@ class PubkyRepoTest : BaseUnitTest() {
             val steps = mutableListOf<String>()
             stubPubkyApp(steps, failing)
             val copies = mutableListOf<PubkyProfileData>()
-            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }
-                .thenAnswer { copies += it.getArgument<PubkyProfileData>(0) }
+            val copied = CompletableDeferred<Unit>()
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer {
+                copies += it.getArgument<PubkyProfileData>(0)
+                copied.complete(Unit)
+                Unit
+            }
 
             val result = sut.createIdentity("Test", "", emptyList(), emptyList(), byteArrayOf(1))
             httpClient.close()
-            runCurrent()
+            copied.await()
 
             assertTrue(result.isSuccess)
             assertEquals(listOf("save null", "upload"), steps)
