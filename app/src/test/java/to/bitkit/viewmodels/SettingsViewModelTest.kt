@@ -25,7 +25,6 @@ import to.bitkit.data.WatchLinkGate
 import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.WidgetsStore
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.test.BaseUnitTest
@@ -41,7 +40,6 @@ class SettingsViewModelTest : BaseUnitTest() {
     private val context = mock<Context>()
     private val settingsStore = mock<SettingsStore>()
     private val pubkyRepo = mock<PubkyRepo>()
-    private val ringSignInRepo = mock<RingSignInRepo>()
     private val isSignInUndecided = MutableStateFlow(false)
     private val isProfileSetupPending = MutableStateFlow(false)
     private val widgetsStore = mock<WidgetsStore>()
@@ -63,7 +61,7 @@ class SettingsViewModelTest : BaseUnitTest() {
         whenever(settingsStore.isPaykitSwitchOn).thenReturn(MutableStateFlow(true))
         whenever(settingsStore.isWatchLinkEnabled).thenReturn(flowOf(true))
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(isProfileSetupPending)
-        whenever(ringSignInRepo.isSignInUndecided).thenReturn(isSignInUndecided)
+        whenever(settingsStore.isRingSignInUndecided).thenReturn(isSignInUndecided)
         whenever { settingsStore.update(any()) }.thenAnswer {
             val transform = it.getArgument<(SettingsData) -> SettingsData>(0)
             settingsData.value = transform(settingsData.value)
@@ -196,7 +194,6 @@ class SettingsViewModelTest : BaseUnitTest() {
         context = context,
         settingsStore = settingsStore,
         pubkyRepo = pubkyRepo,
-        ringSignInRepo = ringSignInRepo,
         widgetsStore = widgetsStore,
         widgetsRepo = widgetsRepo,
         usdtPreferences = usdtPreferences,

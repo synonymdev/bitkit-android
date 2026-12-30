@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import org.junit.Before
@@ -31,6 +32,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
+import to.bitkit.data.SettingsStore
 import to.bitkit.data.sharedpubky.SharedPubkyClient
 import to.bitkit.services.paykit.PaykitRingShopApproval
 import to.bitkit.services.paykit.PaykitRingSignIn
@@ -58,6 +60,9 @@ class RingSignInRepoTest : BaseUnitTest() {
 
     private val adopted = PubkySignIn("pubky$PUBKY", generation = 1)
     private val identityExists = MutableStateFlow<Boolean?>(false)
+    private val signIn = MutableStateFlow<PubkySignIn?>(null)
+    private val openToken = MutableStateFlow(0L)
+    private val isRefused = MutableStateFlow(false)
     private val ringReturns = MutableSharedFlow<Unit>()
     private val approval = CompletableDeferred<PaykitRingSignInResult>()
     private var ending: PaykitRingSignInResult? = null
@@ -69,11 +74,22 @@ class RingSignInRepoTest : BaseUnitTest() {
         on { ringShop } doReturn ringShop
     }
     private val sharedPubkyClient = mock<SharedPubkyClient>()
-    private val sut = RingSignInRepo(pubkyRepo, paykitWalletService, sharedPubkyClient, testDispatcher)
+    private val isUndecided = MutableStateFlow(false)
+    private val settingsStore = mock<SettingsStore>()
+    private val sut =
+        RingSignInRepo(pubkyRepo, paykitWalletService, sharedPubkyClient, settingsStore, testDispatcher)
 
     @Before
     fun setUp() = test {
+        whenever(settingsStore.isRingSignInUndecided).thenReturn(isUndecided)
+        whenever(settingsStore.setRingSignInUndecided(any())).thenAnswer {
+            isUndecided.value = it.getArgument(0)
+            Unit
+        }
         whenever(pubkyRepo.identityExists).thenReturn(identityExists)
+        whenever(pubkyRepo.signIn).thenReturn(signIn)
+        whenever(paykitWalletService.openToken).thenReturn(openToken)
+        whenever(paykitWalletService.isRefused).thenReturn(isRefused)
         whenever(pubkyRepo.ringReturns).thenReturn(ringReturns)
         whenever(pubkyRepo.currentSignIn()).thenReturn(adopted)
         whenever(pubkyRepo.isSeedPubky(PUBKY)).thenReturn(false)
@@ -89,6 +105,7 @@ class RingSignInRepoTest : BaseUnitTest() {
             RingApproval.STANDING.takeIf { ringSignIn.isApprovedFor(PUBKY) }
         }
         whenever(paykitWalletService.canOpen()).thenReturn(true)
+        whenever(paykitWalletService.hasSignerKey()).thenReturn(false)
         whenever(paykitWalletService.mayBeSessionRefused()).thenReturn(false)
         // One of Ring's, unless a test signs in with one made in Bitkit.
         whenever(paykitWalletService.signedInPubky()).thenAnswer { paykitWalletService.ringPubky() }
@@ -214,15 +231,15 @@ class RingSignInRepoTest : BaseUnitTest() {
     fun `an identity ring manages is signed in only once ring approved bitkit`() = test {
         val undecided = mutableListOf<Boolean>()
         whenever(pubkyRepo.adoptRingIdentity(eq(PUBKY), any())).doSuspendableAnswer {
-            undecided += sut.isSignInUndecided.value
+            undecided += isUndecided.value
             Result.success(true)
         }
         whenever(paykitWalletService.start()).thenAnswer {
-            undecided += sut.isSignInUndecided.value
+            undecided += isUndecided.value
             true
         }
         whenever(pubkyRepo.abandonRingIdentity(adopted)).doSuspendableAnswer {
-            undecided += sut.isSignInUndecided.value
+            undecided += isUndecided.value
             Result.success(true)
         }
 
@@ -235,7 +252,7 @@ class RingSignInRepoTest : BaseUnitTest() {
             verify(sharedPubkyClient).openRing(LINK)
         }
         assertEquals(listOf(true, true, true), undecided)
-        assertFalse(sut.isSignInUndecided.value)
+        assertFalse(isUndecided.value)
         verify(pubkyRepo, times(1)).adoptRingIdentity(any(), any())
         // The adoption Ring took back leaves the identity's Paykit v0.1 endpoints to its other devices.
         verify(pubkyRepo, never()).completeRingAdoption()
@@ -284,6 +301,86 @@ class RingSignInRepoTest : BaseUnitTest() {
         verify(paykitWalletService, never()).startIfInUse()
         // It goes on waiting, unless the check ended it.
         verify(ringSignIn, never()).cancel()
+    }
+
+    @Test
+    fun `a sign-in the app was closed during is decided after the restart, without opening ring`() = test {
+        for (isManagedByRing in listOf(true, false)) {
+            clearInvocations(pubkyRepo)
+            whenever(paykitWalletService.start()).thenReturn(isManagedByRing)
+            restartUndecided()
+            assertTrue(isUndecided.value, "Its session isn't back yet")
+            signIn.value = adopted
+            runCurrent()
+
+            assertFalse(isUndecided.value)
+            verify(pubkyRepo, times(if (isManagedByRing) 1 else 0)).abandonRingIdentity(adopted)
+            verify(pubkyRepo, times(if (isManagedByRing) 0 else 1)).completeRingAdoption()
+        }
+        verify(sharedPubkyClient, never()).openRing(any())
+
+        // The app was closed before anybody was signed in.
+        clearInvocations(paykitWalletService)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(null)
+        restartUndecided(isSignedIn = false)
+        assertFalse(isUndecided.value)
+        verify(paykitWalletService, never()).start()
+    }
+
+    @Test
+    fun `a sign-in the app was closed during stays undecided until the wallet told`() = test {
+        val inUse = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.awaitInUse()).doSuspendableAnswer { inUse.await() }
+        whenever(paykitWalletService.hasSignerKey()).thenReturn(true)
+        whenever(paykitWalletService.start()).thenReturn(false)
+        restartUndecided()
+        signIn.value = adopted
+        runCurrent()
+        verify(paykitWalletService, never()).start()
+
+        inUse.complete(Unit)
+        runCurrent()
+        verify(paykitWalletService).start()
+        assertTrue(isUndecided.value, "The wallet didn't open, so nobody told")
+        verify(pubkyRepo, never()).completeRingAdoption()
+
+        whenever(paykitWalletService.nativeWallet).thenReturn(mock())
+        openToken.value = 1
+        runCurrent()
+        assertFalse(isUndecided.value)
+        verify(pubkyRepo).completeRingAdoption()
+        verify(pubkyRepo, never()).abandonRingIdentity(any())
+
+        // One refused for another reason told as well.
+        whenever(paykitWalletService.nativeWallet).thenReturn(null)
+        isRefused.value = true
+        restartUndecided()
+        signIn.value = adopted
+        runCurrent()
+        assertFalse(isUndecided.value)
+    }
+
+    @Test
+    fun `a retry of the wallet leaves a sign-in the app was closed during to be decided`() = test {
+        restartUndecided()
+        assertTrue(sut.retryPaykitWallet().isSuccess)
+        runCurrent()
+
+        whenever(paykitWalletService.start()).thenReturn(true)
+        signIn.value = adopted
+        runCurrent()
+
+        assertFalse(isUndecided.value)
+        verify(pubkyRepo).abandonRingIdentity(adopted)
+    }
+
+    /** As when Android ended the app while [RingSignInRepo.signIn] asked who manages the identity. */
+    private fun TestScope.restartUndecided(isSignedIn: Boolean = true) {
+        isUndecided.value = true
+        identityExists.value = isSignedIn
+        signIn.value = null
+        sut.resume()
+        runCurrent()
     }
 
     @Test

@@ -31,7 +31,6 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchLinkGate
 import to.bitkit.data.WidgetsStore
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.RingSignInRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.test.annotations.ComposeUi
@@ -62,8 +61,6 @@ class SendConfirmNavigationTest {
     @Inject lateinit var widgetsStore: WidgetsStore
 
     @Inject lateinit var pubkyRepo: PubkyRepo
-
-    @Inject lateinit var ringSignInRepo: RingSignInRepo
 
     @Inject lateinit var widgetsRepo: WidgetsRepo
 
@@ -99,7 +96,6 @@ class SendConfirmNavigationTest {
                     context,
                     settingsStore,
                     pubkyRepo,
-                    ringSignInRepo,
                     widgetsStore,
                     widgetsRepo,
                     usdtPreferences,
