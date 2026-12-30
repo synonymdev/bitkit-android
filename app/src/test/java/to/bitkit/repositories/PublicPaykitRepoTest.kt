@@ -595,6 +595,21 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice spark made is offered without route hints, and made only once`() = test {
+        PublicPaykitRepo.lightningRouteHintsValidator = { false }
+        whenever { lightningRepo.isSparkInvoice(INVOICE, PAYMENT_HASH.toHex()) }.thenReturn(true)
+
+        sut.syncIfOwed(wallet)
+        sut.requestSync()
+        sut.syncIfOwed(wallet)
+
+        val offer = listOf(PublicEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE), PublicEndpoint(ONCHAIN, ADDRESS))
+        verify(wallet, times(2)).setPublicEndpoints(eq(offer), isNull())
+        assertEquals(INVOICE, settings.value.publicPaykitBolt11)
+        verify(lightningRepo, times(1)).createInvoice(anyOrNull(), any(), any(), any())
+    }
+
+    @Test
     fun `a cached invoice that lost its route hints is replaced`() = test {
         sut.syncIfOwed(wallet)
         PublicPaykitRepo.lightningRouteHintsValidator = { it != INVOICE }
