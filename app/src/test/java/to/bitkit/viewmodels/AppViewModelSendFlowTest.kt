@@ -1031,6 +1031,47 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a ready channel settles its transfer and reads the balances then and again shortly after`() = test {
+        runCurrent()
+        clearInvocations(transferRepo, walletRepo)
+
+        emitNodeEvent(
+            Event.ChannelReady(
+                channelId = "channelId",
+                userChannelId = "userChannelId",
+                counterpartyNodeId = null,
+                fundingTxo = null,
+            )
+        )
+        runCurrent()
+
+        verify(transferRepo).syncTransferStates()
+        verify(walletRepo).syncBalances()
+
+        advanceTimeBy(5.seconds)
+        runCurrent()
+
+        verify(transferRepo, times(2)).syncTransferStates()
+        verify(walletRepo, times(2)).syncBalances()
+    }
+
+    @Test
+    fun `the first usable channel settles its transfer and reads the balances once`() = test {
+        val channel = justStartedChannel(sats = 1_000u, isUsable = false)
+        lightningState.update { it.copy(channels = persistentListOf(channel)) }
+        runCurrent()
+        clearInvocations(transferRepo, walletRepo)
+
+        lightningState.update { it.copy(channels = persistentListOf(channel.copy(isUsable = true))) }
+        runCurrent()
+        lightningState.update { it.copy(channels = persistentListOf(channel.copy(isUsable = true, isOutbound = true))) }
+        runCurrent()
+
+        verify(transferRepo).syncTransferStates()
+        verify(walletRepo).syncBalances()
+    }
+
+    @Test
     fun `onUsbDeviceAttached forwards to the hardware wallet repo`() = test {
         sut.onUsbDeviceAttached()
 
