@@ -927,7 +927,7 @@ class WalletRepoTest : BaseUnitTest() {
         val kept = balanceWithSpark.withoutSparkSplit()
         val left = balanceWithSpark.copy(totalLightningSats = 20_000uL, sparkBalanceSats = 0uL)
         val arrived = left.copy(totalOnchainSats = 149_000uL)
-        val timeout = runCatching { withTimeout(1) { awaitCancellation() } }.exceptionOrNull()
+        val timeout = runCatching { withTimeout(0) {} }.exceptionOrNull()
 
         // A sync that began before it tells nothing of it, nor does one that failed.
         sync(Result.success(Unit), readAfter = left) { sut.forgetSparkSplit() }
