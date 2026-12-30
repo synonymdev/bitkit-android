@@ -182,8 +182,11 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         verify(notifications).removeSettledOffers(setOf("1"), listOf(subscription))
 
         clearInvocations(notifications)
-        whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listed, hasAll = false))
-        sut.presentNext(areAllowancesOn = { true }, { false }) {}
+        for (hasAll in listOf(false, true)) {
+            val lacking = PaykitListedAllowances(listed, hasAll, isWhole = false)
+            whenever(allowances.listed()).thenReturn(lacking)
+            sut.presentNext(areAllowancesOn = { true }, { false }) {}
+        }
         whenever(allowances.listed()).thenReturn(PaykitListedAllowances(listed, hasAll = true))
         hasAllRecurring = false
         sut.presentNext(areAllowancesOn = { true }, { false }) {}

@@ -355,7 +355,7 @@ class PaymentRequestPresenter internal constructor(
         if (notified.isEmpty() || !recurring.hasAll) return
         val waiting = runSuspendCatching {
             val asked = listedAllowances(areAllowancesOn)
-            if (!asked.hasAll) return@runSuspendCatching null
+            if (!asked.isWhole) return@runSuspendCatching null
             recurring.requests.toProposals(clock.now()).map { it.toOffer() } +
                 asked.entries.filter { it.waitsForUser }.map { it.toOffer() }
         }.getOrElse {
