@@ -89,7 +89,7 @@ fun TagButton(
 
 @Composable
 fun AddTagButton(
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val shape = AppShapes.small

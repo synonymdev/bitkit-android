@@ -383,7 +383,7 @@ class PaykitAutomaticPayments internal constructor(
             if (!isOpenHere(wallet)) return@withContext
             logged("Failed to note which allowances have to wait") {
                 val enabledSince = enabledAtMs.first()
-                val listed = allowances.listed(wallet)
+                val listed = allowances.listed(wallet, isShared = true)
                 noteRemoved(listed.entries, wallet)
                 val kept = journal.read()
                 val new = listed.entries.filter { it.isAllower && it.acceptedAtMs != null && kept.isNew(it) }
