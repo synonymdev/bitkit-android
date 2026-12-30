@@ -1378,6 +1378,25 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `the node makes one invoice at a time also when a channel takes over from spark on the way`() = test {
+        manyContacts()
+        goesToSpark = true
+        var making = 0
+        val besideOthers = mutableListOf<Int>()
+        onInvoice = {
+            besideOthers += ++making
+            delay(1.seconds)
+            making--
+            goesToSpark = false
+        }
+
+        open()
+        advanceTimeBy(1.hours)
+
+        assertEquals(listOf(1, 2, 3, 4) + List(peers.size - 4) { 1 }, besideOthers)
+    }
+
+    @Test
     fun `an invoice that fails keeps the ones made beside it, and no more are asked for`() = test {
         val contacts = manyContacts()
         goesToSpark = true
@@ -1695,6 +1714,21 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
         )
         assertEquals(3, invoices)
         verify(addressReservationRepo).confirmUnpaid(listOf(6, 5, 3).map { "bcrt1qaddress$it" })
+    }
+
+    @Test
+    fun `an old payment noted while the server is asked keeps its address from counting as the contact's`() = test {
+        onAsk = {
+            onAsk = {}
+            usedAddresses += "bcrt1qaddress1"
+            activitiesChanged.update { it + 1 }
+        }
+
+        open()
+
+        assertEquals("bcrt1qaddress2", seen().single().second.last().payload)
+        verify(addressReservationRepo).confirmUnpaid(listOf("bcrt1qaddress2"))
+        verify(addressReservationRepo, never()).confirmUnpaid(listOf("bcrt1qaddress1"))
     }
 
     @Test
@@ -2270,6 +2304,26 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
             assertEquals(1 + 8, madeBefore)
             assertEquals(imported.take(8) + CAROL + imported.drop(8), seen().map { it.first })
         }
+
+    @Test
+    fun `one added alone while later lists of an import go out goes before the rest of them`() = test {
+        val imported = imported()
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        doSuspendableAnswer {
+            sut.contactsSaving(wallet, listOf(CAROL))
+            sut.contactSaved(wallet, CAROL)
+            queue(it.getArgument(0))
+        }.whenever(wallet).queueLists(publishing(imported.subList(8, 16)))
+
+        sut.contactsSaving(wallet, imported)
+        imported.forEach { sut.contactSaved(wallet, it) }
+        runCurrent()
+
+        assertEquals(imported.take(16) + CAROL + imported.drop(16), seen().map { it.first })
+        assertEquals(1 + imported.size + 1, addresses)
+    }
 
     @Test
     fun `lists made while an import is saved go out before more are made once it ended`() = test {

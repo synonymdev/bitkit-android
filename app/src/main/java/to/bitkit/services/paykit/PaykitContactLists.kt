@@ -560,18 +560,26 @@ class PaykitContactLists internal constructor(
             val renewal = renewLists(open, group, due.reasons) { added.containsKey(it) }
             made += group
             val saved = group.filter { added[it]?.run { wallet === open.native && isSaved } == true }
-            added.keys.removeAll(saved)
-            send(open, renewal.ready.filter { it in saved }, renewal.activities, areAdded = true)
+            val (ready, held) = saved.partition { it in renewal.ready }
+            added.keys.removeAll(held)
+            for (some in ready.chunked(CONTACTS_AT_ONCE)) {
+                // The rest stay added, and go out after the one the user added meanwhile.
+                if (stillAdded(open, made).any { it.key !in group && it.value.place < FIRST_GROUP }) break
+                added.keys.removeAll(some)
+                send(open, some, renewal.activities, areAdded = true)
+            }
             group = nextAdded(open, made)
         }
+    }
+
+    private fun stillAdded(open: OpenWallet, made: Set<String>) = added.entries.filter { (contact, one) ->
+        one.wallet === open.native && (one.isSaved || contact !in made)
     }
 
     // The first of each save come first, so a contact the user adds alone doesn't wait for the rest of an import. The
     // groups stay small while one goes on, as the lists already [made] only go out once their contacts are saved.
     private fun nextAdded(open: OpenWallet, made: Set<String>): List<String> {
-        val next = added.entries.filter { (contact, one) ->
-            one.wallet === open.native && (one.isSaved || contact !in made)
-        }.sortedBy { it.value.place }
+        val next = stillAdded(open, made).sortedBy { it.value.place }
         val size = if (next.all { it.value.isSaved }) LATER_GROUP else FIRST_GROUP
         return next.takeWhile { it.value.place < FIRST_GROUP }.ifEmpty { next.take(size) }.map { it.key }
     }
@@ -634,7 +642,8 @@ class PaykitContactLists internal constructor(
             held += paid.unchecked
             isChecked = isChecked && left.isEmpty() && paid.unchecked.isEmpty() && funded.unchecked.isEmpty()
             reasons = paid.reasons + funded.reasons
-        } while (reasons.isNotEmpty())
+            // An address paid before must not count as the contact's, so nothing may have been noted since the look.
+        } while (reasons.isNotEmpty() || activities != activitiesVersion())
         val ready = unsent(contacts - held)
         addressReservationRepo.get().confirmUnpaid(ready.mapNotNull { record().lists[it]?.address })
         backUp(ready)
@@ -1046,10 +1055,14 @@ class PaykitContactLists internal constructor(
         if (left.isEmpty() || open.hasFailed || (!lightningRepo.get().canReceive() && isSparkConnecting())) return left
         backupRepo.get().awaitReservationImport()
         val usdt = usdtAddress()
-        // Only Spark makes several at once. The node makes one by one, and a payment would wait behind all of them.
-        val atOnce = if (lightningRepo.get().contactEndpointGoesToSpark() == true) INVOICES_AT_ONCE else 1
+        var waiting = due.keys.toList()
         runSuspendCatching {
-            due.keys.chunked(atOnce).forEach { group ->
+            while (waiting.isNotEmpty()) {
+                // Only Spark makes several at once. The node makes one by one, and a payment would wait behind all of
+                // them. A channel can take over from Spark at any time.
+                val atOnce = if (lightningRepo.get().contactEndpointGoesToSpark() == true) INVOICES_AT_ONCE else 1
+                val group = waiting.take(atOnce)
+                waiting = waiting.drop(atOnce)
                 val invoices = invoices(open, due.filterKeys { it in group && isCurrent(it) && !isHalted() })
                 invoices.forEach { (contact, result) ->
                     result.onSuccess { invoice ->
