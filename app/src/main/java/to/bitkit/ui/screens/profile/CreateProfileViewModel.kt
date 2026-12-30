@@ -33,6 +33,7 @@ import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -153,7 +154,9 @@ class CreateProfileViewModel @Inject constructor(
         val foundAt = foundNoRecordAt ?: return
         val state = _uiState.value
         val publicKey = state.derivedPublicKey ?: return
-        if (state.isSaving || clock.now() - foundAt < LOOK_RENEW_AFTER) return
+        // The wall clock counts time asleep. It can be set back, and the sign-up takes no answer of the future.
+        val age = clock.now() - foundAt
+        if (state.isSaving || age in Duration.ZERO..<LOOK_RENEW_AFTER) return
         foundNoRecordAt = null
         viewModelScope.launch { pubkyRepo.prepareSignUp(publicKey) }
     }

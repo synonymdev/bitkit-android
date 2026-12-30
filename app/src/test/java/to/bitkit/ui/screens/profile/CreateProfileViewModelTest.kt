@@ -39,6 +39,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -47,8 +48,10 @@ class CreateProfileViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
     private val publicPaykitRepo: PublicPaykitRepo = mock()
+    private var clockSetBack = Duration.ZERO
     private val clock = object : Clock {
-        override fun now(): Instant = Instant.fromEpochMilliseconds(testDispatcher.scheduler.currentTime)
+        override fun now(): Instant =
+            Instant.fromEpochMilliseconds(testDispatcher.scheduler.currentTime) - clockSetBack
     }
 
     private lateinit var sut: CreateProfileViewModel
@@ -433,6 +436,21 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         advanceTimeBy(CreateProfileViewModel.LOOK_RENEW_AFTER * 2)
         sut.onNameChange("Alic")
         advanceUntilIdle()
+        verify(pubkyRepo, times(2)).prepareSignUp(any())
+    }
+
+    @Test
+    fun `a look is renewed after the clock went back`() = test {
+        clearInvocations(pubkyRepo)
+        whenever(pubkyRepo.prepareSignUp(any())).thenReturn(Result.success(true))
+        advanceTimeBy(CreateProfileViewModel.LOOK_RENEW_AFTER)
+        sut = createPage()
+        advanceUntilIdle()
+
+        clockSetBack = 1.seconds
+        sut.onNameChange("A")
+        advanceUntilIdle()
+
         verify(pubkyRepo, times(2)).prepareSignUp(any())
     }
 
