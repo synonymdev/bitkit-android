@@ -2210,6 +2210,24 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice that spark told as paid is neither sent nor counted again`() = test {
+        val (bolt11, hash) = testInvoice()
+        stubAcceptedSend()
+        stubToldPaid(hash)
+        // Spark's list can still show only an earlier try that failed.
+        paymentRows = listOf(failedRow(hash))
+        val session = QuickPaySession()
+
+        sut.attach(session).test {
+            sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            assertIs<QuickPayAlreadyPaidError>(assertIs<QuickPaySessionEvent.Error>(awaitItem()).error)
+        }
+
+        assertEquals(0L, spentCents())
+        verify(lightningRepo, never()).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
+    @Test
     fun `recovered hash that ldk already succeeded emits success`() = test {
         val (bolt11, hash) = testInvoice()
         assertNotNull(sut.reserveBound(hash, 500u).getOrThrow())

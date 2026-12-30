@@ -473,6 +473,11 @@ class QuickPayRepo @Inject constructor(
                 return PreparePayResult.REJECTED
             }
         }
+        // An earlier payment of the invoice went through, which Spark's list can still lack.
+        if (lightningRepo.toldSparkSuccess(invoiceHash) != null) {
+            emitToSession(session.id, QuickPaySessionEvent.Error(QuickPayAlreadyPaidError(), invoice.bolt11))
+            return PreparePayResult.REJECTED
+        }
         val keepHashes = opsByKey.values.map { it.invoiceHash }.toSet()
         val reservation = spend.reserve(invoiceHash, prepared.amountCents, prepared.capCents, keepHashes)
         if (reservation == null) {
