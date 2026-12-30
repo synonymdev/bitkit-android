@@ -2886,7 +2886,7 @@ class LightningRepo @Inject constructor(
             // Asked last, as Spark can take the payment over while the node is asked.
             if (isOfSpark) sparkRepo.isToldPaid(paymentHash) else isSparkSend(paymentHash)
 
-    /** The success of the send of [paymentHash] if Spark told it as paid in this launch, also before its list shows it. */
+    /** The success of the send of [paymentHash] if Spark told it as paid in this launch, also before its list does. */
     fun toldSparkSuccess(paymentHash: String): Event.PaymentSuccessful? =
         sparkRepo.toldSuccess(paymentHash) as? Event.PaymentSuccessful
 
