@@ -533,6 +533,27 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wake that finds another phone going on with the wallet isn't tried again`() = test {
+        var isPaused = false
+        whenever(requests.isWalletPaused).thenAnswer { isPaused }
+        whenever(walletService.openForWake()).thenAnswer {
+            isPaused = true
+            null
+        }
+        whenever(walletService.awaitWakeRead()).doSuspendableAnswer {
+            isPaused = true
+            awaitCancellation()
+        }
+        for (wallet in listOf(null, mock<NativeWallet>())) {
+            isPaused = false
+            openWallet = wallet
+
+            assertTrue(sut(WAKE).isSuccess)
+            assertTrue(notifications.allNotifications.isEmpty())
+        }
+    }
+
+    @Test
     fun `the notification of a request goes by itself once the request expires`() = test {
         val leftMs = 1.hours.inWholeMilliseconds
         listed = listOf(request(1).copy(expiresAtMs = nowMillis() + leftMs), request(2))

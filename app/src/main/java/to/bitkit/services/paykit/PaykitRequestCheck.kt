@@ -116,6 +116,9 @@ class PaykitRequestCheck @Inject constructor(
                 check()
                 checkedAtMs = startedAtMs
             }
+        }.recoverCatching {
+            // The check may be what found that another phone goes on with the wallet: no next try reads more.
+            if (!requests.isWalletPaused) throw it
         }.onFailure {
             Logger.warn("Failed to check payment requests: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
