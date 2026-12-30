@@ -6859,10 +6859,17 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.node).thenReturn(null)
         whenever(lightningService.stop()).thenReturn(Unit)
         whenever(settingsStore.update(any())).thenThrow(RuntimeException("write failed"))
+        clearInvocations(lightningService)
 
         val result = sut.restartWithElectrumServer(customServerUrl)
 
         assertTrue(result.isFailure)
+        // The node goes back to the server the settings name, as the on-chain wallet does
+        testScheduler.advanceUntilIdle()
+        inOrder(lightningService) {
+            verify(lightningService).setup(any(), eq(customServerUrl), anyOrNull())
+            verify(lightningService).setup(any(), isNull(), anyOrNull())
+        }
     }
 
     @Test

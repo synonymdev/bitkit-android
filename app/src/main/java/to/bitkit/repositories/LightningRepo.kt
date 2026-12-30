@@ -1593,6 +1593,8 @@ class LightningRepo @Inject constructor(
             runSuspendCatching { settingsStore.update { it.copy(electrumServer = newServerUrl) } }
                 .onFailure {
                     Logger.error("Failed to persist electrum server '$newServerUrl'", it, context = TAG)
+                    // The on-chain wallet goes back to the server the settings name, and so does the node
+                    scope.launch { restartWithPreviousConfig(stopRequests) }
                     return Result.failure(it)
                 }
 
