@@ -217,6 +217,8 @@ class PaykitPushRegistration internal constructor(
             awaitPayments()
             if (wallet.paused() != null) return
             val registration = Registration(owner, token() ?: return)
+            // Firebase can take a while, in which a payment can open.
+            awaitPayments()
             val error = mutex.withLock {
                 if (registration == registered) return
                 // Even a cancelled or unanswered call can have registered the device.
@@ -261,6 +263,8 @@ class PaykitPushRegistration internal constructor(
     private suspend fun awaitPayments() = requests.get().run {
         awaitNothingToPay()
         awaitAutomaticPayment()
+        // One can open meanwhile.
+        awaitNothingToPay()
     }
 
     // Each push call can read the feed by itself.

@@ -12,6 +12,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -73,6 +74,8 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
     private var token = "token"
     private var isTokenFailing = false
     private var clockShift = Duration.ZERO
+
+    private var onTokenRead: () -> Unit = {}
 
     /** Each read of the token, true when it also had FCM register this install. */
     private val tokenReads = mutableListOf<Boolean>()
@@ -141,6 +144,31 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
             assertEquals(2, calls.size)
             following.cancel()
         }
+    }
+
+    @Test
+    fun `a payment that opens while the token or a payment under an allowance is awaited goes first too`() = test {
+        val isPaying = MutableStateFlow(false)
+        whenever { requests.awaitNothingToPay() }.doSuspendableAnswer {
+            isPaying.first { !it }
+            Unit
+        }
+        val opening = { isPaying.value = true }
+        onTokenRead = opening
+        follow(createSut(), wallet())
+        assertEquals(emptyList(), calls)
+        isPaying.value = false
+        runCurrent()
+        assertEquals(1, calls.size)
+
+        onTokenRead = {}
+        whenever { requests.awaitAutomaticPayment() }.doSuspendableAnswer { opening() }
+        settings.update { it.copy(notificationsGranted = false) }
+        runCurrent()
+        assertEquals(1, calls.size)
+        isPaying.value = false
+        runCurrent()
+        assertEquals("unregister", calls.last())
     }
 
     @Test
@@ -577,6 +605,7 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
         nowMs = { testScheduler.currentTime + clockShift.inWholeMilliseconds },
         pushToken = {
             tokenReads += it
+            onTokenRead()
             if (isTokenFailing) throw AppError("offline") else token
         },
     )
