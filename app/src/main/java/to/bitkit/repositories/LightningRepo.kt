@@ -3325,10 +3325,20 @@ class LightningRepo @Inject constructor(
         )
         val accepted = result.getOrNull() as? OnchainSendOutcome.Accepted
         if (accepted != null) {
+            fun isRetried(attempt: OnchainSendAttempt) =
+                attempt.attemptId == attemptId && attempt.walletId == walletId &&
+                    attempt.hasPositiveEvidence && attempt.txid.equals(accepted.txid, true)
+
+            // Listed before this returns, as a total read after that would miss what left Savings.
+            var isDepositListed = false
+            fun listDeposit(attempt: OnchainSendAttempt) {
+                if (isDepositListed || !attempt.isSparkFunding) return
+                sparkRepo.onDepositBroadcast(accepted.txid, attempt.amountSats)
+                isDepositListed = true
+            }
             runSuspendCatching {
                 onchainSendAttemptStore.current()?.takeIf { it.hasPositiveEvidence }?.let {
-                    // Listed before this returns, as a total read after that would miss what left Savings.
-                    if (it.isSparkFunding) sparkRepo.onDepositBroadcast(accepted.txid, it.amountSats)
+                    if (isRetried(it)) listDeposit(it)
                     finishOnchainSendLocally(
                         it
                     )
@@ -3336,12 +3346,8 @@ class LightningRepo @Inject constructor(
             }.onFailure { Logger.warn("Failed to finish recovered on-chain send locally", it, context = TAG) }
             runSuspendCatching {
                 val durable = requireNotNull(onchainSendAttemptStore.currentDurable())
-                check(
-                    durable.attemptId == attemptId && durable.walletId == walletId &&
-                        durable.hasPositiveEvidence && durable.txid.equals(accepted.txid, true)
-                ) {
-                    "Recovered on-chain outcome is not durable"
-                }
+                check(isRetried(durable)) { "Recovered on-chain outcome is not durable" }
+                listDeposit(durable)
             }.getOrElse {
                 return@executeWhenNodeRunning Result.failure(OnchainSendPendingError(it, accepted.txid))
             }

@@ -352,16 +352,27 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(coreService.activity).thenReturn(mock())
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
         startNodeForTesting()
-        suspend fun retry(attempt: OnchainSendAttempt) {
-            whenever(onchainSendAttemptStore.current()).thenReturn(attempt)
-            whenever(onchainSendAttemptStore.currentDurable()).thenReturn(attempt)
-            assertTrue(sut.retryOriginalOnchainSend(attempt.attemptId, attempt.walletId, 2uL) {}.isSuccess)
+        // The send is read as it's retried, and again once it's accepted.
+        suspend fun retry(attempt: OnchainSendAttempt, kept: OnchainSendAttempt = attempt): Boolean {
+            whenever(onchainSendAttemptStore.current()).thenReturn(attempt, kept)
+            whenever(onchainSendAttemptStore.currentDurable()).thenReturn(kept)
+            return sut.retryOriginalOnchainSend(attempt.attemptId, attempt.walletId, 2uL) {}.isSuccess
         }
 
-        retry(send)
+        assertTrue(retry(send))
         verify(sparkRepo, never()).onDepositBroadcast(any(), any(), anyOrNull())
 
-        retry(send.copy(isTransfer = true))
+        val funding = send.copy(isTransfer = true)
+        val laterFunding = funding.copy(attemptId = "attempt-2", txid = "cd".repeat(32), amountSats = 2_000uL)
+        assertFalse(retry(funding, kept = laterFunding))
+        verify(sparkRepo, never()).onDepositBroadcast(any(), any(), anyOrNull())
+
+        assertTrue(retry(funding))
+        verify(sparkRepo).onDepositBroadcast(txid, 1_000uL)
+
+        clearInvocations(sparkRepo)
+        whenever(onchainSendAttemptStore.current()).thenReturn(funding).thenThrow(IllegalStateException("closed"))
+        assertTrue(sut.retryOriginalOnchainSend(funding.attemptId, funding.walletId, 2uL) {}.isSuccess)
         verify(sparkRepo).onDepositBroadcast(txid, 1_000uL)
     }
 
