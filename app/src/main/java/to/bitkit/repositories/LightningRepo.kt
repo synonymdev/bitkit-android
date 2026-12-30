@@ -893,6 +893,12 @@ class LightningRepo @Inject constructor(
             Logger.info("Skipped node failure of '${event.paymentHash}', its retry went over Spark", context = TAG)
             return
         }
+        // The node records a failure before it tells of it, so a payment it has as pending or paid was tried again.
+        val failedPayment = (event as? Event.PaymentFailed)?.paymentHash?.let { lightningService.sentPayment(it) }
+        if (failedPayment != null && failedPayment.status != PaymentStatus.FAILED) {
+            Logger.info("Skipped node failure of '${failedPayment.id}', the node tried it again", context = TAG)
+            return
+        }
         val observedTxid = when (event) {
             is Event.OnchainTransactionReceived -> event.txid
             is Event.OnchainTransactionConfirmed -> event.txid

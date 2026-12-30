@@ -4626,6 +4626,27 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a late channel failure never fails the node's own retry of the invoice`() = test {
+        val onEvent = startNodeAndCaptureEvents()
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        runCurrent()
+        val failed = Event.PaymentFailed("hash", "hash", PaymentFailureReason.UNEXPECTED_ERROR)
+        val payments = PaymentStatus.entries.map { nodeSend("hash", it) } + null
+        for (payment in payments) {
+            events.clear()
+            whenever(lightningService.sentPayment("hash")).thenReturn(payment)
+
+            onEvent(failed)
+            runCurrent()
+
+            // The node records the failure before it tells of it, so one it has as pending or paid is a retry.
+            val isTold = payment == null || payment.status == PaymentStatus.FAILED
+            assertEquals(listOf<Event>(failed).filter { isTold }, events, "${payment?.status}")
+        }
+    }
+
+    @Test
     fun `a node failure arriving while spark sends the retry never fails it`() = test {
         val onEvent = startNodeAndCaptureEvents()
         val events = mutableListOf<Event>()
