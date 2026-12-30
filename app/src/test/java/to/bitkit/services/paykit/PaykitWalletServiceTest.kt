@@ -12270,6 +12270,36 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion that tries again waits for contacts only as long as the first try left`() = feedTest {
+        val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+        val wallet = runningWallet(service) { whenever(it.allowList()).thenReturn(list) }
+        var sendTime = 2.seconds
+        whenever(wallet.flush()).doSuspendableAnswer { delay(sendTime) }
+        val waits = mutableListOf<Duration>()
+        suspend fun delete() {
+            val start = testScheduler.currentTime
+            service.deleteAllContacts()
+            waits += (testScheduler.currentTime - start).milliseconds
+        }
+
+        service.allowDeletionSend()
+        delete()
+        sendTime = 10.seconds
+        clearInvocations(wallet)
+        delete()
+        delete()
+
+        assertEquals(listOf(2.seconds, 1.seconds, Duration.ZERO), waits)
+        verify(wallet, times(2)).flush()
+
+        // The next one the user asks for has the whole time again.
+        service.allowDeletionSend()
+        delete()
+        assertEquals(3.seconds, waits.last())
+    }
+
+    @Test
     fun `a profile deletion that asked no contact has the whole wait, whatever the one before used`() = feedTest {
         val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
         stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
@@ -12284,6 +12314,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         service.deleteAllContacts()
         service.leave(ALICE)
         open()
+        service.allowDeletionSend()
         val start = testScheduler.currentTime
 
         service.leave(ALICE)
