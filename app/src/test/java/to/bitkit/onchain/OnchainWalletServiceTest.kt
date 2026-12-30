@@ -3253,28 +3253,23 @@ class OnchainWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the look waits while the import is owed`() = test {
+    fun `the look waits for the scan and not for an import whose server never answers`() = test {
         val wallet = wallet()
         stubOpen(wallet)
-        var isServerDown = true
-        whenever { reader.read(any(), any(), any(), anyOrNull()) }.thenAnswer {
-            if (isServerDown) throw IOException("server")
-            it.getArgument<List<String>>(1).map { suffix -> OnchainLdkRevealIndex(suffix, null) }
-        }
+        whenever { reader.read(any(), any(), any(), anyOrNull()) }.thenAnswer { throw IOException("server") }
         createdMark.delete(0)
         sut.open(0)
 
-        syncAndScan()
-
-        verify(wallet).fullScan(WIDEST_STOP_GAP)
+        sut.sync()
         verify(pump, never()).hideUnlisted(any())
 
-        isServerDown = false
-        sut.importLdkIndexes()
-        syncAndScan()
+        sut.runOwedScan()
 
+        verify(wallet).fullScan(WIDEST_STOP_GAP)
         verify(pump).hideUnlisted(wallet)
-        verify(wallet, times(1)).fullScan(anyOrNull())
+        // It is tried again all the same
+        assertTrue(sut.facts().importOwed)
+        assertTrue(sut.facts().completeOnce)
     }
 
     @Test

@@ -1766,7 +1766,7 @@ class OnchainWalletService @Inject constructor(
     }
 
     // The one look for unconfirmed activities the store does not list that a store of a seed used before owes, taken
-    // once no loaded account owes a scan, an import or a sync, and every watch-only account on record and every address
+    // once no loaded account owes a scan or a sync, and every watch-only account on record and every address
     // type that was used is loaded: until then the store may not list everything the wallet has.
     // A failure is logged and changes nothing else: the scan and its mark stand, addresses are handed out, and the
     // look is tried again after a later sync. It never starts a scan. Guarded by storeTurn.
@@ -1776,7 +1776,7 @@ class OnchainWalletService @Inject constructor(
             val floors = record(open)
             if (!floors.isUnlistedOwed()) return@runSuspendCatching
             val loaded = open.wallet.loadedAccounts()
-            val isOwed = loaded.any { floors.isScanOwed(it) || floors.isImportOwed(it) || floors.isSyncOwed(it) }
+            val isOwed = loaded.any { floors.isScanOwed(it) || floors.isSyncOwed(it) }
             // A watch-only account that did not load is not in the wallet's list, and its payments are activities of
             // this wallet: they must not be taken for unlisted. Accounts that cannot be read are not known to be in.
             val isComplete = loaded.containsAll(trackedAccounts(watchOnlyAccountStore.load(), open.walletIndex))
