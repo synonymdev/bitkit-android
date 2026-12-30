@@ -21,6 +21,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
@@ -70,6 +71,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -470,13 +472,31 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         listed = emptyList()
         whenever(walletService.awaitWakeRead()).doSuspendableAnswer { awaitCancellation() }
         val result = async { sut(WAKE) }
-        advanceTimeBy(PaykitRequestCheck.READ_TIMEOUT - 1.seconds)
+        advanceTimeBy(PaykitWakeRead.TIMEOUT - 1.seconds)
         assertFalse(result.isCompleted)
         advanceTimeBy(2.seconds)
 
         assertTrue(result.await().isFailure)
         assertEquals(1, notifications.size())
         assertEquals(setOf(request(1).key), notifiedRequests.load(ALICE))
+    }
+
+    @Test
+    fun `offers that take too long cost no request its notification`() = test {
+        openWallet = mock()
+        whenever(requests.listedKeys()).thenReturn(emptySet())
+        whenever(walletService.offersOnWake(any())).doSuspendableAnswer { awaitCancellation() }
+        for ((seed, readTakes) in listOf(1 to 0.seconds, 2 to PaykitWakeRead.TIMEOUT - 1.seconds)) {
+            whenever(walletService.awaitWakeRead()).doSuspendableAnswer { delay(readTakes) }
+            listed = listOf(request(seed))
+            val startedAtMs = testScheduler.currentTime
+
+            assertTrue(sut(WAKE).isFailure)
+
+            assertTrue((testScheduler.currentTime - startedAtMs).milliseconds <= PaykitWakeRead.TIMEOUT)
+            assertTrue(request(seed).key in notifications.allNotifications.map(::tapped))
+            assertTrue(request(seed).key in notifiedRequests.load(ALICE))
+        }
     }
 
     @Test

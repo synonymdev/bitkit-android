@@ -45,7 +45,27 @@ import kotlin.time.Duration.Companion.seconds
  * What a push wake found: the [requests], and the [offers] that wait for the user's answer. Those are null while some
  * can't be read.
  */
-data class PaykitWakeRead(val requests: List<PaykitIncomingRequest>, val offers: List<PaykitOffer>?)
+data class PaykitWakeRead(val requests: List<PaykitIncomingRequest>, val offers: List<PaykitOffer>?) {
+    companion object {
+        /** How long a wallet may take to read the message a wake is for. */
+        val TIMEOUT = 20.seconds
+        private val OFFERS_TIMEOUT = 5.seconds
+
+        /** Reads both in time, null without the [requests]. The [offers] never cost those: they get a short while. */
+        suspend fun inTime(
+            requests: suspend () -> List<PaykitIncomingRequest>?,
+            offers: suspend () -> List<PaykitOffer>?,
+        ): PaykitWakeRead? {
+            var read: PaykitWakeRead? = null
+            withTimeoutOrNull(TIMEOUT) {
+                val found = requests() ?: return@withTimeoutOrNull
+                read = PaykitWakeRead(found, offers = null)
+                read = PaykitWakeRead(found, offers = withTimeoutOrNull(OFFERS_TIMEOUT) { offers() })
+            }
+            return read
+        }
+    }
+}
 
 /**
  * Tells the user about new payment requests, subscriptions and Allowances once the push relay woke Bitkit, which it
@@ -67,9 +87,6 @@ class PaykitRequestCheck @Inject constructor(
 ) {
     companion object {
         private const val TAG = "PaykitRequestCheck"
-
-        /** How long an open wallet may take to read the message a wake is for. */
-        val READ_TIMEOUT = 20.seconds
     }
 
     // One check at a time, so no two notify the same request.
@@ -166,14 +183,14 @@ class PaykitRequestCheck @Inject constructor(
     private suspend fun read(mayForget: Boolean): PaykitWakeRead {
         val opened = walletService.nativeWallet
             ?: return checkNotNull(walletService.openForWake()) { "Paykit couldn't be opened" }
-        val read = withTimeoutOrNull(READ_TIMEOUT) {
-            // The store can still list requests that were paid or withdrawn since.
-            walletService.awaitWakeRead()
-            PaykitWakeRead(
-                requests = walletService.unpaidOnWake(opened, requests.receivedRequests(), requests.triedRequests()),
-                offers = walletService.offersOnWake(opened),
-            )
-        }
+        val read = PaykitWakeRead.inTime(
+            requests = {
+                // The store can still list requests that were paid or withdrawn since.
+                walletService.awaitWakeRead()
+                walletService.unpaidOnWake(opened, requests.receivedRequests(), requests.triedRequests())
+            },
+            offers = { walletService.offersOnWake(opened) },
+        )
         checkNotNull(read) { "Paykit's feed wasn't read in time" }
         // A missing record might still be payable. Never clear alerts or their keys on a partial list.
         if (mayForget && requests.listedKeys() == null) throw PaykitRequestsError.RecordsNotListed()

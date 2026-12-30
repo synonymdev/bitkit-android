@@ -1440,9 +1440,7 @@ class PaykitWalletService @Inject constructor(
                 val wallet = runSuspendCatching { load(enrollment) }
                     .onFailure { Logger.warn("Failed to open Paykit for a wake: '${describe(it)}'", context = TAG) }
                     .getOrNull() ?: return@withContext null
-                withTimeoutOrNull(PaykitRequestCheck.READ_TIMEOUT) {
-                    readForWake(wallet).takeIf { isCurrent() }
-                }
+                readForWake(wallet).takeIf { isCurrent() }
             } finally {
                 mutex.unlock()
             }
@@ -1512,7 +1510,7 @@ class PaykitWalletService @Inject constructor(
         wakeWallet = wallet
         // The app that opens meanwhile waits for the wallet, and reads the feed itself.
         merge(
-            flow<PaykitWakeRead?> { emit(payableOnWake(wallet)?.let { PaykitWakeRead(it, offersOnWake(wallet)) }) },
+            flow<PaykitWakeRead?> { emit(PaykitWakeRead.inTime({ payableOnWake(wallet) }, { offersOnWake(wallet) })) },
             startsUnderway.filter { it > 0 && isInUse }.map { null },
         ).first()
     } finally {

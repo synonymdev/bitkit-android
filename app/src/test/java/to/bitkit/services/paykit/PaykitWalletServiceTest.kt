@@ -15555,6 +15555,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wake gives the requests it read also when the offers take too long`() = test {
+        stubWakeEnrollment()
+        val wallet = mock<NativeWallet>()
+        val report = report()
+        whenever(wallet.receive()).thenReturn(report)
+        whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+        whenever(wallet.requests()).thenReturn(requestList())
+        // The first read is for the reminders.
+        var reads = 0
+        whenever(wallet.recurringRequests()).doSuspendableAnswer {
+            if (reads++ == 0) recurringRequestList() else awaitCancellation()
+        }
+
+        assertEquals(PaykitWakeRead(emptyList(), offers = null), sut.openForWake { wallet })
+        assertEquals(2, reads)
+        verifyBlocking(wallet) { shutdown() }
+    }
+
+    @Test
     fun `a wake while a wipe is pending opens nothing`() = test {
         stubWakeEnrollment()
         whenever(keychain.loadWipePending()).thenReturn("{}")
