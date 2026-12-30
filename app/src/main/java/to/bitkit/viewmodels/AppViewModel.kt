@@ -1813,7 +1813,7 @@ class AppViewModel @Inject constructor(
      */
     private suspend fun endFailedPendingSends() = runSuspendCatching {
         unconfirmedFailures.keys.removeAll { !pendingPaymentRepo.isPending(it) }
-        for ((paymentHash, failure) in unconfirmedFailures) {
+        for (paymentHash in unconfirmedFailures.keys) {
             val attempt = lightningAttempts[paymentHash]
             val isLeftPending = {
                 lightningAttempts[paymentHash] === attempt && attempt?.isAwaited != true &&
@@ -1821,7 +1821,7 @@ class AppViewModel @Inject constructor(
             }
             if (!isLeftPending()) continue
             val isConfirmed = lightningRepo.settledSparkSendEvent(paymentHash) is Event.PaymentFailed
-            if (isConfirmed && isLeftPending()) failPending(paymentHash, failure.reason)
+            if (isConfirmed && isLeftPending()) failPending(paymentHash, unconfirmedFailures[paymentHash]?.reason)
         }
     }.onFailure { Logger.warn("Failed to end payments left pending", it, context = TAG) }
 
@@ -7423,7 +7423,10 @@ class AppViewModel @Inject constructor(
                 notifyPaymentFailed(failure.message)
             }
             // An earlier attempt can still be noted as pending, as the event of its end was left to this one.
-            if (pendingPaymentRepo.isPending(paymentHash)) resolveSettledPendingSend(paymentHash)
+            if (pendingPaymentRepo.isPending(paymentHash)) {
+                attempt.failure?.let { unconfirmedFailures[paymentHash] = it }
+                resolveSettledPendingSend(paymentHash)
+            }
         }
     }
 

@@ -12256,6 +12256,40 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(emptyList(), told)
     }
 
+    @Test
+    fun `an earlier attempt noted as pending ends after a sync once the retry's failure is listed`() = test {
+        val pending = usePendingPayments()
+        val resolutions = mutableListOf<PendingPaymentResolution>()
+        val collected = launch { pending.resolution.collect { resolutions += it } }
+        for ((hash, isFailureKept) in mapOf("01" to false, "02" to true)) {
+            resolutions.clear()
+            pending.track(hash)
+            if (isFailureKept) {
+                whenever { lightningRepo.canNodeStillPay(hash) }.thenReturn(true)
+                emitNodeEvent(Event.PaymentFailed(hash, hash, PaymentFailureReason.ROUTE_NOT_FOUND))
+                advanceUntilIdle()
+                whenever { lightningRepo.canNodeStillPay(hash) }.thenReturn(false)
+            }
+            var isListed = false
+            payInOpenSend(hash) { includesFailure ->
+                if (includesFailure) failed(hash).takeIf { isListed } else awaitCancellation()
+            }
+            emitNodeEvent(Event.PaymentFailed(hash, hash, PaymentFailureReason.RETRIES_EXHAUSTED))
+            runCurrent()
+            assertTrue(pending.isPending(hash), "Kept: $isFailureKept")
+
+            isListed = true
+            emitNodeEvent(Event.SyncCompleted(SyncType.LIGHTNING_WALLET, 100u))
+            advanceUntilIdle()
+
+            val failure = PendingPaymentResolution.Failure(hash, PaymentFailureReason.RETRIES_EXHAUSTED)
+            assertEquals(listOf<PendingPaymentResolution>(failure), resolutions, "Kept: $isFailureKept")
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+        collected.cancel()
+    }
+
     /** Pays the invoice of [hash] in an open Send, which waits until it is [sent] and then for what [lookUp] says. */
     private suspend fun TestScope.payInOpenSend(
         hash: String,
