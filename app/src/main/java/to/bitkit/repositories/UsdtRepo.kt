@@ -167,7 +167,7 @@ class UsdtRepo @Inject constructor(
                         val current = wallet.history().toImmutableList()
                         _state.update { it.copy(historyComplete = it.historyComplete || complete, transfers = current) }
                         // The balance above can be from before these arrived, and one read covers them all.
-                        readBalanceAfterPayments(announceNewReceipts(previous, current))
+                        readBalanceAfterReceipts(announceNewReceipts(previous, current))
                     }
                     settlement.getOrThrow()
                 }.also {
@@ -199,10 +199,19 @@ class UsdtRepo @Inject constructor(
      * The read itself is made without the wallet's lock, so the payment's proof never waits for it either. Core reads
      * the balance from the chain alone, so other wallet work, also a wipe, can go on meanwhile.
      */
-    internal fun readBalanceAfterPayment(id: String) = readBalanceAfterPayments(listOf(id))
+    internal fun readBalanceAfterPayment(id: String) {
+        if (balanceReadFor.add(id)) readBalance("payment '$id'")
+    }
 
-    private fun readBalanceAfterPayments(ids: List<String>) {
-        if (!balanceReadFor.addAll(ids)) return
+    /**
+     * Reads the balance once for all of [ids], which the history just showed as received. One counts as read for only
+     * once this succeeded, so its proof doesn't rely on a read that is still under way or failed.
+     */
+    private fun readBalanceAfterReceipts(ids: List<String>) {
+        if (!balanceReadFor.containsAll(ids)) readBalance("receipts '$ids'") { balanceReadFor += ids }
+    }
+
+    private fun readBalance(reason: String, onRead: () -> Unit = {}) {
         repoScope.launch {
             runSuspendCatching {
                 var read = 0L
@@ -213,9 +222,12 @@ class UsdtRepo @Inject constructor(
                 }.getOrThrow() ?: return@runSuspendCatching
                 val balance = notingRateLimit(limitedUntil) { wallet.balance() }
                 operation {
-                    if (read == balanceReads) showBalance(wallet.receiveAddress(), balance)
+                    if (read == balanceReads) {
+                        showBalance(wallet.receiveAddress(), balance)
+                        onRead()
+                    }
                 }.getOrThrow()
-            }.onFailure { Logger.warn("Failed to read balance after payments '$ids'", it, context = TAG) }
+            }.onFailure { Logger.warn("Failed to read balance after $reason", it, context = TAG) }
         }
     }
 

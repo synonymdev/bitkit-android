@@ -1093,6 +1093,32 @@ class UsdtRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the proof of a received payment reads the balance unless a read for it succeeded`() = test {
+        val repo = syncedRepo()
+        val pending = CompletableDeferred<ULong>()
+        val received = listOf(incoming("first"))
+        whenever(wallet.history()).thenReturn(emptyList(), received, received, received + incoming("second"))
+        whenever(wallet.balance()).thenReturn(0uL).thenThrow(UsdtException.NetworkUnavailable()).thenReturn(3uL, 3uL)
+            .doSuspendableAnswer { pending.await() }.thenReturn(5uL)
+
+        repo.refresh(history = true, force = true).getOrThrow()
+        assertEquals(0uL, repo.state.value.balance)
+        repo.readBalanceAfterPayment("first")
+        assertEquals(3uL, repo.state.value.balance)
+
+        // This time the read is still under way.
+        repo.refresh(history = true, force = true).getOrThrow()
+        repo.readBalanceAfterPayment("second")
+        assertEquals(5uL, repo.state.value.balance)
+        pending.completeExceptionally(UsdtException.NetworkUnavailable())
+        runCurrent()
+
+        assertEquals(5uL, repo.state.value.balance)
+        listOf("first", "second").forEach(repo::readBalanceAfterPayment)
+        verify(wallet, times(7)).balance()
+    }
+
+    @Test
     fun `no balance is read after a payment while the servers limit the requests`() = test {
         val repo = sentRepo()
         whenever(wallet.checkRecentExecution("sent")).thenThrow(UsdtException.RateLimited())
