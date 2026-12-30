@@ -2737,6 +2737,7 @@ class AppViewModel @Inject constructor(
     private suspend fun extractViableLightningInvoice(
         params: Map<String, String>?,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
+        onSentBefore: () -> Unit = {},
         replaysOpenQuickPay: suspend (LightningInvoice) -> Boolean = { false },
     ): LightningInvoice? =
         decodeLightningParam(params).also { requireCurrentPaymentPreparation(walletGeneration) }
@@ -2764,8 +2765,14 @@ class AppViewModel @Inject constructor(
                 waitForUsableChannels(walletGeneration, lnInv.amountSatoshis.coerceAtLeast(1u))
                 // The waits can outlast the invoice
                 if (lnInv.hasExpiredByNow()) {
-                    Logger.debug("Unified invoice expired during its scan, defaulting to onchain-only", context = TAG)
-                    return@takeIf false
+                    val mayBeSentBefore = lnInv.mayBeSentBefore()
+                    requireCurrentPaymentPreparation(walletGeneration)
+                    if (mayBeSentBefore) {
+                        onSentBefore()
+                    } else {
+                        Logger.debug("Unified invoice expired in its scan, defaulting to onchain-only", context = TAG)
+                    }
+                    return@takeIf mayBeSentBefore
                 }
                 val isOwnSparkInvoice = lnInv.isOwnSparkInvoice()
                 requireCurrentPaymentPreparation(walletGeneration)
@@ -6233,13 +6240,23 @@ class AppViewModel @Inject constructor(
         )
 
         var hasOpenQuickPay = false
+        var mayBeSentBefore = false
         val lnInvoice = if (hardwareWalletId == null) {
-            extractViableLightningInvoice(invoice.params, walletGeneration) {
+            extractViableLightningInvoice(
+                params = invoice.params,
+                walletGeneration = walletGeneration,
+                onSentBefore = { mayBeSentBefore = true },
+            ) {
                 hasOpenQuickPay = it.amountSatoshis > 0uL && it.hasOpenQuickPay()
                 hasOpenQuickPay
             }
         } else {
             null
+        }
+        if (mayBeSentBefore && lnInvoice != null) {
+            // Its swipe shows the earlier payment. Savings is not offered: it could pay the code a second time.
+            reviewLightningInvoice(lnInvoice, scanResult, fromMainScanner, walletGeneration)
+            return
         }
         if (hasOpenQuickPay && lnInvoice != null) {
             // Still being paid over Lightning, so Savings is not offered: it would pay the code a second time
@@ -6677,6 +6694,16 @@ class AppViewModel @Inject constructor(
             return
         }
 
+        reviewLightningInvoice(invoice, scanResult, fromMainScanner, walletGeneration)
+    }
+
+    private suspend fun reviewLightningInvoice(
+        invoice: LightningInvoice,
+        scanResult: String,
+        fromMainScanner: Boolean,
+        walletGeneration: Long?,
+    ) {
+        val amount = invoice.amountSatoshis
         _sendUiState.update {
             it.copy(
                 amount = amount,
@@ -7828,6 +7855,16 @@ class AppViewModel @Inject constructor(
         if (!wasPaidBefore) return null
         val earlierSentSats = earlierSend?.takeIf { it.invoice.equals(invoice.bolt11, ignoreCase = true) }?.value
         return LightningRepeat(paymentHash, invoice.bolt11, earlierSentSats)
+    }
+
+    /** Whether the invoice may have a Lightning payment that went through or still can. */
+    private suspend fun LightningInvoice.mayBeSentBefore(): Boolean {
+        val hash = paymentHash.toHex()
+        val wasShownPaid = synchronized(processedPaymentsLock) { hash in processedPayments }
+        if (wasShownPaid || pendingPaymentRepo.isPending(hash)) return true
+        val activity = activityRepo.getActivity(hash).getOrElse { return true }
+        val sent = (activity as? Activity.Lightning)?.v1?.takeIf { it.txType == PaymentType.SENT }
+        return sent != null && sent.status != PaymentState.FAILED || lightningRepo.mayHaveSent(bolt11, hash)
     }
 
     private suspend fun earlierLightningSend(paymentHash: String): LightningActivity? =

@@ -2643,6 +2643,31 @@ class LightningRepo @Inject constructor(
         sparkRepo.isSendInFlight(paymentHash) || synchronized(admittedSends) { admittedSends[key] != null } ||
             (ldkSendRecordedAt[key] ?: 0L) > ldkRecordsBefore
 
+    /** Spark's pending or paid send of [bolt11], see [SparkRepo.earlierLightningSend]. */
+    private suspend fun earlierSparkSend(bolt11: String, paymentHash: String?): EarlierSend? {
+        // Only a restore hold needs the invoice's times.
+        val invoice = if (sparkRepo.holdsRestoredInvoices()) decodedInvoice(bolt11) else null
+        return sparkRepo.earlierLightningSend(
+            bolt11,
+            paymentHash,
+            invoice?.timestampSeconds?.toEpochSeconds(),
+            invoice?.let { (it.timestampSeconds.safe() + it.expirySeconds.safe()).toEpochSeconds() },
+        )
+    }
+
+    /**
+     * Whether [bolt11] may have a payment on either rail that went through or still can, as a send of it asks first.
+     * Also true when that can't be told. It doesn't wait for a node that isn't running, but asks the kept sends then.
+     */
+    suspend fun mayHaveSent(bolt11: String, paymentHash: String): Boolean = runSuspendCatching {
+        val nodeSend = earlierNodeSend(bolt11, paymentHash, waitsForNode = false, NodeRecheck(bolt11, paymentHash))
+        // Spark tells a send as paid before its list does.
+        nodeSend != null || sparkRepo.isToldPaid(paymentHash) || earlierSparkSend(bolt11, paymentHash) != null
+    }.getOrElse {
+        Logger.warn("Failed to look for an earlier send of an invoice", it, context = TAG)
+        true
+    }
+
     private fun EarlierSend.toResult(): Result<PaymentId> = when (this) {
         is EarlierSend.Pending -> Result.failure(PaymentPendingException(paymentHash))
         is EarlierSend.Paid -> Result.success(paymentHash)
@@ -2663,15 +2688,7 @@ class LightningRepo @Inject constructor(
         requireWalletRestoreComplete()
         // Read before the checks, so a Spark send admitted after them refuses this one at submission.
         val sparkRecordsBefore = sparkRepo.sendRecordMark()
-        // Only a restore hold needs the invoice's times.
-        val invoice = if (sparkRepo.holdsRestoredInvoices()) decodedInvoice(bolt11) else null
-        sparkRepo.earlierLightningSend(
-            bolt11,
-            paymentHash,
-            invoice?.timestampSeconds?.toEpochSeconds(),
-            invoice?.let { (it.timestampSeconds.safe() + it.expirySeconds.safe()).toEpochSeconds() },
-        )
-            ?.let { return@executeWhenNodeRunning it.toResult() }
+        earlierSparkSend(bolt11, paymentHash)?.let { return@executeWhenNodeRunning it.toResult() }
         if (!onBeforeSend()) return@executeWhenNodeRunning Result.failure(PaymentAbortedBeforeSend())
         requireWalletRestoreComplete()
         val key = ldkSendKey(bolt11, paymentHash)

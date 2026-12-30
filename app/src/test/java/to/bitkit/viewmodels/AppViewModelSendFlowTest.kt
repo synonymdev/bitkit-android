@@ -852,6 +852,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever { activityRepo.findActivityByPaymentId(any(), any(), any(), any()) }
             .thenReturn(Result.failure(Exception("activity not found")))
         whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(null))
+        whenever { lightningRepo.mayHaveSent(any(), any()) }.thenReturn(false)
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
         whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState()))
         whenever { blocktankRepo.refreshInfo() }.thenReturn(Result.success(Unit))
@@ -9143,9 +9144,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setIsAuthenticated(true)
         for (isSuppressed in listOf(true, false)) {
             val bolt11 = "lnbcrt1expireswhilewaitingunified$isSuppressed"
-            val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00002&lightning=$bolt11"
+            val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00003&lightning=$bolt11"
             val nodeStarted = stubStartingNode(bolt11)
-            stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 2_000u, payeeNodeId = null)
+            stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 3_000u, payeeNodeId = null)
             whenever(lightningRepo.canSend(any())).thenReturn(true)
             stubExpiringInvoice(bolt11)
 
@@ -9158,10 +9159,63 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertNull(sut.quickPayData.value, "Suppressed: $isSuppressed")
             assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value, "Suppressed: $isSuppressed")
             assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod, "Suppressed: $isSuppressed")
+            assertEquals(3_000uL, sut.sendUiState.value.amount, "Suppressed: $isSuppressed")
             assertNull(sut.sendUiState.value.decodedInvoice, "Suppressed: $isSuppressed")
             sut.hideSheet()
             advanceUntilIdle()
         }
+    }
+
+    @Test
+    fun `a unified code sent over Lightning before is not offered from savings once its invoice expired`() = test {
+        enableQuickPay()
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        sut.setIsAuthenticated(true)
+        for (earlier in EarlierLightningSend.entries) {
+            val bolt11 = "lnbcrt1sentbefore$earlier"
+            val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00003&lightning=$bolt11"
+            val nodeStarted = stubStartingNode(bolt11)
+            stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 3_000u, payeeNodeId = null)
+            whenever(lightningRepo.canSend(any())).thenReturn(true)
+            stubExpiringInvoice(bolt11)
+            earlier.stub(bolt11)
+
+            sut.onScannerSheetResult(uri)
+            advanceTimeBy(1.seconds)
+            nodeStarted.complete(Unit)
+            advanceUntilIdle()
+
+            assertOffersOnlyLightning(bolt11, "$earlier")
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    /** What knows of an earlier send of an invoice, which was paid or is still pending. */
+    private enum class EarlierLightningSend { PAID_ACTIVITY, PENDING_ACTIVITY, PENDING_IN_SEND, RAILS }
+
+    private suspend fun EarlierLightningSend.stub(bolt11: String) {
+        val hash = lightningInvoice(bolt11, 2_000u).paymentHash.toHex()
+        whenever(activityRepo.getActivity(hash)).thenReturn(Result.success(null))
+        when (this) {
+            EarlierLightningSend.PAID_ACTIVITY -> stubEarlierSend(hash, bolt11, 2_000u)
+            EarlierLightningSend.PENDING_ACTIVITY -> stubEarlierSend(hash, bolt11, 2_000u, PaymentState.PENDING)
+            EarlierLightningSend.PENDING_IN_SEND, EarlierLightningSend.RAILS -> Unit
+        }
+        whenever(pendingPaymentRepo.isPending(hash)).thenReturn(this == EarlierLightningSend.PENDING_IN_SEND)
+        whenever(lightningRepo.mayHaveSent(bolt11, hash)).thenReturn(this == EarlierLightningSend.RAILS)
+    }
+
+    /** The review of the invoice alone, whose swipe shows its earlier send. */
+    private fun assertOffersOnlyLightning(bolt11: String, name: String) {
+        val state = sut.sendUiState.value
+        assertNull(sut.quickPayData.value, name)
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value, name)
+        assertEquals(SendMethod.LIGHTNING, state.payMethod, name)
+        assertEquals(bolt11, state.decodedInvoice?.bolt11, name)
+        assertEquals(2_000uL, state.amount, name)
+        assertEquals("", state.address, name)
+        assertFalse(state.isUnified || state.canSwitchFundingSource, name)
     }
 
     @Test

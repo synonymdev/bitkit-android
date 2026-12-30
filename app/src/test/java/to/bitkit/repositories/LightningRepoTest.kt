@@ -5114,6 +5114,36 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice may have been sent before unless both rails can tell that it wasn't`() = test {
+        val complete = AppCacheData(ldkSendHashesSeeded = true, ldkSendHashesCompleteAt = 1L)
+        whenever(cacheStore.data).thenReturn(flowOf(complete.copy(ldkSendHashesCompleteAt = null)))
+        assertTrue(sut.mayHaveSent("bolt11", "hash"), "The kept sends can lack one")
+        whenever(cacheStore.data).thenReturn(flowOf(complete.copy(ldkSendHashes = listOf("hash"))))
+        assertTrue(sut.mayHaveSent("bolt11", "hash"), "It is kept")
+        whenever(cacheStore.data).thenReturn(flowOf(complete))
+        assertFalse(sut.mayHaveSent("bolt11", "hash"))
+
+        startNodeForTesting()
+        for (status in PaymentStatus.entries) {
+            whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("bolt11", status)))
+            assertEquals(status != PaymentStatus.FAILED, sut.mayHaveSent("bolt11", "hash"), "$status")
+        }
+        whenever(lightningService.listPayments()).thenReturn(emptyList())
+        assertFalse(sut.mayHaveSent("bolt11", "hash"))
+        for (send in listOf(EarlierSend.Pending("hash"), EarlierSend.Paid("hash"))) {
+            whenever(sparkRepo.earlierLightningSend("bolt11", "hash")).thenReturn(send)
+            assertTrue(sut.mayHaveSent("bolt11", "hash"), "$send")
+        }
+        whenever(sparkRepo.earlierLightningSend("bolt11", "hash")).thenReturn(null)
+        whenever(sparkRepo.isToldPaid("hash")).thenReturn(true)
+        assertTrue(sut.mayHaveSent("bolt11", "hash"), "Told as paid, not listed yet")
+        whenever(sparkRepo.isToldPaid("hash")).thenReturn(false)
+        whenever(sparkRepo.earlierLightningSend("bolt11", "hash"))
+            .doSuspendableAnswer { throw SparkError.RestoredInvoiceUnverified() }
+        assertTrue(sut.mayHaveSent("bolt11", "hash"), "Spark can't tell")
+    }
+
+    @Test
     fun `an invoice spark is still paying is not sent again through the node`() = test {
         startNodeForTesting()
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
