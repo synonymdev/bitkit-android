@@ -4859,6 +4859,23 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `what is read while another phone goes on with the wallet doesn't say which requests are left`() = runTest {
+        val open = request(1, OneTimeRequestStatus.OPEN)
+        whenever(wallet.requests()).thenReturn(requestList(open))
+        for (isPaused in listOf(false, true)) {
+            val sut = createSut(isPaused = { isPaused })
+
+            val received = sut.receivedRead()
+            val recurring = sut.recurringForLists()
+
+            assertEquals(!isPaused, received.hasAll)
+            assertEquals(!isPaused, received.listed.isNotEmpty())
+            assertEquals(!isPaused, recurring.hasAll)
+            assertEquals(!isPaused, sut.listedKeys() != null)
+        }
+    }
+
+    @Test
     fun `a request read alone tells nothing while records can be missing or its own can't be opened`() = runTest {
         val open = request(1, OneTimeRequestStatus.OPEN)
         bothReads(open)

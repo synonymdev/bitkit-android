@@ -1579,7 +1579,7 @@ class PaykitWalletService @Inject constructor(
             Logger.warn("Failed to read Paykit for a wake: '${describe(it)}'", context = TAG)
         }.getOrNull()
         // The reminders of what ended go without the requests as well.
-        if (read == null && isRead) runSuspendCatching { subscriptionsOnWake(wallet) }
+        if (read == null && isRead && !isPaused.value) runSuspendCatching { subscriptionsOnWake(wallet) }
         return read
     }
 

@@ -1001,6 +1001,44 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a tapped payment that Paykit can open only after the lists were read opens`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        hasAllRecurring = false
+        for (tapped in listOf(payable(), due(1uL))) {
+            var isLeftOut = true
+            whenever(requests.incomingRequests()).thenAnswer {
+                listOfNotNull(tapped.takeUnless { it.isDuePeriod || isLeftOut })
+            }
+            whenever(requests.recurringRequests()).thenAnswer {
+                if (tapped.isDuePeriod && !isLeftOut) listOf(subscribed(tapped)) else emptyList()
+            }
+            whenever(requests.listedKeys()).thenAnswer {
+                isLeftOut = false
+                setOf(tapped.key)
+            }
+            val opened = mutableListOf<PaykitNextToOpen>()
+            val sut = presenter().apply { open(tapped.key) }
+
+            sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
+
+            assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Request(tapped, null)), opened, tapped.key)
+        }
+    }
+
+    @Test
+    fun `a tapped request of a contact blocked since is told to be gone, whatever else can't be opened`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.listedKeys()).thenReturn(null)
+        hidden = setOf(payable().key)
+        val opened = mutableListOf<PaykitNextToOpen>()
+        val sut = presenter().apply { open(payable().key) }
+
+        sut.presentNext(areAllowancesOn = { true }, { true }) { opened += it }
+
+        assertEquals(listOf<PaykitNextToOpen>(PaykitNextToOpen.Gone(null)), opened)
+    }
+
+    @Test
     fun `a tapped offer opens first once the feed is read, also one shown before, or tells that it is gone`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         val request = payable()

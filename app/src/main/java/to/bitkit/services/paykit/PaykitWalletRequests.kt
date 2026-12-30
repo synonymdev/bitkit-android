@@ -904,7 +904,7 @@ class PaykitWalletRequests internal constructor(
                 PaykitSharedRead.Timed(wallet.requests(), readTimeMs(nowMs, clock.nowMs()))
             }
             read.also {
-                hasAll = it.value.whole(wallet).leftOut == 0uL
+                hasAll = it.value.whole(wallet).leftOut == 0uL && !isWalletPaused
                 listed = listedNow(it.value.entries.map(OneTimeRequest::id))
             }
         }
@@ -1074,7 +1074,7 @@ class PaykitWalletRequests internal constructor(
         return PaykitRecurringRead(
             requests = requests,
             atMs = minOf(read.atMs, nowMs),
-            hasAll = read.value.leftOut == 0uL,
+            hasAll = read.value.leftOut == 0uL && !isWalletPaused,
             listed = listedNow(read.value.entries.map(RecurringRequest::id)),
         )
     }
@@ -1405,7 +1405,8 @@ class PaykitWalletRequests internal constructor(
      * The keys of what the wallet has, for telling whether something shown before is gone: every request, those
      * [incomingRequests] leaves out for a blocked payee included, and the unpaid periods of the subscriptions. A
      * blocked payee's subscription counts by its own key, as Paykit tells no unpaid periods of it meanwhile. Null
-     * while Paykit can't open some records, each of which may be one shown before.
+     * while Paykit can't open some records, each of which may be one shown before, and while another phone goes on with
+     * the wallet.
      */
     suspend fun listedKeys(): Set<String>? = withContext(ioDispatcher) {
         val wallet = openWallet()
@@ -1413,7 +1414,7 @@ class PaykitWalletRequests internal constructor(
         val blocked = blockedRead.of(wallet)
         val recurring = recurringRead.of(wallet).whole(wallet)
         val oneTime = oneTimeRead.of(wallet).whole(wallet)
-        if (recurring.leftOut + oneTime.leftOut > 0uL) return@withContext null
+        if (recurring.leftOut + oneTime.leftOut > 0uL || isWalletPaused) return@withContext null
         val hidden = recurring.entries.filter { isBlocked(it, blocked) }.map { it.id }
         (oneTime.entries.map { it.id } + hidden).mapTo(due.toMutableSet()) { PaykitIncomingRequest.key(it) }
     }

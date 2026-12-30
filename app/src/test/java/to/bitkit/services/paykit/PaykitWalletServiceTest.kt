@@ -15245,6 +15245,21 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wake that finds the pause after its read leaves the reminders`() = test {
+        stubWakeEnrollment()
+        val wallet = mock<NativeWallet>()
+        val report = report()
+        whenever(wallet.receive()).thenReturn(report)
+        whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+        whenever(wallet.requests()).thenAnswer { throw refusal("paused") }
+
+        assertNull(sut.openForWake { wallet })
+
+        assertTrue(sut.isPaused.value)
+        verifyBlocking(wallet, never()) { recurringRequests() }
+    }
+
+    @Test
     fun `going on here without a newer backup of this app fails and leaves the wallet open and paused`() = feedTest {
         val service = createSut(StandardTestDispatcher(testScheduler))
         val wallet = pausedWallet()
@@ -15828,9 +15843,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         whenever(settingsStore.areAllowancesEnabled).thenReturn(MutableStateFlow(false))
         val duePayment = PaykitIncomingRequest.key(cancelledSubscription().id, BillingPeriod(1uL, 2uL))
         whenever(requestNotifications.posted()).thenReturn(setOf(duePayment))
-        var takes = PaykitWakeRead.REST_TIMEOUT + 1.seconds
+        var reads = 0
         whenever(wallet.recurringRequests()).doSuspendableAnswer {
-            delay(takes)
+            if (reads++ == 0) delay(PaykitWakeRead.REST_TIMEOUT + 1.seconds)
             recurringRequestList(cancelledSubscription())
         }
         val service = createSut(testDispatcher)
@@ -15838,7 +15853,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertEquals(false, service.openForWake { wallet }?.offers?.hasAll)
         verify(requestNotifications, never()).removeSettled(any(), any())
 
-        takes = 0.seconds
         assertEquals(true, service.openForWake { wallet }?.offers?.hasAll)
         verify(requestNotifications).removeSettled(setOf(duePayment), emptyList())
         verifyBlocking(reminders) { removeEnded(any()) }

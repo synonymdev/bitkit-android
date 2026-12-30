@@ -308,7 +308,7 @@ class PaymentRequestPresenter internal constructor(
         }
         if (expired.isNotEmpty()) _expired.tryEmit(expired)
         val isOpened =
-            presentRequested(incoming, unpaid, recurring, isSynced, started, canPresent, present) ||
+            presentRequested(incoming, unpaid, listed, recurring, isSynced, started, canPresent, present) ||
                 // Until the feed was read, the store may still hold requests paid or withdrawn since.
                 isSynced && presentUnshown(identity, started, unpaid, canPresent, present)
         // Only then, as what tidies up asks the wallet too, and the payment that opened needs it now.
@@ -517,11 +517,13 @@ class PaymentRequestPresenter internal constructor(
     /**
      * Whether a tapped notification holds the others back: its payment opens from what the wallet stored, and one that
      * can't be paid any more once the feed was read, as paid or dismissed elsewhere, is told to be gone. One missing
-     * while Paykit can't open some records may still wait, so its tap ends without a word.
+     * while Paykit can't open some records may still wait, so its tap ends without a word. [listed] are the keys of the
+     * one-time requests that were read, also of those of a blocked contact.
      */
     private suspend fun presentRequested(
         incoming: List<PaykitIncomingRequest>,
         unpaid: List<PaykitIncomingRequest>,
+        listed: Set<String>,
         recurring: List<PaykitIncomingRequest>?,
         isSynced: Boolean,
         started: Int,
@@ -531,20 +533,38 @@ class PaymentRequestPresenter internal constructor(
         val key = synchronized(lock) { requested } ?: return false
         // Until it can open.
         if (PaykitOffer.kindOf(key) != null || recurring == null && PaykitIncomingRequest.isPeriod(key)) return true
-        val request = unpaid.firstOrNull { it.key == key && it.isOpen }
-        val listed = request ?: incoming.firstOrNull { it.key == key }
-            ?: recurring?.firstNotNullOfOrNull { it.payment(key) }
-        val mayWait = isSynced && listed == null && runSuspendCatching { requests.listedKeys() }.getOrNull() == null
-        if (request == null && !isSynced || !canPresent()) return true
+        val next = tappedPayment(key, incoming, unpaid, recurring)
+            ?: if (isSynced && key !in listed) missingPayment(key) else PaykitNextToOpen.Gone(null)
+        if (next !is PaykitNextToOpen.Request && !isSynced || !canPresent()) return true
         synchronized(lock) {
             // One tapped meanwhile is the next check's.
             if (generation != started || requested != key) return true
             requested = null
         }
-        if (mayWait) return false
-        present(request?.let { PaykitNextToOpen.Request(it, destinations = null) } ?: PaykitNextToOpen.Gone(listed))
-        return true
+        next?.let(present)
+        return next != null
     }
+
+    private fun tappedPayment(
+        key: String,
+        incoming: List<PaykitIncomingRequest>,
+        unpaid: List<PaykitIncomingRequest>,
+        recurring: List<PaykitIncomingRequest>?,
+    ): PaykitNextToOpen? {
+        val request = unpaid.firstOrNull { it.key == key && it.isOpen }
+        if (request != null) return PaykitNextToOpen.Request(request, destinations = null)
+        val listed = incoming.firstOrNull { it.key == key } ?: recurring?.firstNotNullOfOrNull { it.payment(key) }
+        return listed?.let(PaykitNextToOpen::Gone)
+    }
+
+    // The tapped one that the lists lacked is gone, unless Paykit can open it by now. Null while that can't be told.
+    private suspend fun missingPayment(key: String): PaykitNextToOpen? = runSuspendCatching {
+        val kept = requests.listedKeys() ?: return@runSuspendCatching null
+        if (key !in kept) return@runSuspendCatching PaykitNextToOpen.Gone(null)
+        val recurring = recurring().getOrThrow()?.requests
+        val (incoming, unpaid) = readIncoming(recurring.orEmpty())
+        tappedPayment(key, incoming, unpaid, recurring)
+    }.getOrNull()
 
     /**
      * Marks [request] shown once its sheet is visible, opened by itself or from the list, so it never opens by itself
