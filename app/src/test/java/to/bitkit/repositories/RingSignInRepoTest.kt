@@ -15,8 +15,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -49,6 +51,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RingSignInRepoTest : BaseUnitTest() {
@@ -360,6 +363,22 @@ class RingSignInRepoTest : BaseUnitTest() {
         runCurrent()
         assertFalse(isUndecided.value)
     }
+
+    @Test
+    fun `a damaged record of the app leaves a sign-in the app was closed during undecided until the next launch`() =
+        test {
+            isRefused.value = true
+            whenever(paykitWalletService.start()).thenReturn(false)
+            whenever(paykitWalletService.isRemovedByRing(anyOrNull()))
+                .thenAnswer { throw SerializationException("damaged") }
+            restartUndecided()
+            signIn.value = adopted
+            advanceTimeBy(10.minutes)
+
+            assertTrue(isUndecided.value)
+            verify(paykitWalletService).start()
+            verify(pubkyRepo, never()).completeRingAdoption()
+        }
 
     @Test
     fun `a retry of the wallet leaves a sign-in the app was closed during to be decided`() = test {

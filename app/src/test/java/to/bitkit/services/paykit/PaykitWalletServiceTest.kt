@@ -5861,28 +5861,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a start that can't read once whether ring removed bitkit is tried again, and refuses nothing`() = test {
+    fun `a start that can't read once whether ring removed bitkit is tried again unless damaged`() = test {
         stubRingIdentity()
         // At the start's first look, or at the one after the session was refused.
-        for (failsAtFirst in listOf(true, false)) {
+        listOf(true, false).flatMap { listOf(it to false, it to true) }.forEach { (failsAtFirst, isDamaged) ->
+            val case = "At first: $failsAtFirst, damaged: $isDamaged"
             var isUnreadable = failsAtFirst
             var state = ringEnrollment()
             keepEnrollment(null) {
-                if (isUnreadable) throw KeychainError.FailedToLoad(Keychain.Key.PAYKIT_ENROLLMENT.name)
-                state
+                if (!isUnreadable) return@keepEnrollment state
+                if (isDamaged) Json.decodeFromString<PaykitEnrollmentState>("{}")
+                throw KeychainError.FailedToLoad(Keychain.Key.PAYKIT_ENROLLMENT.name)
             }
             whenever(pubkyRepo.ensureDispatchSession(eq(RING_KEY), any())).doSuspendableAnswer {
                 isUnreadable = true
                 Result.failure(AppError("refused"))
             }
 
-            assertFalse(sut.start(DISPATCH_ORIGIN))
-            assertTrue(sut.mayOpenLater.value, "At first: $failsAtFirst")
-            assertFalse(sut.isRefused.value, "At first: $failsAtFirst")
+            assertFalse(sut.start(DISPATCH_ORIGIN), case)
+            // Damaged, it stays so: nothing starts it again by itself.
+            assertEquals(!isDamaged, sut.mayOpenLater.value, case)
+            assertEquals(isDamaged, sut.isRefused.value, case)
+            assertTrue(runCatching { sut.isRemovedByRing(RING_PUBKY) }.isFailure, case)
 
             isUnreadable = false
             state = state.removed()
-            assertTrue(sut.start(DISPATCH_ORIGIN), "At first: $failsAtFirst")
+            assertTrue(sut.start(DISPATCH_ORIGIN), case)
         }
     }
 

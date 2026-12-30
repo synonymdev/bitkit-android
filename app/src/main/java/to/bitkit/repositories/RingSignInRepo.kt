@@ -361,7 +361,12 @@ class RingSignInRepo @Inject constructor(
             // Ring's approval.
             paykitWalletService.nativeWallet == null && !paykitWalletService.isRefused.value &&
                 paykitWalletService.mayGetRingKey() -> return@withContext
-            else -> pubkyRepo.completeRingAdoption()
+            else -> {
+                // One whose record of the app is damaged is refused too, but told nothing. This throws then, which
+                // leaves it to the next launch: another start would find the same.
+                if (paykitWalletService.isRefused.value) paykitWalletService.isRemovedByRing()
+                pubkyRepo.completeRingAdoption()
+            }
         }
         endUndecided()
     }
