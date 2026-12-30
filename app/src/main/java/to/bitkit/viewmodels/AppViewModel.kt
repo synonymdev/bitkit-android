@@ -1905,7 +1905,7 @@ class AppViewModel @Inject constructor(
             refreshPaymentActivity(paymentHash)
             // It can be an earlier attempt's, so Send itself tells the end of one it waited for then or made since.
             if (isAwaited) return
-            val isUnconfirmed = lightningRepo.canStillPay(paymentHash, isOfSpark)
+            val isUnconfirmed = outcome.isOfEarlierPayment || lightningRepo.canStillPay(paymentHash, isOfSpark)
             // Asked again and last, as QuickPay can send the retry while the activity is refreshed.
             if (lightningRepo.isOfEarlierAttempt(event, isOfSpark)) return
             if (eventHash?.let { lightningAttempts[it] } !== attempt) return
@@ -1916,8 +1916,9 @@ class AppViewModel @Inject constructor(
                 return
             }
             if (isPending) return failPending(paymentHash, event.reason)
-            if (outcome.sessionNotified) return
-            if (closeActiveSendForFailedPayment(paymentHash, event.reason) || isQuickPayShown(outcome.requestId)) return
+            // Before Send's error, as the failure can be an earlier payment's of the invoice that QuickPay still pays.
+            if (outcome.sessionNotified || isQuickPayShown(outcome.requestId)) return
+            if (closeActiveSendForFailedPayment(paymentHash, event.reason)) return
             // Paykit's answer tells the ones it made, but for an Allowance's one, which is left to its request. Send
             // can have paid the invoice of one that failed before.
             val isTold = !isOfSend && (
