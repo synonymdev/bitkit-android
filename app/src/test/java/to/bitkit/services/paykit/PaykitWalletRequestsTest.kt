@@ -2869,6 +2869,32 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a payment goes out again by what a feed read still under way brought of its request`() = runTest {
+        val retry = PaykitSavingsRetry(sut, mock(), mock(), Clock.System)
+        val send = refusedPaykitSend("attempt")
+        val open = requestList(request(1, OneTimeRequestStatus.MAY_BE_PAID))
+        val canceled = requestList(request(1, OneTimeRequestStatus.CANCELLED))
+        paysInDoubt(open.entries.single())
+        var listed = { open }
+        doAnswer { listed() }.whenever(wallet).requests()
+        val failed = { throw WalletException.RetryLater(failure("store_busy")) }
+        for ((name, check) in retry.lastChecks(send)) {
+            for ((brought, goesOut) in listOf({ canceled } to false, { open } to true, failed to false)) {
+                listed = { open }
+                sut.notifyChanged()
+                assertTrue(retry.isOffered(send))
+
+                read {
+                    listed = brought
+                    clearInvocations(wallet)
+                    if (goesOut) check() else assertFailsWith<OnchainSendBlockedError>(name) { check() }
+                    verify(wallet).requestLists()
+                }
+            }
+        }
+    }
+
+    @Test
     fun `a payment offered again stays here once its payee is blocked`() = runTest {
         whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
         whenever(wallet.payeeActivity()).thenReturn(activityList())

@@ -30,7 +30,7 @@ class PaykitSavingsRetry @Inject constructor(
 
     /** Whether to offer it: a transaction that may be out is only waited for. */
     suspend fun isOffered(attempt: OnchainSendAttempt): Boolean = when {
-        !attempt.isUnresolved || !isOpen(attempt) -> false
+        !attempt.isUnresolved || !isOpen(attempt, isLastCheck = false) -> false
         attempt.evidence == OnchainSendEvidence.Rejected -> true
         else -> runSuspendCatching { lightningRepo.onchainCandidatesNeverReachedNetwork(attempt) }.getOrDefault(false)
     }
@@ -41,7 +41,7 @@ class PaykitSavingsRetry @Inject constructor(
      */
     suspend fun authorize(attempt: OnchainSendAttempt) {
         val attemptId = attempt.paykitAttemptId ?: return
-        if (!isOpen(attempt)) throw OnchainSendBlockedError(attempt)
+        if (!isOpen(attempt, isLastCheck = true)) throw OnchainSendBlockedError(attempt)
         rails.noteSavingsRetried(attemptId, attempt.candidateTxids)
     }
 
@@ -54,7 +54,7 @@ class PaykitSavingsRetry @Inject constructor(
         val attemptId = attempt.paykitAttemptId ?: return {}
         val payment = requests.journal.attempt(attemptId) ?: throw OnchainSendBlockedError(attempt)
         val reviewed = payment.paysFor?.let {
-            requests.review(request(it) ?: throw OnchainSendBlockedError(attempt))
+            requests.review(request(it, isLastCheck = true) ?: throw OnchainSendBlockedError(attempt))
         }
         return { if (requests.isWalletPaused || reviewed?.refusal != null) throw OnchainSendBlockedError(attempt) }
     }
@@ -69,22 +69,26 @@ class PaykitSavingsRetry @Inject constructor(
      * Whether the payment is undecided, not being released, and its request can still be paid. Never while the wallet
      * is paused: the node sends a retry without asking Paykit, and the phone that goes on with the wallet may pay too.
      */
-    private suspend fun isOpen(attempt: OnchainSendAttempt): Boolean {
+    private suspend fun isOpen(attempt: OnchainSendAttempt, isLastCheck: Boolean): Boolean {
         if (attempt.releaseApproved || requests.isWalletPaused) return false
         val payment = attempt.paykitAttemptId?.let { runCatching { requests.journal.attempt(it) }.getOrNull() }
         if (payment?.state != PaykitMethodAttempt.State.SUBMITTING) return false
         val paysFor = payment.paysFor ?: return true
-        val request = request(paysFor)
-        return request != null && !request.isOver && request.expiresAtMs?.let { it <= nowMillis(clock) } != true
+        val request = request(paysFor, isLastCheck)
+        return request != null && request.expiresAtMs?.let { it <= nowMillis(clock) } != true
     }
 
     /**
-     * The request, or the due Billing Period of one, that [paysFor] names, unless Paykit pays nothing of it: its record
-     * contradicts itself or its payee is blocked. The lists keep those a payment may have gone out for.
+     * The request, or the due Billing Period of one, that [paysFor] names, unless Paykit pays nothing of it: it is
+     * over, its record contradicts itself or its payee is blocked. The lists keep those a payment may have gone out
+     * for. They are read anew for the [isLastCheck] before it goes out: a read of the feed still under way can have
+     * brought its end since the last time. The offer, checked again and again, goes by what was read last.
      */
-    private suspend fun request(paysFor: String): PaykitIncomingRequest? = runSuspendCatching {
+    private suspend fun request(paysFor: String, isLastCheck: Boolean): PaykitIncomingRequest? = runSuspendCatching {
+        if (isLastCheck) requests.expireReads()
         val isPeriod = PaykitIncomingRequest.isPeriod(paysFor)
         val listed = if (isPeriod) requests.duePayments() else requests.incomingRequests()
-        listed.firstOrNull { it.key == paysFor && !it.isContradictory }?.takeUnless { requests.isPayeeBlocked(it) }
+        listed.firstOrNull { it.key == paysFor && !it.isOver && !it.isContradictory }
+            ?.takeUnless { requests.isPayeeBlocked(it) }
     }.getOrNull()
 }

@@ -10,6 +10,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -54,6 +55,12 @@ internal suspend fun PaykitSavingsRetry.answers(send: OnchainSendAttempt): List<
     isOffered(send),
     runCatching { authorize(send) }.isSuccess,
     runCatching { submissionCheck(send).invoke() }.isSuccess,
+)
+
+/** Each check right before [send] goes out again, by itself. */
+internal fun PaykitSavingsRetry.lastChecks(send: OnchainSendAttempt): Map<String, suspend () -> Unit> = mapOf(
+    "authorize" to { authorize(send) },
+    "submissionCheck" to { submissionCheck(send).invoke() },
 )
 
 class PaykitSavingsRetryTest : BaseUnitTest() {
@@ -227,6 +234,22 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         sut.authorize(send(OnchainSendEvidence.Rejected, txids = listOf(FIRST, SECOND)))
 
         verify(rails).noteSavingsRetried(ATTEMPT, listOf(FIRST, SECOND))
+    }
+
+    @Test
+    fun `the lists are read anew before a payment goes out again, but not to offer it`() = test {
+        val sent = send(OnchainSendEvidence.Rejected)
+        assertTrue(sut.isOffered(sent))
+        verify(requests, never()).expireReads()
+
+        sut.authorize(sent)
+        sut.submissionCheck(sent)
+
+        val order = inOrder(requests)
+        repeat(2) {
+            order.verify(requests).expireReads()
+            order.verify(requests).incomingRequests()
+        }
     }
 
     @Test
