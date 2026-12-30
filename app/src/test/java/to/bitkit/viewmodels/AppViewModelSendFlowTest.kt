@@ -255,6 +255,7 @@ import to.bitkit.services.paykit.PaykitFirstPayment
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
+import to.bitkit.services.paykit.PaykitOffer
 import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPayment
 import to.bitkit.services.paykit.PaykitPaymentFailure
@@ -10333,6 +10334,53 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a tapped notification leaves the review it names open, and asks for any other`() = test {
+        sut.setIsAuthenticated(true)
+        val request = paymentRequest(1)
+        val reviews = listOf(
+            Sheet.Send(SendRoute.Confirm, request = request) to request.key,
+            Sheet.Subscription(SubscriptionRoute.Review("1")) to "subscription:1",
+            Sheet.Allowance(AllowanceRoute.Review("1")) to "allowance:1",
+        )
+        for ((sheet, key) in reviews) {
+            clearInvocations(paymentRequestPresenter)
+            sut.showSheet(sheet)
+            advanceUntilIdle()
+
+            sut.onPaykitNotificationTapped(key)
+            verify(paymentRequestPresenter, never()).open(any())
+
+            for (other in listOf("subscription:2", "allowance:2") + reviews.map { it.second } - key) {
+                sut.onPaykitNotificationTapped(other)
+                verify(paymentRequestPresenter).open(other)
+            }
+        }
+        sut.showSheet(Sheet.Subscription(SubscriptionRoute.Details("1")))
+        advanceUntilIdle()
+        clearInvocations(paymentRequestPresenter)
+        sut.onPaykitNotificationTapped("subscription:1")
+        verify(paymentRequestPresenter).open("subscription:1")
+    }
+
+    @Test
+    fun `a tapped offer that waits no more says so`() = test {
+        whenever(context.getString(R.string.subscriptions__unavailable)).thenReturn("no subscription")
+        whenever(context.getString(R.string.subscriptions__allowance_error_unavailable)).thenReturn("no allowance")
+        val texts = mapOf(
+            PaykitOffer.Kind.SUBSCRIPTION to "no subscription",
+            PaykitOffer.Kind.ALLOWANCE to "no allowance",
+        )
+        for ((kind, text) in texts) {
+            clearInvocations(toastManager)
+
+            sut.toastGoneOffer(kind)
+            advanceUntilIdle()
+
+            verify(toastManager).enqueue(check { assertEquals(text, it.description) })
+        }
+    }
+
+    @Test
     fun `a tapped request that can't be paid any more says why`() = test {
         val request = paymentRequest(1)
         val past = request.copy(expiresAtMs = 1L)
@@ -11661,23 +11709,48 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a Spark funding tried again makes the balance forget Spark's part before and after`() = test {
+    fun `a Spark funding tried again makes the balance forget Spark's part once it is approved`() = test {
         val funding = OnchainSendAttempt(
-            walletId = WalletScope.default, attemptId = "spark-funding", requestId = null, orderId = null,
-            address = "bcrt1qspark", amountSats = 50_000uL, isMaxAmount = false,
-            feeRateSatsPerVByte = 1uL, isTransfer = true, channelId = null, tags = emptyList(),
+            walletId = WalletScope.default,
+            attemptId = "spark-funding",
+            requestId = null,
+            orderId = null,
+            address = "bcrt1qspark",
+            amountSats = 50_000uL,
+            isMaxAmount = false,
+            feeRateSatsPerVByte = 1uL,
+            isTransfer = true,
+            channelId = null,
+            tags = emptyList(),
             evidence = OnchainSendEvidence.Unknown,
         )
+        val receipt = to.bitkit.repositories.OnchainPreparedReceipt(
+            txid = "ab".repeat(32),
+            inputs = emptyList(),
+            address = funding.address,
+            amountSats = funding.amountSats,
+            feeRateSatsPerVByte = 2uL,
+            miningFeeSats = 600uL,
+        )
+        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
+            .thenReturn(Result.failure(Exception("USD unavailable")))
         whenever(lightningRepo.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any()))
-            .doSuspendableAnswer { throw CancellationException("The screen closed") }
+            .doSuspendableAnswer { invocation ->
+                invocation.getArgument<suspend (to.bitkit.repositories.OnchainPreparedReceipt) -> Unit>(4)(receipt)
+                invocation.getArgument<suspend (OnchainSendAttempt) -> Unit>(5)(funding)
+                // By now it is dispatched.
+                verify(walletRepo).beginSparkMove()
+                verify(walletRepo, never()).endSparkMove()
+                throw CancellationException("The screen closed")
+            }
+
+        assertFailsWith<CancellationException> {
+            sut.retryOriginalOnchainSend(funding, 2uL) { _, _ -> throw CancellationException("Not approved") }
+        }
+        verify(walletRepo, never()).beginSparkMove()
 
         assertFailsWith<CancellationException> { sut.retryOriginalOnchainSend(funding, 2uL) }
-
-        inOrder(walletRepo, lightningRepo) {
-            verify(walletRepo).forgetSparkSplit()
-            verify(lightningRepo).retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any())
-            verify(walletRepo).forgetSparkSplit()
-        }
+        verify(walletRepo).endSparkMove()
     }
 
     @Test
@@ -11704,7 +11777,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(sparkExitRepo.authorizePayAgain(any())).thenThrow(IllegalStateException("funded"))
         assertTrue(sut.retryOriginalOnchainSend(original, 2uL).isFailure)
         assertEquals(1, dispatched, "Paid again once the exit no longer asked")
-        verify(walletRepo, never()).forgetSparkSplit()
+        verify(walletRepo, never()).beginSparkMove()
     }
 
     @Test

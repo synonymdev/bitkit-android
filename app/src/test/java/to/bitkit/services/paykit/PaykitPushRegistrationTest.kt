@@ -12,6 +12,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -73,6 +74,8 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
     private var token = "token"
     private var isTokenFailing = false
     private var clockShift = Duration.ZERO
+
+    private var onTokenRead: () -> Unit = {}
 
     /** Each read of the token, true when it also had FCM register this install. */
     private val tokenReads = mutableListOf<Boolean>()
@@ -141,6 +144,31 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
             assertEquals(2, calls.size)
             following.cancel()
         }
+    }
+
+    @Test
+    fun `a payment that opens while the token or a payment under an allowance is awaited goes first too`() = test {
+        val isPaying = MutableStateFlow(false)
+        whenever { requests.awaitNothingToPay() }.doSuspendableAnswer {
+            isPaying.first { !it }
+            Unit
+        }
+        val opening = { isPaying.value = true }
+        onTokenRead = opening
+        follow(createSut(), wallet())
+        assertEquals(emptyList(), calls)
+        isPaying.value = false
+        runCurrent()
+        assertEquals(1, calls.size)
+
+        onTokenRead = {}
+        whenever { requests.awaitAutomaticPayment() }.doSuspendableAnswer { opening() }
+        settings.update { it.copy(notificationsGranted = false) }
+        runCurrent()
+        assertEquals(1, calls.size)
+        isPaying.value = false
+        runCurrent()
+        assertEquals("unregister", calls.last())
     }
 
     @Test
@@ -346,6 +374,62 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(listOf("unregister", "register $HOOK token"), calls)
     }
+
+    @Test
+    fun `turning notifications off waits for no registration's pause, which still holds the next registration`() =
+        test {
+            val unavailable = WalletException.RetryLater(failure("push_relay_unavailable", retryAfter = 1.hours))
+            val expected = mutableListOf("register $HOOK token")
+            fun turn(isOn: Boolean) = settings.update { it.copy(notificationsGranted = isOn) }.also { runCurrent() }
+            failures += unavailable
+            follow(createSut(), wallet())
+
+            turn(isOn = false)
+            expected += "unregister"
+            assertEquals(expected, calls)
+            turn(isOn = true)
+            advanceTimeBy(1.hours)
+            assertEquals(expected, calls)
+            runCurrent()
+            expected += "register $HOOK token"
+            assertEquals(expected, calls)
+
+            // One that failed holds the next withdrawal in turn.
+            failures += unavailable
+            turn(isOn = false)
+            expected += "unregister"
+            turn(isOn = true)
+            turn(isOn = false)
+            advanceTimeBy(1.hours)
+            assertEquals(expected, calls)
+            runCurrent()
+            assertEquals(expected + "unregister", calls)
+        }
+
+    @Test
+    fun `a withdrawal that failed is made again after twice the pause each time, though notifications stay off`() =
+        test {
+            val expected = mutableListOf("register $HOOK token")
+            follow(createSut(), wallet())
+            failures += WalletException.OutcomeUnknown(failure("transport_unavailable"))
+            failures += WalletException.RetryLater(failure("push_relay_unavailable"))
+            failures += WalletException.NeedsUser(failure("push_relay_refused"))
+
+            settings.update { it.copy(notificationsGranted = false) }
+            runCurrent()
+            for (pause in listOf(30, 60)) {
+                expected += "unregister"
+                advanceTimeBy(pause.seconds)
+                assertEquals(expected, calls)
+                runCurrent()
+            }
+
+            // What is refused waits for the next opening.
+            expected += "unregister"
+            advanceTimeBy(1.days)
+            assertEquals(expected, calls)
+            assertTrue(records.isNotEmpty())
+        }
 
     @Test
     fun `a relay that names a long time is asked after an hour`() = test {
@@ -577,6 +661,7 @@ class PaykitPushRegistrationTest : BaseUnitTest(StandardTestDispatcher()) {
         nowMs = { testScheduler.currentTime + clockShift.inWholeMilliseconds },
         pushToken = {
             tokenReads += it
+            onTokenRead()
             if (isTokenFailing) throw AppError("offline") else token
         },
     )

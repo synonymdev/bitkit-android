@@ -471,6 +471,8 @@
     <string name="migration__nav_title">Migration du portefeuille</string>
     <string name="migration__status_error">Le statut de migration du portefeuille est indisponible. Réessayez avant de continuer.</string>
     <string name="migration__title">MIGRATION\n&lt;accent&gt;DU PORTEFEUILLE&lt;/accent&gt;</string>
+    <string name="notification__allowance_offer__body">%1$s demande une allocation. Ouvrez Bitkit pour l\'examiner.</string>
+    <string name="notification__allowance_offer__title">Nouvelle demande d\'allocation</string>
     <string name="notification__channel_node__body">Canal de notification pour le service de nœud Lightning en arrière-plan</string>
     <string name="notification__channel_node__name">Notification du nœud Lightning</string>
     <string name="notification__payment_request__body">%1$s demande un paiement. Ouvrez Bitkit pour le régler.</string>
@@ -479,6 +481,8 @@
     <string name="notification__received__title">Paiement reçu</string>
     <string name="notification__service__body">Bitkit fonctionne en arrière-plan pour que vous puissiez recevoir des paiements et des demandes</string>
     <string name="notification__service__stop">Arrêter l\'application</string>
+    <string name="notification__subscription_offer__body">%1$s propose un abonnement. Ouvrez Bitkit pour l\'examiner.</string>
+    <string name="notification__subscription_offer__title">Nouvelle demande d\'abonnement</string>
     <string name="onboarding__connection_saved">Enregistré. Réessayez pour poursuivre la restauration.</string>
     <string name="onboarding__connection_settings">Paramètres de connexion</string>
     <string name="onboarding__restore_incomplete_text">Votre portefeuille et votre solde sont de retour, mais Bitkit n\'a pas pu restaurer : %1$s.</string>

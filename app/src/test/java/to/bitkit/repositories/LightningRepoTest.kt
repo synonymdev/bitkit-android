@@ -6377,7 +6377,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertFalse(sut.lightningState.value.isSyncingWallet)
 
         holdSync = false
-        assertTrue(sut.sync().isSuccess)
+        assertEquals(Result.success(LightningRepo.SyncRun.Synced), sut.sync())
         assertEquals(2, syncCalls)
     }
 
@@ -6394,7 +6394,7 @@ class LightningRepoTest : BaseUnitTest() {
         }
         val job = launch { sut.sync() }
         runCurrent()
-        assertTrue(sut.sync().isSuccess)
+        assertEquals(Result.success(LightningRepo.SyncRun.Deferred), sut.sync())
 
         holdSync = false
         job.cancelAndJoin()

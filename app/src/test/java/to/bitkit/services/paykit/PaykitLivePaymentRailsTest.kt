@@ -1559,7 +1559,7 @@ class PaykitLivePaymentRailsTest {
     fun `the wallet and its activity catch up after a savings send that went out`() = runTest {
         val repo = mock<LightningRepo>()
         val activity = mock<ActivityRepo>()
-        whenever(repo.sync()).thenReturn(Result.success(Unit))
+        whenever(repo.sync()).thenReturn(Result.success(LightningRepo.SyncRun.Synced))
         whenever(activity.syncActivities()).thenReturn(Result.success(Unit))
         val sut = rails(repo, store = sendsStore(), activity = activity)
 

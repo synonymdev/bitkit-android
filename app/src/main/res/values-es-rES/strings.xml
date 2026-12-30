@@ -470,6 +470,8 @@
     <string name="migration__nav_title">Migración del monedero</string>
     <string name="migration__status_error">El estado de migración del monedero no está disponible. Reinténtalo antes de continuar.</string>
     <string name="migration__title">MIGRANDO\n&lt;accent&gt;MONEDERO&lt;/accent&gt;</string>
+    <string name="notification__allowance_offer__body">%1$s solicita una asignación. Abre Bitkit para revisarla.</string>
+    <string name="notification__allowance_offer__title">Nueva solicitud de asignación</string>
     <string name="notification__channel_node__body">Canal de notificación para el servicio en primer plano del nodo Lightning</string>
     <string name="notification__channel_node__name">Notificación del nodo Lightning</string>
     <string name="notification__payment_request__body">%1$s solicita un pago. Abre Bitkit para pagarlo.</string>
@@ -478,6 +480,8 @@
     <string name="notification__received__title">Pago recibido</string>
     <string name="notification__service__body">Bitkit se está ejecutando en segundo plano para que puedas recibir pagos y solicitudes</string>
     <string name="notification__service__stop">Detener aplicación</string>
+    <string name="notification__subscription_offer__body">%1$s propone una suscripción. Abre Bitkit para revisarla.</string>
+    <string name="notification__subscription_offer__title">Nueva solicitud de suscripción</string>
     <string name="onboarding__advanced">Avanzado</string>
     <string name="onboarding__advanced_setup">Configuración avanzada</string>
     <string name="onboarding__connection_saved">Guardado. Reintenta para continuar la restauración.</string>
