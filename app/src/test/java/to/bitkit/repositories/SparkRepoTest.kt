@@ -1203,7 +1203,7 @@ class SparkRepoTest : BaseUnitTest() {
     @Test
     fun `a comment set on the activity while its send is recorded stays`() = test {
         savePendingComment("thanks")
-        whenever { activityRepo.getActivity(eq("hash"), any()) }.thenAnswer {
+        whenever { activityRepo.getActivity(eq("hash"), any()) }.doSuspendableAnswer {
             // Send sets the comment right after this read, which still has the activity without it.
             cacheData.update { it.copy(pendingLightningMessages = emptyMap()) }
             Result.success(Activity.Lightning(storedSend(PaymentState.PENDING)))

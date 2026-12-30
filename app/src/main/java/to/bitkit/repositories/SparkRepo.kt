@@ -3315,8 +3315,7 @@ class SparkRepo @Inject constructor(
             return true
         }
         // Read before the row: once Send sets the comment on the row it drops it here, so one of the two reads has it.
-        val comment = id.takeIf { payment.paymentType == SparkPaymentType.SEND }
-            ?.let { cacheStore.data.first().pendingLightningMessages[it] }
+        val comment = pendingComment(payment, id)
         // A failed read would drop the stored note, contact and seen time, so the write waits for the next refresh.
         val stored = activityRepo.get().getActivity(id).getOrElse {
             unsavedPayments.add(payment.id)
@@ -3366,9 +3365,7 @@ class SparkRepo @Inject constructor(
         }
         unsavedPayments.remove(payment.id)
         markUnsavedOwnFailure(payment.id, isUnsaved = false)
-        if (comment != null && failedRow == null) {
-            bestEffort("drop the comment of Spark send '$id'") { cacheStore.removePendingLightningMessage(id) }
-        }
+        dropPendingComment(id, saved = comment.takeIf { failedRow == null })
         if (activity.contact == null) linkContactKeptSince(payment, id)
         if (payment.paymentType == SparkPaymentType.SEND && payment.fees.toLong() == 0L) {
             sendsRecordedWithoutFee.add(payment.id)
@@ -3470,6 +3467,17 @@ class SparkRepo @Inject constructor(
         if (payment.paymentType != SparkPaymentType.SEND) return
         val contact = paykitContact(payment, activityId) ?: return
         activityRepo.get().setContactIfNone(contact, activityId)
+    }
+
+    private suspend fun pendingComment(payment: Payment, paymentHash: String): String? =
+        paymentHash.takeIf { payment.paymentType == SparkPaymentType.SEND }
+            ?.let { cacheStore.data.first().pendingLightningMessages[it] }
+
+    private suspend fun dropPendingComment(paymentHash: String, saved: String?) {
+        if (saved == null) return
+        bestEffort("drop the comment of Spark send '$paymentHash'") {
+            cacheStore.removePendingLightningMessage(paymentHash)
+        }
     }
 
     private suspend fun paykitContact(payment: Payment, paymentHash: String): String? {
