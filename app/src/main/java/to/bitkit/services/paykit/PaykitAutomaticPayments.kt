@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import to.bitkit.App
 import to.bitkit.async.appScope
@@ -62,6 +63,9 @@ sealed interface PaykitAllowanceEvent {
     /** The request is above what the Allowance still pays, so it asks. */
     data class LimitReached(val counterparty: String, val amountSats: ULong) : PaykitAllowanceEvent
 }
+
+/** The keys of a wake's requests that an Allowance [covers], and of those that one Paykit can't read now [mayCover]. */
+data class PaykitCoveredOnWake(val covers: Set<String> = emptySet(), val mayCover: Set<String> = emptySet())
 
 /** The keys of the requests an Allowance covers that nothing has paid yet. */
 data class PaykitCoveredRequests(
@@ -444,23 +448,30 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * A wake cannot promise the user needs to pay while an existing Allowance could cover the request. [tried] are the
-     * ones a payment was already begun for.
+     * ones a payment was already begun for. Allowances that take too long count as not read.
      */
     suspend fun coveredOnWake(
         wallet: NativeWallet,
         incoming: List<PaykitIncomingRequest>,
         tried: Set<String> = emptySet(),
-    ): Set<String> {
-        if (!isEnabled.first()) return emptySet()
+    ): PaykitCoveredOnWake {
+        if (!isEnabled.first()) return PaykitCoveredOnWake()
         val kept = journal.read()
-        val listed = allowances.listed(wallet)
-        check(listed.hasAll) { "Incomplete Allowance list" }
+        val listed = runSuspendCatching {
+            withTimeoutOrNull(PaykitWakeRead.REST_TIMEOUT) { allowances.listed(wallet) }
+        }.getOrElse {
+            if (PaykitWalletService.isFromPause(it)) throw it
+            Logger.warn("Failed to read Allowances for a wake: '${PaykitWalletService.describe(it)}'", context = TAG)
+            null
+        } ?: PaykitListedAllowances(emptyList(), hasAll = false)
         // Also a new one, which pays from its acceptance on once the app opens.
         val covering = activeWhileEnabled(wallet, listed.entries).orEmpty().filter { kept.startOf(it) != null }
         val since = enabledAtMs.first()
-        return incoming.filter {
+        val (covered, others) = incoming.partition {
             isUnanswered(it, tried, kept, covering, since, emptyList()) && covering.anyCovers(it, kept)
-        }.keys
+        }
+        val open = others.filter { !listed.hasAll && it.sats != null && isLeftOpen(it, tried, kept, since) }
+        return PaykitCoveredOnWake(covered.keys, mayCover = open.keys)
     }
 
     /**
@@ -880,11 +891,19 @@ class PaykitAutomaticPayments internal constructor(
         paying: List<PaykitAllowance>,
         sinceMs: Long,
         warned: List<PaykitPaymentCheck>?,
-    ): Boolean = request.status == PaykitIncomingRequest.Status.PAYABLE && !request.manualOnly &&
-        request.createdAtMs >= sinceMs &&
-        request.key !in tried && request.key !in kept.manualRequests && request.key !in settled &&
+    ): Boolean = isLeftOpen(request, tried, kept, sinceMs) &&
         refusedUnder[request.key] != paying.ids && kept.isCovered(request, paying) &&
         warned?.none { it.isFor(request) } == true
+
+    // Whether an Allowance may pay [request] as far as that says, whichever there are.
+    private fun isLeftOpen(
+        request: PaykitIncomingRequest,
+        tried: Set<String>,
+        kept: PaykitAllowanceState,
+        sinceMs: Long,
+    ): Boolean = request.status == PaykitIncomingRequest.Status.PAYABLE && !request.manualOnly &&
+        request.createdAtMs >= sinceMs &&
+        request.key !in tried && request.key !in kept.manualRequests && request.key !in settled
 
     // The payments the user is told may have gone out, also what an earlier app of the identity left. Null while they
     // can't be read: an Allowance pays nothing then.

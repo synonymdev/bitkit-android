@@ -226,7 +226,7 @@ class PaykitDuePeriodTest : BaseUnitTest() {
         val service = service(requests, allowances, automaticPayments)
         val presenter = presenter(requests, allowances)
         backgroundScope.launch { automaticPayments.follow() }
-        backgroundScope.launch { presenter.changes.collect { presenter.presentNext(true, { true }) {} } }
+        backgroundScope.launch { presenter.changes.collect { presenter.presentNext({ true }, { true }) {} } }
         suspend fun listsInRead(): Int {
             lists = 0
             readOnce(service)

@@ -224,8 +224,15 @@ data class PaykitRunningSubscription(
 /** The running [subscriptions], and whether each record could be read, as another one may be one more of them. */
 data class PaykitRunningSubscriptions(val subscriptions: List<PaykitRunningSubscription>, val isWhole: Boolean)
 
-/** The proposed subscriptions that wait for the user, and whether none can be missing. */
-data class PaykitListedProposals(val entries: List<PaykitSubscription>, val isWhole: Boolean)
+/**
+ * The proposed subscriptions that wait for the user, and whether none can be missing. The IDs of all that are [listed]
+ * say of the others that they are over.
+ */
+data class PaykitListedProposals(
+    val entries: List<PaykitSubscription>,
+    val isWhole: Boolean,
+    val listed: Set<String> = emptySet(),
+)
 
 /** The proposed subscriptions among these requests that the user can answer at [now]. */
 fun List<PaykitIncomingRequest>.toProposals(now: Instant): List<PaykitSubscription> =
