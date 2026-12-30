@@ -357,8 +357,11 @@ class PaymentRequestPresenter internal constructor(
     ) {
         val listed = incoming.mapTo(mutableSetOf()) { it.key }
         val unlisted = loadShown(identity, started).orEmpty().filterNot { it in listed }
-        // One that is listed says itself whether it is settled. One that isn't may be among those that can't be read.
-        val (known, missing) = notified.filterNot(PaykitIncomingRequest::isPeriod).partition { it in listed }
+        // One that is listed says itself whether it is settled, unless only an earlier read brought it. One that isn't
+        // may be among those that can't be read.
+        val unread = incoming.filter { it.isUnread }.mapTo(mutableSetOf(), PaykitIncomingRequest::key)
+        val (known, missing) = notified.filterNot { PaykitIncomingRequest.isPeriod(it) || it in unread }
+            .partition { it in listed }
         if (known.isNotEmpty()) notifications.removeSettled(known.toSet(), unpaid)
         if (missing.isEmpty() && unlisted.isEmpty()) return
         val kept = runSuspendCatching { requests.listedKeys() }.getOrElse {

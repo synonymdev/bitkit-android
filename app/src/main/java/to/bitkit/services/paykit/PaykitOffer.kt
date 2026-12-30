@@ -56,7 +56,9 @@ fun List<PaykitIncomingRequest>.toOfferList(
 ) = PaykitOfferList(
     kind = PaykitOffer.Kind.SUBSCRIPTION,
     waiting = filter(canWait).toProposals(now).map { it.toOffer() },
-    listed = map { PaykitOffer.key(PaykitOffer.Kind.SUBSCRIPTION, PaykitIncomingRequest.key(it.id)) }.toSet(),
+    // One that only an earlier read brought says nothing of now.
+    listed = filterNot { it.isUnread }
+        .map { PaykitOffer.key(PaykitOffer.Kind.SUBSCRIPTION, PaykitIncomingRequest.key(it.id)) }.toSet(),
     isWhole = isWhole,
 )
 

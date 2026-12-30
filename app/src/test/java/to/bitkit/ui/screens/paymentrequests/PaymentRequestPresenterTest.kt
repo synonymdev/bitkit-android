@@ -25,7 +25,6 @@ import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
-import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.stub
@@ -160,13 +159,21 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         verify(notifications).removeSettled(setOf(reminder), emptyList())
         verify(notifications, times(1)).removeSettled(any(), any())
 
-        // One that is listed says itself that it is settled.
+        // One that was read says itself that it is settled, but not one that is only left from an earlier read.
         val paid = payable(3).copy(status = PaykitIncomingRequest.Status.PAID)
-        whenever(requests.incomingRequests()).thenReturn(listOf(paid))
-        posted = setOf("2", paid.key)
+        val unread = payable(4).copy(isUnread = true)
+        whenever(requests.incomingRequests()).thenReturn(listOf(paid, unread))
+        posted = setOf("2", paid.key, unread.key)
         sut.presentNext({ false }) { _, _ -> }
-        verify(notifications).removeSettled(setOf(paid.key), listOf(paid))
-        verify(notifications, never()).removeSettled(eq(setOf("2")), any())
+        verify(notifications).removeSettled(setOf(paid.key), listOf(paid, unread))
+        verify(notifications, times(2)).removeSettled(any(), any())
+
+        // It can be read by the time the keys are asked for, which the next check goes by.
+        whenever(requests.listedKeys()).thenReturn(setOf(paid.key, unread.key))
+        posted = setOf("2", unread.key)
+        sut.presentNext({ false }) { _, _ -> }
+        verify(notifications).removeSettled(setOf("2"), listOf(paid, unread))
+        verify(notifications, times(3)).removeSettled(any(), any())
     }
 
     @Test
@@ -192,7 +199,9 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         val proposal = proposal()
         val accepted = proposal(3).copy(isSubscribed = true)
-        whenever(requests.recurringRequests()).thenReturn(listOf(proposal, accepted))
+        // Left from an earlier read, which can't tell what became of it.
+        val unread = proposal(4).copy(isSubscribed = true, isUnread = true)
+        whenever(requests.recurringRequests()).thenReturn(listOf(proposal, accepted, unread))
         var asks = PaykitListedAllowances(
             listOf(allowance("4"), allowance("5", lifecycle = AllowanceStatus.ACCEPTED)),
             hasAll = false,
@@ -202,7 +211,7 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         whenever(requests.listedKeys()).thenReturn(null)
         hasAllRecurring = false
         val waiting = setOf("subscription:${proposal.key}", "allowance:4")
-        val missing = setOf("subscription:missing", "allowance:missing")
+        val missing = setOf("subscription:${unread.key}", "allowance:missing")
         val all = waiting + missing + setOf("subscription:${accepted.key}", "allowance:5")
         postedOffers = all
         val sut = presenter()
