@@ -1204,9 +1204,10 @@ class ActivityService(
      * when the row does not exist yet, so the payment sync applies it later.
      */
     suspend fun setLightningMessageIfEmpty(paymentHash: String, message: String) = ServiceQueue.CORE.background {
-        val description = lightningService.listPayments()
-            ?.firstOrNull { it.id == paymentHash }
-            ?.let { (it.kind as? PaymentKind.Bolt11)?.description }
+        // As in [handlePaymentEvent], a send that went through is asked for alone first.
+        val payment = lightningService.paidSend(paymentHash)
+            ?: lightningService.listPayments()?.firstOrNull { it.id == paymentHash }
+        val description = (payment?.kind as? PaymentKind.Bolt11)?.description
         val existing = getActivityById(walletId = defaultWalletId, activityId = paymentHash)
             as? Activity.Lightning ?: return@background
         val updated = existing.v1.withPendingMessage(pendingMessage = message, description = description)
