@@ -11813,8 +11813,8 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a pubky that comes back takes no old tags while its new profile's copy hangs`() = test {
-        listOf("lands", "lands late").forEachCase({ it }) { case ->
+    fun `a pubky that comes back takes no old tags before its new profile's copy is there`() = test {
+        listOf("lands", "fails").forEachCase({ it }) { case ->
             resetForCase()
             authenticateForTesting(publicKey = VALID_SELF_KEY)
             profileSetupPending.value = true
@@ -11824,7 +11824,9 @@ class PubkyRepoTest : BaseUnitTest() {
             whenever { pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY) }.thenAnswer { copy }
             whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
                 write.started.complete(Unit)
+                val isFirst = !write.release.isCompleted
                 write.release.await()
+                if (isFirst && case == "fails") throw TestAppError("signed out")
                 copy = it.getArgument(0)
             }
             sut.createIdentity("Test", "", emptyList(), emptyList(), null).getOrThrow()
@@ -11835,16 +11837,13 @@ class PubkyRepoTest : BaseUnitTest() {
             val form = async { sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow() }
             val back = async { authenticateForTesting(publicKey = VALID_SELF_KEY) }
             runCurrent()
-            assertFalse(form.isCompleted)
-            if (case == "lands late") {
-                advanceTimeBy(31.seconds)
-                assertTrue(form.isCompleted && back.isCompleted)
-            }
+            assertTrue(form.isCompleted && back.isCompleted)
+            assertEquals(emptyList(), form.await()?.tags)
             write.release.complete(Unit)
-            back.await()
+            runCurrent()
+            sut.loadProfile()
             runCurrent()
 
-            assertEquals(emptyList(), form.await()?.tags)
             assertEquals("Test" to emptyList<String>(), sut.profile.value?.run { name to tags })
             assertEquals("Test" to emptyList<String>(), copy.run { name to tags })
         }
@@ -11899,7 +11898,11 @@ class PubkyRepoTest : BaseUnitTest() {
             steps += "upload"
             "pubky://avatar"
         }
-        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer { steps += "copy" }
+        val copying = Held()
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
+            copying.release.await()
+            steps += "copy ${it.getArgument<PubkyProfileData>(0).image}"
+        }
         whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.thenAnswer { steps += "old addresses" }
         whenever { pubkyService.ensureDispatchSession("secret") }.thenAnswer { steps.add("wallet") }
         // As the wallet service does before it opens.
@@ -11919,12 +11922,19 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(paykitWalletService, times(2)) { start() }
         assertFalse("wallet" in steps)
         uploading.release.complete(Unit)
+        runCurrent()
+        assertTrue(creation.isCompleted, "It waits for no copy")
         assertTrue(creation.await().isSuccess)
+        assertFalse("wallet" in steps)
+        copying.release.complete(Unit)
         runCurrent()
 
         assertTrue("wallet" in steps)
         val before = steps.takeWhile { it != "wallet" }
-        assertEquals(setOf("save null", "upload", "save pubky://avatar", "copy", "old addresses"), before.toSet())
+        assertEquals(
+            listOf("save null", "upload", "save pubky://avatar", "copy pubky://avatar", "old addresses"),
+            before
+        )
     }
 
     // The real one, which opens the wallet by itself as an identity signs in.
@@ -12032,6 +12042,9 @@ class PubkyRepoTest : BaseUnitTest() {
             profileSetupPending.value = true
             stubPubkyApp(mutableListOf())
             holdOldAddresses()
+            val copies = mutableListOf<String?>()
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }
+                .thenAnswer { copies += it.getArgument<PubkyProfileData>(0).image }
             val uploading = Held()
             whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.doSuspendableAnswer {
                 uploading.started.complete(Unit)
@@ -12051,6 +12064,7 @@ class PubkyRepoTest : BaseUnitTest() {
             runCurrent()
 
             assertTrue(wallet.isCompleted)
+            assertEquals(if (ending == "cancelled") listOf(null) else emptyList(), copies)
             uploading.release.complete(Unit)
             creation.join()
         }
@@ -12126,15 +12140,19 @@ class PubkyRepoTest : BaseUnitTest() {
             whenever(pubkyService.signUp("secret", "test-homeserver", "test-code")).thenAnswer { session = "session" }
             val steps = mutableListOf<String>()
             stubPubkyApp(steps, failing)
+            val copies = mutableListOf<PubkyProfileData>()
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer { copies += it.getArgument(0) }
 
             val result = sut.createIdentity("Test", "", emptyList(), emptyList(), byteArrayOf(1))
             httpClient.close()
+            runCurrent()
 
             assertTrue(result.isSuccess)
             assertEquals(listOf("save null", "upload"), steps)
             assertEquals(VALID_SELF_KEY, sut.publicKey.value)
             assertEquals("Test", sut.profile.value?.name)
             assertNull(sut.profile.value?.imageUrl)
+            assertEquals(listOf("Test" to null), copies.map { it.name to it.image })
             assertFalse(profileSetupPending.value)
             verifyBlocking(pubkyService, never()) { signOut() }
         }

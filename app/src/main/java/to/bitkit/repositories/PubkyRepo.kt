@@ -245,6 +245,14 @@ private class SavedProfile(
     val owedCopy: PubkyProfileData? = null,
 )
 
+/** An identity's creation once its sign-in has begun, for [PubkyRepo.createIdentity] to finish however it ended. */
+private class IdentityCreation {
+    var signIn: PubkySignIn? = null
+
+    /** Bitkit's copy without the photo that is to follow, written only if that one doesn't. */
+    var copyWithoutPhoto: PubkyProfileData? = null
+}
+
 private class StoredCopy(val tags: List<String>?, val image: String?)
 
 private class FittedProfile(val name: String, val bio: String, val links: List<PubkyProfileLink>)
@@ -323,7 +331,7 @@ class PubkyRepo @Inject constructor(
         /** Longest a sign-out waits for the network, all in all, before it ends on this phone alone. */
         private val SIGN_OUT_NETWORK_TIMEOUT = 5.seconds
 
-        /** Longest a read of Bitkit's profile copy waits for a new profile's one. After it the tags count as unread. */
+        /** Longest the wallet waits for a new profile's copy and the removal of its Paykit v0.1 endpoints. */
         private val NEW_PROFILE_COPY_TIMEOUT = 30.seconds
 
         /** Longest a sign-out waits for the last backup of the Paykit store. */
@@ -1806,7 +1814,7 @@ class PubkyRepo @Inject constructor(
     suspend fun fetchRemoteProfile(publicKey: String): Result<PubkyProfile?> = runSuspendCatching {
         withContext(ioDispatcher) {
             val prefixedKey = publicKey.ensurePubkyPrefix()
-            val copyRead = readProfileCopy(prefixedKey)
+            val copyRead = runSuspendCatching { readProfileCopy(prefixedKey) }
                 .onFailure { Logger.warn("Failed to read Bitkit profile copy", it, context = TAG) }
             val copyData = copyRead.getOrNull()
             // Cleared before the read, so a failed lookup never leaves an earlier visit's base to save against.
@@ -1866,27 +1874,30 @@ class PubkyRepo @Inject constructor(
         avatarBytes: ByteArray?,
         onlyFor: String?,
     ): Result<Unit> = identityChange {
-        var created: PubkySignIn? = null
+        val creation = IdentityCreation()
         var isComplete = false
         try {
-            createIdentityAdmitted(name, bio, links, tags, avatarBytes, onlyFor) { created = it }.getOrThrow()
+            createIdentityAdmitted(name, bio, links, tags, avatarBytes, onlyFor, creation).getOrThrow()
             isComplete = true
         } finally {
-            created?.let {
+            creation.signIn?.let {
                 // The wallet waits for none that failed or was cancelled.
                 if (!isComplete) unfinishedCreation.compareAndSet(it, null)
-                finishIdentityCreation(it)
+                finishIdentityCreation(it, creation.copyWithoutPhoto)
             }
         }
     }
 
     // However the creation ended, once its sign-in has begun.
-    private fun finishIdentityCreation(signIn: PubkySignIn) {
+    private fun finishIdentityCreation(signIn: PubkySignIn, copyWithoutPhoto: PubkyProfileData?) {
         scope.launch {
             try {
                 // The wallet waits for both, and only each single request ends by itself.
                 withTimeoutOrNull(NEW_PROFILE_COPY_TIMEOUT) {
-                    profileWrites(signIn.publicKey).run { copyOrder.withLock { pendingCopy } }?.join()
+                    val writes = profileWrites(signIn.publicKey)
+                    writes.copyOrder.withLock { writes.pendingCopy }?.join()
+                    // An edit made meanwhile has a copy of its own.
+                    if (copyWithoutPhoto != null && writes.lacksCopy) launchProfileCopy(copyWithoutPhoto, signIn).join()
                     // A later restore finds the identity signed in and loads nothing, so the removal runs here. It
                     // stays owed until it succeeds, and no public address goes out before.
                     removeLegacyPaymentEndpointsIfPending(signIn)
@@ -1916,7 +1927,7 @@ class PubkyRepo @Inject constructor(
         tags: List<String>,
         avatarBytes: ByteArray?,
         onlyFor: String?,
-        onSignedIn: (PubkySignIn) -> Unit,
+        creation: IdentityCreation,
     ): Result<Unit> {
         val result = withInitializedLock {
             if (!mayCreateProfile(onlyFor)) {
@@ -1927,7 +1938,7 @@ class PubkyRepo @Inject constructor(
                     withContext(ioDispatcher) {
                         val publicKey = requireNotNull(_publicKey.value) { "No active Pubky session" }
                         val saved = publishIdentityProfile(publicKey, name, bio, links, tags, avatarBytes)
-                        signInCreatedIdentity(publicKey, saved, onSignedIn) to saved
+                        signInCreatedIdentity(publicKey, saved, avatarBytes != null, creation) to saved
                     }
                 }
             }
@@ -1942,7 +1953,7 @@ class PubkyRepo @Inject constructor(
 
                         val saved = publishIdentityProfile(publicKeyZ32, name, bio, links, tags, avatarBytes)
                         shouldRevokeSessionOnFailure = false
-                        signInCreatedIdentity(publicKeyZ32, saved, onSignedIn) to saved
+                        signInCreatedIdentity(publicKeyZ32, saved, avatarBytes != null, creation) to saved
                     }
                 }
                 if (creationResult.isFailure) revokeIncompleteIdentitySessionIfNeeded(shouldRevokeSessionOnFailure)
@@ -1958,7 +1969,7 @@ class PubkyRepo @Inject constructor(
             if (isCurrent(signIn)) loadContactRecords()
         }
         val tagError = if (saved.isNew && avatarBytes != null) {
-            addAvatar(avatarBytes, saved, tags, signIn)
+            addAvatar(avatarBytes, saved, tags, signIn, creation)
         } else {
             saved.tagError
         }
@@ -1976,12 +1987,14 @@ class PubkyRepo @Inject constructor(
         created: SavedProfile,
         tags: List<String>,
         signIn: PubkySignIn,
+        creation: IdentityCreation,
     ): Throwable? {
         val profile = created.profile
         val base = ProfileEditBase(profile, created.revision, created.tagsUnread == true, signIn)
         return runSuspendCatching {
             val imageUrl = uploadAvatar(avatarBytes, signIn = signIn).getOrThrow()
             saveProfile(profile.name, profile.bio, profile.links, tags, imageUrl, base).getOrThrow()
+            creation.copyWithoutPhoto = null
             null
         }.getOrElse {
             if (it is PubkyProfileTagsNotSavedError) return it
@@ -2054,14 +2067,22 @@ class PubkyRepo @Inject constructor(
     private suspend fun signInCreatedIdentity(
         publicKey: String,
         saved: SavedProfile,
-        onSignedIn: (PubkySignIn) -> Unit,
+        hasPhoto: Boolean,
+        creation: IdentityCreation,
     ): PubkySignIn {
         val createdProfile = saved.profile
+        // Before the sign-in shows, so none of its loads takes an earlier profile's copy for this one's.
+        if (saved.isNew && saved.owedCopy != null) profileWrites(publicKey).lacksCopy = true
         startSignIn(publicKey, isCreated = true)
-        unfinishedCreation.value?.let(onSignedIn)
+        creation.signIn = unfinishedCreation.value
         val signIn = currentSignIn()
-        // Before the profile shows, so an edit's copy always comes after this one.
-        if (signIn != null && saved.owedCopy != null) launchProfileCopy(saved.owedCopy, signIn)
+        if (saved.isNew && hasPhoto) {
+            // The save of the photo writes the copy with it, and would wait for this one.
+            creation.copyWithoutPhoto = saved.owedCopy
+        } else if (signIn != null && saved.owedCopy != null) {
+            // Before the profile shows, so an edit's copy always comes after this one.
+            launchProfileCopy(saved.owedCopy, signIn)
+        }
         installSavedProfile(saved)
         cacheMetadata(createdProfile) { signIn?.let(::isCurrent) == true }
         settingsStore.setPubkyProfileSetupPending(false)
@@ -2349,6 +2370,7 @@ class PubkyRepo @Inject constructor(
                         if (!isRecorded) throw PubkyContactError.SignInChanged
                     }
                     whileSignedIn(signIn) { pubkyService.deleteBitkitProfileCopy(signIn.publicKey) }
+                    profileWrites(signIn.publicKey).lacksCopy = false
                 } finally {
                     moveProfileDeletionGeneration(signIn)
                 }
@@ -2700,17 +2722,14 @@ class PubkyRepo @Inject constructor(
         else -> keptAvatar?.takeIf { it.isPaykitStorage() }
     }
 
-    private suspend fun launchProfileCopy(copy: PubkyProfileData, signIn: PubkySignIn) {
+    private suspend fun launchProfileCopy(copy: PubkyProfileData, signIn: PubkySignIn): Job {
         val generation = profileDeletionGeneration(signIn)
         val writes = profileWrites(signIn.publicKey)
-        writes.copyOrder.withLock {
+        return writes.copyOrder.withLock {
             writes.pendingCopy?.join()
-            val write = scope.launch { publishProfileCopy(copy, signIn.publicKey, generation, signIn) }
-            writes.pendingCopy = write
-            writes.newProfileCopy = write
+            scope.launch { publishProfileCopy(copy, signIn.publicKey, generation, signIn) }
+                .also { writes.pendingCopy = it }
         }
-        // A load that began before may have read an earlier profile's copy, so it writes none.
-        profileSaveEpoch.incrementAndGet()
     }
 
     private suspend fun publishProfileCopy(
@@ -2719,7 +2738,10 @@ class PubkyRepo @Inject constructor(
         generation: Long,
         signIn: PubkySignIn?,
     ): Throwable? = runSuspendCatching {
-        profileWrite(publicKey, generation, signIn) { pubkyService.publishBitkitProfileCopy(copy, publicKey) }
+        profileWrite(publicKey, generation, signIn) {
+            pubkyService.publishBitkitProfileCopy(copy, publicKey)
+            profileWrites(publicKey).lacksCopy = false
+        }
     }.onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }.exceptionOrNull()
 
     private fun unreadTagsAfterCopy(
@@ -2761,7 +2783,7 @@ class PubkyRepo @Inject constructor(
      */
     private suspend fun storedCopy(publicKey: String, copyUnread: Boolean): StoredCopy? {
         if (!copyUnread) return StoredCopy(tags = null, image = null)
-        val data = runSuspendCatching { pubkyService.fetchBitkitProfileCopy(publicKey) }.getOrElse { return null }
+        val data = runSuspendCatching { readProfileCopy(publicKey) }.getOrElse { return null }
         return StoredCopy(tags = data?.tags.orEmpty(), image = data?.image)
     }
 
@@ -2778,19 +2800,21 @@ class PubkyRepo @Inject constructor(
             .take(PUBKY_APP_LINKS_MAX_COUNT),
     )
 
-    // Once a new profile's copy that is still being written is there: until then it can be an earlier profile's.
-    private suspend fun readProfileCopy(publicKey: String): Result<PubkyProfileData?> = runSuspendCatching {
-        profileWrites[publicKey]?.newProfileCopy?.let { write ->
-            val hasEnded = withTimeoutOrNull(NEW_PROFILE_COPY_TIMEOUT) { write.join() } != null
-            check(hasEnded) { "The copy of the new profile is still being written" }
-        }
-        pubkyService.fetchBitkitProfileCopy(publicKey)
+    // None while a new profile's copy isn't there: the one in its place is an earlier profile's, with that one's tags.
+    private suspend fun readProfileCopy(publicKey: String): PubkyProfileData? =
+        if (profileWrites[publicKey]?.lacksCopy == true) null else pubkyService.fetchBitkitProfileCopy(publicKey)
+
+    // Also where a new profile's copy failed, but not while it is still to come.
+    private fun isCopyOutdated(signIn: PubkySignIn, copy: PubkyProfileData?, profile: PubkyProfile): Boolean {
+        if (copy != null) return copy != profile.toProfileData()
+        val writes = profileWrites[signIn.publicKey] ?: return false
+        return writes.lacksCopy && writes.pendingCopy?.isActive != true && unfinishedCreation.value != signIn
     }
 
     private suspend fun loadOwnProfile(signIn: PubkySignIn, generation: Long): LoadedProfile? {
         val publicKey = signIn.publicKey
         val saveEpoch = profileSaveEpoch.get()
-        val paykitRead = readProfileCopy(publicKey)
+        val paykitRead = runSuspendCatching { readProfileCopy(publicKey) }
             .onFailure { Logger.warn("Failed to read Bitkit profile copy", it, context = TAG) }
         val paykitData = paykitRead.getOrNull()
         val fetched = readRetryingOnce(publicKey) { pubkyService.fetchPubkyProfileWithRevision(publicKey) }
@@ -2822,7 +2846,7 @@ class PubkyRepo @Inject constructor(
         val profile = PubkyProfile.fromPubkyProfile(publicKey, snapshot.profile).let {
             it.copy(tags = paykitData?.tags.orEmpty(), imageUrl = if (avatarPending) pendingAvatar else it.imageUrl)
         }
-        if (!avatarPending && paykitData != null && paykitData != profile.toProfileData()) {
+        if (!avatarPending && isCopyOutdated(signIn, paykitData, profile)) {
             publishPaykitProfileCopy(signIn, profile, generation, saveEpoch)
         }
         return LoadedProfile(profile, snapshot.revision, tagsUnread = paykitRead.isFailure)
@@ -2911,6 +2935,7 @@ class PubkyRepo @Inject constructor(
                     // Checked under the write lock, so a save that starts after it writes its copy after this one.
                     if (profileSavesRunning.get() != 0 || profileSaveEpoch.get() != saveEpoch) return@profileWrite
                     pubkyService.publishBitkitProfileCopy(profile.toProfileData(), signIn.publicKey)
+                    writes.lacksCopy = false
                 }
             }.onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }
         }
@@ -2924,11 +2949,13 @@ class PubkyRepo @Inject constructor(
 
         // Orders each save's profile copy write after the one an earlier save left running.
         val copyOrder = Mutex()
+
+        @Volatile
         var pendingCopy: Job? = null
 
-        /** The write of a new profile's copy, see [readProfileCopy]. */
+        /** Whether a new profile's copy wasn't written yet, so the one in its place can be an earlier profile's. */
         @Volatile
-        var newProfileCopy: Job? = null
+        var lacksCopy = false
     }
 
     private fun profileWrites(publicKey: String) = profileWrites.getOrPut(publicKey) { ProfileWrites() }
