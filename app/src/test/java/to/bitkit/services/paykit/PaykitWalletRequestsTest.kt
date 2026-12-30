@@ -7524,28 +7524,49 @@ class PaykitWalletRequestsTest {
         // The request with the ID 7 holds `credited` here, and nothing else does.
         val cases = listOf(
             listOf(copy("7", receipt = "bitcoin"), copy("6", receipt = "first"), copy("4", receipt = "second")) to
-                emptyMap(),
-            listOf(copy("7", receipt = "bitcoin"), copy("6", holding = credited)) to mapOf("6" to credited),
-            listOf(copy("7", receipt = "another transfer"), copy("6", holding = credited)) to mapOf("6" to credited),
+                listOf("7" to null, "4" to null, "6" to null),
+            listOf(copy("7", receipt = "bitcoin"), copy("6", holding = credited)) to
+                listOf("7" to null, "6" to credited),
+            listOf(copy("7", receipt = "another transfer"), copy("6", holding = credited)) to
+                listOf("7" to null, "6" to credited),
             listOf(
                 copy("7", holding = other, isPaid = true),
                 copy("5", holding = other),
                 copy("6", receipt = "first"),
                 copy("4", receipt = "second"),
-            ) to mapOf("7" to credited, "5" to other),
+            ) to listOf("7" to credited, "4" to null, "5" to other, "6" to null),
             // What would replace it goes elsewhere.
             listOf(copy("7", holding = other, isPaid = true), copy("6", receipt = "other")) to
-                mapOf("7" to credited, "6" to other),
+                listOf("7" to credited, "6" to other),
+            // A receipt whose payments can't be read says nothing about what is held.
+            listOf(copy("7", receipt = "unreadable")) to listOf("7" to null),
         )
 
-        cases.forEachIndexed { case, (backup, holds) ->
+        cases.forEachIndexed { case, (backup, expected) ->
             for (backedUp in listOf(backup, backup.reversed())) {
                 orders.save(listOf(holder))
                 repeat(2) {
                     sut.restore(backedUp, wallet)
 
-                    orders.load().forEach { assertEquals(holds[it.id], it.usdtReceived, "case $case: ${it.id}") }
+                    assertEquals(expected, orders.load().map { it.id to it.usdtReceived }, "case $case")
                 }
+            }
+        }
+    }
+
+    @Test
+    fun `a restore keeps both of two requests with the same terms, whichever comes first`() = runTest {
+        val here = PaykitSentRequest("here", PAYER, 1_500uL, "coffee", 0L, invoice = "lnbc")
+        val own = here.copy(requestHash = HASH.toHex(), status = PaykitSentRequest.Status.REQUESTED)
+        val twin = own.copy(id = "twin", requestHash = OTHER_HASH.toHex(), status = PaykitSentRequest.Status.PAID)
+
+        for (backedUp in listOf(listOf(own, twin), listOf(twin, own))) {
+            orders.save(listOf(here))
+            repeat(2) {
+                sut.restore(backedUp, wallet)
+
+                val kept = orders.load().map { it.id to it.requestHash }
+                assertEquals(listOf("here" to own.requestHash, "twin" to twin.requestHash), kept)
             }
         }
     }

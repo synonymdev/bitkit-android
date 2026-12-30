@@ -70,9 +70,15 @@ class PaykitReceipts internal constructor(
     val statuses: Flow<Map<String, PaykitReceiptStatus>> = flow {
         emitAll(
             state.map { receipts ->
-                receipts.filter { it.status != PaykitReceiptStatus.UNKNOWN }
-                    .flatMap { receipt -> receipt.payments.map { it to receipt.status } }
-                    .toMap()
+                val statuses = mutableMapOf<String, PaykitReceiptStatus>()
+                for (receipt in receipts.filter { it.status != PaykitReceiptStatus.UNKNOWN }) {
+                    for (payment in receipt.payments) {
+                        // One that was sent stays so beside a receipt still on its way.
+                        val isSent = statuses[payment] == PaykitReceiptStatus.SENT
+                        if (!isSent || receipt.status != PaykitReceiptStatus.SENDING) statuses[payment] = receipt.status
+                    }
+                }
+                statuses.toMap()
             }
         )
     }

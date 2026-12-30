@@ -90,6 +90,7 @@ class PaykitReceiptsTest {
         sut.add("second", listOf("x", "y"))
 
         assertEquals(PaykitReceiptStatus.SENDING, sut.status("y"))
+        assertEquals(PaykitReceiptStatus.SENT, sut.status("x"))
     }
 
     @Test

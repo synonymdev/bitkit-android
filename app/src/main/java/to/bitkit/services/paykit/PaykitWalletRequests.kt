@@ -3375,27 +3375,41 @@ class PaykitWalletRequests internal constructor(
         return orders.toMutableList().also { it[index] = it[index].filledFrom(backedUp) }
     }
 
+    // Those that match one here by ID or hash go first: one matched by its terms could otherwise take that one's place.
+    private fun merged(backedUp: List<PaykitSentRequest>, orders: List<PaykitSentRequest>): List<PaykitSentRequest> {
+        val (known, others) = backedUp.sortedWith(compareBy({ it.requestHash ?: it.id }, { it.id }))
+            .partition { copy ->
+                orders.any { it.id == copy.id || copy.requestHash != null && it.requestHash == copy.requestHash }
+            }
+        return (known + others).fold(orders, ::withCopy)
+    }
+
     // All but the USDT transfers is merged first, which nothing else depends on. Then each transfer goes to one request
     // and each request gets one, in an order that doesn't depend on that of the copies, and none that the request's own
-    // receipt doesn't name. [known] has the transfers as they were before the merge. Unread receipts name none.
+    // receipt doesn't name. One whose payments can't be read takes a transfer only from who has that same receipt.
+    // [known] has the transfers as they were before the merge.
     private fun settled(
         backedUp: List<PaykitSentRequest>,
         orders: List<PaykitSentRequest>,
         known: List<PaykitUsdtReceived>,
     ): List<PaykitSentRequest> {
-        val result = backedUp.map { it.copy(usdtReceived = null) }
-            .fold(orders.map { it.copy(usdtReceived = null) }, ::withCopy)
-            .toMutableList()
+        val result = merged(
+            backedUp.map { it.copy(usdtReceived = null) },
+            orders.map { it.copy(usdtReceived = null) },
+        ).toMutableList()
         val transfers = known.associateBy { it.transfer.lowercase() }
         if (transfers.isEmpty()) return result
         val payments = receipts.paymentsByMessage()
         fun namedBy(order: PaykitSentRequest) = order.receiptMsgId?.let(payments::get).orEmpty()
         val namings = result.flatMap { namedBy(it).distinct() }.groupingBy { it }.eachCount()
         val given = mutableSetOf<String>()
-        fun give(transfer: PaykitUsdtReceived?, index: Int) {
+        // [source] is the receipt of the request or copy that has the transfer.
+        fun give(transfer: PaykitUsdtReceived?, index: Int, source: String? = null) {
             val id = transfer?.transfer?.lowercase() ?: return
             val named = namedBy(result[index])
-            if (result[index].usdtReceived != null || id in given || named.isNotEmpty() && id !in named) return
+            val receipt = result[index].receiptMsgId
+            val mayShow = id in named || named.isEmpty() && (receipt == null || receipt == source)
+            if (result[index].usdtReceived != null || id in given || !mayShow) return
             result[index] = result[index].copy(usdtReceived = transfer)
             given += id
         }
@@ -3415,10 +3429,9 @@ class PaykitWalletRequests internal constructor(
             val isReplaced = (namings[id] ?: 0) < 2 && !order.isPaid() && copies.any { (at, copy) ->
                 at == index && copy.isPaid() && copy.usdtReceived?.let { it.transfer.lowercase() != id } == true
             }
-            if (!isReplaced) give(held, index)
+            if (!isReplaced) give(held, index, order.receiptMsgId)
         }
-        // Then what the backup holds, a request with a receipt first and then one that a copy knows is paid. A receipt
-        // that doesn't name the transfer takes it from a copy with the same receipt only.
+        // Then what the backup holds, a request with a receipt first and then one that a copy knows is paid.
         copies.sortedWith(
             compareBy<Pair<Int, PaykitSentRequest>>(
                 { result[it.first].receiptMsgId == null },
@@ -3426,15 +3439,9 @@ class PaykitWalletRequests internal constructor(
                 { result[it.first].requestHash ?: result[it.first].id },
                 { it.second.usdtReceived?.transfer.orEmpty() },
             )
-        ).forEach { (index, copy) ->
-            val receipted = result[index]
-            val id = copy.usdtReceived?.transfer?.lowercase()
-            val mayTake = receipted.receiptMsgId == null || receipted.receiptMsgId == copy.receiptMsgId ||
-                id in namedBy(receipted)
-            if (mayTake) give(copy.usdtReceived, index)
-        }
+        ).forEach { (index, copy) -> give(copy.usdtReceived, index, copy.receiptMsgId) }
         // One that was to be replaced stays after all, when the one replacing it went to another request.
-        orders.forEachIndexed { index, order -> give(order.usdtReceived, index) }
+        orders.forEachIndexed { index, order -> give(order.usdtReceived, index, order.receiptMsgId) }
         return result
     }
 
