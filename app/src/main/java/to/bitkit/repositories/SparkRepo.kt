@@ -301,14 +301,28 @@ class SparkRepo @Inject constructor(
     private val _state = MutableStateFlow(SparkState(isSupported = sparkService.isSupported))
     val state: StateFlow<SparkState> = _state.asStateFlow()
 
-    /** A sync that is over once Spark finished one no earlier than [atSecs], see [expectSync]. */
+    /**
+     * What [expectSync] waits for: over once Spark finished a sync that surely began later. Spark tells only the second
+     * a sync began in, so one of the second [atSecs] can be older.
+     */
     private class ExpectedSync(val atSecs: ULong) {
         @Volatile
         var isOver = false
+
+        /** When the last sync before Spark connected for this began, 0 for none. Null unless it connected since. */
+        @Volatile
+        var syncedBeforeConnect: ULong? = null
+
+        fun isMetBy(syncedAt: ULong): Boolean =
+            syncedAt > atSecs || syncedBeforeConnect.let { it != null && it != syncedAt }
     }
 
     @Volatile
     private var expectedSync = ExpectedSync(atSecs = 0uL)
+
+    /** The transaction and output of each deposit that Spark listed as unclaimed in the last read shown. */
+    @Volatile
+    private var unclaimedOutputs = emptySet<Pair<String, UInt>>()
 
     private val _nodeEvents = MutableSharedFlow<Event>(extraBufferCapacity = 64)
     val nodeEvents: SharedFlow<Event> = _nodeEvents.asSharedFlow()
@@ -336,8 +350,9 @@ class SparkRepo @Inject constructor(
     val walletWiped: SharedFlow<Int> = _walletWiped.asSharedFlow()
 
     /**
-     * The app starts, comes back or connects Spark again. What Spark read before can have changed meanwhile, so it no
-     * longer counts as current until Spark synced once more, see [SparkState.isBalanceCurrent].
+     * The app starts, comes back or connects Spark again, or Spark claimed a deposit. What Spark read before can have
+     * changed, so it no longer counts as current until a sync that began after this, see
+     * [SparkState.isBalanceCurrent].
      */
     fun expectSync() {
         expectedSync = ExpectedSync(clock.now().epochSeconds.toULong())
@@ -360,24 +375,50 @@ class SparkRepo @Inject constructor(
             restoreSentDeposits()
             val isExiting = exitStore(walletIndex).isActive()
             _state.update { it.copy(isExiting = isExiting) }
-            val connected = sparkService.connect(walletIndex, isExiting)
+            val connected = connect(walletIndex, isExiting)
             importRestoredExitState(walletIndex)
-            // The SDK starts syncing inside build(), before the listener exists, so its first Synced can be missed. A
-            // sync that never reached Spark still returns, so only one that did may drop an unlisted withdrawal.
-            val synced = runSuspendCatching { sparkService.syncWallet() }
-                .onFailure { Logger.warn("Failed to sync Spark after connecting", it, context = TAG) }
-                .isSuccess && keepSync()
+            val synced = syncAfterConnecting()
             if (connected) _exitStateGeneration.update { it + 1 }
             refresh()
             // Only a full sync settles a pending withdrawal journal, so the sync runs until the journal clears. Only a
             // sync that saved every write marks the activities synced, so a failed write is redone on the next start.
             if (!hasSyncedActivities || cacheStore.data.first().pendingSparkWithdrawal != null) {
-                if (syncActivities(settleJournal = synced)) hasSyncedActivities = true
+                val walletGeneration = connectionRecovery.currentGeneration()
+                val isSaved = syncActivities(settleJournal = synced)
+                if (isSaved && connectionRecovery.isCurrentGeneration(walletGeneration)) hasSyncedActivities = true
             }
         }.onFailure {
             Logger.error("Failed to start Spark wallet", it, context = TAG)
             _state.update { it.copy(hasStartFailed = true) }
         }
+    }
+
+    private suspend fun connect(walletIndex: Int, isExiting: Boolean): Boolean {
+        val expected = expectedSync
+        if (!sparkService.connect(walletIndex, isExiting)) return false
+        runSuspendCatching { expected.syncedBeforeConnect = sparkService.getInfo().lastSyncedAt ?: 0uL }
+            .onFailure { Logger.warn("Failed to read Spark's last sync", it, context = TAG) }
+        return true
+    }
+
+    /**
+     * The SDK starts syncing inside build(), before the listener exists, so its first Synced can be missed. A sync that
+     * never reached Spark still returns, so only one that did, for which this is true, may drop an unlisted withdrawal.
+     */
+    private suspend fun syncAfterConnecting(): Boolean {
+        // Spark begins the sync only once asked, also while another one runs.
+        val expected = expectedSync
+        val hasSynced = runSuspendCatching { sparkService.syncWallet() }
+            .onFailure { Logger.warn("Failed to sync Spark after connecting", it, context = TAG) }
+            .isSuccess && keepSync()
+        if (hasSynced) expected.isOver = true
+        return hasSynced
+    }
+
+    /** Asks for the sync that [expectSync] waits for, so the balance is soon current again. Nothing waits for it. */
+    private fun syncAfterClaim() {
+        expectSync()
+        scope.launch { if (syncAfterConnecting()) refreshState() }
     }
 
     /** Holds Spark's start off for the whole wallet wipe. */
@@ -403,6 +444,7 @@ class SparkRepo @Inject constructor(
         keptBeforeExit = null
         withdrewAllAtSecs = null
         broadcastDeposits.clear()
+        unclaimedOutputs = emptySet()
         sendsRecordedWithoutFee.clear()
         unsavedPayments.clear()
         toldPaid.clear()
@@ -443,8 +485,10 @@ class SparkRepo @Inject constructor(
             onOptimizationCutShort()
             sparkService.disconnect()
             expectSync()
-            sparkService.connect(walletIndex, isExiting)
+            connect(walletIndex, isExiting)
             isLostForExit = false
+            // The new connection's first Synced can be missed. Nothing has to wait for this one.
+            if (!isExiting) scope.launch { if (syncAfterConnecting()) refreshState() }
             refresh()
         }.onFailure {
             Logger.error("Failed to reconnect Spark with exit '$isExiting'", it, context = TAG)
@@ -465,7 +509,7 @@ class SparkRepo @Inject constructor(
         if (!isLostForExit || sparkService.isConnected) return@withContext
         runSuspendCatching {
             expectSync()
-            sparkService.connect(walletIndex, _state.value.isExiting)
+            connect(walletIndex, _state.value.isExiting)
             isLostForExit = false
             refresh()
         }.onFailure { Logger.warn("Failed to connect Spark again for the exit", it, context = TAG) }
@@ -1148,10 +1192,14 @@ class SparkRepo @Inject constructor(
 
     /** Keeps that Spark synced, for the reads after it. False when its last sync didn't reach it. */
     private suspend fun keepSync(): Boolean {
+        val walletGeneration = connectionRecovery.currentGeneration()
         val expected = expectedSync
         val syncedAt = lastSyncedAt() ?: return false
-        if (syncedAt >= expected.atSecs) expected.isOver = true
-        _state.update { it.copy(hasSynced = true) }
+        if (expected.isMetBy(syncedAt)) expected.isOver = true
+        _state.update {
+            if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@update it
+            it.copy(hasSynced = true)
+        }
         return true
     }
 
@@ -1381,6 +1429,7 @@ class SparkRepo @Inject constructor(
             .recoverCatching { if (it is SdkException.DepositClaimInProgress) SparkEarlyClaim.Claimed else throw it }
             .onSuccess {
                 Logger.info("Early claim of Spark deposit '${offer.txid}': '$it'", context = TAG)
+                if (it == SparkEarlyClaim.Claimed) syncAfterClaim()
                 runSuspendCatching { refresh() }
                     .onFailure { Logger.warn("Failed to refresh Spark state", it, context = TAG) }
             }
@@ -2213,14 +2262,18 @@ class SparkRepo @Inject constructor(
     }
 
     private suspend fun readState() {
+        // Before the first read, so that nothing of a wallet wiped meanwhile is shown after its wipe.
+        val walletGeneration = connectionRecovery.currentGeneration()
         // Looked up first, as a sync that ends during this read may not be in what it reads.
         val hadSynced = _state.value.hasSynced
         val syncBefore = expectedSync.takeIf { it.isOver }
         val info = sparkService.getInfo()
         info.lastSyncError?.let { logSyncError("Failed to sync Spark, balances may be stale", it) }
         val unclaimed = sparkService.listUnclaimedDeposits()
-        val walletGeneration = connectionRecovery.currentGeneration()
         val payments = listPayments()
+        // The balance and the payments have to be of the same moment.
+        val isBalanceCurrent = syncBefore != null && info.lastSyncError == null &&
+            runSuspendCatching { sparkService.getInfo() }.getOrNull()?.balanceSats == info.balanceSats
         bestEffort("keep Spark's withdrawals") { keepWithdrawals(payments, walletGeneration) }
         val claimedPayments = payments
             .filter { it.method == PaymentMethod.DEPOSIT && it.status == PaymentStatus.COMPLETED }
@@ -2245,6 +2298,9 @@ class SparkRepo @Inject constructor(
             .map { SparkDeposit(txid = it.txid, amountSats = it.amountSats, isClaimed = false) }
         (pending + claimed).forEach { broadcastDeposits.remove(it.txid) }
         dropReplacedSentDeposits(listed = (pending + claimed).mapTo(mutableSetOf()) { it.txid.lowercase() })
+        // Spark claimed a deposit that it no longer lists, also when it hasn't told of that yet.
+        val listedOutputs = unclaimed.mapTo(mutableSetOf()) { it.txid.lowercase() to it.vout }
+        val isDepositGone = (unclaimedOutputs - listedOutputs - claimedOutputs).isNotEmpty()
         // The open journal's withdrawal pays a contact, also before its send activity is written.
         val journal = cacheStore.data.first().pendingSparkWithdrawal
         val transfers = payments.filterNot { journal?.matches(it) == true }.toWithdrawals()
@@ -2258,12 +2314,13 @@ class SparkRepo @Inject constructor(
         }
         val isStale = withdrawalFailedAtSecs != null || info.lastSyncError != null
         _state.update {
+            if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return@update it
             it.copy(
                 // A refresh that read an SDK disconnected meanwhile leaves the readiness its reconnect set.
                 isReady = sparkService.isConnected || it.isReady,
                 hasReadState = true,
                 hasReadSinceSync = hadSynced && it.hasSynced,
-                isBalanceCurrent = syncBefore === expectedSync && info.lastSyncError == null,
+                isBalanceCurrent = isBalanceCurrent && syncBefore === expectedSync && !isDepositGone,
                 balanceSats = info.balanceSats,
                 // An exit moves the balance to savings, so a zero read during one keeps nothing.
                 keptBalanceSats = it.shownBalanceSats.takeIf { kept ->
@@ -2275,7 +2332,20 @@ class SparkRepo @Inject constructor(
                 recoverableFundsSats = info.recoverableFundsSats,
             ).withBroadcastDeposits()
         }
+        if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return
+        unclaimedOutputs = listedOutputs
+        if (isDepositGone && syncBefore != null) syncAfterClaim()
         markClaimedDeposits(claimed)
+        recordUnsaved(payments, walletGeneration)
+        // Off the refresh, so a slow Electrum server never holds a send that waits for it.
+        scope.launch { confirmMinedPayouts(payments) }
+        markTransfers(payments)
+        // After the first refresh that worked, as Spark's list then drops the deposits it claimed meanwhile.
+        resumeSentDeposits()
+    }
+
+    /** Records the [payments] whose activity wasn't saved yet, or was saved without its fee. */
+    private suspend fun recordUnsaved(payments: List<Payment>, walletGeneration: Long?) {
         // An own failure a write didn't save before a restart is kept in the cache, not in this process's list.
         val unsavedOwnFailures = cacheStore.data.first().sparkUnsavedOwnFailures
         val deciding = payments.decidingRows()
@@ -2289,12 +2359,7 @@ class SparkRepo @Inject constructor(
                 it.id in unsavedPayments || it.id in unsavedOwnFailures ||
                     (it.id in sendsRecordedWithoutFee && it.fees.toLong() > 0)
             }
-            .forEach { recordActivity(it) }
-        // Off the refresh, so a slow Electrum server never holds a send that waits for it.
-        scope.launch { confirmMinedPayouts(payments) }
-        markTransfers(payments)
-        // After the first refresh that worked, as Spark's list then drops the deposits it claimed meanwhile.
-        resumeSentDeposits()
+            .forEach { if (connectionRecovery.isCurrentGeneration(walletGeneration)) recordActivity(it) }
     }
 
     // A sent deposit Spark doesn't list whose funding a fee bump replaced or the mempool dropped leaves the banner and
@@ -2876,9 +2941,9 @@ class SparkRepo @Inject constructor(
 
     /**
      * Records Spark's payments as activity, returning whether all were saved, so a failed write leaves the sync to
-     * redo. With [settleJournal], after a sync that just succeeded, a journaled withdrawal the list still lacks never
-     * sent, unless it is still being sent in this process or no sync succeeded since [UNLISTED_WITHDRAWAL_GRACE]
-     * passed.
+     * redo. Once the wallet is wiped, nothing more of the list is recorded or settled. With [settleJournal], after a
+     * sync that just succeeded, a journaled withdrawal the list still lacks never sent, unless it is still being sent
+     * in this process or no sync succeeded since [UNLISTED_WITHDRAWAL_GRACE] passed.
      */
     private suspend fun syncActivities(settleJournal: Boolean): Boolean {
         // Read after the records, as a send counts as in flight before it is recorded, so one of the two shows it.
@@ -2899,7 +2964,9 @@ class SparkRepo @Inject constructor(
         val walletGeneration = connectionRecovery.currentGeneration()
         val payments = listPayments()
         if (isSynced) seedSendHashes(payments, walletGeneration)
-        val isSaved = payments.decidingRows().map { recordActivity(it) }.all { it }
+        val isSaved = payments.decidingRows()
+            .map { connectionRecovery.isCurrentGeneration(walletGeneration) && recordActivity(it) }.all { it }
+        if (!connectionRecovery.isCurrentGeneration(walletGeneration)) return false
         // A held send that this list shows settled, as by its own failure, ends here, so its hold never waits on
         // another read of Spark's list.
         if (isSynced) {
@@ -3034,7 +3101,10 @@ class SparkRepo @Inject constructor(
                 )
                 is SdkEvent.NewDeposits -> refresh()
                 is SdkEvent.UnilateralExitStateChanged -> _exitStateGeneration.update { it + 1 }
-                is SdkEvent.ClaimedDeposits -> refresh()
+                is SdkEvent.ClaimedDeposits -> {
+                    syncAfterClaim()
+                    refresh()
+                }
                 is SdkEvent.AutoOptimization -> onOptimization(event.optimizationEvent)
                 else -> Unit
             }
