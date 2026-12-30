@@ -1230,6 +1230,20 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a comment takes the place of the description hash that a failed try over a channel left`() = test {
+        savePendingComment("thanks")
+        whenever { activityRepo.getActivity(eq("hash"), any()) }
+            .thenReturn(Result.success(Activity.Lightning(storedSend(PaymentState.FAILED, message = "a".repeat(64)))))
+        whenever(sparkService.isConnected).thenReturn(true)
+        createSut().start(0).getOrThrow()
+
+        sparkEvents.emit(SdkEvent.PaymentSucceeded(sentPayment(fees = 2)))
+
+        assertEquals(listOf("thanks"), recordedMessages())
+        assertTrue(cacheData.value.pendingLightningMessages.isEmpty(), "The comment on the activity is still pending")
+    }
+
+    @Test
     fun `a comment stays pending until its send's activity is saved`() = test {
         savePendingComment("thanks")
         whenever { activityRepo.upsertActivity(any()) }
