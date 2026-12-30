@@ -75,6 +75,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitStoreBackupStore
 import to.bitkit.data.backup.PaykitWalletBackupStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.keychain.hasPendingWalletRestore
 import to.bitkit.data.keychain.isWipePendingOrUnreadable
 import to.bitkit.data.keychain.requireWalletRestoreComplete
@@ -308,9 +309,13 @@ class PaykitWalletService @Inject constructor(
         fun isAccountUnknown(error: Throwable): Boolean =
             error is WalletException.Permanent && error.failure.code() == ACCOUNT_UNKNOWN_CODE
 
-        /** Whether [error] kept the wallet closed only because a server couldn't be reached or has to be waited for. */
+        /**
+         * Whether [error] kept the wallet closed only because a server couldn't be reached or has to be waited for, or
+         * because this phone's keychain failed, which tells nothing about the wallet.
+         */
         fun couldNotReach(error: Throwable): Boolean = error is WalletException.RetryLater || hadNoAnswer(error) ||
-            error is RingApprovalUnanswered || error is PaykitStartTooEarly || error.isTemporaryBackupFailure()
+            error is RingApprovalUnanswered || error is PaykitStartTooEarly ||
+            generateSequence(error) { it.cause }.any { it is KeychainError } || error.isTemporaryBackupFailure()
 
         /** Whether the call ended because its server gave no answer in time, so it may have done what it was to do. */
         fun hadNoAnswer(error: Throwable): Boolean =
@@ -918,6 +923,26 @@ class PaykitWalletService @Inject constructor(
         withContext(ioDispatcher) {
             paymentsAvailable && dispatchOrigin != null && settingsStore.isPaykitSwitchOn.first() &&
                 identityKey() != null
+        }
+
+    /**
+     * Whether a wallet may still open with the key Pubky Ring shares for the signed-in identity: payments on, a
+     * Dispatch set, and nothing says that Ring doesn't have the pubky. Unlike with [hasSignerKey], a key that can't be
+     * read now counts, as while Ring is updated.
+     */
+    suspend fun mayGetRingKey(): Boolean =
+        mayGetRingKey(PaykitFeatureFlags.arePaymentsAvailable, Env.paykitDispatchOrigin)
+
+    @VisibleForTesting
+    internal suspend fun mayGetRingKey(paymentsAvailable: Boolean, dispatchOrigin: String?): Boolean =
+        withContext(ioDispatcher) {
+            if (!paymentsAvailable || dispatchOrigin == null || !settingsStore.isPaykitSwitchOn.first()) {
+                return@withContext false
+            }
+            val pubky = runSuspendCatching { ringPubky() }.getOrElse { return@withContext true }
+                ?: return@withContext false
+            sharedPubkyClient.listRingIdentities()
+                .fold({ it.any { PubkyPublicKeyFormat.matches(it, pubky) } }, { it !is RingUnavailableError })
         }
 
     /**

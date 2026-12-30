@@ -156,6 +156,11 @@ class SendConfirmLockTest {
         field.assertTextEquals("Thank")
         assertEquals<List<SendEvent>>(listOf(SendEvent.CommentChange("Thank", session = 1L)), typed)
 
+        // An emoji that doesn't fit whole
+        field.performTextReplacement("abcd😀")
+        field.assertTextEquals("abcd")
+        assertEquals<SendEvent>(SendEvent.CommentChange("abcd", session = 1L), typed.last())
+
         // Typed once the swipe was released
         field.performTextReplacement("Hi")
         field.assertTextEquals("Hi")
