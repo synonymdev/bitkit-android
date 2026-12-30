@@ -169,6 +169,17 @@ class PaykitSubscriptionTest {
     }
 
     @Test
+    fun `a price with a fraction of a sat is shown rounded up and can be accepted`() {
+        val fraction = assertNotNull(request.copy(amount = Amount("btc", "0.000000015")).toSubscription())
+
+        assertEquals(PaykitAmount(PaykitAsset.BTC, 2uL), fraction.amount)
+        assertTrue(fraction.isProposalActionable(Instant.fromEpochMilliseconds(0)))
+        // Lightning goes no further than a thousandth of a sat, and USDT than a millionth.
+        assertNull(request.copy(amount = Amount("btc", "0.000000000001")).toSubscription())
+        assertNull(request.copy(amount = Amount("usdt", "1.0000001")).toSubscription(isUsdtEnabled = true))
+    }
+
+    @Test
     fun `a dollar proposal like Bitkit's own can be accepted while USDT can pay it`() {
         val usd = request.copy(
             amount = Amount("usd", "5"),
