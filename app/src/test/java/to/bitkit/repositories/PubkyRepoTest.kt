@@ -1906,6 +1906,15 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out leaves nothing to decide about its ring sign-in`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        sut.signOut()
+
+        verifyBlocking(settingsStore) { setRingSignInUndecided(false) }
+    }
+
+    @Test
     fun `a session backup restore clears this wallet's deletion record`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         deletedProfile.value = VALID_SELF_KEY

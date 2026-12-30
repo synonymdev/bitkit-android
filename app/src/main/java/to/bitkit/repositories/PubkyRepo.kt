@@ -4672,6 +4672,9 @@ class PubkyRepo @Inject constructor(
             deleteIdentityKeys()
             runSuspendCatching { settingsStore.setPubkyProfileSetupPending(false) }
                 .onFailure { Logger.warn("Failed to clear pending profile setup", it, context = TAG) }
+            // Whatever was left to decide about this sign-in isn't about the next one.
+            runSuspendCatching { settingsStore.setRingSignInUndecided(false) }
+                .onFailure { Logger.warn("Failed to clear an undecided Ring sign-in", it, context = TAG) }
             markDeletion(DeletionMark.TornDown)
             // The choice to share was this identity's: the next one makes its own.
             stopSharingPublicEndpoints()
