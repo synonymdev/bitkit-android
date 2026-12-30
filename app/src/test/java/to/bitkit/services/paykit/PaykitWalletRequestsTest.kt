@@ -7568,6 +7568,7 @@ class PaykitWalletRequestsTest {
         receipts.add("first", listOf(credited.transfer))
         receipts.add("second", listOf(credited.transfer))
         receipts.add("other", listOf(other.transfer))
+        receipts.add("third", listOf("0x12:1"))
         fun copy(
             id: String,
             holding: PaykitUsdtReceived? = null,
@@ -7603,6 +7604,12 @@ class PaykitWalletRequestsTest {
             ) to listOf("7" to credited, "5" to null, "6" to other),
             // A receipt whose payments can't be read says nothing about what is held.
             listOf(copy("7", receipt = "unreadable")) to listOf("7" to null),
+            // A later one claims the replacement too.
+            listOf(
+                copy("7", holding = other, isPaid = true),
+                copy("6", holding = other, isPaid = true),
+                copy("5", holding = credited),
+            ) to listOf("7" to other, "6" to null, "5" to credited),
         )
 
         // Here the request with the ID 6 holds `other` besides.
@@ -7613,6 +7620,15 @@ class PaykitWalletRequestsTest {
             // Two copies of a request, one paid with what another holds.
             listOf(copy("7", holding = other, isPaid = true), copy("7", holding = third)) to
                 listOf("7" to credited, "6" to other),
+            // A receipt gives the other holder another.
+            listOf(
+                copy("6", holding = third, receipt = "third"),
+                copy("7", holding = other, isPaid = true),
+                copy("5", holding = credited),
+            ) to listOf("7" to other, "6" to third, "5" to credited),
+            // Two want the same one.
+            listOf(copy("7", holding = third, isPaid = true), copy("6", holding = third, isPaid = true)) to
+                listOf("7" to credited, "6" to third),
             // Two would swap.
             listOf(copy("7", holding = other, isPaid = true), copy("6", holding = credited, isPaid = true)) to
                 listOf("7" to credited, "6" to other),

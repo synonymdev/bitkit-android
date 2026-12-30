@@ -3455,18 +3455,24 @@ class PaykitWalletRequests internal constructor(
             indexOfCopy(result, copy).takeIf { it >= 0 }?.let { it to copy }
         }
         fun PaykitSentRequest.isPaid() = status == PaykitSentRequest.Status.PAID || paidAtMs != null
-        // Then what a request holds here. A copy that knows it is paid can name the transfer that paid it instead, if
-        // that one is still free and no request holds it here, and unless two receipts name the one held, which then
-        // stays.
-        orders.forEachIndexed { index, order ->
-            val held = order.usdtReceived ?: return@forEachIndexed
-            val id = held.transfer.lowercase()
-            val isReplaced = (namings[id] ?: 0) < 2 && !order.isPaid() && copies.any { (at, copy) ->
-                val other = copy.usdtReceived?.transfer?.lowercase()
-                at == index && copy.isPaid() && other != null && other !in given &&
-                    orders.none { it.usdtReceived?.transfer?.lowercase() == other }
+        // Then what a request holds here. A copy that knows it is paid can name the transfer that paid it instead, unless
+        // two receipts name the one held. That other one is given at once, where it is free and each request that holds it
+        // here got another: only then is the one held let go. In the order of the hashes, not the phone's.
+        orders.indices.sortedBy { orders[it].requestHash ?: orders[it].id }.forEach { index ->
+            val order = orders[index]
+            val held = order.usdtReceived ?: return@forEach
+            if ((namings[held.transfer.lowercase()] ?: 0) < 2 && !order.isPaid()) {
+                copies.filter { (at, copy) -> at == index && copy.isPaid() }
+                    .sortedBy { (_, copy) -> copy.usdtReceived?.transfer?.lowercase().orEmpty() }
+                    .forEach { (_, copy) ->
+                        val other = copy.usdtReceived?.transfer?.lowercase()
+                        val isHeld = orders.indices.any {
+                            orders[it].usdtReceived?.transfer?.lowercase() == other && result[it].usdtReceived == null
+                        }
+                        if (!isHeld) give(copy.usdtReceived, index, copy.receiptMsgId)
+                    }
             }
-            if (!isReplaced) give(held, index, order.receiptMsgId)
+            give(held, index, order.receiptMsgId)
         }
         // Then what the backup holds, a request with a receipt first and then one that a copy knows is paid.
         copies.sortedWith(
@@ -3477,8 +3483,6 @@ class PaykitWalletRequests internal constructor(
                 { it.second.usdtReceived?.transfer.orEmpty() },
             )
         ).forEach { (index, copy) -> give(copy.usdtReceived, index, copy.receiptMsgId) }
-        // One that was to be replaced stays after all, when the one replacing it went to another request.
-        orders.forEachIndexed { index, order -> give(order.usdtReceived, index, order.receiptMsgId) }
         return result
     }
 
