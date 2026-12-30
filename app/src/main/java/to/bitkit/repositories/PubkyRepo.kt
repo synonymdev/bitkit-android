@@ -2640,12 +2640,8 @@ class PubkyRepo @Inject constructor(
         val wasPending = publicKey in pubkyStore.data.first().pubkyAppAvatarPending
         // The form could not show an avatar still to move while the copy was unread, so it stays pending.
         val keepPending = snapshot.profile.image == null && copyUnread && wasPending
-        val pendingAvatar = when {
-            snapshot.profile.image != null -> null
-            paykitAvatar != null -> paykitAvatar
-            keepPending -> stored?.image?.takeIf { it.isPaykitStorage() }
-            else -> null
-        }
+        val keptAvatar = stored?.image?.takeIf { keepPending }
+        val pendingAvatar = pendingAvatar(snapshot.profile.image, paykitAvatar, keptAvatar)
         val avatarPending = pendingAvatar != null || keepPending
         updateStoreWhile(signIn) {
             val keys = it.pubkyAppAvatarPending
@@ -2684,6 +2680,13 @@ class PubkyRepo @Inject constructor(
             tagError = tagError,
             owedCopy = copyData.takeIf { isCopyOwed },
         )
+    }
+
+    // The Bitkit avatar of a profile saved with [image] that is still to be moved to pubky.app.
+    private fun pendingAvatar(image: String?, paykitAvatar: String?, keptAvatar: String?): String? = when {
+        image != null -> null
+        paykitAvatar != null -> paykitAvatar
+        else -> keptAvatar?.takeIf { it.isPaykitStorage() }
     }
 
     private suspend fun launchProfileCopy(copy: PubkyProfileData, signIn: PubkySignIn) {
