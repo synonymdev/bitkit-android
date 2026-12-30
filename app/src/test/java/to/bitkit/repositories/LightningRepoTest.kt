@@ -26,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -160,7 +161,9 @@ import java.io.File
 import java.io.IOException
 import java.math.BigInteger
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -6457,6 +6460,56 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertEquals(2, syncCalls)
         assertNull(sut.lightningState.value.lastSyncError)
+    }
+
+    @Test
+    fun `each run of a sync counts as it begins, and as succeeded only when it did`() = test {
+        // Offline keeps the retry loop from adding runs.
+        whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.DISCONNECTED))
+        startNodeForTesting()
+        val before = sut.syncRuns.value.began
+        assertEquals(LightningRepo.SyncRuns(before, before), sut.syncRuns.value)
+        val ends = List(2) { CompletableDeferred<Unit>() }
+        var calls = 0
+        whenever(lightningService.sync()).doSuspendableAnswer { ends[calls++].await() }
+
+        val syncing = async { sut.sync() }
+        runCurrent()
+        assertEquals(LightningRepo.SyncRuns(before + 1, before), sut.syncRuns.value)
+        // Left to the one in progress, which runs once more for it.
+        sut.sync()
+        assertEquals(LightningRepo.SyncRuns(before + 1, before), sut.syncRuns.value)
+        ends[0].complete(Unit)
+        advanceUntilIdle()
+        assertEquals(LightningRepo.SyncRuns(before + 2, before + 1), sut.syncRuns.value)
+        ends[1].completeExceptionally(RuntimeException("Sync failed"))
+        advanceUntilIdle()
+
+        assertTrue(syncing.await().isFailure)
+        assertEquals(LightningRepo.SyncRuns(before + 2, before + 1), sut.syncRuns.value)
+    }
+
+    @Test
+    fun `a sync requested as another one ends still runs`() = test {
+        startNodeForTesting()
+        val before = sut.syncRuns.value.began
+        val end = CompletableDeferred<Unit>()
+        whenever(lightningService.sync()).doSuspendableAnswer { end.await() }
+        val syncing = async { sut.sync() }
+        runCurrent()
+
+        // Runs as the state says that the sync ended, which is before the next one can begin.
+        var requested: LightningRepo.SyncRun? = null
+        launch(Executor { it.run() }.asCoroutineDispatcher()) {
+            sut.lightningState.first { !it.isSyncingWallet }
+            thread { runBlocking { requested = sut.sync().getOrThrow() } }.join()
+        }
+        end.complete(Unit)
+        syncing.await().getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(LightningRepo.SyncRun.Deferred, requested)
+        assertEquals(LightningRepo.SyncRuns(before + 2, before + 2), sut.syncRuns.value)
     }
 
     @Test
