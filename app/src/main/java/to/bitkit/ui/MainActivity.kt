@@ -315,6 +315,7 @@ class MainActivity : FragmentActivity() {
                 val currentToast by appViewModel.currentToast.collectAsStateWithLifecycle()
                 ToastOverlay(
                     toast = currentToast,
+                    canShow = { canShowWallet || !it.waitsForUnlock },
                     paymentLabel = { payment ->
                         payment.label(paymentUnit.takeIf { canShowWallet }) { key ->
                             appViewModel.namedContact(key)?.name

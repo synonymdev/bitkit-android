@@ -4876,6 +4876,7 @@ class AppViewModel @Inject constructor(
             testTag = testTag,
             interruptible = false,
             replaceKey = replaceKey,
+            waitsForUnlock = true,
         )
         merge(showOnceReadable(toast, signIn, onTold), paykitWalletService.signInId.filter { it != signIn }).first()
     }

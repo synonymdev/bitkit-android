@@ -243,6 +243,7 @@ fun ToastView(
 @Composable
 private fun ToastHost(
     toast: Toast?,
+    canShow: (Toast) -> Boolean,
     paymentLabel: (Toast.EarlierPayment) -> String?,
     hazeState: HazeState,
     onDismiss: () -> Unit,
@@ -259,10 +260,10 @@ private fun ToastHost(
         contentAlignment = Alignment.TopCenter,
         label = "toastAnimation",
     ) {
-        if (it != null) {
+        // Recheck privacy inside the animation, including the message that is fading out.
+        if (it != null && canShow(it)) {
             ToastView(
                 toast = it,
-                // Recheck privacy inside the animation, including the message that is fading out.
                 paymentLabel = it.earlierPayment?.let(paymentLabel),
                 onDismiss = onDismiss,
                 hazeState = hazeState,
@@ -278,6 +279,7 @@ fun ToastOverlay(
     toast: Toast?,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    canShow: (Toast) -> Boolean = { true },
     paymentLabel: (Toast.EarlierPayment) -> String? = { null },
     hazeState: HazeState = rememberHazeState(blurEnabled = true),
     onDragStart: () -> Unit = {},
@@ -289,6 +291,7 @@ fun ToastOverlay(
     ) {
         ToastHost(
             toast = toast,
+            canShow = canShow,
             paymentLabel = paymentLabel,
             hazeState = hazeState,
             onDismiss = onDismiss,
