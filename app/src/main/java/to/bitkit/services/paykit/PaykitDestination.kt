@@ -99,6 +99,6 @@ sealed interface PaykitSubscriptionAcceptance {
 /** The payment a subscription starts with, due once the user accepted it. */
 data class PaykitFirstPayment(
     val request: PaykitIncomingRequest,
-    /** The ways it could go when the user accepted; null when Paykit tells them only after that. */
+    /** The ways the acceptance approved; null when Paykit tells them only after it, or had an earlier one already. */
     val destinations: List<PaykitDestination>? = null,
 )

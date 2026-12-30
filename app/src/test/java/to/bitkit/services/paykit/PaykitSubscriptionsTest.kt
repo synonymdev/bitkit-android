@@ -25,6 +25,7 @@ import org.junit.Test
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
@@ -312,6 +313,30 @@ class PaykitSubscriptionsTest {
     }
 
     @Test
+    fun `a subscription tells of the payment a key names, also once that is paid or past its deadline`() = withDays {
+        val now = (START + 2uL * DAY + DAY / 2uL).toLong()
+        fun subscription(status: RecurringRequestStatus = RecurringRequestStatus.SUBSCRIBED) =
+            incoming(status, listOf(day(1uL)), now, acceptedAtMs = 0L)
+        val open = subscription()
+        fun PaykitIncomingRequest.statusOf(number: ULong) = payment(PaykitIncomingRequest.key(id, day(number)))?.status
+
+        assertEquals(PaykitIncomingRequest.Status.PAYABLE, open.statusOf(0uL))
+        assertEquals(PaykitIncomingRequest.Status.PAID, open.statusOf(1uL))
+        assertNull(open.payment(open.key))
+        assertNull(open.payment("other:${day(1uL).startsAt}"))
+
+        val past = open.copy(duePeriods = emptyList(), periodDeadlineS = 60uL)
+            .payment(PaykitIncomingRequest.key(open.id, day(0uL)))
+        assertEquals(PaykitIncomingRequest.Status.UNAVAILABLE, past?.status)
+        assertEquals((day(0uL).startsAt + 60_000uL).toLong(), past?.expiresAtMs)
+        assertEquals(PaykitIncomingRequest.key(open.id, day(0uL)), past?.key)
+
+        val cancelled = subscription(RecurringRequestStatus.CANCELLED)
+        assertEquals(PaykitIncomingRequest.Status.PAID, cancelled.statusOf(1uL))
+        assertEquals(PaykitIncomingRequest.Status.UNAVAILABLE, cancelled.statusOf(2uL))
+    }
+
+    @Test
     fun `day week month and year are supported but minute and hour are not`() = withDays {
         val now = (START + DAY).toLong()
 
@@ -462,6 +487,33 @@ class PaykitSubscriptionsTest {
             reminders.schedule(listOf(incoming(RecurringRequestStatus.DIVERGENT, emptyList(), now)), now)
 
             verify(workManager, times(PaykitSubscriptionReminders.MAX_REMINDERS)).cancelUniqueWork(any())
+        }
+    }
+
+    @Test
+    fun `a wake takes only the reminders of what ended or was paid, also those an earlier process left`() = withDays {
+        runTest {
+            val later = (START + DAY + 1uL).toLong()
+            val running = incoming(RecurringRequestStatus.SUBSCRIBED, listOf(day(0uL)), later, acceptedAtMs = 0L)
+            fun name(index: ULong) = "paykit-subscription-${running.key}@${day(index).startsAt}"
+            val names = listOf(name(0uL), name(1uL), name(2uL))
+            whenever(workManager.getWorkInfosByTagFlow(PaykitSubscriptionReminders.WORK_TAG)).thenReturn(
+                flowOf(
+                    names.map {
+                        val tags = setOf(PaykitSubscriptionReminders.WORK_TAG, it)
+                        WorkInfo(UUID.randomUUID(), WorkInfo.State.ENQUEUED, tags)
+                    },
+                ),
+            )
+
+            reminders.removeEnded(listOf(running))
+            verify(workManager).cancelUniqueWork(any())
+            verify(workManager).cancelUniqueWork(name(0uL))
+
+            reminders.removeEnded(listOf(incoming(RecurringRequestStatus.CANCELLED, emptyList(), later)))
+            names.forEach { verify(workManager, atLeastOnce()).cancelUniqueWork(it) }
+            verify(workManager, never()).cancelAllWorkByTag(any())
+            verify(workManager, never()).enqueueUniqueWork(any<String>(), any(), any<OneTimeWorkRequest>())
         }
     }
 

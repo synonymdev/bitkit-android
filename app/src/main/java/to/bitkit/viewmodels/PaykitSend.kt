@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Stable
 import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.paykit.Amount
+import com.synonym.paykit.RequestConversion
 import to.bitkit.R
 import to.bitkit.ext.maxSendableSat
 import to.bitkit.ext.minSendableSat
@@ -60,15 +61,16 @@ data class ContactPaymentContext(
 
     /**
      * Whether the way reviewed in [state] costs what the subscription itself said: the amount asked, or as many USDT as
-     * it asks dollars.
+     * it asks dollars where it takes nothing else. Reaching an address from Spending has a fee it said nothing of.
      */
     fun costsAsSubscribed(state: SendUiState): Boolean {
         val way = destination(state) ?: return false
         val asked = request?.amount?.toPaykitAmount() ?: return false
-        if (asked.asset == PaykitAsset.USD) {
-            return way.amount.toPaykitAmount()?.takeIf { it.asset == PaykitAsset.USDT }?.value == asked.value
+        if (state.paykitUsesUsdt) {
+            return request.isSettledInUsdt(asked) && way.amount.toPaykitAmount()?.value == asked.value
         }
-        return request.conversion == null && way.confirmations.none(PaykitDestination::isShownInReview)
+        return asked.asset != PaykitAsset.USD && request.conversion == null && state.spendingOnchain == null &&
+            way.confirmations.none(PaykitDestination::isShownInReview)
     }
 
     /** Whether Paykit was asked for the amount [state] shows, and not only for the ways there are to pay. */
@@ -91,6 +93,14 @@ data class ContactPaymentContext(
 }
 
 private val PaykitDestination.isUsdt: Boolean get() = rail == Rail.USDT
+
+/** Whether the payee takes only USDT for what it [asked]: a price in USDT, or in dollars at a rate it fixed. */
+private fun PaykitIncomingRequest.isSettledInUsdt(asked: PaykitAmount): Boolean =
+    acceptedEndpointIdentifiers == listOf(PaykitUsdtProfile.IDENTIFIER) && when (asked.asset) {
+        PaykitAsset.USDT -> conversion == null
+        PaykitAsset.USD -> conversion is RequestConversion.Fixed
+        PaykitAsset.BTC -> false
+    }
 
 private val SendUiState.usdtUnits: ULong?
     get() = runCatching { PaykitAmount.parseInput(PaykitAsset.USDT, paykitAmount).atomic }.getOrNull()

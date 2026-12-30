@@ -115,6 +115,8 @@ class PaykitAutomaticPayments internal constructor(
      * is open for a push message or a withdrawal alone.
      */
     private val isOpenHere: (NativeWallet) -> Boolean = { it === wallet() },
+    /** Whether the sign-in ended, though its wallet can still be open. */
+    private val hasSignedOut: () -> Boolean = { false },
     private val clock: Clock = Clock.System,
 ) {
     companion object {
@@ -241,6 +243,7 @@ class PaykitAutomaticPayments internal constructor(
         checks = { walletService.get().warnedPayments() },
         contactsNow = { contactLists.get().allowList(it).contacts() },
         isOpenHere = { walletService.get().isOpenHere(it) },
+        hasSignedOut = { walletService.get().hasSignedOut },
     )
 
     private val openRequest = MutableStateFlow<String?>(null)
@@ -254,8 +257,8 @@ class PaykitAutomaticPayments internal constructor(
     // Kept until told: a payment can end while no screen is left to hear of it, and the app still runs.
     private val _events = Channel<PaykitAllowanceEvent>(EVENTS_KEPT, BufferOverflow.DROP_OLDEST)
 
-    /** What the user is told, once and by one listener. */
-    val events: Flow<PaykitAllowanceEvent> = _events.receiveAsFlow()
+    /** What the user is told, once and by one listener. From the end of the sign-in on nobody is told any of it. */
+    val events: Flow<PaykitAllowanceEvent> = _events.receiveAsFlow().filter { !hasSignedOut() }
 
     private val scope = appScope(ioDispatcher, TAG)
 
@@ -436,16 +439,24 @@ class PaykitAutomaticPayments internal constructor(
         return true
     }
 
-    /** A wake cannot promise the user needs to pay while an existing Allowance could cover the request. */
-    suspend fun coveredOnWake(wallet: NativeWallet, incoming: List<PaykitIncomingRequest>): Set<String> {
+    /**
+     * A wake cannot promise the user needs to pay while an existing Allowance could cover the request. [tried] are the
+     * ones a payment was already begun for.
+     */
+    suspend fun coveredOnWake(
+        wallet: NativeWallet,
+        incoming: List<PaykitIncomingRequest>,
+        tried: Set<String> = emptySet(),
+    ): Set<String> {
         if (!isEnabled.first()) return emptySet()
         val kept = journal.read()
         val listed = allowances.listed(wallet)
         check(listed.hasAll) { "Incomplete Allowance list" }
-        val paying = activeWhileEnabled(wallet, listed.entries).orEmpty().filter { kept.isPaying(it) }
+        // Also a new one, which pays from its acceptance on once the app opens.
+        val covering = activeWhileEnabled(wallet, listed.entries).orEmpty().filter { kept.startOf(it) != null }
         val since = enabledAtMs.first()
         return incoming.filter {
-            isUnanswered(it, emptySet(), kept, paying, since, emptyList()) && paying.anyCovers(it, kept)
+            isUnanswered(it, tried, kept, covering, since, emptyList()) && covering.anyCovers(it, kept)
         }.keys
     }
 
@@ -926,7 +937,7 @@ class PaykitAutomaticPayments internal constructor(
             val fitting = (payers + checkedAgain(request, kept, listed)).filter { it.fits(sats) }
             val rest = unanswered.subList(index + 1, unanswered.size)
             requests().noteMoreInPass {
-                rest.any { (next, nextSats) -> !isHeldBack(next) && canPay(next, nextSats, paying, kept) }
+                rest.any { (next, nextSats) -> canPay(next, nextSats, paying, kept) }
             }
             when {
                 payers.isEmpty() -> Unit
@@ -950,13 +961,13 @@ class PaykitAutomaticPayments internal constructor(
         allowances.refresh()
     }
 
-    // Not one the user has open, nor one that waits for the node: nothing has to wait for those.
+    // Not one the user has open, nor one that waits for the node or for another read: nothing has to wait for those.
     private fun canPay(
         request: PaykitIncomingRequest,
         sats: ULong,
         paying: List<PaykitAllowance>,
         kept: PaykitAllowanceState,
-    ): Boolean = canPay(sats) && request.key != openRequest.value &&
+    ): Boolean = canPay(sats) && request.key != openRequest.value && !isHeldBack(request) &&
         (request.key !in awaitingNode || lightning.isNodeRunning()) &&
         paying.any { it.isReadyToPay && it.fits(sats) && kept.covers(it, request) }
 

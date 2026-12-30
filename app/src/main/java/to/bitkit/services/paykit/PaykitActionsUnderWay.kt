@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import android.os.SystemClock
 import dagger.Lazy
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentMapOf
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.services.paykit.PaykitRequestSender.Companion.ANSWER_WAIT
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -30,6 +32,8 @@ import kotlin.coroutines.CoroutineContext
 class PaykitActionsUnderWay(
     /** An action waits for the next read of the feed, see [run]. */
     private val onAwaitsRead: () -> Unit = {},
+    /** Goes on while the phone sleeps. */
+    private val nowMs: () -> Long = SystemClock::elapsedRealtime,
 ) {
     companion object {
         /** How many actions wait for a sheet that is busy to hear of them. */
@@ -75,9 +79,6 @@ class PaykitActionsUnderWay(
         /** See [onAnswered]. */
         var isAnswered = false
 
-        /** See [steps]. */
-        var steps = 0
-
         /** See [tellsUnconfirmed]. */
         var isTold = false
 
@@ -103,6 +104,9 @@ class PaykitActionsUnderWay(
     // Those whose [run] isn't over, also when [feedWasRead] ended the action while [run] still reads the list.
     private val running = mutableMapOf<Subject, Entry>()
 
+    // Kept once an acceptance is over, as the opening of its first payment goes by it too.
+    private val steppedAtMs = mutableMapOf<Subject, Long>()
+
     /** Counts the sign-ins, so that what one began can tell that it is over, see [reset]. */
     @Volatile
     var signIn = 0
@@ -116,13 +120,13 @@ class PaykitActionsUnderWay(
     /** What is under way now, by what it is about. */
     val actions: StateFlow<ImmutableMap<Subject, Action>> = _actions.asStateFlow()
 
-    private val _steps = MutableStateFlow<ImmutableMap<Subject, Int>>(persistentMapOf())
-
     /**
-     * How many steps of each acceptance are over, as [onStep] and [onAnswered] tell. One more says that Paykit's server
-     * answers, however slowly, so whoever waits only for so long waits anew.
+     * When the last acceptance of [subject] began, or its last step was over, as [onStep] and [onAnswered] tell, by
+     * [SystemClock.elapsedRealtime]. A step says that Paykit's server answers, however slowly, so whoever waits only
+     * for [ANSWER_WAIT] waits anew, unless that was up before the step was over. Null for one that wasn't accepted
+     * since the user signed in.
      */
-    val steps: StateFlow<ImmutableMap<Subject, Int>> = _steps.asStateFlow()
+    fun steppedAtMs(subject: Subject): Long? = synchronized(lock) { steppedAtMs[subject] }
 
     /** The subscriptions whose acceptance is under way. */
     fun accepting(): Set<String> = actions.value.filterValues { it == Action.ACCEPT }.keys
@@ -190,13 +194,10 @@ class PaykitActionsUnderWay(
      * Paykit answered the call on [subject], and kept nothing of it to send it later. What is read after that can take
      * long, and the action stays under way until then. Only the call itself says so, from within [run].
      */
-    suspend fun onAnswered(subject: Subject) = report(subject) {
-        it.isAnswered = true
-        it.steps++
-    }
+    suspend fun onAnswered(subject: Subject) = report(subject) { it.isAnswered = true }
 
-    /** A step of the call on [subject] is over, see [steps]. Only the call itself says so, from within [run]. */
-    suspend fun onStep(subject: Subject) = report(subject) { it.steps++ }
+    /** A step of the call on [subject] is over, see [steppedAtMs]. Only the call itself says so, from within [run]. */
+    suspend fun onStep(subject: Subject) = report(subject) {}
 
     /** Whether Paykit accepted [subject], as [onAnswered] says, while that is under way or its lists are still read. */
     fun isAccepted(subject: Subject): Boolean = synchronized(lock) {
@@ -209,7 +210,10 @@ class PaykitActionsUnderWay(
         synchronized(lock) {
             if (running[subject] !== entry) return
             change(entry)
-            publish()
+            val last = steppedAtMs[subject]?.takeIf { entry.action == Action.ACCEPT } ?: return
+            val now = nowMs()
+            // Whoever waits gave up by then, or does so in a moment, as when the phone slept.
+            if (now - last < ANSWER_WAIT.inWholeMilliseconds) steppedAtMs[subject] = now
         }
     }
 
@@ -247,6 +251,7 @@ class PaykitActionsUnderWay(
         signIn++
         entries.clear()
         running.clear()
+        steppedAtMs.clear()
         publish()
     }
 
@@ -254,14 +259,13 @@ class PaykitActionsUnderWay(
         if (subject in entries) return@synchronized false
         entries[subject] = entry
         running[subject] = entry
+        if (entry.action == Action.ACCEPT) steppedAtMs[subject] = nowMs()
         publish()
         true
     }
 
     private fun onRunOver(subject: Subject, entry: Entry) = synchronized(lock) {
-        if (running[subject] !== entry) return@synchronized
-        running -= subject
-        publish()
+        if (running[subject] === entry) running -= subject
     }
 
     private fun isUnderWay(subject: Subject, entry: Entry): Boolean = synchronized(lock) { entries[subject] === entry }
@@ -287,8 +291,6 @@ class PaykitActionsUnderWay(
     }
 
     private fun publish() {
-        val acceptances = (entries + running).filterValues { it.action == Action.ACCEPT }
-        _steps.update { acceptances.mapValues { it.value.steps }.toImmutableMap() }
         _actions.update { entries.mapValues { it.value.action }.toImmutableMap() }
     }
 }
