@@ -148,7 +148,7 @@ class MigrationService internal constructor(
     fun hasRNLdkData() = File(buildRnLdkAccountPath(), "channel_manager.bin").exists()
     fun hasRNMmkvData() = getRnMmkvPath().exists()
 
-    /** Null also for a value that cannot be read. Not for the passphrase, see [LegacyPassphraseUnreadable]. */
+    /** Null also for a value that cannot be read, so not for the passphrase and the PIN. */
     private suspend fun loadStringFromRNKeychain(key: RNKeychainKey): String? =
         runSuspendCatching { rnKeychain.load(key) }
             .onFailure { Logger.error("Failed to read '$key' from the old keychain", it, context = TAG) }
@@ -176,11 +176,14 @@ class MigrationService internal constructor(
 
     /**
      * Imports the PIN when the process died between the words and the PIN. To be called for a wallet that is there
-     * before the migration was checked. A PIN that cannot be stored does not keep the user from the wallet.
+     * before the migration was checked. A PIN that cannot be read or stored does not keep the user from the wallet.
      */
     suspend fun finishInterruptedImport() {
         runSuspendCatching {
-            if (stringPreferencesKey(RN_PIN_IMPORT_OWED_KEY) in rnMigrationStore.data.first()) migratePin()
+            val isOwed = stringPreferencesKey(RN_PIN_IMPORT_OWED_KEY) in rnMigrationStore.data.first()
+            if (!isOwed) return@runSuspendCatching
+            migratePin()
+            rnMigrationStore.edit { it[stringPreferencesKey(RN_MIGRATION_COMPLETED_KEY)] = "true" }
         }.onFailure { Logger.error("Failed to import the PIN of the old app", it, context = TAG) }
     }
 
@@ -218,7 +221,8 @@ class MigrationService internal constructor(
     }
 
     private suspend fun migratePin() {
-        val pin = loadStringFromRNKeychain(RNKeychainKey.PIN)
+        // An error must not pass for an old app without a PIN
+        val pin = rnKeychain.load(RNKeychainKey.PIN)
         if (pin.isNullOrEmpty()) return
 
         if (pin.length != Env.PIN_LENGTH) {

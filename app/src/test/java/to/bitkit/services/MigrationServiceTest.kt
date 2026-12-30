@@ -58,6 +58,8 @@ class MigrationServiceTest : BaseUnitTest() {
     /** An earlier version set it once a node start took the channels of the files. */
     private val channelsTakenKey = stringPreferencesKey("rnLocalChannelDataConsumed")
 
+    private val completedKey = stringPreferencesKey(MigrationService.RN_MIGRATION_COMPLETED_KEY)
+
     @Test
     fun `reset still warns after restart unless an earlier version took the local channels`() = test {
         withLegacyAppData { service, store, keyStore ->
@@ -166,7 +168,7 @@ class MigrationServiceTest : BaseUnitTest() {
         listOf("secret", "", null).forEach { passphrase ->
             clearInvocations(saveWalletSeed)
             givenOldWallet { passphrase }
-            withoutLegacyFiles { it.migrateFromReactNative() }
+            withoutLegacyFiles { service -> service.migrateFromReactNative() }
             verify(saveWalletSeed).saveExisting("old words", passphrase)
         }
     }
@@ -206,7 +208,7 @@ class MigrationServiceTest : BaseUnitTest() {
             Unit
         }
 
-        withoutLegacyFiles { it.migrateFromReactNative() }
+        withoutLegacyFiles { service -> service.migrateFromReactNative() }
 
         verify(saveWalletSeed).saveExisting("old words", null)
     }
@@ -232,13 +234,14 @@ class MigrationServiceTest : BaseUnitTest() {
         // As a death there: nothing after it runs
         whenever { keychain.upsertString(any(), any()) }.thenAnswer { throw CancellationException("died") }
 
-        withoutLegacyFiles { service ->
+        withoutLegacyFiles { service, store ->
             assertFailsWith<CancellationException> { service.migrateFromReactNative() }
             assertFalse(service.isMigrationChecked())
             assertFalse(settings.value.isPinEnabled)
 
             whenever { keychain.upsertString(any(), any()) }.thenReturn(Unit)
             service.finishInterruptedImport()
+            assertEquals("true", store.data.first()[completedKey])
             assertTrue(settings.value.isPinEnabled)
             assertTrue(service.isPinImported.value)
 
@@ -253,7 +256,7 @@ class MigrationServiceTest : BaseUnitTest() {
     fun `a wallet that was not imported gets no PIN of the old app`() = test {
         whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
 
-        withoutLegacyFiles { it.finishInterruptedImport() }
+        withoutLegacyFiles { service -> service.finishInterruptedImport() }
 
         verifyNoInteractions(keychain)
         assertFalse(settings.value.isPinEnabled)
@@ -272,6 +275,25 @@ class MigrationServiceTest : BaseUnitTest() {
             service.finishInterruptedImport()
         }
 
+        assertFalse(settings.value.isPinEnabled)
+    }
+
+    @Test
+    fun `an old PIN that cannot be read is a failed import and not an old app without a PIN`() = test {
+        givenOldWallet { null }
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenAnswer { throw IOException("no key") }
+
+        withoutLegacyFiles { service, store ->
+            assertFailsWith<IOException> { service.migrateFromReactNative() }
+
+            // The words are stored, and the wallet opens without its PIN
+            verify(saveWalletSeed).saveExisting("old words", null)
+            assertTrue(service.isMigrationChecked())
+            assertNull(store.data.first()[completedKey])
+            assertFalse(service.isPinImported.value)
+        }
+
+        verifyNoInteractions(keychain)
         assertFalse(settings.value.isPinEnabled)
     }
 
@@ -366,12 +388,15 @@ class MigrationServiceTest : BaseUnitTest() {
         whenever { bip39Service.validateMnemonic(any()) }.thenReturn(Result.success(Unit))
     }
 
-    private suspend fun withoutLegacyFiles(block: suspend (MigrationService) -> Unit) {
+    private suspend fun withoutLegacyFiles(block: suspend (MigrationService) -> Unit) =
+        withoutLegacyFiles { service, _ -> block(service) }
+
+    private suspend fun withoutLegacyFiles(block: suspend (MigrationService, DataStore<Preferences>) -> Unit) {
         val job = SupervisorJob()
         val file = File(temporaryFolder.root, "rn_migration_${UUID.randomUUID()}.preferences_pb")
         val store = PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) { file }
         try {
-            block(legacyService(store, mock()))
+            block(legacyService(store, mock()), store)
         } finally {
             job.cancelAndJoin()
         }
