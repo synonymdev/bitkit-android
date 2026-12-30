@@ -443,7 +443,11 @@ class PaykitAutomaticPayments internal constructor(
     ): PaykitCoveredOnWake {
         if (!isEnabled.first()) return PaykitCoveredOnWake()
         val kept = journal.read()
-        val listed = PaykitListedAllowances.orNone { allowances.listed(wallet) }
+        val listed = runSuspendCatching { allowances.listed(wallet) }.getOrElse {
+            if (PaykitWalletService.isFromPause(it)) throw it
+            Logger.warn("Failed to read Allowances for a wake: '${PaykitWalletService.describe(it)}'", context = TAG)
+            PaykitListedAllowances(emptyList(), hasAll = false)
+        }
         // Also a new one, which pays from its acceptance on once the app opens.
         val covering = activeWhileEnabled(wallet, listed.entries).orEmpty().filter { kept.startOf(it) != null }
         val since = enabledAtMs.first()

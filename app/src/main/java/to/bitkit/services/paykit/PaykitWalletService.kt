@@ -1571,14 +1571,10 @@ class PaykitWalletService @Inject constructor(
      * read.
      */
     suspend fun offersOnWake(wallet: NativeWallet): PaykitWakeOffers? = runSuspendCatching {
-        // Each kind is told also while the other can't be read.
-        val recurring = runSuspendCatching { wallet.recurringRequests().whole(wallet) }.getOrElse {
-            if (isFromPause(it)) throw it
-            Logger.warn("Failed to read subscriptions for a wake: '${describe(it)}'", context = TAG)
-            null
-        }
+        val recurring = kindOnWake("subscriptions") { wallet.recurringRequests().whole(wallet) }
         val listed = PaykitListedAllowances.whileOn({ settingsStore.areAllowancesEnabled.first() }) {
-            PaykitListedAllowances.orNone { allowances.get().listed(wallet) }
+            kindOnWake("Allowances") { allowances.get().listed(wallet) }
+                ?: PaykitListedAllowances(emptyList(), hasAll = false)
         }
         val blocked = blockedOn(wallet)
         val nowMs = nowMillis()
@@ -1599,6 +1595,15 @@ class PaykitWalletService @Inject constructor(
             hasAll = subscriptions.isWhole && listed?.hasAll != false,
         )
     }.onFailure { Logger.warn("Failed to read offers for a wake: '${describe(it)}'", context = TAG) }.getOrNull()
+
+    // Null when it fails or takes too long, as the other kind is told all the same. A pause still ends both.
+    private suspend fun <T> kindOnWake(name: String, read: suspend () -> T): T? = runSuspendCatching {
+        withTimeoutOrNull(PaykitWakeRead.REST_TIMEOUT) { read() }
+    }.getOrElse {
+        if (isFromPause(it)) throw it
+        Logger.warn("Failed to read $name for a wake: '${describe(it)}'", context = TAG)
+        null
+    }
 
     private suspend fun blockedOn(wallet: NativeWallet): Set<String> =
         wallet.blockedCounterparties().mapNotNullTo(mutableSetOf(), PubkyPublicKeyFormat::fromBytes)

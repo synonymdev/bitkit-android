@@ -15436,8 +15436,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             )
             assertEquals(withoutSubscriptions, sut.offersOnWake(wallet))
             whenever(wallet.recurringRequests()).thenReturn(recurringRequestList(open, *left.toTypedArray()))
-            whenever(allowances.listed(wallet)).thenAnswer { throw PaykitRequestsError.RecordsNotListed() }
+            whenever(allowances.listed(wallet)).doSuspendableAnswer { awaitCancellation() }
             val withoutAllowances = proposals.copy(allowances = unread(PaykitOffer.Kind.ALLOWANCE), hasAll = false)
+            assertEquals(withoutAllowances, sut.offersOnWake(wallet))
+            assertEquals(PaykitWakeRead.REST_TIMEOUT, testScheduler.currentTime.milliseconds)
+            doAnswer { throw PaykitRequestsError.RecordsNotListed() }.whenever(allowances).listed(wallet)
             assertEquals(withoutAllowances, sut.offersOnWake(wallet))
             doAnswer { throw PaykitRequestsError.WalletPaused() }.whenever(allowances).listed(wallet)
             assertNull(sut.offersOnWake(wallet))

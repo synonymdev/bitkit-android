@@ -12,7 +12,6 @@ import com.synonym.paykit.WalletFailure
 import dagger.Lazy
 import kotlinx.serialization.Serializable
 import to.bitkit.data.paykit.PaykitWalletStore
-import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitAllowanceLimits
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -366,8 +365,6 @@ data class PaykitListedAllowances(
     val isWhole: Boolean = hasAll,
 ) {
     companion object {
-        private const val TAG = "PaykitListedAllowances"
-
         /** What [read] lists, null while Allowances are off, also once that comes during the read. */
         suspend fun whileOn(
             areOn: suspend () -> Boolean,
@@ -376,15 +373,6 @@ data class PaykitListedAllowances(
             val listed = if (areOn()) read() else null
             return listed?.takeIf { areOn() }
         }
-
-        /** What [read] lists, or none while it fails, so that the rest of a wake goes on. A pause still ends that. */
-        suspend fun orNone(read: suspend () -> PaykitListedAllowances): PaykitListedAllowances =
-            runSuspendCatching { read() }.getOrElse {
-                if (PaykitWalletService.isFromPause(it)) throw it
-                val description = PaykitWalletService.describe(it)
-                Logger.warn("Failed to read Allowances for a wake: '$description'", context = TAG)
-                PaykitListedAllowances(emptyList(), hasAll = false)
-            }
     }
 }
 

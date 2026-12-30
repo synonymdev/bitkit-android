@@ -57,10 +57,10 @@ data class PaykitWakeRead(
         /** How long a wallet may take to read the message a wake is for. */
         val TIMEOUT = 20.seconds
 
-        /** How long what the requests can be told without may take. */
+        /** How long each read may take that the requests can be told without. */
         val REST_TIMEOUT = 5.seconds
 
-        /** Reads both in time, null without the [requests]. The [offers] never cost those: they get a short while. */
+        /** Reads both in time, null without the [requests]. The [offers] never cost those. */
         suspend fun inTime(
             requests: suspend () -> PaykitWakeRead?,
             offers: suspend () -> PaykitWakeOffers?,
@@ -69,7 +69,7 @@ data class PaykitWakeRead(
             withTimeoutOrNull(TIMEOUT) {
                 val found = requests() ?: return@withTimeoutOrNull
                 read = found
-                read = found.copy(offers = withTimeoutOrNull(REST_TIMEOUT) { offers() })
+                read = found.copy(offers = offers())
             }
             return read
         }

@@ -658,17 +658,14 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     fun `offers that take too long cost no request its notification`() = test {
         openWallet = mock()
         whenever(walletService.offersOnWake(any())).doSuspendableAnswer { awaitCancellation() }
-        for ((seed, readTakes, all) in listOf(
-            Triple(1, 0.seconds, 5.seconds),
-            Triple(2, PaykitWakeRead.TIMEOUT - 1.seconds, PaykitWakeRead.TIMEOUT),
-        )) {
+        for ((seed, readTakes) in listOf(1 to 0.seconds, 2 to PaykitWakeRead.TIMEOUT - 1.seconds)) {
             whenever(walletService.awaitWakeRead()).doSuspendableAnswer { delay(readTakes) }
             listed = listOf(request(seed))
             val startedAtMs = testScheduler.currentTime
 
             assertTrue(sut(WAKE).isFailure)
 
-            assertEquals(all, (testScheduler.currentTime - startedAtMs).milliseconds)
+            assertEquals(PaykitWakeRead.TIMEOUT, (testScheduler.currentTime - startedAtMs).milliseconds)
             assertTrue(request(seed).key in notifications.allNotifications.map(::tapped))
             assertTrue(request(seed).key in notifiedRequests.load(ALICE))
         }
