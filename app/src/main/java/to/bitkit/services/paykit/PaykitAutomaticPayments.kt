@@ -464,8 +464,11 @@ class PaykitAutomaticPayments internal constructor(
             Logger.warn("Failed to read Allowances for a wake: '${PaykitWalletService.describe(it)}'", context = TAG)
             null
         } ?: PaykitListedAllowances(emptyList(), hasAll = false)
-        // Also a new one, which pays from its acceptance on once the app opens.
-        val covering = activeWhileEnabled(wallet, listed.entries).orEmpty().filter { kept.startOf(it) != null }
+        // Also a new one, which pays from its acceptance on once the app opens, unless a look missed something: it
+        // starts anew then and leaves what is there to the user, see [onReading].
+        val hasMissed = missedLook.get() != null || kept.hasMissedLook
+        val covering = activeWhileEnabled(wallet, listed.entries).orEmpty()
+            .filter { kept.startOf(it) != null && !(hasMissed && kept.isNew(it)) }
         val since = enabledAtMs.first()
         val (covered, others) = incoming.partition {
             isUnanswered(it, tried, kept, covering, since, emptyList()) && covering.anyCovers(it, kept)

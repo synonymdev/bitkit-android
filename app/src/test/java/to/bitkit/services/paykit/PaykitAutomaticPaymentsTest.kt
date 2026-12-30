@@ -5237,9 +5237,14 @@ class PaykitAutomaticPaymentsTest {
             report()
         }
         requests.receiveAside(nativeWallet)
+        // So the user is told of it, once every allowance can be read.
+        val incoming = received.map { PaykitIncomingRequest.from(it, PAYEE, nowMs) }
+        val unsure = PaykitCoveredOnWake(mayCover = setOf(checkNotNull(earlier)))
+        assertEquals(unsure, sut.coveredOnWake(nativeWallet, incoming))
+        isListWhole = true
+        assertEquals(PaykitCoveredOnWake(), sut.coveredOnWake(nativeWallet, incoming))
         openWallet = { nativeWallet }
         isOpenAside = false
-        isListWhole = true
         restart()
         assertTrue(journal.read().hasMissedLook)
         sut.onReading(nativeWallet) { false }
