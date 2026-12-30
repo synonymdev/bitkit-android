@@ -1270,6 +1270,8 @@ class AppViewModel @Inject constructor(
      * once the unlocked wallet lists it.
      */
     fun onPaykitNotificationTapped(paymentKey: String) {
+        // It would open again once the user closed it.
+        if ((currentSheet.value as? Sheet.Send)?.request?.key == paymentKey) return
         paymentRequestPresenter.open(paymentKey)
         presentIncomingPaymentRequest()
     }

@@ -10288,6 +10288,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a tapped notification leaves the review it names open, and asks for any other`() = test {
+        sut.setIsAuthenticated(true)
+        val request = paymentRequest(1)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm, request = request))
+        advanceUntilIdle()
+
+        sut.onPaykitNotificationTapped(request.key)
+        verify(paymentRequestPresenter, never()).open(any())
+
+        sut.onPaykitNotificationTapped("other")
+        verify(paymentRequestPresenter).open("other")
+    }
+
+    @Test
     fun `a tapped request that can't be paid any more says why`() = test {
         val request = paymentRequest(1)
         val past = request.copy(expiresAtMs = 1L)
