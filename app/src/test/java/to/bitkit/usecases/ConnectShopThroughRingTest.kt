@@ -344,7 +344,7 @@ class ConnectShopThroughRingTest : BaseUnitTest() {
                 Result.success(BITKIT_LINK.takeUnless { approval.isCompleted })
             }
             sut = createSut(
-                ringSignInRepo = RingSignInRepo(pubkyRepo, walletService, sharedPubkyClient, testDispatcher),
+                ringSignInRepo = RingSignInRepo(pubkyRepo, walletService, sharedPubkyClient, mock(), testDispatcher),
             )
         }
 

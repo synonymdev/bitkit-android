@@ -290,7 +290,8 @@ private fun PaykitIncomingRequest.isPricedFor(endpoint: String): Boolean {
         RequestConversion.PerPeriod -> true
         null -> false
     }
-    return isRated || asset == amount.asset && (sats ?: usdtUnits) != null
+    // A fraction of a sat is shown rounded up, and no more than that is paid.
+    return isRated || asset == amount.asset
 }
 
 /** Null for a one-time request. */
