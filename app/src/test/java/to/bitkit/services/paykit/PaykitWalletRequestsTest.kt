@@ -1514,7 +1514,7 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a wallet is brought up to date by a new read, within the limits of one before a payment`() = runTest {
+    fun `a wallet is brought up to date by a new read to the end, however many it takes`() = runTest {
         val more = receiveReport(more = true)
         val end = receiveReport()
         var nowMs = 1_000L
@@ -1535,8 +1535,27 @@ class PaykitWalletRequestsTest {
         assertEquals(PaykitFeedReadEnd.COMPLETE to 2, reads(more, end, takeMs = 100L))
         assertEquals(PaykitFeedReadEnd.COMPLETE to 1, reads(end, takeMs = 100L), "However fresh the last one is")
         assertEquals(PaykitFeedReadEnd.INCOMPLETE to 1, reads(receiveReport(stopped = true), takeMs = 100L))
-        assertEquals(PaykitFeedReadEnd.MORE to 20, reads(takeMs = 100L))
-        assertEquals(PaykitFeedReadEnd.MORE to 2, reads(takeMs = 15_000L), "The user waits")
+        val many = Array(200) { more } + end
+        assertEquals(PaykitFeedReadEnd.COMPLETE to 201, reads(*many, takeMs = 100L), "A message at a time")
+        assertEquals(PaykitFeedReadEnd.COMPLETE to 3, reads(more, more, end, takeMs = 15_000L))
+    }
+
+    @Test
+    fun `bringing a wallet up to date with a feed that never ends stops at the caller's limit`() = runTest {
+        val sut = createSut(ioDispatcher = StandardTestDispatcher(testScheduler))
+        val more = receiveReport(more = true)
+        var reads = 0
+        whenever(wallet.receive()).doSuspendableAnswer {
+            reads++
+            delay(1.seconds)
+            more
+        }
+
+        assertNull(withTimeoutOrNull(30.seconds) { sut.bringUpToDate(wallet) })
+
+        assertEquals(30, reads)
+        advanceTimeBy(1.minutes)
+        assertEquals(30, reads, "Nobody waits for it any more")
     }
 
     @Test
