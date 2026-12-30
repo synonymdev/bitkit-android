@@ -18292,6 +18292,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             val fee = CompletableDeferred<Result<ULong>>()
             whenever { lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull()) }
                 .doSuspendableAnswer { fee.await() }
+            whenever { lightningRepo.calculateTotalFee(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), any()) }
+                .doSuspendableAnswer { fee.await() }
             clearInvocations(lightningRepo)
 
             openRequest(incomingRequest(), onchainDestination(2_000u))
