@@ -4652,6 +4652,27 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a late channel failure never fails a retry that spark sends while the node is asked`() = test {
+        val onEvent = startNodeAndCaptureEvents()
+        val events = mutableListOf<Event>()
+        backgroundScope.launch { sut.nodeEvents.collect { events += it } }
+        runCurrent()
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.failure(PaymentPendingException("hash")))
+        whenever(lightningService.sentPayment("hash")).doSuspendableAnswer {
+            sut.payInvoice("bolt11", 1_000uL)
+            nodeSend("hash", PaymentStatus.FAILED)
+        }
+
+        onEvent(Event.PaymentFailed("hash", "hash", PaymentFailureReason.UNEXPECTED_ERROR))
+        runCurrent()
+
+        assertTrue(sut.isSparkSend("hash"))
+        assertEquals(emptyList(), events)
+    }
+
+    @Test
     fun `a late channel failure never fails the node's own retry of the invoice`() = test {
         val onEvent = startNodeAndCaptureEvents()
         val events = mutableListOf<Event>()
@@ -4686,6 +4707,18 @@ class LightningRepoTest : BaseUnitTest() {
             assertEquals(status != PaymentStatus.FAILED, sut.canNodeStillPay("h"), "$status")
         }
         assertFalse(sut.canNodeStillPay("other"), "The node never sent it")
+
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.failure(PaymentPendingException("h")))
+        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
+        whenever(lightningService.sentPayment("h")).doSuspendableAnswer {
+            sut.payInvoice("h", 1_000uL)
+            nodeSend("h", PaymentStatus.FAILED)
+        }
+        assertTrue(sut.canNodeStillPay("h"), "Its retry goes out over Spark while the node is asked")
+        assertTrue(sut.isSparkSend("h"))
+        assertFalse(sut.canNodeStillPay("h"), "Spark tells how its own ends")
     }
 
     @Test

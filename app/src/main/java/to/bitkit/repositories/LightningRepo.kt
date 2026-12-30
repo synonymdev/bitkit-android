@@ -888,15 +888,8 @@ class LightningRepo @Inject constructor(
     }
 
     private suspend fun onEvent(event: Event) {
-        // An earlier channel attempt's failure never fails a retry Spark is paying.
-        if (event is Event.PaymentFailed && event.paymentHash?.let { isSparkSend(it) } == true) {
-            Logger.info("Skipped node failure of '${event.paymentHash}', its retry went over Spark", context = TAG)
-            return
-        }
-        // The node records a failure before it tells of it, so a payment it has as pending or paid was tried again.
-        val failedPayment = (event as? Event.PaymentFailed)?.paymentHash?.let { lightningService.sentPayment(it) }
-        if (failedPayment != null && failedPayment.status != PaymentStatus.FAILED) {
-            Logger.info("Skipped node failure of '${failedPayment.id}', the node tried it again", context = TAG)
+        if (event is Event.PaymentFailed && isOfEarlierAttempt(event)) {
+            Logger.info("Skipped node failure of '${event.paymentHash}', it was tried again", context = TAG)
             return
         }
         val observedTxid = when (event) {
@@ -964,6 +957,16 @@ class LightningRepo @Inject constructor(
                 settledReceiveAddress = settledReceiveAddress,
             ),
         )
+    }
+
+    /** Whether a failure that the node tells of is an earlier channel attempt's, which never fails a retry. */
+    private suspend fun isOfEarlierAttempt(event: Event.PaymentFailed): Boolean {
+        val paymentHash = event.paymentHash ?: return false
+        if (isSparkSend(paymentHash)) return true
+        // The node records a failure before it tells of it, so a payment it has as pending or paid was tried again.
+        val status = lightningService.sentPayment(paymentHash)?.status
+        // Spark can send the retry while the node is asked.
+        return status != null && status != PaymentStatus.FAILED || isSparkSend(paymentHash)
     }
 
     private suspend fun onSparkEvent(event: Event) {
@@ -2849,10 +2852,11 @@ class LightningRepo @Inject constructor(
 
     /**
      * Whether the node's last attempt to pay [paymentHash] can still go through, or did, so that a failure it told of
-     * is an earlier attempt's. Also true when the node can't say. Spark tells the end of a payment it sent by itself.
+     * is an earlier attempt's. Also true when the node can't say, or when Spark sends a retry while the node is asked.
+     * Spark tells the end of a payment it sent by itself.
      */
-    suspend fun canNodeStillPay(paymentHash: String): Boolean =
-        isLdkSend(paymentHash) && lightningService.sentPayment(paymentHash)?.status != PaymentStatus.FAILED
+    suspend fun canNodeStillPay(paymentHash: String): Boolean = isLdkSend(paymentHash) &&
+        (lightningService.sentPayment(paymentHash)?.status != PaymentStatus.FAILED || !isLdkSend(paymentHash))
 
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
