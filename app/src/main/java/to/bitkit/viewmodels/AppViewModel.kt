@@ -295,6 +295,7 @@ import to.bitkit.ui.sheets.SendRoute
 import to.bitkit.ui.sheets.hardware.HardwareRoute
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.ALLOWANCE_LIMIT_TOAST
+import to.bitkit.ui.utils.ALLOWANCE_OFFER_TOAST
 import to.bitkit.ui.utils.ALLOWANCE_PAID_TOAST
 import to.bitkit.ui.utils.PAUSED_TOAST
 import to.bitkit.ui.utils.ScreenDeepLinks
@@ -968,7 +969,7 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             // They would tell the next identity.
             paykitAppsRepo.signInEnds.collect {
-                listOf(UNCONFIRMED_TOAST, ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST)
+                listOf(UNCONFIRMED_TOAST, ALLOWANCE_PAID_TOAST, ALLOWANCE_LIMIT_TOAST, ALLOWANCE_OFFER_TOAST)
                     .forEach(toastManager::dismissTagged)
             }
         }
@@ -4580,7 +4581,7 @@ class AppViewModel @Inject constructor(
             type = Toast.ToastType.SUCCESS,
             title = context.getString(R.string.subscriptions__allowance_offer_accepted_title),
             description = description,
-            testTag = "AllowanceOfferAcceptedToast",
+            testTag = ALLOWANCE_OFFER_TOAST,
         )
     }
 
