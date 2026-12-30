@@ -188,6 +188,8 @@ class PaykitWalletRequests internal constructor(
     private val markDeclined: suspend (PaykitIncomingRequest) -> Unit = {},
     /** Changes with each thing Paykit writes, so that one of its calls that takes long is seen to go on. */
     private val storeWrites: StateFlow<Long> = MutableStateFlow(0L),
+    /** Answers from the call on whether the wallet open then still is, also when it opened again since. */
+    private val openCheck: () -> () -> Boolean = { { true } },
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -456,10 +458,22 @@ class PaykitWalletRequests internal constructor(
         leaveToUser = { key, canWrite -> automaticPayments.get().leaveToUser(key, canWrite) },
         markDeclined = { requestPresenter.get().markDeclined(it) },
         storeWrites = store.writes,
+        openCheck = { walletService.get().openCheck() },
     )
 
     /** Whether another phone goes on with the wallet: its requests are shown here, and wait for no answer. */
     val isWalletPaused: Boolean get() = isPaused()
+
+    /**
+     * Answers from now on whether the wallet whose lists are read now is still open, and is still the same one: nothing
+     * tells of the end of a request once it closed. One that is closing already counts as open until it closed.
+     */
+    fun walletCheck(): () -> Boolean {
+        val store = storeVersion.value
+        val isOpen = openCheck()
+        val listed = listedWallet()
+        return { listed != null && listedWallet() === listed && storeVersion.value == store && isOpen() }
+    }
 
     /** Whether a wallet that is closed now still opens for the signed-in identity, so that its lists are to come. */
     suspend fun isWalletExpected(): Boolean = isExpected()
@@ -743,6 +757,9 @@ class PaykitWalletRequests internal constructor(
 
     /** Returns once no request is open to pay and nobody waits for a payment by hand. */
     suspend fun awaitNothingToPay() = awaited.awaitNoneByHandOrOpen()
+
+    /** Whether [awaitNothingToPay] would wait now. */
+    val isSomethingToPay: Boolean get() = awaited.isAnyByHandOrOpen
 
     /** Whether an Allowance is about to pay, so that what asks the wallet and can as well come after it waits. */
     val isAutomaticPaymentFirst: Boolean get() = awaited.isAutomaticFirst
@@ -3350,10 +3367,18 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Adds a backup's [requests] missing here, and to the others what only the backup knows. The feed finds their
-     * records by request hash. [wallet] is the open one, null while none is.
+     * records by request hash. [wallet] is the open one, null while none is. [transfers] is every USDT transfer the
+     * backup has, also one that its own request is left without.
      */
-    fun restore(requests: List<PaykitSentRequest>, wallet: NativeWallet?) {
-        val isChanged = mutateOrders(wallet) { orders -> requests.fold(orders, ::withCopy) }
+    fun restore(
+        requests: List<PaykitSentRequest>,
+        wallet: NativeWallet?,
+        transfers: List<PaykitUsdtReceived> = emptyList(),
+    ) {
+        val isChanged = mutateOrders(wallet) { orders ->
+            val known = transfers + orders.mapNotNull { it.usdtReceived }
+            settleTransfers(requests.fold(orders, ::withCopy), known)
+        }
         if (isChanged) notifyChanged()
     }
 
@@ -3371,6 +3396,26 @@ class PaykitWalletRequests internal constructor(
         val copy = if (isHeld) backedUp.copy(usdtReceived = null) else backedUp
         val others = if (isHeld) orders else orders.map { if (it in holders) it.copy(usdtReceived = null) else it }
         return if (order == null) others + copy else others.map { if (it === order) it.filledFrom(copy) else it }
+    }
+
+    // A transfer that a receipt names belongs to that receipt's request, and every other request without such a receipt
+    // gives it up. [known] has the transfers as they were before the merge. Unread receipts change nothing.
+    private fun settleTransfers(
+        orders: List<PaykitSentRequest>,
+        known: List<PaykitUsdtReceived>,
+    ): List<PaykitSentRequest> {
+        val transfers = known.associateBy { it.transfer.lowercase() }
+        if (transfers.isEmpty()) return orders
+        val payments = receipts.paymentsByMessage()
+        val owned = orders.flatMapTo(mutableSetOf()) { order -> order.receiptMsgId?.let(payments::get).orEmpty() }
+        return orders.map { order ->
+            val named = order.receiptMsgId?.let(payments::get)
+            when {
+                named != null -> order.copy(usdtReceived = named.firstNotNullOfOrNull(transfers::get))
+                order.usdtReceived?.transfer?.lowercase() in owned -> order.copy(usdtReceived = null)
+                else -> order
+            }
+        }
     }
 
     // The other phone can have listed it from Paykit's record, which has the note as it was carried.
@@ -4092,14 +4137,26 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    // It stays with the first request whose proof names it, as one transfer never shows with two. A paid request keeps
-    // what paid it, whatever an older proof names.
+    // It stays with the first request whose proof names it, as one transfer never shows with two, unless only this
+    // one's receipt names it. A paid request keeps what paid it, whatever an older proof names, and takes only the one
+    // its receipt names, which it can lack after a restore.
     private fun keepUncredited(received: PaykitUsdtReceived, hash: String, wallet: NativeWallet): Boolean =
         mutateOrders(wallet) { orders ->
-            if (orders.any { it.usdtReceived?.transfer == received.transfer }) return@mutateOrders orders
+            val order = orders.firstOrNull { it.requestHash == hash } ?: return@mutateOrders orders
+            val payments by lazy { receipts.paymentsByMessage() }
+            fun isNamedByReceipt(of: PaykitSentRequest) =
+                of.receiptMsgId?.let { payments[it]?.contains(received.transfer.lowercase()) } == true
+            val isNamed = isNamedByReceipt(order)
+            val isOpen = order.receiptMsgId == null && order.status != PaykitSentRequest.Status.PAID
+            if (!isNamed && !isOpen) return@mutateOrders orders
+            val holders = orders.filter { it !== order && it.usdtReceived?.transfer == received.transfer }
+            if (holders.any { !isNamed || isNamedByReceipt(it) }) return@mutateOrders orders
             orders.map {
-                val isOpen = it.receiptMsgId == null && it.status != PaykitSentRequest.Status.PAID
-                if (it.requestHash == hash && isOpen) it.copy(usdtReceived = received) else it
+                when {
+                    it === order -> it.copy(usdtReceived = received)
+                    it in holders -> it.copy(usdtReceived = null)
+                    else -> it
+                }
             }
         }
 
@@ -4291,6 +4348,9 @@ class PaykitWalletRequests internal constructor(
             if (isChanged) save(current, changed) { orders.load().any { it.id == order.id } }
         }
     }
+
+    /** Moves on with [expireReads], so what was read while it did may be out of date. */
+    val timesExpired: Long get() = news.get()
 
     /** What was read before may be out of date, so who asks next reads it anew. No list reloads for that. */
     fun expireReads() {

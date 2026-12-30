@@ -11708,23 +11708,48 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a Spark funding tried again makes the balance forget Spark's part before and after`() = test {
+    fun `a Spark funding tried again makes the balance forget Spark's part once it is approved`() = test {
         val funding = OnchainSendAttempt(
-            walletId = WalletScope.default, attemptId = "spark-funding", requestId = null, orderId = null,
-            address = "bcrt1qspark", amountSats = 50_000uL, isMaxAmount = false,
-            feeRateSatsPerVByte = 1uL, isTransfer = true, channelId = null, tags = emptyList(),
+            walletId = WalletScope.default,
+            attemptId = "spark-funding",
+            requestId = null,
+            orderId = null,
+            address = "bcrt1qspark",
+            amountSats = 50_000uL,
+            isMaxAmount = false,
+            feeRateSatsPerVByte = 1uL,
+            isTransfer = true,
+            channelId = null,
+            tags = emptyList(),
             evidence = OnchainSendEvidence.Unknown,
         )
+        val receipt = to.bitkit.repositories.OnchainPreparedReceipt(
+            txid = "ab".repeat(32),
+            inputs = emptyList(),
+            address = funding.address,
+            amountSats = funding.amountSats,
+            feeRateSatsPerVByte = 2uL,
+            miningFeeSats = 600uL,
+        )
+        whenever(currencyRepo.convertSatsToFiat(any(), anyOrNull()))
+            .thenReturn(Result.failure(Exception("USD unavailable")))
         whenever(lightningRepo.retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any()))
-            .doSuspendableAnswer { throw CancellationException("The screen closed") }
+            .doSuspendableAnswer { invocation ->
+                invocation.getArgument<suspend (to.bitkit.repositories.OnchainPreparedReceipt) -> Unit>(4)(receipt)
+                invocation.getArgument<suspend (OnchainSendAttempt) -> Unit>(5)(funding)
+                // By now it is dispatched.
+                verify(walletRepo).beginSparkMove()
+                verify(walletRepo, never()).endSparkMove()
+                throw CancellationException("The screen closed")
+            }
+
+        assertFailsWith<CancellationException> {
+            sut.retryOriginalOnchainSend(funding, 2uL) { _, _ -> throw CancellationException("Not approved") }
+        }
+        verify(walletRepo, never()).beginSparkMove()
 
         assertFailsWith<CancellationException> { sut.retryOriginalOnchainSend(funding, 2uL) }
-
-        inOrder(walletRepo, lightningRepo) {
-            verify(walletRepo).forgetSparkSplit()
-            verify(lightningRepo).retryOriginalOnchainSend(any(), any(), any(), anyOrNull(), any(), any())
-            verify(walletRepo).forgetSparkSplit()
-        }
+        verify(walletRepo).endSparkMove()
     }
 
     @Test
@@ -11751,7 +11776,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(sparkExitRepo.authorizePayAgain(any())).thenThrow(IllegalStateException("funded"))
         assertTrue(sut.retryOriginalOnchainSend(original, 2uL).isFailure)
         assertEquals(1, dispatched, "Paid again once the exit no longer asked")
-        verify(walletRepo, never()).forgetSparkSplit()
+        verify(walletRepo, never()).beginSparkMove()
     }
 
     @Test
@@ -19438,6 +19463,37 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             comment = "Thank",
         )
         verifyBlocking(paykitRequests) { pay(argThat { id == request.id }, eq(plan), eq(destination), any()) }
+    }
+
+    @Test
+    fun `a request for a fraction of a sat goes by the exact limits of its lnurl`() = test {
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description)).thenReturn("Min {amount}")
+        whenever(formatMoneyValue(501uL)).thenReturn("501")
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        val price = Amount("btc", "0.000005005")
+        for ((data, toast) in listOf(
+            lnurlWithin(minSendable = 1_000u, maxSendable = 500_499u) to "LnurlPayAmountTooHighToast",
+            lnurlWithin(minSendable = 500_501u, maxSendable = 900_000u) to "LnurlPayAmountTooLowToast",
+            lnurlWithin(minSendable = 500_500u, maxSendable = 500_500u) to null,
+        )) {
+            whenever(coreService.decode(data.uri)).thenReturn(Scanner.LnurlPay(data))
+            val destination = paykitDestination(PaykitBitcoin.LIGHTNING_LNURL, data.uri, price)
+            clearInvocations(toastManager)
+            openRequest(incomingRequest(price), destination)
+
+            if (toast != null) {
+                verify(toastManager).enqueue(check { assertEquals(toast, it.testTag) })
+                sut.hideSheet()
+                advanceUntilIdle()
+                continue
+            }
+            verify(toastManager, never()).enqueue(any())
+            assertEquals(501uL, sut.sendUiState.value.amount)
+            stubPaid(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")
+            confirmCurrentPayment()
+            verifyBlocking(paykitRequests) { pay(any(), any(), eq(destination), any()) }
+        }
     }
 
     @Test

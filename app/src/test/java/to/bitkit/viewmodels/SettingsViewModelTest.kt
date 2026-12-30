@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -29,6 +30,7 @@ import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -38,6 +40,8 @@ class SettingsViewModelTest : BaseUnitTest() {
     private val context = mock<Context>()
     private val settingsStore = mock<SettingsStore>()
     private val pubkyRepo = mock<PubkyRepo>()
+    private val isSignInUndecided = MutableStateFlow(false)
+    private val isProfileSetupPending = MutableStateFlow(false)
     private val widgetsStore = mock<WidgetsStore>()
     private val widgetsRepo = mock<WidgetsRepo>()
     private val usdtEnabled = MutableStateFlow(false)
@@ -56,7 +60,8 @@ class SettingsViewModelTest : BaseUnitTest() {
         whenever(settingsStore.isPaykitEnabled).thenReturn(isPaykitEnabled)
         whenever(settingsStore.isPaykitSwitchOn).thenReturn(MutableStateFlow(true))
         whenever(settingsStore.isWatchLinkEnabled).thenReturn(flowOf(true))
-        whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(MutableStateFlow(false))
+        whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(isProfileSetupPending)
+        whenever(settingsStore.isRingSignInUndecided).thenReturn(isSignInUndecided)
         whenever { settingsStore.update(any()) }.thenAnswer {
             val transform = it.getArgument<(SettingsData) -> SettingsData>(0)
             settingsData.value = transform(settingsData.value)
@@ -69,6 +74,23 @@ class SettingsViewModelTest : BaseUnitTest() {
         whenever(settingsStore.areAllowancesEnabled).thenReturn(flowOf(true))
 
         sut = createViewModel()
+    }
+
+    @Test
+    fun `a profile to set up waits until the sign-in through ring is decided`() = test {
+        isSignInUndecided.value = true
+        isProfileSetupPending.value = true
+
+        // Not read yet, which isn't the same as nothing to set up.
+        assertNull(sut.isPubkyProfileSetupPending.value)
+        sut.isPubkyProfileSetupPending.filterNotNull().test {
+            assertFalse(awaitItem())
+            advanceUntilIdle()
+            expectNoEvents()
+            isSignInUndecided.value = false
+            assertTrue(awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 
     @Test

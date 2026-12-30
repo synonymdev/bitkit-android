@@ -72,6 +72,17 @@ class SettingsStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a ring sign-in stays undecided until it is decided, also after a restart`() = test {
+        assertFalse(sut.isRingSignInUndecided.first())
+
+        sut.setRingSignInUndecided(true)
+        assertTrue(SettingsStore(context).isRingSignInUndecided.first())
+
+        sut.setRingSignInUndecided(false)
+        assertFalse(SettingsStore(context).isRingSignInUndecided.first())
+    }
+
+    @Test
     fun `a profile is missing while it is unread, to be set up or deleted`() = test {
         assertFalse(sut.isPubkyProfileMissing.first())
 

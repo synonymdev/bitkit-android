@@ -320,6 +320,8 @@ class PaymentRequestPresenter internal constructor(
     ): Boolean {
         val shownBefore = loadShown(identity, started) ?: return false
         for (request in unshown(unpaid, shownBefore)) {
+            // One tapped while the ways of another were read waits for the ways of no further one.
+            if (synchronized(lock) { generation != started || requested != null }) return true
             if (!canPresent()) return false
             val destinations = waysWithoutWarning(request) ?: continue
             if (!canPresent()) return false

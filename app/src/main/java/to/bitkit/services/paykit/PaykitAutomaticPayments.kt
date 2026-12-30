@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -119,8 +120,8 @@ class PaykitAutomaticPayments internal constructor(
      * is open for a push message or a withdrawal alone.
      */
     private val isOpenHere: (NativeWallet) -> Boolean = { it === wallet() },
-    /** Whether the sign-in ended, though its wallet can still be open. */
-    private val hasSignedOut: () -> Boolean = { false },
+    /** The number of the sign-in, null once it ended, though its wallet can still be open. */
+    private val signIn: () -> Long? = { 0 },
     private val clock: Clock = Clock.System,
 ) {
     companion object {
@@ -247,7 +248,7 @@ class PaykitAutomaticPayments internal constructor(
         checks = { walletService.get().warnedPayments() },
         contactsNow = { contactLists.get().allowList(it).contacts() },
         isOpenHere = { walletService.get().isOpenHere(it) },
-        hasSignedOut = { walletService.get().hasSignedOut },
+        signIn = { walletService.get().run { signInId.value.takeUnless { hasSignedOut } } },
     )
 
     private val openRequest = MutableStateFlow<String?>(null)
@@ -259,10 +260,12 @@ class PaykitAutomaticPayments internal constructor(
     fun setOpenRequest(key: String?) = openRequest.update { key }
 
     // Kept until told: a payment can end while no screen is left to hear of it, and the app still runs.
-    private val _events = Channel<PaykitAllowanceEvent>(EVENTS_KEPT, BufferOverflow.DROP_OLDEST)
+    private val _events = Channel<Pair<Long, PaykitAllowanceEvent>>(EVENTS_KEPT, BufferOverflow.DROP_OLDEST)
 
-    /** What the user is told, once and by one listener. From the end of the sign-in on nobody is told any of it. */
-    val events: Flow<PaykitAllowanceEvent> = _events.receiveAsFlow().filter { !hasSignedOut() }
+    /** What the user is told, once and by one listener, each with the sign-in it is of still there. */
+    val events: Flow<PaykitAllowanceEvent> = _events.receiveAsFlow().mapNotNull { (of, event) ->
+        event.takeIf { of == signIn() }
+    }
 
     private val scope = appScope(ioDispatcher, TAG)
 
@@ -1210,7 +1213,7 @@ class PaykitAutomaticPayments internal constructor(
         // Allowances can be turned off meanwhile too: the user hears nothing more of them then.
         val isTold = isEnabled.first()
         settle(request)
-        if (isTold) _events.trySend(PaykitAllowanceEvent.LimitReached(request.payee, sats))
+        if (isTold) tell(PaykitAllowanceEvent.LimitReached(request.payee, sats))
     }
 
     // Whether an Allowance that isn't one of [tried] pays [request], now, once it starts or once it was checked again.
@@ -1253,7 +1256,11 @@ class PaykitAutomaticPayments internal constructor(
     /** The automatic payment [attemptId] of [sats] to [counterparty] went through. Only the first call counts. */
     fun onPaid(attemptId: String, counterparty: String, sats: ULong) {
         if (!paidAttempts.add(attemptId)) return
-        _events.trySend(PaykitAllowanceEvent.PaidAutomatically(attemptId, counterparty, sats))
+        tell(PaykitAllowanceEvent.PaidAutomatically(attemptId, counterparty, sats))
+    }
+
+    private fun tell(event: PaykitAllowanceEvent) {
+        _events.trySend((signIn() ?: return) to event)
     }
 
     /**

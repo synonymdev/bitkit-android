@@ -1439,6 +1439,20 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet that closed counts as closed also once it opened again`() = test {
+        runningWallet()
+        val isOpen = sut.openCheck()
+        assertTrue(isOpen())
+
+        sut.shutdown()
+        assertFalse(isOpen())
+
+        runningWallet()
+        assertFalse(isOpen())
+        assertTrue(sut.openCheck().invoke())
+    }
+
+    @Test
     fun `an open wallet sends nothing while it isn't in use, also what it prepared before`() = test {
         val journal = stubInvoice()
         var prepare: () -> Unit = {}
@@ -6662,12 +6676,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         keepEnrollment(ringEnrollment())
         whenever(pubkyRepo.disconnectRemovedIdentity(RING_PUBKY)).thenReturn(Result.success(Unit))
         val (service, wallet) = refusingWallet(removal())
+        val isOpen = service.openCheck()
+        assertTrue(isOpen())
 
         testScheduler.advanceTimeBy(1.hours)
 
         verifyBlocking(wallet, times(1)) { receive() }
         verifyBlocking(wallet) { shutdown() }
         assertNull(service.nativeWallet)
+        assertFalse(isOpen())
+        verify(requests, never()).onStoreReplaced()
         verifyBlocking(keychain) {
             upsertString(
                 eq(Keychain.Key.PAYKIT_ENROLLMENT.name),
