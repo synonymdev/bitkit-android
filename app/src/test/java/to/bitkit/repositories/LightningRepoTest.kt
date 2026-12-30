@@ -5638,6 +5638,39 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the first run of the node is awaited only on a launch after the one that saw its id`() = test {
+        val data = InMemoryDataStore(AppCacheData())
+        relaunch(data)
+        assertFalse(sut.isBeforeFirstNodeRun())
+        launchWithNodeId("test_node_id", data)
+        relaunch(data)
+        assertEquals("test_node_id", sut.awaitNodeId())
+        assertTrue(sut.isBeforeFirstNodeRun())
+
+        val firstRun = async { sut.awaitFirstNodeRun() }
+        runCurrent()
+        assertFalse(firstRun.isCompleted)
+        startNodeForTesting()
+        runCurrent()
+        assertTrue(firstRun.isCompleted)
+        assertFalse(sut.isBeforeFirstNodeRun())
+
+        whenever(lightningService.stop()).thenReturn(Unit)
+        sut.stop()
+        assertFalse(sut.isBeforeFirstNodeRun())
+    }
+
+    @Test
+    fun `a node that doesn't start in time ends the wait for its first run`() = test {
+        sut.setInitNodeLifecycleState()
+
+        val firstRun = async { sut.awaitFirstNodeRun() }
+        advanceTimeBy(1.minutes)
+
+        assertTrue(firstRun.isCompleted)
+    }
+
+    @Test
     fun `a wipe forgets the node id kept for later launches`() = test {
         val data = InMemoryDataStore(AppCacheData())
         launchWithNodeId("test_node_id", data)

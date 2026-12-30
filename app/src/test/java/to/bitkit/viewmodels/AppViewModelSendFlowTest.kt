@@ -2445,6 +2445,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a manual invoice Spark covers waits for the node's first run after launch`() = test {
+        val bolt11 = "lnbcrt1manualfirstrun"
+        val nodeStarted = stubStartingNode(bolt11)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceTimeBy(10.seconds)
+        assertTrue(sut.isSendWaitingForNode.value)
+        assertFalse(sut.sendUiState.value.isAddressInputValid)
+
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(sut.isSendWaitingForNode.value)
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+        verify(lightningRepo).waitForUsableChannels(awaitUsable = false)
+    }
+
+    @Test
     fun `manual invoice with the node running checks capacity without waiting`() = test {
         val bolt11 = "lnbcrt1manualrunning"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
@@ -8660,7 +8680,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `an invoice opened before spark is ready goes on once spark alone can pay it`() = test {
         val bolt11 = "lnbcrt1sparkaloneinvoice"
-        stubStartingNode(bolt11)
+        stubStartingNode(bolt11, isFirstRun = false)
         sut.setIsAuthenticated(true)
         sut.onScanResult(bolt11)
         advanceTimeBy(1.seconds)
@@ -8711,7 +8731,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `an invoice waits for the node in a wallet that may have a channel, also as spark covers it`() = test {
         val bolt11 = "lnbcrt1sparkandchannel"
-        val nodeStarted = stubStartingNode(bolt11)
+        val nodeStarted = stubStartingNode(bolt11, isFirstRun = false)
         val spark = MutableStateFlow(0)
         doReturn(spark.map {}).whenever(lightningRepo).sparkAloneChanges
         sut.setIsAuthenticated(true)
@@ -8727,6 +8747,58 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         nodeStarted.complete(Unit)
         advanceUntilIdle()
         assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route)
+    }
+
+    @Test
+    fun `right after launch QuickPay waits for channels nobody knows of yet, also as spark covers it`() = test {
+        enableQuickPay()
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        sut.setIsAuthenticated(true)
+        for (isUnified in listOf(false, true)) {
+            val bolt11 = "lnbcrt1firstrun$isUnified"
+            val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00002&lightning=$bolt11"
+            stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 2_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+            val nodeStarted = stubStartingNode(bolt11)
+            whenever(lightningRepo.canSend(any())).thenReturn(true)
+            clearInvocations(lightningRepo)
+
+            sut.onScanResult(if (isUnified) uri else bolt11)
+            advanceTimeBy(10.seconds)
+            assertTrue(sut.isSendWaitingForNode.value, "Unified: $isUnified")
+            assertNull(sut.quickPayData.value, "Unified: $isUnified")
+
+            nodeStarted.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(sut.isSendWaitingForNode.value, "Unified: $isUnified")
+            assertEquals(QuickPayData.Bolt11(sats = 2_000u, bolt11 = bolt11), sut.quickPayData.value?.data)
+            // The channels are read before the payment chooses between them and Spark.
+            verify(lightningRepo, atLeastOnce()).waitForUsableChannels(awaitUsable = false)
+            sut.hideSheet()
+            sut.resetQuickPay()
+        }
+    }
+
+    @Test
+    fun `right after launch QuickPay doesn't wait in a wallet known to have no channel`() = test {
+        enableQuickPay()
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        sut.setIsAuthenticated(true)
+        for (isReadyLater in listOf(false, true)) {
+            val bolt11 = "lnbcrt1firstrunalone$isReadyLater"
+            stubStartingNode(bolt11)
+            whenever(lightningRepo.canSend(any())).thenReturn(true)
+            isSparkAloneReady.value = !isReadyLater
+
+            sut.onScanResult(bolt11)
+            advanceTimeBy(1.seconds)
+            assertEquals(isReadyLater, sut.isSendWaitingForNode.value)
+            isSparkAloneReady.value = true
+            advanceTimeBy(1.seconds)
+
+            assertEquals(QuickPayData.Bolt11(sats = 2_000u, bolt11 = bolt11), sut.quickPayData.value?.data)
+            sut.hideSheet()
+            sut.resetQuickPay()
+        }
     }
 
     @Test
@@ -17894,18 +17966,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertNull(sut.currentSheet.value)
     }
 
-    // A node still starting, without its channels, until what is returned completes.
-    private suspend fun stubStartingNode(bolt11: String): CompletableDeferred<Unit> {
+    // A node still starting, without its channels, until what is returned completes. [isFirstRun] is since launch.
+    private suspend fun stubStartingNode(bolt11: String, isFirstRun: Boolean = true): CompletableDeferred<Unit> {
         val nodeStarted = CompletableDeferred<Unit>()
         val state = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
         stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
         whenever(lightningRepo.lightningState).thenReturn(state)
         whenever(lightningRepo.canSend(any())).thenReturn(false)
-        whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer {
+        suspend fun awaitStart() {
             nodeStarted.await()
             state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
         }
+        whenever(lightningRepo.isBeforeFirstNodeRun())
+            .thenAnswer { isFirstRun && !state.value.nodeLifecycleState.isRunning() }
+        whenever(lightningRepo.awaitFirstNodeRun()).doSuspendableAnswer { awaitStart() }
+        whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer { awaitStart() }
         return nodeStarted
     }
 
