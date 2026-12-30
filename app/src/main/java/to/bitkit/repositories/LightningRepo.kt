@@ -959,9 +959,13 @@ class LightningRepo @Inject constructor(
         )
     }
 
-    /** Whether a failure that the node tells of is an earlier channel attempt's, which never fails a retry. */
-    private suspend fun isOfEarlierAttempt(event: Event.PaymentFailed): Boolean {
+    /**
+     * Whether a failure that the node, or with [isOfSpark] Spark, tells of is surely an earlier attempt's, which never
+     * fails a retry. One read later than it was told can have become that meanwhile.
+     */
+    suspend fun isOfEarlierAttempt(event: Event.PaymentFailed, isOfSpark: Boolean = false): Boolean {
         val paymentHash = event.paymentHash ?: return false
+        if (isOfSpark) return isLdkSend(paymentHash)
         if (isSparkSend(paymentHash)) return true
         // The node records a failure before it tells of it, so a payment it has as pending or paid was tried again.
         val status = lightningService.sentPayment(paymentHash)?.status
@@ -970,8 +974,7 @@ class LightningRepo @Inject constructor(
     }
 
     private suspend fun onSparkEvent(event: Event) {
-        // An earlier Spark attempt's failure never fails a retry the node is paying.
-        if (event is Event.PaymentFailed && event.paymentHash?.let { isLdkSend(it) } == true) {
+        if (event is Event.PaymentFailed && isOfEarlierAttempt(event, isOfSpark = true)) {
             Logger.info("Skipped Spark failure of '${event.paymentHash}', its retry went over a channel", context = TAG)
             return
         }
@@ -979,7 +982,9 @@ class LightningRepo @Inject constructor(
         _eventHandlers.toList().forEach {
             runCatching { it.invoke(event) }
         }
-        _nodeEventUpdates.emit(NodeEventUpdate(event = event, settledReceiveInvoice = settledReceiveInvoice))
+        _nodeEventUpdates.emit(
+            NodeEventUpdate(event = event, settledReceiveInvoice = settledReceiveInvoice, isOfSpark = true),
+        )
     }
 
     private suspend fun invalidateSettledReceiveInvoice(event: Event.PaymentReceived): SettledReceiveInvoice? {
@@ -2851,12 +2856,13 @@ class LightningRepo @Inject constructor(
     suspend fun paidNodeSend(paymentHash: String): PaymentDetails? = lightningService.paidSend(paymentHash)
 
     /**
-     * Whether the node's last attempt to pay [paymentHash] can still go through, or did, so that a failure it told of
-     * is an earlier attempt's. Also true when the node can't say, or when Spark sends a retry while the node is asked.
-     * Spark tells the end of a payment it sent by itself.
+     * Whether the last attempt to pay [paymentHash] can still go through, or did, so that a failure that the node, or
+     * with [isOfSpark] Spark, told of is an earlier attempt's. Also true when the node can't say.
      */
-    suspend fun canNodeStillPay(paymentHash: String): Boolean = isLdkSend(paymentHash) &&
-        (lightningService.sentPayment(paymentHash)?.status != PaymentStatus.FAILED || !isLdkSend(paymentHash))
+    suspend fun canStillPay(paymentHash: String, isOfSpark: Boolean = false): Boolean =
+        isLdkSend(paymentHash) && lightningService.sentPayment(paymentHash)?.status != PaymentStatus.FAILED ||
+            // Asked last, as Spark can take the payment over while the node is asked.
+            !isOfSpark && isSparkSend(paymentHash)
 
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
@@ -4684,6 +4690,8 @@ data class NodeEventUpdate(
     val event: Event,
     val settledReceiveInvoice: SettledReceiveInvoice? = null,
     val settledReceiveAddress: SettledReceiveAddress? = null,
+    /** Whether Spark tells it, not the node. */
+    val isOfSpark: Boolean = false,
 )
 
 data class SettledReceiveInvoice(

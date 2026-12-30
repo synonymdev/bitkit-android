@@ -1399,7 +1399,7 @@ class AppViewModel @Inject constructor(
                     is Event.OnchainTransactionReorged -> handleOnchainTransactionReorged(event)
                     is Event.OnchainTransactionReplaced -> handleOnchainTransactionReplaced(event)
                     is Event.PaymentClaimable -> Unit
-                    is Event.PaymentFailed -> handlePaymentFailed(event)
+                    is Event.PaymentFailed -> handlePaymentFailed(event, update.isOfSpark)
                     is Event.PaymentForwarded -> Unit
                     is Event.PaymentReceived -> handlePaymentReceived(event, receiveSheetToClose, walletGeneration)
                     is Event.PaymentSuccessful -> handlePaymentSuccessful(event)
@@ -1763,13 +1763,15 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private suspend fun handlePaymentFailed(event: Event.PaymentFailed) {
+    private suspend fun handlePaymentFailed(event: Event.PaymentFailed, isOfSpark: Boolean) {
         // Taken before anything waits: Send can stop waiting for its attempt meanwhile, or make another of the hash.
         val eventHash = event.paymentHash ?: event.paymentId
         val isOfSend = eventHash != null && failedByEvent.put(eventHash, true) == false
         val attempt = eventHash?.let { lightningAttempts[it] }
         val isAwaited = attempt?.isAwaited == true
         if (isAwaited) attempt.failure = event
+        // The retry can have gone out since the failure was told. It ends nothing then, a QuickPay neither.
+        if (lightningRepo.isOfEarlierAttempt(event, isOfSpark)) return
         val outcome = quickPayRepo.signalCompletion(
             paymentId = event.paymentId,
             paymentHash = event.paymentHash,
@@ -1781,11 +1783,12 @@ class AppViewModel @Inject constructor(
             refreshPaymentActivity(paymentHash)
             // It can be an earlier attempt's, so Send itself tells the end of one it waited for then or made since.
             if (isAwaited) return
-            val isUnconfirmed = lightningRepo.canNodeStillPay(paymentHash)
+            val isUnconfirmed = lightningRepo.canStillPay(paymentHash, isOfSpark)
             if (eventHash?.let { lightningAttempts[it] } !== attempt) return
             val isPending = pendingPaymentRepo.isPending(paymentHash)
-            if (isUnconfirmed && (isPending || attempt != null)) {
-                // What may still go through stays pending, and how Send ended otherwise was told.
+            if (isUnconfirmed && (isPending || attempt != null || lightningRepo.isSparkSend(paymentHash))) {
+                // What may still go through stays pending, and how Send ended otherwise was told. Spark tells the end
+                // of a payment that it took over meanwhile.
                 if (isPending) unconfirmedFailures[paymentHash] = event
                 return
             }
@@ -7759,9 +7762,10 @@ class AppViewModel @Inject constructor(
             // Wait until matching payment event is received (with timeout for hold invoices)
             val result = coroutineScope {
                 val watch = async(start = CoroutineStart.UNDISPATCHED) {
-                    lightningRepo.nodeEvents.watchUntil(LightningRepo.SEND_LN_TIMEOUT) { event ->
+                    lightningRepo.nodeEventUpdates.watchUntil(LightningRepo.SEND_LN_TIMEOUT) { update ->
                         // A failure can be an earlier attempt's, after which this one can still go through.
-                        outcome(event)?.takeIf { it.isSuccess || !lightningRepo.canNodeStillPay(hash) }
+                        outcome(update.event)
+                            ?.takeIf { it.isSuccess || !lightningRepo.canStillPay(hash, update.isOfSpark) }
                             ?.let { WatchResult.Complete(it) }
                             ?: WatchResult.Continue()
                     }

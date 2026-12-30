@@ -809,7 +809,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             isSparkAloneReady.value && !lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
         }
         whenever(lightningRepo.nodeEvents).thenReturn(nodeEventUpdates.map { it.event })
-        whenever { lightningRepo.canNodeStillPay(any()) }.thenReturn(false)
+        whenever { lightningRepo.canStillPay(any(), any()) }.thenReturn(false)
+        whenever { lightningRepo.isOfEarlierAttempt(any(), any()) }.thenReturn(false)
         whenever(hwWalletRepo.receivedTxs).thenReturn(hwReceivedTxs)
         whenever(hwWalletRepo.wallets).thenReturn(hwWallets)
         whenever(hwWalletRepo.needsPairingCode).thenReturn(needsPairingCode)
@@ -1000,12 +1001,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         event: Event,
         settledReceiveInvoice: SettledReceiveInvoice? = null,
         settledReceiveAddress: SettledReceiveAddress? = null,
+        isOfSpark: Boolean = false,
     ) {
         nodeEventUpdates.emit(
             NodeEventUpdate(
                 event = event,
                 settledReceiveInvoice = settledReceiveInvoice,
                 settledReceiveAddress = settledReceiveAddress,
+                isOfSpark = isOfSpark,
             ),
         )
     }
@@ -11885,7 +11888,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val bolt11 = "lnbcrt1failurebeforelookup"
         val paymentHash = "node_hash"
         val lookUp = CompletableDeferred<Event?>()
-        whenever { lightningRepo.canNodeStillPay(paymentHash) }.thenReturn(true)
+        whenever { lightningRepo.canStillPay(paymentHash) }.thenReturn(true)
         payWithLookUp(bolt11, paymentHash) { lookUp.await() }
 
         sut.sendEffect.test {
@@ -11949,7 +11952,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         val effects = mutableListOf<SendEffect>()
         val collected = launch { sut.sendEffect.collect { effects += it } }
         for ((hash, isPaid) in mapOf("01" to true, "02" to false)) {
-            whenever { lightningRepo.canNodeStillPay(hash) }.thenReturn(true)
+            whenever { lightningRepo.canStillPay(hash) }.thenReturn(true)
             payInOpenSend(hash) { null }
             effects.clear()
 
@@ -12086,7 +12089,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             told.clear()
             resolutions.clear()
 
-            whenever { lightningRepo.canNodeStillPay(hash) }.thenReturn(true)
+            whenever { lightningRepo.canStillPay(hash) }.thenReturn(true)
             emitNodeEvent(Event.PaymentFailed(hash, hash, PaymentFailureReason.RETRIES_EXHAUSTED))
             advanceUntilIdle()
             assertTrue(pending.isPending(hash), "Of Send: $isOfSend")
@@ -12116,7 +12119,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertTrue(SendEffect.PaymentSuccess in effects)
         effects.clear()
 
-        whenever { lightningRepo.canNodeStillPay("01") }.thenReturn(true)
+        whenever { lightningRepo.canStillPay("01") }.thenReturn(true)
         emitNodeEvent(failed("01"))
         advanceUntilIdle()
 
@@ -12187,7 +12190,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         for (isPaid in listOf(true, false)) {
             val hash = if (isPaid) "01" else "02"
             val canStillPay = CompletableDeferred<Boolean>()
-            whenever { lightningRepo.canNodeStillPay(hash) }.doSuspendableAnswer { canStillPay.await() }
+            whenever { lightningRepo.canStillPay(hash) }.doSuspendableAnswer { canStillPay.await() }
             payInOpenSend(hash) { if (canStillPay.await()) succeeded(hash) else awaitCancellation() }
             effects.clear()
 
@@ -12227,10 +12230,61 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a node failure read once Spark pays the retry opens no error, and Spark's own does`() = test {
+        val effects = mutableListOf<SendEffect>()
+        val collected = launch { sut.sendEffect.collect { effects += it } }
+        whenever { lightningRepo.canStillPay("01", isOfSpark = false) }.thenReturn(true)
+        payInOpenSend("01") { null }
+        effects.clear()
+
+        emitNodeEvent(failed("01"))
+        runCurrent()
+        assertEquals(emptyList(), effects)
+
+        emitNodeEvent(failed("01"), isOfSpark = true)
+        runCurrent()
+        assertIs<SendEffect.NavigateToError>(effects.single())
+        collected.cancel()
+    }
+
+    @Test
+    fun `an earlier attempt's failure ends no QuickPay and is told nowhere`() = test {
+        val pending = usePendingPayments()
+        val told = toldByToasts()
+        pending.track("01")
+        for (hash in listOf("01", "02")) {
+            whenever { lightningRepo.isOfEarlierAttempt(failed(hash), isOfSpark = false) }.thenReturn(true)
+
+            emitNodeEvent(failed(hash))
+            advanceUntilIdle()
+        }
+
+        verify(quickPayRepo, never()).signalCompletion(anyOrNull(), anyOrNull(), any(), anyOrNull(), anyOrNull())
+        assertTrue(pending.isPending("01"))
+        assertEquals(emptyList(), told)
+    }
+
+    @Test
+    fun `a payment that Spark takes over while an earlier failure is handled isn't told as failed`() = test {
+        val told = stubPaymentMessages()
+        // Neither Send nor QuickPay on screen made it.
+        var isSparkSend = false
+        whenever(lightningRepo.isSparkSend("01")).thenAnswer { isSparkSend }
+        whenever { activityRepo.handlePaymentEvent("01") }.doSuspendableAnswer { isSparkSend = true }
+        whenever { lightningRepo.canStillPay("01", isOfSpark = false) }.thenAnswer { isSparkSend }
+
+        emitNodeEvent(failed("01"))
+        advanceUntilIdle()
+
+        assertTrue(isSparkSend)
+        assertEquals(emptyList(), told)
+    }
+
+    @Test
     fun `a failure left to a Send that closed meanwhile is told once by a message`() = test {
         val told = stubPaymentMessages()
         val canStillPay = CompletableDeferred<Boolean>()
-        whenever { lightningRepo.canNodeStillPay("01") }.doSuspendableAnswer { canStillPay.await() }
+        whenever { lightningRepo.canStillPay("01") }.doSuspendableAnswer { canStillPay.await() }
         payInOpenSend("01") { awaitCancellation() }
         emitNodeEvent(failed("01"))
         runCurrent()
@@ -12265,10 +12319,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             resolutions.clear()
             pending.track(hash)
             if (isFailureKept) {
-                whenever { lightningRepo.canNodeStillPay(hash) }.thenReturn(true)
+                whenever { lightningRepo.canStillPay(hash) }.thenReturn(true)
                 emitNodeEvent(Event.PaymentFailed(hash, hash, PaymentFailureReason.ROUTE_NOT_FOUND))
                 advanceUntilIdle()
-                whenever { lightningRepo.canNodeStillPay(hash) }.thenReturn(false)
+                whenever { lightningRepo.canStillPay(hash) }.thenReturn(false)
             }
             var isListed = false
             payInOpenSend(hash) { includesFailure ->

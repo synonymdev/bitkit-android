@@ -4614,7 +4614,7 @@ class LightningRepoTest : BaseUnitTest() {
 
         assertIs<PaymentPendingException>(sut.payInvoice("h", 1_000uL).exceptionOrNull())
 
-        assertTrue(sut.canNodeStillPay("h"))
+        assertTrue(sut.canStillPay("h"))
         whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
         assertEquals("h", assertIs<Event.PaymentFailed>(sut.settledSparkSendEvent("h")).paymentHash)
         verify(sparkRepo, never()).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
@@ -4629,7 +4629,7 @@ class LightningRepoTest : BaseUnitTest() {
         val payment = sut.payInvoiceRecheckedAtSubmission("bolt11", 1_000uL, null, sparkOnly = true) { true }
 
         assertIs<PaymentPendingException>(payment.exceptionOrNull())
-        assertTrue(sut.canNodeStillPay("bolt11"))
+        assertTrue(sut.canStillPay("bolt11"))
     }
 
     @Test
@@ -4673,6 +4673,27 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failure read only once the other rail has the payment is an earlier attempt's`() = test {
+        val onEvent = startNodeAndCaptureEvents()
+        val updates = mutableListOf<NodeEventUpdate>()
+        backgroundScope.launch { sut.nodeEventUpdates.collect { updates += it } }
+        runCurrent()
+        val failure = Event.PaymentFailed("hash", "hash", PaymentFailureReason.UNEXPECTED_ERROR)
+        onEvent(failure)
+        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
+        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
+            .thenReturn(Result.failure(PaymentPendingException("hash")))
+        sut.payInvoice("bolt11", 1_000uL)
+        assertTrue(sut.isSparkSend("hash"))
+        @Suppress("UNCHECKED_CAST")
+        (sparkRepo.nodeEvents as MutableSharedFlow<Event>).emit(failure)
+        runCurrent()
+
+        val answers = updates.map { sut.isOfEarlierAttempt(failure, it.isOfSpark) }
+        assertEquals(listOf(true, false), answers, "First the node's, then Spark's own")
+    }
+
+    @Test
     fun `a late channel failure never fails the node's own retry of the invoice`() = test {
         val onEvent = startNodeAndCaptureEvents()
         val events = mutableListOf<Event>()
@@ -4701,12 +4722,12 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("h")
         assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
 
-        assertTrue(sut.canNodeStillPay("h"), "The node can't say")
+        assertTrue(sut.canStillPay("h"), "The node can't say")
         for (status in PaymentStatus.entries) {
             whenever(lightningService.sentPayment("h")).thenReturn(nodeSend("h", status))
-            assertEquals(status != PaymentStatus.FAILED, sut.canNodeStillPay("h"), "$status")
+            assertEquals(status != PaymentStatus.FAILED, sut.canStillPay("h"), "$status")
         }
-        assertFalse(sut.canNodeStillPay("other"), "The node never sent it")
+        assertFalse(sut.canStillPay("other"), "The node never sent it")
 
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
@@ -4716,9 +4737,10 @@ class LightningRepoTest : BaseUnitTest() {
             sut.payInvoice("h", 1_000uL)
             nodeSend("h", PaymentStatus.FAILED)
         }
-        assertTrue(sut.canNodeStillPay("h"), "Its retry goes out over Spark while the node is asked")
+        assertTrue(sut.canStillPay("h"), "Its retry goes out over Spark while the node is asked")
         assertTrue(sut.isSparkSend("h"))
-        assertFalse(sut.canNodeStillPay("h"), "Spark tells how its own ends")
+        assertTrue(sut.canStillPay("h"), "The node's failure is read once Spark has the payment")
+        assertFalse(sut.canStillPay("h", isOfSpark = true), "Spark tells how its own ends")
     }
 
     @Test
