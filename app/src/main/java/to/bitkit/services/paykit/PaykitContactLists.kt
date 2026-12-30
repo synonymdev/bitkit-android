@@ -634,10 +634,11 @@ class PaykitContactLists internal constructor(
             held += paid.unchecked
             isChecked = isChecked && left.isEmpty() && paid.unchecked.isEmpty() && funded.unchecked.isEmpty()
             reasons = paid.reasons + funded.reasons
+            // Nothing is noted for a list that no longer goes out: a restore can bring back a payment to its address.
+            if (isHalted()) return Renewal(emptyList(), activities, isChecked = false)
             // An address paid before must not count as the contact's, so nothing may have been noted since the look.
-        } while (!isHalted() && (reasons.isNotEmpty() || activities != activitiesVersion()))
-        // Nothing is noted for a list that no longer goes out. A payment a restore brings back can come after the look.
-        val ready = if (isHalted()) emptyList() else unsent(contacts - held)
+        } while (reasons.isNotEmpty() || activities != activitiesVersion())
+        val ready = unsent(contacts - held)
         addressReservationRepo.get().confirmUnpaid(ready.mapNotNull { record().lists[it]?.address })
         backUp(ready)
         return Renewal(ready, activities, isChecked)
