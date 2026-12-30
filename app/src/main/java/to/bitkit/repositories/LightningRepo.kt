@@ -3743,6 +3743,8 @@ class LightningRepo @Inject constructor(
         feeRates: FeeRates? = null,
     ): Result<ULong> = withContext(bgDispatcher) {
         runCatching {
+            // A custom speed has its rate already, so none are asked for.
+            if (speed is TransactionSpeed.Custom) return@runCatching speed.satsPerVByte.toULong()
             val fees = feeRates ?: coreService.blocktank.getFees().getOrThrow()
             val satsPerVByte = fees.getSatsPerVByteFor(speed)
             satsPerVByte.toULong()
