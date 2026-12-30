@@ -47,16 +47,21 @@ class PaykitSavingsRetry @Inject constructor(
 
     /**
      * The last check of a retry of [attempt], which runs right before the broadcast as the first send's does: the
-     * request can end, or the wallet be paused, while the transaction waits for the node. Throws when the request can't
-     * be read.
+     * request can end, or the wallet be paused or closed, while the transaction waits for the node. Throws when the
+     * request can't be read.
      */
     suspend fun submissionCheck(attempt: OnchainSendAttempt): suspend () -> Unit {
         val attemptId = attempt.paykitAttemptId ?: return {}
         val payment = requests.journal.attempt(attemptId) ?: throw OnchainSendBlockedError(attempt)
+        val store = requests.storeVersion.value
         val reviewed = payment.paysFor?.let {
             requests.review(request(it, isLastCheck = true) ?: throw OnchainSendBlockedError(attempt))
         }
-        return { if (requests.isWalletPaused || reviewed?.refusal != null) throw OnchainSendBlockedError(attempt) }
+        return {
+            // Nothing tells of the end of a request once its wallet closed.
+            val hasEnded = reviewed != null && (reviewed.refusal != null || requests.storeVersion.value != store)
+            if (requests.isWalletPaused || hasEnded) throw OnchainSendBlockedError(attempt)
+        }
     }
 
     /** Keeps that [attempt] was canceled, so its request is payable again once it can't confirm. */
@@ -80,15 +85,16 @@ class PaykitSavingsRetry @Inject constructor(
 
     /**
      * The request, or the due Billing Period of one, that [paysFor] names, unless Paykit pays nothing of it: it is
-     * over, its record contradicts itself or its payee is blocked. The lists keep those a payment may have gone out
-     * for. They are read anew for the [isLastCheck] before it goes out: a read of the feed still under way can have
-     * brought its end since the last time. The offer, checked again and again, goes by what was read last.
+     * over, its record contradicts itself or can't be read now, or its payee is blocked. The lists keep those a payment
+     * may have gone out for. They are read anew for the [isLastCheck] before it goes out: a read of the feed still
+     * under way can have brought its end since the last time. The offer, checked again and again, goes by what was read
+     * last.
      */
     private suspend fun request(paysFor: String, isLastCheck: Boolean): PaykitIncomingRequest? = runSuspendCatching {
         if (isLastCheck) requests.expireReads()
         val isPeriod = PaykitIncomingRequest.isPeriod(paysFor)
         val listed = if (isPeriod) requests.duePayments() else requests.incomingRequests()
-        listed.firstOrNull { it.key == paysFor && !it.isOver && !it.isContradictory }
+        listed.firstOrNull { it.key == paysFor && !it.isOver && !it.isContradictory && !it.isUnread }
             ?.takeUnless { requests.isPayeeBlocked(it) }
     }.getOrNull()
 }
