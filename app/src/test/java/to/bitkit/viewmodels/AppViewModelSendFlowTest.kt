@@ -14359,11 +14359,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         stubSentActivity()
         val paid = Event.PaymentSuccessful("010203", "010203", paymentPreimage = null, feePaidMsat = null)
         val failed = Event.PaymentFailed("010203", "010203", reason = null)
-        // The payment's own event tells it, or never comes.
+        // The payment's own event comes while Send still waits, which leaves a failure to Send, or never comes.
         val endings = listOf(
             Triple(paid, true, "PendingPaymentSucceededToast"),
             Triple(paid, false, "PendingPaymentSucceededToast"),
-            Triple(failed, true, "PaymentFailedToast"),
+            Triple(failed, true, "PendingPaymentFailedToast"),
             Triple(failed, false, "PendingPaymentFailedToast"),
         )
         for ((settled, hasEvent, toast) in endings) {
