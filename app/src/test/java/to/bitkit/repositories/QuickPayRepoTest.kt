@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -2131,38 +2132,81 @@ class QuickPayRepoTest : BaseUnitTest() {
     fun `a payment that ends while it is looked up leaves the next one of its invoice as it is`() = test {
         val (bolt11, hash) = testInvoice()
         val request = QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u)
-        assertNotNull(sut.reserveBound(hash, 500u).getOrThrow())
+        // Its screen and its failure both look it up. The one whose answer comes first ends it.
+        for (isFailureLate in listOf(false, true)) {
+            assertNotNull(sut.reserveBound(hash, 500u).getOrThrow())
+            val lookup = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Unit>()
+            val reloaded = repo(
+                paymentLookup = QuickPayPaymentLookup {
+                    // Only the first one takes long.
+                    if (lookup.complete(Unit)) answer.await()
+                    listOf(failedRow(hash))
+                },
+            )
+            val dispatched = stubAcceptedSend()
+            val first = QuickPaySession()
+            reloaded.attach(first).test {
+                val lookUps = listOf(
+                    suspend { reloaded.payNow(first, request) },
+                    suspend { reloaded.signalCompletion(paymentId = "pid", paymentHash = hash, success = false) },
+                ).let { if (isFailureLate) it.reversed() else it }
+                val late = backgroundScope.launch { lookUps.first().invoke() }
+                lookup.await()
+                lookUps.last().invoke()
+                assertIs<QuickPaySessionEvent.Error>(awaitItem(), "Failure late: $isFailureLate")
+
+                val second = QuickPaySession()
+                reloaded.attach(second).test {
+                    backgroundScope.launch { reloaded.payNow(second, request) }
+                    dispatched.await()
+                    answer.complete(Unit)
+                    late.join()
+
+                    expectNoEvents()
+                    val paid = reloaded.signalCompletion(paymentId = "pid", paymentHash = hash, success = true)
+                    assertTrue(paid.wasQuickPay, "Failure late: $isFailureLate")
+                    assertIs<QuickPaySessionEvent.Success>(awaitItem())
+                }
+            }
+        }
+        assertEquals(500L, spentCents(), "Each that was paid counts against the daily limit")
+    }
+
+    @Test
+    fun `an earlier payment's failure leaves the next one of its invoice that goes out meanwhile as it is`() = test {
+        val (bolt11, hash) = testInvoice()
         val lookup = CompletableDeferred<Unit>()
         val answer = CompletableDeferred<Unit>()
-        val reloaded = repo(
+        val sut = repo(
             paymentLookup = QuickPayPaymentLookup {
-                // Only the first one takes long.
-                if (lookup.complete(Unit)) answer.await()
+                lookup.complete(Unit)
+                answer.await()
                 listOf(failedRow(hash))
             },
         )
-        val dispatched = stubAcceptedSend()
-        val first = QuickPaySession()
-        reloaded.attach(first).test {
-            val lookedUp = backgroundScope.launch { reloaded.payNow(first, request) }
-            lookup.await()
-            assertTrue(reloaded.signalCompletion(paymentId = "pid", paymentHash = hash, success = false).wasQuickPay)
-            assertIs<QuickPaySessionEvent.Error>(awaitItem())
-
-            val second = QuickPaySession()
-            reloaded.attach(second).test {
-                backgroundScope.launch { reloaded.payNow(second, request) }
-                dispatched.await()
-                answer.complete(Unit)
-                lookedUp.join()
-
-                expectNoEvents()
-                assertEquals(250L, spentCents(), "The one under way still counts against the daily limit")
-                assertTrue(reloaded.signalCompletion(paymentId = "pid", paymentHash = hash, success = true).wasQuickPay)
-                assertIs<QuickPaySessionEvent.Success>(awaitItem())
-            }
+        val isPreparing = CompletableDeferred<Unit>()
+        val isPrepared = CompletableDeferred<Unit>()
+        val dispatched = stubAcceptedSend {
+            isPreparing.complete(Unit)
+            isPrepared.await()
         }
-        assertEquals(250L, spentCents())
+        val session = QuickPaySession()
+        sut.attach(session).test {
+            backgroundScope.launch {
+                sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            }
+            isPreparing.await()
+            val failed = async { sut.signalCompletion(paymentId = "old", paymentHash = hash, success = false) }
+            lookup.await()
+            isPrepared.complete(Unit)
+            dispatched.await()
+            answer.complete(Unit)
+
+            assertFalse(failed.await().wasQuickPay)
+            expectNoEvents()
+        }
+        assertEquals(250L, spentCents(), "The one under way still counts against the daily limit")
     }
 
     @Test
@@ -3031,13 +3075,14 @@ class QuickPayRepoTest : BaseUnitTest() {
         }
     }
 
-    /** Has the wallet accept the next send. Returns what completes once it went out. */
-    private suspend fun stubAcceptedSend(): CompletableDeferred<Unit> {
+    /** Has the wallet accept the next send once it is [prepared]. Returns what completes once it went out. */
+    private suspend fun stubAcceptedSend(prepared: suspend () -> Unit = {}): CompletableDeferred<Unit> {
         val dispatched = CompletableDeferred<Unit>()
         whenever {
             lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
         }.doSuspendableAnswer { invocation ->
             val onBeforeSend = invocation.getArgument<suspend () -> Boolean>(3)
+            prepared()
             if (!onBeforeSend()) return@doSuspendableAnswer Result.failure(PaymentAbortedBeforeSend())
             dispatched.complete(Unit)
             Result.success("pid")

@@ -291,9 +291,11 @@ class QuickPayRepo @Inject constructor(
         failureReason: PaymentFailureReason? = null,
     ): QuickPayCompletionOutcome = withContext(ioDispatcher) {
         val keys = listOfNotNull(paymentId, paymentHash).filter { it.isNotBlank() }
-        val hasRecord = keys.any { spend.matching(it) != null }
-        val rows = if (!success && hasRecord) loadPaymentRows() else null
+        val failed = if (success) null else mutex.withLock { openPaymentLocked(keys) }
+        val rows = failed?.let { loadPaymentRows() }
         mutex.withLock {
+            // It can end while the payments are read, and its failure says nothing of the next payment of its invoice.
+            if (!success && openPaymentLocked(keys) != failed) return@withLock QuickPayCompletionOutcome.None
             signalCompletionLocked(
                 paymentId = paymentId,
                 paymentHash = paymentHash,
@@ -303,6 +305,12 @@ class QuickPayRepo @Inject constructor(
                 rows = rows,
             )
         }
+    }
+
+    /** The reservation of the payment that is open under one of [keys], and whether that went out. */
+    private suspend fun openPaymentLocked(keys: List<String>): Pair<String, Boolean>? {
+        val record = keys.firstNotNullOfOrNull { spend.matching(it) } ?: return null
+        return record.id to (opsByKey[record.invoicePaymentHash]?.dispatched != false)
     }
 
     internal suspend fun reconcileAgainstLdk() {
