@@ -3482,7 +3482,16 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 it.getArgument<suspend () -> Unit>(2)()
                 hwWalletRepo.broadcastFunding(it.getArgument(0), it.getArgument(1))
             }
-        val send = HwSendViewModel(context, hwWalletRepo, mock(), mock<CoreService>(), mock(), repo, mock())
+        val send = HwSendViewModel(
+            context,
+            hwWalletRepo,
+            mock(),
+            mock<CoreService>(),
+            mock(),
+            repo,
+            mock(),
+            WalletSessions(),
+        )
         send.signAndBroadcast(
             HwSendRequest(
                 walletId,

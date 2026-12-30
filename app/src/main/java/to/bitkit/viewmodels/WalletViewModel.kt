@@ -152,6 +152,10 @@ class WalletViewModel @Inject constructor(
     private val _restoreState = MutableStateFlow<RestoreState>(RestoreState.Initial)
     val restoreState: StateFlow<RestoreState> = _restoreState.asStateFlow()
 
+    /** Whether a wallet is being created or restored, from the tap on, the wait for a wiped wallet's work included. */
+    private val _isOpeningWallet = MutableStateFlow(false)
+    val isOpeningWallet = _isOpeningWallet.asStateFlow()
+
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing = _isRefreshing.asStateFlow()
 
@@ -1172,7 +1176,22 @@ class WalletViewModel @Inject constructor(
         }
     }
 
-    suspend fun createWallet(bip39Passphrase: String?) {
+    suspend fun createWallet(bip39Passphrase: String?) = openOneWallet { openNewWallet(bip39Passphrase) }
+
+    suspend fun restoreWallet(mnemonic: String, bip39Passphrase: String?) =
+        openOneWallet { openRestoredWallet(mnemonic, bip39Passphrase) }
+
+    /** Runs [open] unless a wallet is already being opened, so a second tap cannot replace the first one's phrase. */
+    private suspend fun openOneWallet(open: suspend () -> Unit) {
+        if (!_isOpeningWallet.compareAndSet(expect = false, update = true)) return
+        try {
+            open()
+        } finally {
+            _isOpeningWallet.update { false }
+        }
+    }
+
+    private suspend fun openNewWallet(bip39Passphrase: String?) {
         if (_isCheckingRNMigration.value) return
         walletRepo.checkWalletAvailable().getOrElse {
             ToastEventBus.send(it)
@@ -1197,7 +1216,7 @@ class WalletViewModel @Inject constructor(
             }
     }
 
-    suspend fun restoreWallet(mnemonic: String, bip39Passphrase: String?) {
+    private suspend fun openRestoredWallet(mnemonic: String, bip39Passphrase: String?) {
         if (_isCheckingRNMigration.value) return
         walletRepo.checkWalletAvailable().getOrElse {
             ToastEventBus.send(it)

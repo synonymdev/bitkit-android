@@ -10,6 +10,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
@@ -200,6 +201,53 @@ class WalletViewModelTest : BaseUnitTest() {
         verify(walletRepo, never()).createWallet(anyOrNull())
         verify(walletRepo, never()).restoreWallet(any(), anyOrNull())
         verify(backupRepo, never()).setRestorePending(true)
+    }
+
+    @Test
+    fun `a second create tap while the wiped wallet stops opens only one wallet`() = test {
+        val isOver = CompletableDeferred<Unit>()
+        whenever(walletRepo.awaitPreviousWallet()).doSuspendableAnswer {
+            isOver.await()
+            Result.success(Unit)
+        }
+        whenever(walletRepo.createWallet(anyOrNull())).thenReturn(Result.success(Unit))
+
+        val taps = List(2) { launch { sut.createWallet(null) } }
+        runCurrent()
+
+        assertTrue(sut.isOpeningWallet.value)
+        verify(walletRepo, never()).createWallet(anyOrNull())
+
+        isOver.complete(Unit)
+        taps.joinAll()
+
+        assertFalse(sut.isOpeningWallet.value)
+        verify(walletRepo).createWallet(anyOrNull())
+    }
+
+    @Test
+    fun `a create tap while a restore waits for the wiped wallet starts nothing`() = test {
+        val isOver = CompletableDeferred<Unit>()
+        whenever(walletRepo.awaitPreviousWallet()).doSuspendableAnswer {
+            isOver.await()
+            Result.success(Unit)
+        }
+        whenever(walletRepo.restoreWallet(any(), anyOrNull())).thenReturn(Result.success(Unit))
+
+        val taps = listOf(
+            launch { sut.restoreWallet("mnemonic", null) },
+            launch { sut.restoreWallet("mnemonic", null) },
+            launch { sut.createWallet(null) },
+        )
+        runCurrent()
+        assertTrue(sut.isOpeningWallet.value)
+
+        isOver.complete(Unit)
+        taps.joinAll()
+
+        assertFalse(sut.isOpeningWallet.value)
+        verify(walletRepo).restoreWallet(any(), anyOrNull())
+        verify(walletRepo, never()).createWallet(anyOrNull())
     }
 
     @Test

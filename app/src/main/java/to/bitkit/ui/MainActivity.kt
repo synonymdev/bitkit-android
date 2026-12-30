@@ -520,6 +520,8 @@ private fun OnboardingNav(
     walletViewModel: WalletViewModel,
     modifier: Modifier = Modifier,
 ) {
+    val isOpeningWallet by walletViewModel.isOpeningWallet.collectAsStateWithLifecycle()
+
     NavHost(
         navController = startupNavController,
         startDestination = StartupRoutes.Terms,
@@ -546,12 +548,12 @@ private fun OnboardingNav(
             val route = navBackEntry.toRoute<StartupRoutes.Slides>()
             OnboardingSlidesScreen(
                 currentTab = route.tab,
+                isOpeningWallet = isOpeningWallet,
                 onAdvancedSetupClick = { startupNavController.navigateTo(StartupRoutes.Advanced) },
                 onCreateClick = {
                     scope.launch {
                         runCatching {
                             appViewModel.resetIsAuthenticatedState()
-                            walletViewModel.setInitNodeLifecycleState()
                             walletViewModel.createWallet(bip39Passphrase = null)
                         }.onFailure {
                             appViewModel.toast(it)
@@ -577,6 +579,7 @@ private fun OnboardingNav(
         }
         composableWithDefaultTransitions<StartupRoutes.Restore> {
             RestoreWalletScreen(
+                isOpeningWallet = isOpeningWallet,
                 onBackClick = { startupNavController.popBackStack() },
                 onRestoreClick = { mnemonic, passphrase ->
                     scope.launch {
@@ -592,6 +595,7 @@ private fun OnboardingNav(
         }
         composableWithDefaultTransitions<StartupRoutes.Advanced> {
             CreateWalletWithPassphraseScreen(
+                isOpeningWallet = isOpeningWallet,
                 onBackClick = { startupNavController.popBackStack() },
                 onCreateClick = { passphrase ->
                     scope.launch {
