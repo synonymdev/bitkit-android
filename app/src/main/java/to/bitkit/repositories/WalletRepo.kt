@@ -146,6 +146,9 @@ class WalletRepo @Inject constructor(
      * before the first one, so [balanceState] then still has the savings of an earlier run.
      */
     val savingsSyncedAt = _savingsSyncedAt.asStateFlow()
+
+    // Written and read under different locks
+    @Volatile
     private var hasLiveBalance = false
 
     private var eventSyncJob: Job? = null
