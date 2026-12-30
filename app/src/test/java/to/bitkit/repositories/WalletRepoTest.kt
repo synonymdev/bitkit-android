@@ -419,24 +419,27 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment that was sent or received reads the balance and one that failed doesn't`() = test {
+    fun `a payment that was sent or received shows the new balance and one that failed doesn't`() = test {
         val events = MutableSharedFlow<NodeEventUpdate>()
         whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
-        sut = createSut()
+        stubNodeWithSavings { CompletableDeferred(SATS) }
+        stubNodeBalances(lightningSats = 50_000uL)
+        sut = createSut(balances = balancesFromNode())
         sut.syncBalances()
-        clearInvocations(deriveBalanceStateUseCase)
 
+        stubNodeBalances(lightningSats = 40_000uL)
         events.emit(NodeEventUpdate(Event.PaymentFailed("payment", "hash", PaymentFailureReason.UNEXPECTED_ERROR)))
         testScheduler.runCurrent()
-        verify(deriveBalanceStateUseCase, never()).invoke(anyOrNull())
+        assertEquals(50_000uL, sut.balanceState.value.totalLightningSats)
 
         events.emit(NodeEventUpdate(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL)))
         testScheduler.runCurrent()
-        verify(deriveBalanceStateUseCase).invoke(anyOrNull())
+        assertEquals(40_000uL, sut.balanceState.value.totalLightningSats)
 
-        events.emit(NodeEventUpdate(Event.PaymentReceived("received", "other", 1000uL, emptyList())))
+        stubNodeBalances(lightningSats = 41_000uL)
+        events.emit(NodeEventUpdate(Event.PaymentReceived("received", "other", 1_000_000uL, emptyList())))
         testScheduler.runCurrent()
-        verify(deriveBalanceStateUseCase, times(2)).invoke(anyOrNull())
+        assertEquals(41_000uL, sut.balanceState.value.totalLightningSats)
     }
 
     @Test
