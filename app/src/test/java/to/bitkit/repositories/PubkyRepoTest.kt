@@ -12165,6 +12165,12 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         verifyBlocking(pubkyService, times(2)) { deletePubkyProfile(any(), eq(VALID_SELF_KEY)) }
+        // Both tries share the time for sending to the contacts.
+        inOrder(paykitWalletService) {
+            verify(paykitWalletService).allowDeletionSend()
+            verify(paykitWalletService, times(2)).deleteAllContacts(any())
+        }
+        verify(paykitWalletService).allowDeletionSend()
     }
 
     @Test
