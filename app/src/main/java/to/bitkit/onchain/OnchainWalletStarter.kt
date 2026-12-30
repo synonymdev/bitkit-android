@@ -350,7 +350,7 @@ class OnchainWalletStarter @Inject constructor(
     private fun walletExists(): Boolean = walletRepo.get().walletState.value.walletExists
 
     // Nothing before the start either: its caller decides that the savings are in this wallet. A reset that is pending
-    // or cannot be read keeps the wallet closed, as it does the node. What can change while that is read comes after it.
+    // or cannot be read keeps the wallet closed, as it does the node. The rest comes last: it can change meanwhile.
     private suspend fun isGateUp(): Boolean = !isStarted.get() || !isWalletAvailable() ||
         isWiping || isRecoveryMode || keychain.isWipePendingOrUnreadable()
 

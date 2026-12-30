@@ -476,7 +476,7 @@ data class SendPendingUiState(
     val isSparkExitFunding: Boolean = false,
     /** Another confirmed transaction spent the payment's coins: ending it sends nothing and costs no fee. */
     val isSpentElsewhere: Boolean = false,
-    /** The highest rate a retry from this screen went out at, 0 without one: [recoveryAttempt] can be from before it. */
+    /** The highest rate a retry from this screen went out at, 0 without one. [recoveryAttempt] can be older. */
     val sentFeeRate: ULong = 0uL,
     /** The lowest rate the wallet named when it refused a retry, 0 when it named none. */
     val namedFeeRate: ULong = 0uL,
