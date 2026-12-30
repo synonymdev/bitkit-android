@@ -176,6 +176,8 @@ class PaymentRequestPresenter internal constructor(
             // Before the reads, so a read of the store from before the feed's never takes the first presentation.
             val isSynced = requests.isSynced
             val proposals = Proposals(identity, started, canPresent, present).takeIf { isSynced }
+            // Before the lists as well: a notification that comes meanwhile can be for what they don't have yet.
+            val notified = notifications.posted()
             val notifiedOffers = notifications.postedOffers()
             val readsAllowances = withAllowances && unread != PaykitOffer.Kind.ALLOWANCE
             if (readsAllowances && proposals?.presentAllowance() == true) return
@@ -186,7 +188,7 @@ class PaymentRequestPresenter internal constructor(
                 return
             }
             if (proposals?.presentSubscription(recurring) == true) return
-            val isOpened = presentRequest(identity, started, isSynced, recurring, canPresent, present)
+            val isOpened = presentRequest(identity, started, isSynced, recurring, notified, canPresent, present)
             if (isSynced && !isOpened && unread == null) removeSettledOffers(notifiedOffers, recurring, withAllowances)
         }
     }
@@ -260,10 +262,10 @@ class PaymentRequestPresenter internal constructor(
         started: Int,
         isSynced: Boolean,
         recurring: List<PaykitIncomingRequest>,
+        notified: Set<String>,
         canPresent: suspend () -> Boolean,
         present: (PaykitNextToOpen) -> Unit,
     ): Boolean {
-        val notified = notifications.posted()
         val (incoming, unpaid) = runSuspendCatching { readIncoming(recurring) }.getOrElse {
             if (it !is PaykitWalletClosedError) Logger.warn("Failed to load payment requests", it, context = TAG)
             return false

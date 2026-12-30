@@ -125,6 +125,10 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
             posted = setOf("1", "2")
             incoming
         }
+        whenever(requests.recurringRequests()).thenAnswer {
+            posted += "3"
+            emptyList<PaykitIncomingRequest>()
+        }
         val sut = presenter()
 
         // Before the feed was read, the store may not have the notified request yet.
