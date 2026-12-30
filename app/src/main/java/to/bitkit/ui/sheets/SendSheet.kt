@@ -468,6 +468,12 @@ fun SendSheet(
         if (isAmountStep) appViewModel.onAmountShown()
         onDispose {}
     }
+    // A switch of the balance that still loads ends with the screen it was picked on, whatever way that is left
+    DisposableEffect(navController, appViewModel) {
+        val onChange = NavController.OnDestinationChangedListener { _, _, _ -> appViewModel.endFundingSourceWait() }
+        navController.addOnDestinationChangedListener(onChange)
+        onDispose { navController.removeOnDestinationChangedListener(onChange) }
+    }
     // Each arrival on the withdraw Confirm is a new back stack entry, and the entry keeps its id across recreation
     val withdrawConfirmVisit = entry?.let { current ->
         current.id.takeIf { current.destination.hasRoute<SendRoute.WithdrawConfirm>() }

@@ -169,6 +169,7 @@ fun PaykitUsdtReview(
                         requestWarnings = uiState.requestWarnings,
                         isMerchantRequest = uiState.isMerchantPaymentRequest,
                         contact = uiState.contactPaymentProfile,
+                        isSwitching = uiState.isFundingSourceLoading,
                         fundingSource = if (uiState.canSwitchConfirmFundingSource) {
                             {
                                 SendFundingSourceButton(

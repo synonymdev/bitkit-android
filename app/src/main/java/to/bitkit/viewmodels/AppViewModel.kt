@@ -564,9 +564,9 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var fundingSourceSwitch: Long? = null
 
-    /** The balance a switch still loads something for, and that load; see [waitForFundingSource]. */
+    /** The switch that still loads something; see [waitForFundingSource]. */
     @Volatile
-    private var fundingSourceWait: Pair<SendFundingSource, Job>? = null
+    private var fundingSourceWait: FundingSourceWait? = null
 
     /** What a contact payment waits for before its review can be swiped; see [quoteContact]. */
     private var contactQuoteJob: Job? = null
@@ -631,11 +631,6 @@ class AppViewModel @Inject constructor(
 
     /** Amount left the back stack, by any Back or a predictive gesture, so a waiting Continue stops. */
     fun onAmountLeft() {
-        endContactQuote()
-        endFundingSourceWait()
-    }
-
-    private fun endContactQuote() {
         amountResets++
         contactQuoteJob?.cancel()
     }
@@ -646,8 +641,8 @@ class AppViewModel @Inject constructor(
      */
     private fun onAmountOrBalancePicked() {
         if (activeContactPayment == null && contactQuoteJob == null) return
-        endContactQuote()
-        if (fundingSourceWait?.first == SendFundingSource.Usdt) endFundingSourceWait()
+        onAmountLeft()
+        if (fundingSourceWait?.source == SendFundingSource.Usdt) endFundingSourceWait()
     }
 
     private fun isNewAmount(amount: ULong): Boolean =
@@ -693,8 +688,9 @@ class AppViewModel @Inject constructor(
     private fun QueuedSendEvent.isCurrent() = when (event) {
         // A paste or read must not start a payment once Send was closed.
         SendEvent.Paste, is SendEvent.AddressContinue -> visit == sendVisit
-        // An amount is only for the payment it was entered for.
-        is SendEvent.AmountChange, is SendEvent.AmountMax, SendEvent.AmountContinue -> session == sendSession
+        // An amount or a balance is only for the payment it was picked for.
+        is SendEvent.AmountChange, is SendEvent.AmountMax, SendEvent.AmountContinue, SendEvent.PaymentMethodSwitch,
+        is SendEvent.PaymentMethodSelect, is SendEvent.FundingSourceReady -> session == sendSession
         else -> true
     }
 
@@ -2203,7 +2199,7 @@ class AppViewModel @Inject constructor(
                             if (!waitForFundingSource(requested)) onPaymentMethodSwitch(requested)
                         }
 
-                        is SendEvent.FundingSourceReady -> if (fundingSourceWait?.second === it.wait) {
+                        is SendEvent.FundingSourceReady -> if (fundingSourceWait?.job === it.wait) {
                             fundingSourceWait = null
                             onPaymentMethodSwitch(it.source)
                         }
@@ -3682,15 +3678,15 @@ class AppViewModel @Inject constructor(
      * Waits for the current USDT balance, where that decides: the review of bitcoin opens without it. A refresh waits
      * for one that runs, and does nothing soon after one.
      */
-    private suspend fun awaitUsdtBalance() {
-        if (usdtRepo.shouldRefresh(isUsdtEnabled.value)) whileSendLasts { usdtRepo.refresh(history = false) }
+    private suspend fun awaitUsdtBalance(session: Long = sendSession) {
+        if (usdtRepo.shouldRefresh(isUsdtEnabled.value)) whileSendLasts(session) { usdtRepo.refresh(history = false) }
     }
 
     /**
      * Waits for a [read] the send of [session] needs. Once that send is closed or replaced the wait ends its caller at
      * once, also when the read itself can't be stopped.
      */
-    private suspend fun whileSendLasts(session: Long = sendSession, read: suspend () -> Unit) {
+    private suspend fun whileSendLasts(session: Long, read: suspend () -> Unit) {
         val walletGeneration = connectionRecovery.currentGeneration()
         val reading = viewModelScope.launch { read() }
         try {
@@ -4561,8 +4557,6 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun submitPaykitUsdt(quote: UsdtQuote) {
-        // The payment swiped goes on instead of a switch to another balance that still loads.
-        endFundingSourceWait()
         val session = sendSession
         val payment = activeContactPayment?.takeIf { paymentSubmission.get() == null }
         val destination = payment?.destination(_sendUiState.value)
@@ -5039,8 +5033,8 @@ class AppViewModel @Inject constructor(
     /**
      * Loads what the balance [requested] needs before the payment switches to it: the current USDT balance, or the fee
      * rates of this send. False when there is nothing to load. It runs beside the other send events, so nothing the
-     * user does meanwhile waits behind it, and ends when the user leaves the payment or its amount: the balance picked
-     * before stays then.
+     * user does meanwhile waits behind it, and ends with the screen it was picked on: the balance picked before stays
+     * then.
      */
     private fun waitForFundingSource(requested: SendFundingSource?): Boolean {
         val state = _sendUiState.value
@@ -5053,6 +5047,7 @@ class AppViewModel @Inject constructor(
         }
         if (isLoaded) return false
         _sendUiState.update {
+            if (it.session != state.session) return@update it
             it.copy(
                 isFundingSourceLoading = true,
                 // A first payment never goes out by itself from the balance the user is leaving.
@@ -5060,23 +5055,24 @@ class AppViewModel @Inject constructor(
             )
         }
         val wait = viewModelScope.launch(start = CoroutineStart.LAZY) {
-            if (source == SendFundingSource.Usdt) awaitUsdtBalance() else loadFeeRates()
+            if (source == SendFundingSource.Usdt) awaitUsdtBalance(state.session) else loadFeeRates(state.session)
             val ready = SendEvent.FundingSourceReady(source, currentCoroutineContext().job)
-            sendEvents.emit(QueuedSendEvent(ready, sendSession, sendVisit))
+            sendEvents.emit(QueuedSendEvent(ready, state.session, sendVisit))
         }
-        fundingSourceWait = source to wait
+        fundingSourceWait = FundingSourceWait(source, state.session, wait)
         wait.invokeOnCompletion { cause ->
-            if (cause != null && fundingSourceWait?.second === wait) endFundingSourceWait()
+            if (cause != null && fundingSourceWait?.job === wait) endFundingSourceWait()
         }
         wait.start()
         return true
     }
 
-    private fun endFundingSourceWait() {
-        val (_, wait) = fundingSourceWait ?: return
+    /** Send shows another screen, so a switch that still loads ends: it was picked on the one before. */
+    fun endFundingSourceWait() {
+        val wait = fundingSourceWait ?: return
         fundingSourceWait = null
-        wait.cancel()
-        endFundingSourceSwitch(sendSession)
+        wait.job.cancel()
+        endFundingSourceSwitch(wait.session)
     }
 
     private fun endFundingSourceSwitch(session: Long) {
@@ -7272,7 +7268,6 @@ class AppViewModel @Inject constructor(
     fun onSendReviewVisible(isVisible: Boolean) {
         isSendReviewVisible = isVisible
         if (isVisible) return
-        endFundingSourceWait()
         preparedFeeReview?.isRouteLost = true
         cancelPreparedFeeReview()
     }
@@ -8456,9 +8451,8 @@ class AppViewModel @Inject constructor(
      * Waits for the fee rates of this send before the first on-chain price needs them. Its state has none until then,
      * so the ones from before never price a payment meanwhile. A failed load leaves those.
      */
-    private suspend fun loadFeeRates() {
+    private suspend fun loadFeeRates(session: Long = sendSession) {
         if (_sendUiState.value.feeRates != null) return
-        val session = sendSession
         val load = startFeeRatesLoad(session)
         whileSendLasts(session) { load.join() }
         _sendUiState.update { if (it.session == session) it.copy(feeRates = knownFeeRates()) else it }
@@ -10166,6 +10160,9 @@ sealed interface SendEvent {
 
 /** [event] with the send session and the visit of Send it was sent in. */
 private data class QueuedSendEvent(val event: SendEvent, val session: Long, val visit: Long)
+
+/** The [job] that loads what a switch to [source] needs, for the send of [session]. */
+private class FundingSourceWait(val source: SendFundingSource, val session: Long, val job: Job)
 
 private fun SendEvent.changesReviewedSend(): Boolean = when (this) {
     SendEvent.SpeedAndFee, SendEvent.BackToAmount, SendEvent.NavToAddress, SendEvent.PaymentMethodSwitch,
