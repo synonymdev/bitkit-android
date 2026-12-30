@@ -1280,6 +1280,8 @@ class UsdtRepoTest : BaseUnitTest() {
         refresh(outgoing(1uL), now = confirmed(), balance = 4uL)
         refresh(confirmed(), now = outgoing(1uL), balance = 5uL)
         refresh(outgoing(1uL), now = confirmed(), balance = 4uL)
+        // Replaced during a sync that failed.
+        refresh(outgoing(1uL), now = confirmed(), balance = 4uL)
     }
 
     @Test

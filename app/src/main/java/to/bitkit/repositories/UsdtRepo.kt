@@ -195,9 +195,9 @@ class UsdtRepo @Inject constructor(
 
     /** Reads the balance for each send that was pending [before] and is confirmed [now]. */
     private fun readBalanceAfterSends(before: List<UsdtTransfer>, now: List<UsdtTransfer>) {
-        // One whose block was replaced is pending again, and can be confirmed anew.
-        balanceReadFor.removeAll(now.pendingSends())
         val pending = before.pendingSends()
+        // One whose block was replaced is pending again, and can be confirmed anew.
+        balanceReadFor.removeAll(pending + now.pendingSends())
         now.filter { it.isConfirmed && it.id in pending }.forEach { readBalanceAfterPayment(it.id) }
     }
 
