@@ -2465,6 +2465,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a manual own spark invoice is refused once spark connects during the wait`() = test {
+        val bolt11 = "lnbcrt1manualownspark"
+        stubStartingNode(bolt11)
+        whenever(lightningRepo.canSend(any())).thenAnswer { isSparkAloneReady.value }
+        // Its Spark address tells it, which only a connected Spark can read.
+        whenever(lightningRepo.isOwnSparkInvoice(bolt11, "010203")).thenAnswer { isSparkAloneReady.value }
+        val told = toldByToasts()
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceTimeBy(10.seconds)
+        assertTrue(sut.isSendWaitingForNode.value)
+        isSparkAloneReady.value = true
+        advanceTimeBy(1.seconds)
+
+        assertFalse(sut.isSendWaitingForNode.value)
+        assertEquals(listOf("SelfPaymentToast"), told)
+        assertFalse(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
     fun `manual invoice with the node running checks capacity without waiting`() = test {
         val bolt11 = "lnbcrt1manualrunning"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)

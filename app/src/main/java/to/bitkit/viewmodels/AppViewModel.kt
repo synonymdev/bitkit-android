@@ -2417,11 +2417,7 @@ class AppViewModel @Inject constructor(
         }
 
         if (invoice.isOwnInvoice()) {
-            showAddressValidationError(
-                titleRes = R.string.other__pay_self_invoice_title,
-                descriptionRes = R.string.other__pay_self_invoice_description,
-                testTag = "SelfPaymentToast",
-            )
+            showOwnInvoiceValidationError()
             return
         }
 
@@ -2436,6 +2432,10 @@ class AppViewModel @Inject constructor(
                 awaitFirstNodeRun(invoice.amountSatoshis)
                 waitForUsableChannels(amountSats = invoice.amountSatoshis)
                 lightningRepo.syncState()
+            }
+            if (invoice.isOwnSparkInvoice()) {
+                showOwnInvoiceValidationError()
+                return
             }
             if (!lightningRepo.canSend(invoice.amountSatoshis)) {
                 val maxSendLightning = walletRepo.balanceState.value.maxSendLightningSats
@@ -2452,6 +2452,12 @@ class AppViewModel @Inject constructor(
 
         _sendUiState.update { it.copy(isAddressInputValid = true) }
     }
+
+    private fun showOwnInvoiceValidationError() = showAddressValidationError(
+        titleRes = R.string.other__pay_self_invoice_title,
+        descriptionRes = R.string.other__pay_self_invoice_description,
+        testTag = "SelfPaymentToast",
+    )
 
     private suspend fun validateOnChainAddress(invoice: OnChainInvoice) {
         val validatedAddress = runCatching { coreService.validateBitcoinAddress(invoice.address) }
