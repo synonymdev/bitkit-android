@@ -135,10 +135,12 @@ private fun Content(
                 FillHeight()
                 VerticalSpacer(16.dp)
 
+                // After a failed read, Continue only reads again, so it needs no name.
+                val canContinue = uiState.remoteLookupFailed || isValidProfileName(uiState.name)
                 PrimaryButton(
                     text = stringResource(R.string.common__continue),
                     onClick = onSave,
-                    enabled = isValidProfileName(uiState.name) && !uiState.isSaving,
+                    enabled = canContinue && !uiState.isSaving,
                     isLoading = uiState.isSaving,
                     modifier = Modifier.testTag("CreateProfileSave")
                 )
