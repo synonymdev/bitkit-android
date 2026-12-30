@@ -11,6 +11,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -115,6 +119,17 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         cacheStore = cacheStore,
         keychain = keychain,
         backupRepo = { backupRepo },
+    )
+
+    private suspend fun backup(): WalletBackupV1 = json.decodeFromString(
+        json.encodeToString(
+            WalletBackupV1(
+                createdAt = 1,
+                transfers = emptyList(),
+                privatePaykitHighestReservedReceiveIndexByAddressType = sut.backupSnapshot().getOrThrow(),
+                paykitGivenAddresses = sut.givenAddressesSnapshot(),
+            ),
+        ),
     )
 
     private suspend fun PrivatePaykitAddressReservationRepo.restoreFrom(backup: WalletBackupV1) = restoreBackup(
@@ -469,16 +484,7 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         stubDerivation()
         val list = sut.newContactAddress(CONTACT_KEY).getOrThrow()
         val request = sut.newContactAddress(OTHER_CONTACT_KEY).getOrThrow()
-        val backup = json.decodeFromString<WalletBackupV1>(
-            json.encodeToString(
-                WalletBackupV1(
-                    createdAt = 1,
-                    transfers = emptyList(),
-                    privatePaykitHighestReservedReceiveIndexByAddressType = sut.backupSnapshot().getOrThrow(),
-                    paykitGivenAddresses = sut.givenAddressesSnapshot(),
-                ),
-            ),
-        )
+        val backup = backup()
         reservationData.value = PrivatePaykitReservationData()
         stubDerivation()
         sut = createSut()
@@ -489,6 +495,68 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
         assertEquals(OTHER_CONTACT_KEY, sut.contact(forAddresses = listOf(request)))
         assertEquals("bcrt1q2", sut.newContactAddress(CONTACT_KEY).getOrThrow())
         assertEquals("bcrt1q3", sut.nextReusableReceiveAddress().getOrThrow())
+    }
+
+    @Test
+    fun `an old payment to the address of a new list doesn't name its contact, nor after a restore`() = test {
+        stubDerivation()
+        val new = sut.newContactAddress(CONTACT_KEY, isForList = true).getOrThrow()
+        val paidBefore = sut.newContactAddress(CONTACT_KEY, isForList = true).getOrThrow()
+        assertNull(sut.contact(forAddresses = listOf(new)), "It may turn out paid before too")
+        sut.confirmUnpaid(listOf(new))
+        // The app starts again.
+        sut = createSut()
+        assertEquals(listOf(CONTACT_KEY, null), listOf(new, paidBefore).map { sut.contact(listOf(it)) })
+        val backup = backup()
+
+        // On this phone, and then on a new one.
+        repeat(2) {
+            sut.restoreFrom(backup)
+
+            assertEquals(listOf(CONTACT_KEY, null), listOf(new, paidBefore).map { sut.contact(listOf(it)) })
+            assertEquals(mapOf("nativeSegwit" to 1), sut.backupSnapshot().getOrThrow(), "Both stay reserved")
+            reservationData.value = PrivatePaykitReservationData()
+            sut = createSut()
+        }
+    }
+
+    @Test
+    fun `the address of a list names its contact once that starts to go out`() = test {
+        stubDerivation()
+        val address = sut.newContactAddress(CONTACT_KEY, isForList = true).getOrThrow()
+
+        assertTrue(sut.startSending(CONTACT_KEY, address, isBackedUp = false))
+
+        assertEquals(CONTACT_KEY, sut.contact(listOf(address)))
+    }
+
+    @Test
+    fun `the address of a new list is reserved without waiting for the history or the server`() = test {
+        stubDerivation()
+        whenever(coreService.isAddressUsed(any())).doSuspendableAnswer { awaitCancellation() }
+        whenever(lightningRepo.getAddressBalance(any())).doSuspendableAnswer { awaitCancellation() }
+
+        val address = withTimeout(1.seconds) { sut.newContactAddress(CONTACT_KEY, isForList = true).getOrThrow() }
+
+        assertTrue(sut.isUnavailableForReusableReceive(address))
+    }
+
+    @Test
+    fun `a ledger read without what is still to be looked up loads and keeps every reservation`() = test {
+        stubDerivation()
+        val address = sut.newContactAddress(CONTACT_KEY, isForList = true).getOrThrow()
+        val stored = json.encodeToJsonElement(reservationData.value).jsonObject
+        assertTrue("uncheckedAddresses" in stored)
+
+        val without = JsonObject(stored - "uncheckedAddresses").toString()
+        reservationData.value = PrivatePaykitReservationSerializer.readFrom(without.byteInputStream())
+        stubDerivation()
+        sut = createSut()
+
+        assertTrue(reservationData.value.receiptSourceReadable)
+        assertEquals(mapOf("nativeSegwit" to 0), sut.backupSnapshot().getOrThrow())
+        assertTrue(sut.isUnavailableForReusableReceive(address))
+        assertNotEquals(address, sut.newContactAddress(OTHER_CONTACT_KEY).getOrThrow())
     }
 
     @Test

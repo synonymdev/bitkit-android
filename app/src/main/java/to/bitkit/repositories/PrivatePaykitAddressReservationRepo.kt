@@ -164,7 +164,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     suspend fun givenAddressesSnapshot(): Map<String, List<PaykitGivenAddress>>? = withContext(ioDispatcher) {
         requireReadableLedger()
-        locked { it.contactAssignmentHistory }.takeIf { it.isNotEmpty() }
+        locked { it.givenAddresses() }.takeIf { it.isNotEmpty() }
     }
 
     /** Raises the reserved index ceilings and adds the given addresses to those recorded here, forgetting neither. */
@@ -179,7 +179,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                     ensurePublicAddressRestoreComplete()
                     quarantineLegacyPublicAddress()
                     locked { current ->
-                        val history = current.contactAssignmentHistory.joinedWith(givenAddresses)
+                        val history = current.givenAddresses().joinedWith(givenAddresses)
                         val ceilings = listOf(
                             highestReservedReceiveIndexByAddressType.orEmpty(),
                             reservationCeilings(current),
@@ -215,7 +215,10 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             locked { current ->
                 if (current.isTakenElsewhere(contactKey, address, isBackedUp)) return@locked false
                 if (address in current.unsentAddresses) {
-                    val next = current.copy(unsentAddresses = current.unsentAddresses - address)
+                    val next = current.copy(
+                        unsentAddresses = current.unsentAddresses - address,
+                        uncheckedAddresses = current.uncheckedAddresses - address,
+                    )
                     persist(next)
                 }
                 true
@@ -251,6 +254,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 .mapValues { (_, given) -> given - reservedElsewhere }
                 .filterValues { it.isNotEmpty() },
             unsentAddresses = unsentAddresses - addresses,
+            uncheckedAddresses = uncheckedAddresses - addresses,
             unsentRequestAddresses = unsentRequestAddresses - addresses,
         )
     }
@@ -352,10 +356,24 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     /**
      * An address for [contact]'s next payment list or a request to them, reserved for good and recorded as theirs
      * before the caller can send it: they keep it, paid or not, so neither Receive nor another list or request ever
-     * offers it again. One [isForList] is told to nobody before [startSending].
+     * offers it again. One [isForList] is told to nobody before [startSending]. It can have been paid before, which the
+     * caller looks up for many at once: a payment to it is the contact's only from [confirmUnpaid] on.
      */
     suspend fun newContactAddress(contact: String, isForList: Boolean = false): Result<String> =
         giveAddress(contact, isForList = isForList)
+
+    /** Nobody paid to these [addresses] of payment lists so far. */
+    suspend fun confirmUnpaid(addresses: Collection<String>) = withContext(ioDispatcher) {
+        locked { current ->
+            val unchecked = current.uncheckedAddresses - addresses.toSet()
+            if (unchecked == current.uncheckedAddresses) return@locked
+            try {
+                persist(current.copy(uncheckedAddresses = unchecked))
+            } finally {
+                notifyBackupStateChanged()
+            }
+        }
+    }
 
     /**
      * The address for the next request to [contact], of the selected type and made as [newContactAddress] does. It
@@ -402,7 +420,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                     addressType = addressType,
                     wipesBefore = wipesBefore,
                     ordinaryAddress = cacheStore.data.first().onchainAddress,
-                    skipsUsed = true,
+                    skipsUsed = !isForList,
                 )
                 val given = PaykitGivenAddress(addressType.toSettingsString(), info.index, info.address)
                 persistAllocation(wipesBefore) { current ->
@@ -413,6 +431,8 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                     current.reserving(given.receiveIndex, given.addressType).copy(
                         contactAssignmentHistory = current.contactAssignmentHistory + (contactKey to known + given),
                         unsentAddresses = current.unsentAddresses + listOfNotNull(info.address.takeIf { isForList }),
+                        uncheckedAddresses = current.uncheckedAddresses +
+                            listOfNotNull(info.address.takeIf { isForList }),
                         unsentRequestAddresses = current.unsentRequestAddresses - setOfNotNull(unsent) +
                             listOfNotNull(info.address.takeIf { isForRequest }),
                     )
@@ -468,7 +488,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     suspend fun contacts(forAddresses: Collection<String>): Set<String> = withContext(ioDispatcher) {
         fillInAddresses()
         val paid = forAddresses.mapTo(mutableSetOf()) { it.comparableAddress() }
-        val history = locked { it.contactAssignmentHistory }
+        val history = locked { it.givenAddresses() }
         val paidKeys = history.values.flatten()
             .filter { given -> given.address?.comparableAddress() in paid }
             .mapTo(mutableSetOf()) { it.assignmentKey() }
@@ -793,6 +813,11 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             receiveIndex = receiveIndex,
         ).getOrThrow().address
     }
+
+    // Without those of lists that can have been paid before.
+    private fun PrivatePaykitReservationData.givenAddresses(): Map<String, List<PaykitGivenAddress>> =
+        contactAssignmentHistory.mapValues { (_, given) -> given.filter { it.address !in uncheckedAddresses } }
+            .filterValues { it.isNotEmpty() }
 
     private fun PrivatePaykitReservationData.handedOut(): List<PaykitGivenAddress> =
         contactAssignmentHistory.values.flatten() + publicAssignments.values.map {
