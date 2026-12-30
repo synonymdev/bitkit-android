@@ -89,11 +89,12 @@ class PaykitUsdtLiveRail @Inject constructor(
     override suspend fun verify(payer: String, payee: String, proof: PaykitUsdtProfile.Proof) =
         usdtRepo.operation {
             val core = UsdtPaymentProof(proof.chainId, proof.transactionHash, proof.receiptLogIndex, proof.signature)
-            wallet().verifyPaymentProof(binding(payer, payee), core)
+            wallet().verifyPaymentProof(binding(payer, payee), core)?.also {
+                usdtRepo.readBalanceAfterPayment(it.transferId)
+            }
         }.getOrElse {
             if (it is UsdtException.InvalidPaymentProof) null else throw it
         }?.let {
-            usdtRepo.readBalanceAfterPayment(it.transferId)
             PaykitUsdtVerified(it.transferId, it.recipient, it.amount, it.timestamp.toLong())
         }
 }
