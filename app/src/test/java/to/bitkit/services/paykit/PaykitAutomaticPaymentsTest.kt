@@ -1897,11 +1897,16 @@ class PaykitAutomaticPaymentsTest {
     }
 
     @Test
-    fun `only the latest payments wait for a listener`() = runTest {
-        for (id in 1..18) sut.onPaid("a$id", PAYEE, 1_000uL)
+    fun `only the latest payments wait for a listener, with one that comes back from one who left`() = runTest {
+        val leaving = launch(StandardTestDispatcher(testScheduler)) { sut.events.collect {} }
+        runCurrent()
 
+        for (id in 1..18) sut.onPaid("a$id", PAYEE, 1_000uL)
+        leaving.cancelAndJoin()
+
+        // The listener was given the first one.
         assertEquals(
-            (3..18).map { "a$it" },
+            (4..18).map { "a$it" } + "a1",
             events().map { (it as PaykitAllowanceEvent.PaidAutomatically).attemptId },
         )
     }
