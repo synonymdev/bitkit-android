@@ -359,6 +359,7 @@ class OnchainWalletService @Inject constructor(
     // bitkit-core finishes a call it began, and what it was for is written down. A stop ends the scan.
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
+    private val cpfpLinksTurn = Mutex()
     private val send = OnchainCoreSend(scope, clock) { pump.storedTransaction(it) }
 
     // Guarded by storeTurn
@@ -1145,13 +1146,18 @@ class OnchainWalletService @Inject constructor(
 
     /**
      * After a drain: a child transaction whose answer was lost, or whose link the app died before writing, still
-     * marks the received payment it pays for. In its own task: an event effect must not wait for the database.
+     * marks the received payment it pays for, and one that was dropped no longer does. In its own task: an event
+     * effect must not wait for the database. One at a time, so that the last one writes what the wallet told last.
      */
     private fun repairCpfpLinks(open: OpenedWallet) {
         scope.launch {
             runSuspendCatching {
-                val links = send.cpfpLinks(open.wallet)
-                if (links.isNotEmpty() && opened === open) pump.markBoostedBy(links)
+                cpfpLinksTurn.withLock {
+                    val links = send.cpfpLinks(open.wallet)
+                    if (opened !== open) return@withLock
+                    if (links.live.isNotEmpty()) pump.markBoostedBy(links.live)
+                    if (links.dropped.isNotEmpty()) pump.unmarkBoostedBy(links.dropped)
+                }
             }.onFailure { Logger.warn("Failed to repair child transaction links: ${redacted(it)}", context = TAG) }
         }
     }

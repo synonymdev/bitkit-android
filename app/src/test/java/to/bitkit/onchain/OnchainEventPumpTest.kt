@@ -1336,6 +1336,17 @@ class OnchainEventPumpTest : BaseUnitTest() {
         assertEquals(emptyList(), notices)
     }
 
+    @Test
+    fun `a child that was dropped is taken out once and the lists are told once`() = pumpTest {
+        activities.put(activity(TX, id = "11aa", isBoosted = true, boostTxIds = listOf(OTHER_TX)))
+
+        val pump = pump()
+        repeat(2) { pump.unmarkBoostedBy(listOf(TX to OTHER_TX)) }
+
+        assertEquals(emptyList(), stored(TX).boostTxIds)
+        assertEquals(listOf(false), changes)
+    }
+
     // endregion
 
     // region A payment to an address the user was shown
@@ -1936,6 +1947,12 @@ internal class FakeEventActivities : OnchainEventActivities {
         events.forEach(::applyOne)
         // The app's own part of the call: an activity the user deleted is deleted again
         deleted.forEach { byId.remove(it) }
+    }
+
+    override suspend fun unmarkBoostedBy(links: List<Pair<String, String>>): Boolean = links.any { (parent, child) ->
+        val marked = of(parent)?.takeIf { child in it.boostTxIds } ?: return@any false
+        put(marked.copy(boostTxIds = marked.boostTxIds - child))
+        true
     }
 
     override suspend fun paidTo(address: String) = byId.values

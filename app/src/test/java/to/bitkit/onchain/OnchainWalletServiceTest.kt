@@ -6,6 +6,8 @@ import com.synonym.bitkitcore.OnchainAccountSyncResult
 import com.synonym.bitkitcore.OnchainAddressInfo
 import com.synonym.bitkitcore.OnchainAddressType
 import com.synonym.bitkitcore.OnchainAddressTypeBalance
+import com.synonym.bitkitcore.OnchainBroadcastKind
+import com.synonym.bitkitcore.OnchainBroadcastState
 import com.synonym.bitkitcore.OnchainCoinSelectionAlgorithm
 import com.synonym.bitkitcore.OnchainFeeRate
 import com.synonym.bitkitcore.OnchainKeychainKind
@@ -2920,6 +2922,37 @@ class OnchainWalletServiceTest : BaseUnitTest() {
         assertNull(owedGap())
         assertEquals("bcrt1q0", sut.newAddress().address)
         assertSame(error, assertFailsWith<IllegalStateException> { sut.drainEvents() })
+    }
+
+    @Test
+    fun `a child marks its parent until a drain finds that it was dropped, and again once it is back`() = test {
+        val parent = "11".repeat(32)
+        val child = "c1".repeat(32)
+        val wallet = wallet()
+        stubOpen(wallet)
+        sut.open(0)
+        val details = OnchainStoredTransaction(listOf(OnchainOutpoint(parent, 0u)), emptyList())
+        whenever { pump.storedTransaction(child) }.thenReturn(details)
+        val link = listOf(parent to child)
+
+        suspend fun drainWith(state: OnchainBroadcastState) {
+            clearInvocations(pump)
+            whenever(wallet.listPendingBroadcasts())
+                .thenReturn(listOf(coreRow(child, state, kind = OnchainBroadcastKind.CPFP)))
+            sut.drainEvents()
+        }
+
+        drainWith(OnchainBroadcastState.UNKNOWN)
+        verify(pump).markBoostedBy(link)
+        verify(pump, never()).unmarkBoostedBy(any())
+
+        drainWith(OnchainBroadcastState.DROPPED)
+        verify(pump).unmarkBoostedBy(link)
+        verify(pump, never()).markBoostedBy(any())
+
+        drainWith(OnchainBroadcastState.ACCEPTED)
+        verify(pump).markBoostedBy(link)
+        verify(pump, never()).unmarkBoostedBy(any())
     }
 
     @Test

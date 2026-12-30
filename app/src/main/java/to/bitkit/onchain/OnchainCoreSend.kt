@@ -31,6 +31,9 @@ import kotlin.time.Instant
 /** The inputs and outputs the event pump stored for a transaction. bitkit-core's own list has neither. */
 data class OnchainStoredTransaction(val inputs: List<OnchainOutpoint>, val outputs: List<OnchainSpender.Output>)
 
+/** The children of received payments, as (parent, child). A [dropped] one pays for nothing. */
+data class OnchainCpfpLinks(val live: List<Pair<String, String>>, val dropped: List<Pair<String, String>>)
+
 /** No cancel of the original coins pays more than the payment it must replace. */
 class OnchainCancelCannotOutbid : AppError("The cancel cannot pay more than the payment it replaces")
 
@@ -444,15 +447,17 @@ internal class OnchainCoreSend(
      * child is linked only when all its stored inputs name one transaction; one with inputs of several is linked to
      * none. A child whose inputs were not stored yet is left for a later call.
      */
-    suspend fun cpfpLinks(wallet: OnchainWalletInterface): List<Pair<String, String>> =
-        wallet.listPendingBroadcasts().filter {
-            // One that was dropped pays for nothing
-            it.kind == OnchainBroadcastKind.CPFP && it.state != OnchainBroadcastState.DROPPED
-        }.flatMap { child ->
-            val details = runSuspendCatching { stored(child.txid) }.getOrNull() ?: return@flatMap emptyList()
-            val parent = details.inputs.map { it.txid.lowercase() }.distinct().singleOrNull()
-            listOfNotNull(parent?.let { it to child.txid.lowercase() })
-        }
+    suspend fun cpfpLinks(wallet: OnchainWalletInterface): OnchainCpfpLinks {
+        val (dropped, live) = wallet.listPendingBroadcasts().filter { it.kind == OnchainBroadcastKind.CPFP }
+            .partition { it.state == OnchainBroadcastState.DROPPED }
+        return OnchainCpfpLinks(live = live.mapNotNull { linkOf(it) }, dropped = dropped.mapNotNull { linkOf(it) })
+    }
+
+    private suspend fun linkOf(child: OnchainPendingBroadcast): Pair<String, String>? {
+        val details = runSuspendCatching { stored(child.txid) }.getOrNull() ?: return null
+        val parent = details.inputs.map { it.txid.lowercase() }.distinct().singleOrNull() ?: return null
+        return parent to child.txid.lowercase()
+    }
 
     private class WalletView(
         val rows: Map<String, OnchainPendingBroadcast>,

@@ -971,7 +971,10 @@ class OnchainCoreSendTest : BaseUnitTest() {
         storedDetails[mixed] = OnchainStoredTransaction(inputs = listOf(COIN, OTHER_COIN), outputs = emptyList())
         stored(SECOND, COIN)
 
-        assertEquals(listOf(COIN.txid to child), sut.cpfpLinks(wallet))
+        assertEquals(
+            OnchainCpfpLinks(live = listOf(COIN.txid to child), dropped = listOf(OTHER_COIN.txid to dropped)),
+            sut.cpfpLinks(wallet),
+        )
     }
 
     // endregion

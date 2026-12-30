@@ -301,6 +301,40 @@ class ActivityServiceRbfTest : BaseUnitTest() {
         saved[onchain.txId] = onchain
     }
 
+    @Test
+    fun `a received payment is marked while one of its children is left`() = test {
+        whenever(cache.data).thenReturn(flowOf(AppCacheData()))
+        withActivities { saved, _ ->
+            saved["a"] = saved.getValue("a").copy(txType = PaymentType.RECEIVED)
+
+            sut.markReceivedBoostedBy(listOf("a" to "child-1", "a" to "child-2"))
+            sut.unmarkReceivedBoostedBy(listOf("a" to "CHILD-1", "a" to "unknown", "gone" to "child-2"))
+            assertTrue(saved.getValue("a").isBoosted)
+            assertEquals(listOf("child-2"), saved.getValue("a").boostTxIds)
+
+            sut.unmarkReceivedBoostedBy(listOf("a" to "child-2"))
+            assertFalse(saved.getValue("a").isBoosted)
+            assertEquals(emptyList(), saved.getValue("a").boostTxIds)
+
+            // A child that comes back is linked again
+            sut.markReceivedBoostedBy(listOf("a" to "child-2"))
+            assertTrue(saved.getValue("a").isBoosted)
+        }
+    }
+
+    @Test
+    fun `the mark of an own payment that was replaced stays`() = test {
+        whenever(cache.data).thenReturn(flowOf(AppCacheData()))
+        withActivities { saved, _ ->
+            saved["b"] = saved.getValue("b").copy(isBoosted = true, boostTxIds = listOf("a"))
+
+            sut.unmarkReceivedBoostedBy(listOf("b" to "a"))
+
+            assertTrue(saved.getValue("b").isBoosted)
+            assertEquals(listOf("a"), saved.getValue("b").boostTxIds)
+        }
+    }
+
     private suspend fun withActivities(
         failFirstTagWrite: Boolean = false,
         block: suspend CoroutineScope.(MutableMap<String, OnchainActivity>, MutableMap<String, Set<String>>) -> Unit,
