@@ -53,6 +53,9 @@ class MigrationService internal constructor(
         /** Set by earlier versions once a node start took the RN app's channels: its files are not their only copy. */
         private const val RN_LOCAL_CHANNEL_DATA_CONSUMED_KEY = "rnLocalChannelDataConsumed"
 
+        /** Set before the words are stored: a wallet that is found with it was imported without its PIN. */
+        private const val RN_PIN_IMPORT_OWED_KEY = "rnPinImportOwed"
+
         /**
          * What earlier versions kept for work after their import. Nothing reads these, so an import that such a version
          * left unfinished holds nothing up; a wipe removes them.
@@ -65,6 +68,8 @@ class MigrationService internal constructor(
             "rnMigrationRetrySchedule",
             "rnPendingTransfers",
             "rnPendingBoosts",
+            "rnChannelRecoveryChecked",
+            "rnDidAttemptMigrationPeerRecovery",
         )
 
         /** Show the warning if the migration store cannot confirm the handoff in time. */
@@ -126,8 +131,10 @@ class MigrationService internal constructor(
     }
 
     suspend fun markMigrationChecked() {
-        val key = stringPreferencesKey(RN_MIGRATION_CHECKED_KEY)
-        rnMigrationStore.edit { it[key] = "true" }
+        rnMigrationStore.edit {
+            it[stringPreferencesKey(RN_MIGRATION_CHECKED_KEY)] = "true"
+            it.remove(stringPreferencesKey(RN_PIN_IMPORT_OWED_KEY))
+        }
     }
 
     suspend fun hasRNWalletData(): Boolean {
@@ -159,12 +166,23 @@ class MigrationService internal constructor(
         rnMigrationStore.edit {
             it[stringPreferencesKey(RN_MIGRATION_COMPLETED_KEY)] = "true"
             it[stringPreferencesKey(RN_MIGRATION_CHECKED_KEY)] = "true"
+            it.remove(stringPreferencesKey(RN_PIN_IMPORT_OWED_KEY))
         }
         Logger.info("RN local migration completed", context = TAG)
     }.onFailure {
         Logger.error("RN migration failed: $it", it, context = TAG)
         markMigrationChecked()
     }.getOrThrow()
+
+    /**
+     * Imports the PIN when the process died between the words and the PIN. To be called for a wallet that is there
+     * before the migration was checked. A PIN that cannot be stored does not keep the user from the wallet.
+     */
+    suspend fun finishInterruptedImport() {
+        runSuspendCatching {
+            if (stringPreferencesKey(RN_PIN_IMPORT_OWED_KEY) in rnMigrationStore.data.first()) migratePin()
+        }.onFailure { Logger.error("Failed to import the PIN of the old app", it, context = TAG) }
+    }
 
     private suspend fun migrateSeed() {
         val mnemonic = loadStringFromRNKeychain(RNKeychainKey.MNEMONIC)
@@ -182,6 +200,9 @@ class MigrationService internal constructor(
         // Before anything is written: without its passphrase it would be another, empty wallet
         val passphrase = runSuspendCatching { rnKeychain.load(RNKeychainKey.PASSPHRASE) }
             .getOrElse { throw LegacyPassphraseUnreadable(it) }
+        // The settings and the PIN of a wallet that is here stay as they are
+        saveWalletSeed.requireNoSeed()
+        rnMigrationStore.edit { it[stringPreferencesKey(RN_PIN_IMPORT_OWED_KEY)] = "true" }
         // Before the seed, as a restore does: the old app's settings are not read, so its funds can be on any type
         settingsStore.update {
             it.copy(
@@ -190,7 +211,10 @@ class MigrationService internal constructor(
                 pendingRestoreAddressTypePrune = true,
             )
         }
-        saveWalletSeed.saveExisting(mnemonic, passphrase)
+        runSuspendCatching { saveWalletSeed.saveExisting(mnemonic, passphrase) }.onFailure {
+            // The words are the last write, so there is no wallet: a restore by hand decides this for itself
+            settingsStore.update { settings -> settings.copy(pendingRestoreAddressTypePrune = false) }
+        }.getOrThrow()
     }
 
     private suspend fun migratePin() {
@@ -210,7 +234,7 @@ class MigrationService internal constructor(
             return
         }
 
-        keychain.saveString(Keychain.Key.PIN.name, pin)
+        keychain.upsertString(Keychain.Key.PIN.name, pin)
         settingsStore.update { it.copy(isPinEnabled = true) }
         _isPinImported.update { true }
     }

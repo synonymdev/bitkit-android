@@ -37,6 +37,8 @@ import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
 import to.bitkit.services.core.Bip39Service
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.usecases.SaveWalletSeedUseCase
+import to.bitkit.usecases.WalletAlreadyExists
+import to.bitkit.utils.AppError
 import java.io.File
 import java.io.IOException
 import java.security.KeyStore
@@ -219,8 +221,89 @@ class MigrationServiceTest : BaseUnitTest() {
             assertTrue(service.isPinImported.value)
         }
 
-        verify(keychain).saveString(Keychain.Key.PIN.name, "1234")
+        verify(keychain).upsertString(Keychain.Key.PIN.name, "1234")
         assertTrue(settings.value.isPinEnabled)
+    }
+
+    @Test
+    fun `an import that died between the words and the PIN gets its PIN at the next start, once`() = test {
+        givenOldWallet { null }
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
+        // As a death there: nothing after it runs
+        whenever { keychain.upsertString(any(), any()) }.thenAnswer { throw CancellationException("died") }
+
+        withoutLegacyFiles { service ->
+            assertFailsWith<CancellationException> { service.migrateFromReactNative() }
+            assertFalse(service.isMigrationChecked())
+            assertFalse(settings.value.isPinEnabled)
+
+            whenever { keychain.upsertString(any(), any()) }.thenReturn(Unit)
+            service.finishInterruptedImport()
+            assertTrue(settings.value.isPinEnabled)
+            assertTrue(service.isPinImported.value)
+
+            service.markMigrationChecked()
+            settings.value = SettingsData()
+            service.finishInterruptedImport()
+            assertFalse(settings.value.isPinEnabled)
+        }
+    }
+
+    @Test
+    fun `a wallet that was not imported gets no PIN of the old app`() = test {
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
+
+        withoutLegacyFiles { it.finishInterruptedImport() }
+
+        verifyNoInteractions(keychain)
+        assertFalse(settings.value.isPinEnabled)
+    }
+
+    @Test
+    fun `an old PIN that cannot be stored does not hold the wallet up`() = test {
+        givenOldWallet { null }
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
+        whenever { keychain.upsertString(any(), any()) }.thenAnswer { throw CancellationException("died") }
+
+        withoutLegacyFiles { service ->
+            assertFailsWith<CancellationException> { service.migrateFromReactNative() }
+            whenever { keychain.upsertString(any(), any()) }.thenAnswer { throw IOException("disk full") }
+
+            service.finishInterruptedImport()
+        }
+
+        assertFalse(settings.value.isPinEnabled)
+    }
+
+    @Test
+    fun `an import that finds a wallet changes none of its settings`() = test {
+        givenOldWallet { null }
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
+        whenever(saveWalletSeed.requireNoSeed()).thenAnswer { throw WalletAlreadyExists() }
+
+        withoutLegacyFiles { service -> assertFailsWith<AppError> { service.migrateFromReactNative() } }
+
+        assertEquals(SettingsData(), settings.value)
+        verifyNoInteractions(keychain)
+    }
+
+    @Test
+    fun `an import that stores no words leaves no clean-up of address types and no PIN behind`() = test {
+        givenOldWallet { null }
+        whenever { rnKeychain.load(RNKeychainKey.PIN) }.thenReturn("1234")
+        whenever { saveWalletSeed.saveExisting(any(), anyOrNull(), any(), any()) }.thenAnswer {
+            throw IOException("disk full")
+        }
+
+        withoutLegacyFiles { service ->
+            assertFailsWith<AppError> { service.migrateFromReactNative() }
+            // The next start finds the wallet the user restored by hand
+            service.finishInterruptedImport()
+        }
+
+        assertFalse(settings.value.pendingRestoreAddressTypePrune)
+        assertFalse(settings.value.isPinEnabled)
+        verifyNoInteractions(keychain)
     }
 
     @Test
@@ -235,7 +318,7 @@ class MigrationServiceTest : BaseUnitTest() {
             }
         }
 
-        verify(keychain, never()).saveString(any(), any())
+        verify(keychain, never()).upsertString(any(), any())
         assertFalse(settings.value.isPinEnabled)
     }
 
@@ -259,7 +342,8 @@ class MigrationServiceTest : BaseUnitTest() {
         withLegacyAppData { service, store, _ ->
             val obsolete = listOf(
                 "rnNeedsPostMigrationSync", "rnPendingBlocktankOrderIds", "rnPendingPaidOrders", "rnPendingMetadata",
-                "rnMigrationRetrySchedule", "rnPendingTransfers", "rnPendingBoosts",
+                "rnMigrationRetrySchedule", "rnPendingTransfers", "rnPendingBoosts", "rnChannelRecoveryChecked",
+                "rnDidAttemptMigrationPeerRecovery",
             ).map(::stringPreferencesKey)
             store.edit { preferences ->
                 obsolete.forEach { preferences[it] = "true" }

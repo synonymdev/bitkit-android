@@ -424,7 +424,9 @@ class WalletViewModel @Inject constructor(
             _isCheckingRNMigration.update { false }
             return
         }
-        if (migrationService.hasNativeWalletData() || !migrationService.hasRNWalletData()) {
+        val hasWallet = migrationService.hasNativeWalletData()
+        if (hasWallet || !migrationService.hasRNWalletData()) {
+            if (hasWallet) migrationService.finishInterruptedImport()
             migrationService.markMigrationChecked()
             loadCacheIfWalletExists()
             _isCheckingRNMigration.update { false }
@@ -444,9 +446,7 @@ class WalletViewModel @Inject constructor(
                 Logger.info("RN wallet data found, starting migration...", context = TAG)
                 migrationService.migrateFromReactNative()
             }
-            walletRepo.setWalletExistsState()
-            walletExists = walletRepo.walletExists()
-            loadCacheIfWalletExists()
+            refreshWalletExists()
             _isCheckingRNMigration.update { false }
         }.onFailure {
             if (migrationStarted) handleRNMigrationFailure(it) else throw it
@@ -457,7 +457,10 @@ class WalletViewModel @Inject constructor(
         if (walletRepo.checkWalletAvailable().isFailure) return
         Logger.error("RN migration failed", error, context = TAG)
         migrationService.markMigrationChecked()
+        refreshWalletExists()
         _isCheckingRNMigration.update { false }
+        // What failed came after the words were stored: the wallet opens, and there is nothing to restore
+        if (walletExists) return
         ToastEventBus.send(
             type = Toast.ToastType.ERROR,
             title = "Migration Failed",
@@ -467,6 +470,12 @@ class WalletViewModel @Inject constructor(
                 "Please restore your wallet manually using your recovery phrase"
             },
         )
+    }
+
+    private fun refreshWalletExists() {
+        walletRepo.setWalletExistsState()
+        walletExists = walletRepo.walletExists()
+        loadCacheIfWalletExists()
     }
 
     private fun loadCacheIfWalletExists() {

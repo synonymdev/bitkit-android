@@ -353,7 +353,11 @@ class WalletViewModelTest : BaseUnitTest() {
         val recovering = createViewModel()
         advanceUntilIdle()
         assertFalse(recovering.isCheckingRNMigration.value)
-        verify(migrationService).markMigrationChecked()
+        // The PIN first: once the migration is checked nothing asks for it
+        inOrder(migrationService) {
+            verify(migrationService).finishInterruptedImport()
+            verify(migrationService).markMigrationChecked()
+        }
         verify(migrationService, never()).migrateFromReactNative()
     }
 
@@ -2284,6 +2288,38 @@ class WalletViewModelTest : BaseUnitTest() {
 
         verify(onchainStarter).ensureOpen(0)
         verifyNodeStarts(1)
+    }
+
+    @Test
+    fun `an import that fails after the words are stored opens the wallet`() = test {
+        whenever(migrationService.isMigrationChecked()).thenReturn(false)
+        whenever(migrationService.hasRNWalletData()).thenReturn(true)
+        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer {
+            stubWalletExists()
+            error("no PIN")
+        }
+
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        assertFalse(viewModel.isCheckingRNMigration.value)
+        assertTrue(viewModel.walletExists)
+        verify(walletRepo).setWalletExistsState()
+        verify(migrationService).markMigrationChecked()
+    }
+
+    @Test
+    fun `an import that fails before the words are stored ends at the onboarding`() = test {
+        whenever(migrationService.isMigrationChecked()).thenReturn(false)
+        whenever(migrationService.hasRNWalletData()).thenReturn(true)
+        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer { error("no words") }
+
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        assertFalse(viewModel.isCheckingRNMigration.value)
+        assertFalse(viewModel.walletExists)
+        verify(migrationService).markMigrationChecked()
     }
 
     @Test
