@@ -61,6 +61,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -5264,8 +5265,37 @@ class PaykitAutomaticPaymentsTest {
         assertEquals(PaykitCoveredOnWake(mayCover = setOf(covered, other.key)), onWake())
         onListed = { throw PaykitRequestsError.WalletPaused() }
         assertFailsWith<PaykitRequestsError.WalletPaused> { onWake() }
+        onListed = {}
+        whenever(allowances.listed(any(), any())).doSuspendableAnswer { awaitCancellation() }
+        val startedAt = currentTime
+        val held = withTimeoutOrNull(1.minutes) { onWake() }
+        assertEquals(PaykitCoveredOnWake(mayCover = setOf(covered, other.key)), held)
+        assertEquals(PaykitWakeRead.REST_TIMEOUT, (currentTime - startedAt).milliseconds)
         isEnabled.value = false
         assertEquals(PaykitCoveredOnWake(), onWake())
+    }
+
+    @Test
+    fun `a push message is read also when the look before it takes too long, which counts as missed`() = runTest {
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler)
+        openWallet = { null }
+        isOpenAside = true
+        whenever(allowances.listed(any(), any())).doSuspendableAnswer { awaitCancellation() }
+
+        assertNotNull(withTimeoutOrNull(1.minutes) { requests.receiveAside(nativeWallet) })
+
+        assertEquals(PaykitWakeRead.REST_TIMEOUT, currentTime.milliseconds)
+        assertTrue(journal.read().hasMissedLook)
+
+        // The app itself waits for its look.
+        openWallet = { nativeWallet }
+        isOpenAside = false
+        whenever(allowances.listed(any(), any())).doSuspendableAnswer {
+            delay(PaykitWakeRead.REST_TIMEOUT * 2)
+            PaykitListedAllowances(emptyList(), hasAll = true)
+        }
+        sut.onReading(nativeWallet) { true }
+        assertFalse(journal.read().hasMissedLook)
     }
 
     @Test

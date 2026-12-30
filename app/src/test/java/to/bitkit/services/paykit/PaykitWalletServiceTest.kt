@@ -16000,6 +16000,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wake reads the rest though the subscriptions never answer, also after slow requests`() = test {
+        stubWakeEnrollment()
+        val wallet = mock<NativeWallet>()
+        val report = report()
+        whenever(wallet.receive()).thenReturn(report)
+        whenever(wallet.blockedCounterparties()).thenReturn(emptyList())
+        whenever(wallet.requests()).doSuspendableAnswer {
+            delay(PaykitWakeRead.REST_TIMEOUT * 2)
+            requestList()
+        }
+        // Read for the reminders first.
+        whenever(wallet.recurringRequests()).doSuspendableAnswer { awaitCancellation() }
+        whenever(settingsStore.areAllowancesEnabled).thenReturn(MutableStateFlow(true))
+        whenever(allowances.listed(wallet)).doSuspendableAnswer {
+            delay(1.seconds)
+            PaykitListedAllowances(listOf(allowance("a")), hasAll = true)
+        }
+
+        val read = sut.openForWake { wallet }
+
+        assertEquals(listOf("allowance:a"), read?.offers?.allowances?.waiting?.map { it.key })
+        assertEquals(true, read?.hasAll)
+        assertEquals(false, read?.offers?.hasAll)
+    }
+
+    @Test
     fun `a wake while a wipe is pending opens nothing`() = test {
         stubWakeEnrollment()
         whenever(keychain.loadWipePending()).thenReturn("{}")

@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import to.bitkit.App
 import to.bitkit.async.appScope
@@ -374,7 +375,7 @@ class PaykitAutomaticPayments internal constructor(
      * paused, a message can have been judged that no look saw waiting. So every new Allowance counts as stopped at the
      * next one, and starts only anew until then, see [review]. This fails, and the read isn't made, when a wallet that
      * could pay by itself can't keep that, or that a contact is gone, whom the read can bring back. One that is open
-     * for the read alone looks as any other.
+     * for the read alone looks as any other, but not for long, as what the read brings waits for it.
      *
      * A payment by hand can wait for this read, so this never waits for [reviewMutex], and only asks about new ones
      * whether a message waits. It waits for the stored requests as well, which the payment needs too, see [noteStored].
@@ -385,20 +386,31 @@ class PaykitAutomaticPayments internal constructor(
         try {
             if (!isOpenHere(wallet)) return@withContext
             logged("Failed to note which allowances have to wait") {
-                val enabledSince = enabledAtMs.first()
-                val listed = allowances.listed(wallet, isShared = true)
-                noteRemoved(listed.entries, wallet)
-                val kept = journal.read()
-                val new = listed.entries.filter { it.isAllower && it.acceptedAtMs != null && kept.isNew(it) }
-                startAnew(new.filter { missed != null || kept.hasMissedLook || it.awaitsMessage(wallet) }, wallet)
-                // After that, as one that has to wait covers nothing that is stored.
-                val isStoredNoted = noteStored(wallet)
-                val wasEnabled = isEnabled.first() && enabledAtMs.first() == enabledSince
-                isComplete = isStoredNoted && listed.hasAll && wasEnabled && isAlone()
+                val sawAll = if (wallet === wallet()) {
+                    look(wallet, missed)
+                } else {
+                    val inTime = withTimeoutOrNull(PaykitWakeRead.REST_TIMEOUT) { look(wallet, missed) }
+                    checkNotNull(inTime) { "The look took too long" }
+                }
+                isComplete = sawAll && isAlone()
             }
         } finally {
             noteLook(wallet, missed, isComplete)
         }
+    }
+
+    // Whether it saw every Allowance and noted what is stored, with Allowances on all the time, see [onReading].
+    private suspend fun look(wallet: NativeWallet, missed: Any?): Boolean {
+        val enabledSince = enabledAtMs.first()
+        val listed = allowances.listed(wallet, isShared = true)
+        noteRemoved(listed.entries, wallet)
+        val kept = journal.read()
+        val new = listed.entries.filter { it.isAllower && it.acceptedAtMs != null && kept.isNew(it) }
+        startAnew(new.filter { missed != null || kept.hasMissedLook || it.awaitsMessage(wallet) }, wallet)
+        // After that, as one that has to wait covers nothing that is stored.
+        val isStoredNoted = noteStored(wallet)
+        val wasEnabled = isEnabled.first() && enabledAtMs.first() == enabledSince
+        return isStoredNoted && listed.hasAll && wasEnabled
     }
 
     // Kept before the read goes on, as the app can close before the next look. [missed] is the one that wasn't complete
@@ -444,7 +456,7 @@ class PaykitAutomaticPayments internal constructor(
 
     /**
      * A wake cannot promise the user needs to pay while an existing Allowance could cover the request. [tried] are the
-     * ones a payment was already begun for.
+     * ones a payment was already begun for. Allowances that take too long count as not read.
      */
     suspend fun coveredOnWake(
         wallet: NativeWallet,
@@ -453,11 +465,13 @@ class PaykitAutomaticPayments internal constructor(
     ): PaykitCoveredOnWake {
         if (!isEnabled.first()) return PaykitCoveredOnWake()
         val kept = journal.read()
-        val listed = runSuspendCatching { allowances.listed(wallet) }.getOrElse {
+        val listed = runSuspendCatching {
+            withTimeoutOrNull(PaykitWakeRead.REST_TIMEOUT) { allowances.listed(wallet) }
+        }.getOrElse {
             if (PaykitWalletService.isFromPause(it)) throw it
             Logger.warn("Failed to read Allowances for a wake: '${PaykitWalletService.describe(it)}'", context = TAG)
-            PaykitListedAllowances(emptyList(), hasAll = false)
-        }
+            null
+        } ?: PaykitListedAllowances(emptyList(), hasAll = false)
         // Also a new one, which pays from its acceptance on once the app opens.
         val covering = activeWhileEnabled(wallet, listed.entries).orEmpty().filter { kept.startOf(it) != null }
         val since = enabledAtMs.first()
