@@ -4475,6 +4475,14 @@ class PaykitWalletRequests internal constructor(
     /** Tells the request lists to reload, as when the wallet opens and its requests become readable. */
     fun notifyChanged() {
         expireReads()
+        reloadNow()
+    }
+
+    /**
+     * Tells the request lists to reload, as what they show besides changed and the wallet didn't: what was read of it
+     * since the last news still holds.
+     */
+    fun reloadNow() {
         _changes.tryEmit(Unit)
     }
 

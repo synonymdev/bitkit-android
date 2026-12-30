@@ -6776,6 +6776,43 @@ class PaykitWalletRequestsTest {
         verify(wallet, times(3)).requestLists()
     }
 
+    @Test
+    fun `lists told to reload go by what was read already, unless the wallet changed since`() = runTest {
+        val listed = mutableListOf(request(1, OneTimeRequestStatus.OPEN))
+        whenever(wallet.requests()).doSuspendableAnswer { requestList(*listed.toTypedArray()) }
+        val told = changesSeen()
+        // As a look at what to open and the feed's start do.
+        suspend fun look() = withoutPaidWith { sut.recurringForLists().requests + sut.incomingRead().requests }
+        assertEquals(1, look().size)
+        sut.readLists(wallet)
+
+        sut.reloadNow()
+        assertEquals(1, told.size)
+        assertEquals(1, look().size)
+        sut.readLists(wallet)
+        verify(wallet, times(1)).requestLists()
+        verify(wallet, times(1)).blockedCounterparties()
+        verify(wallet, times(1)).payments()
+
+        listed += request(2, OneTimeRequestStatus.OPEN)
+        sut.expireReads()
+        sut.reloadNow()
+        assertEquals(2, look().size, "What changed between the two looks is seen by the second")
+
+        val part = receiveReport(more = true)
+        whenever(wallet.receive()).doSuspendableAnswer {
+            listed += request(3, OneTimeRequestStatus.OPEN)
+            part
+        }
+        sut.receive(wallet)
+        assertEquals(3, look().size, "What a part of the feed brought is seen, though nothing is told of it yet")
+
+        listed += request(4, OneTimeRequestStatus.OPEN)
+        sut.onSynced()
+        assertEquals(3, told.size)
+        assertEquals(4, look().size, "The first whole read of the feed has all lists read again")
+    }
+
     /** What the lists read of the wallet, in order. */
     private suspend fun listReads(): MutableList<String> {
         val reads = mutableListOf<String>()

@@ -815,7 +815,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(automaticPayments, never()) { follow() }
         verifyBlocking(automaticPayments, never()) { onReceived(any(), any()) }
         verifyBlocking(publicEndpoints, never()) { syncIfOwed(wallet) }
-        verify(requests, never()).notifyChanged()
+        verify(requests, never()).reloadNow()
 
         publicKey.value = ALICE
         runCurrent()
@@ -824,7 +824,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(automaticPayments) { follow() }
         verifyBlocking(automaticPayments) { onReceived(eq(true), any()) }
         verifyBlocking(publicEndpoints) { syncIfOwed(wallet) }
-        verify(requests).notifyChanged()
+        verify(requests).reloadNow()
+        verify(requests, never()).notifyChanged()
     }
 
     @Test

@@ -35,6 +35,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.mockingDetails
 import org.mockito.kotlin.any
+import org.mockito.kotlin.description
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
@@ -334,6 +335,8 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         assertTrue(sut.run(list))
         assertTrue(sut.areBlocksIn())
         assertEquals(1, reader.fetches.size)
+        verify(requests, description("Nothing changed in the wallet at the later launch")).reloadNow()
+        verify(requests, description("Only the import did")).notifyChanged()
     }
 
     @Test
@@ -1203,7 +1206,7 @@ class PaykitLegacyImportTest : BaseUnitTest() {
         walletBackup.update { it.withLegacyImportDone(PubkyPublicKeyFormat.toBytes(ACCOUNT)!!) }
         assertTrue(sut.run(list))
         assertEquals(emptyMap(), sut.payments(ACCOUNT))
-        verify(requests).notifyChanged()
+        verify(requests).reloadNow()
     }
 
     @Test

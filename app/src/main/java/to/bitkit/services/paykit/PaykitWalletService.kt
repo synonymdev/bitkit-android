@@ -2160,11 +2160,11 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    // What the lists read before the sign-in lacks what only the identity knows, and no request was presented then.
-    // What couldn't be sent without the session goes out now.
+    // What the lists showed before the sign-in lacks what only the identity knows, and no request was presented then.
+    // The wallet itself lists the same. What couldn't be sent without the session goes out now.
     private suspend fun followSignIn() {
         awaitSignIn()
-        requests.get().notifyChanged()
+        requests.get().reloadNow()
         sendQueued()
     }
 
