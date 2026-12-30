@@ -501,6 +501,29 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `those taken back as the identity leaves stay so once the time for the others ran out`() = test {
+        val contacts = twoGroups()
+        val wallet = wallet()
+        close(open(wallet = wallet))
+        val asked = mutableListOf<Int>()
+        doSuspendableAnswer {
+            val lists = it.getArgument<List<ListCall>>(0)
+            asked += lists.size
+            if (asked.size == 2) awaitCancellation()
+            queue(lists)
+        }.whenever(wallet).queueLists(any())
+
+        sut.withdrawAll(wallet)
+        assertEquals(listOf(8, contacts.size - 8), asked)
+        assertTrue(sut.hasListsToWithdraw("01"))
+
+        // Only the others are left for the next sign-in.
+        sut.withdrawAll(wallet)
+        assertEquals(contacts.size - 8, asked.drop(2).single())
+        assertFalse(sut.hasListsToWithdraw("01"))
+    }
+
+    @Test
     fun `eight lists are made first and then twenty four at a time, and all go out eight at a time`() = test {
         val contacts = manyContacts()
         val wallet = wallet()

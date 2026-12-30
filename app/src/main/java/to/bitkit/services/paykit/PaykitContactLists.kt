@@ -452,8 +452,8 @@ class PaykitContactLists internal constructor(
 
     /**
      * Withdraws every contact's list, as the end of a sign-in and a wipe do, so each gets a new one at the next
-     * sign-in. One that couldn't be withdrawn, also when the time for it ran out, is tried again then: it can be paid
-     * until it expires, and the money still arrives.
+     * sign-in. Some go at a time, as for [takeAllBack], so those done stay done once the time for it ran out. One that
+     * couldn't be withdrawn is tried again then: it can be paid until it expires, and the money still arrives.
      */
     suspend fun withdrawAll(wallet: NativeWallet) {
         try {
@@ -463,7 +463,10 @@ class PaykitContactLists internal constructor(
             change { it.of(appId) }
             // What was withdrawn until then has still to be sent.
             withTimeoutOrNull(WITHDRAW_ALL_LIMIT) {
-                mutex.withLock { withdraw(wallet, record().run { lists.keys + withdrawing }) }
+                mutex.withLock {
+                    val holders = record().run { lists.keys + withdrawing }
+                    holders.chunked(CONTACTS_AT_ONCE).forEach { withdraw(wallet, it) }
+                }
             } ?: Logger.warn("Gave up withdrawing the rest of the contacts' payment lists", context = TAG)
         } finally {
             // A pass under way can still wait for an invoice. Whoever it is for gets no list with it any more.
