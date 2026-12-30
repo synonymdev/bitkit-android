@@ -856,6 +856,39 @@ class PaykitLivePaymentRailsTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun `a payment spark has paid is told without the list of a running node`() = runTest {
+        val repo = runningNode()
+        // A wallet sync is under way.
+        whenever(repo.listPaymentsOrNull()).doSuspendableAnswer { awaitCancellation() }
+        whenever(repo.sparkLightningSend(HASH))
+            .thenReturn(SparkLightningSend.Found(SparkPaymentStatus.COMPLETED, "preimage"))
+
+        val lookup = backgroundScope.async { rails(repo).lightningPayment(HASH, LightningRail.Spark) }
+        runCurrent()
+
+        assertTrue(lookup.isCompleted, "The look-up waited for the node")
+        val payment = lookup.await()
+        assertEquals(PaykitRailPayment.Status.SUCCEEDED, payment?.status)
+        assertEquals("preimage", payment?.preimage)
+        assertEquals(LightningRail.Spark, payment?.rail)
+    }
+
+    @Test
+    fun `a payment spark ends while the node lists its payments is told as paid`() = runTest {
+        val repo = runningNode()
+        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+        whenever(repo.sparkLightningSend(HASH)).thenReturn(
+            SparkLightningSend.Found(SparkPaymentStatus.PENDING, null),
+            SparkLightningSend.Found(SparkPaymentStatus.COMPLETED, "preimage"),
+        )
+
+        val payment = rails(repo).lightningPayment(HASH, LightningRail.Spark)
+
+        assertEquals(PaykitRailPayment.Status.SUCCEEDED, payment?.status)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun `a spark send unanswered while the node starts stays open`() = runTest {
         val repo = startingNode()
         whenever(repo.sparkLightningSend(HASH)).thenReturn(SparkLightningSend.NotFound)
