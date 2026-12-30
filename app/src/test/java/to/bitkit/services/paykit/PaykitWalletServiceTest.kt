@@ -12238,6 +12238,55 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the sign-out that ends a profile deletion waits for contacts only as long as it left them`() = feedTest {
+        val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        stubEnrollment(PaykitEnrollmentState("00", "00", "00", "0102", PaykitEnrollmentState.SCOPES, ALICE))
+        // How long the deletion's own send takes, null without an end, and how long the sign-out goes on with it.
+        for ((sendTime, left) in listOf(null to Duration.ZERO, 2.seconds to 1.seconds)) {
+            for (leaves in listOf(true, false)) {
+                clearInvocations(pushRegistration)
+                val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+                val wallet = runningWallet(service) { whenever(it.allowList()).thenReturn(list) }
+                var isSigningOut = false
+                var isSentAgain = false
+                whenever(wallet.flush()).doSuspendableAnswer {
+                    if (isSigningOut) isSentAgain = true
+                    if (isSigningOut || sendTime == null) awaitCancellation()
+                    delay(sendTime)
+                }
+                service.deleteAllContacts()
+                isSigningOut = true
+                val start = testScheduler.currentTime
+
+                if (leaves) service.leave(ALICE) else service.signOut()
+
+                val expected = if (leaves) left else 3.seconds
+                val waited = (testScheduler.currentTime - start).milliseconds
+                assertEquals(expected, waited, "Send took $sendTime, leaves: $leaves")
+                assertTrue(isSentAgain, "Begun also where nobody waits for it")
+                if (leaves) verify(pushRegistration).unregister(wallet)
+            }
+        }
+    }
+
+    @Test
+    fun `a sign-out after a cancelled profile deletion waits as long for contacts as any other`() = feedTest {
+        val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))
+        val service = createSut(StandardTestDispatcher(testScheduler), timeSource = testScheduler.timeSource)
+        val wallet = runningWallet(service) { whenever(it.allowList()).thenReturn(list) }
+        whenever(wallet.flush()).doSuspendableAnswer { awaitCancellation() }
+        val deletion = launch { runCatching { service.deleteAllContacts() } }
+        advanceTimeBy(2.seconds)
+        deletion.cancel()
+        advanceTimeBy(1.seconds)
+        val start = testScheduler.currentTime
+
+        service.signOut()
+
+        assertEquals(3.seconds, (testScheduler.currentTime - start).milliseconds)
+    }
+
+    @Test
     fun `deleting all contacts goes on as soon as the withdrawals are sent, and with nobody once cancelled`() =
         feedTest {
             val list = allowList(listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)))

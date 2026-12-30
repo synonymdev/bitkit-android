@@ -30,6 +30,7 @@ import dagger.Lazy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -225,8 +226,9 @@ class PaykitWalletService @Inject constructor(
         private val DELETION_LIMIT = 30.seconds
 
         /**
-         * How long a profile deletion waits in all for the withdrawals of the payment lists to reach the contacts. What
-         * hasn't arrived by then can stay undelivered, as the wallet's store is deleted next.
+         * How long a profile deletion waits in all for the withdrawals of the payment lists to reach the contacts, the
+         * sign-out that ends it included. What hasn't arrived by then can stay undelivered, as the wallet's store is
+         * deleted next.
          */
         private val DELETION_SEND_LIMIT = 3.seconds
 
@@ -580,6 +582,10 @@ class PaykitWalletService @Inject constructor(
     /** Whether the wipe under way withdrew what the identity shares, or tried to: it does so at most once. */
     @Volatile
     private var hasWithdrawnForWipe = false
+
+    /** What a profile deletion left of [DELETION_SEND_LIMIT] for the sign-out that ends it, and only for that one. */
+    @Volatile
+    private var deletionSendLeft = DELETION_SEND_LIMIT
 
     /** Whether the last sign-in ended, though the identity's key may still be here, see [isWalletExpected]. */
     @Volatile
@@ -2386,6 +2392,8 @@ class PaykitWalletService @Inject constructor(
      * [onRemoving] comes for each as in [deleteContact].
      */
     suspend fun deleteAllContacts(onRemoving: suspend (String) -> Unit) = withContext(ioDispatcher) {
+        // One that ended early may have used its time up.
+        deletionSendLeft = DELETION_SEND_LIMIT
         whileOpen {
             val wallet = openWallet()
             contactLists.get().whileDeletingAll {
@@ -2400,10 +2408,13 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun takeListsBack(wallet: NativeWallet, peers: List<ByteArray>) {
         contactLists.get().takeAllBack(wallet, peers.mapNotNull(PubkyPublicKeyFormat::fromBytes)) { deleting(it) }
+        val start = timeSource.markNow()
         // Paykit tries each message once and keeps what doesn't arrive: contacts who can't be reached take long.
         runSuspendCatching {
             withTimeoutOrNull(DELETION_SEND_LIMIT) { flush(wallet) }
                 ?: Logger.warn("Gave up waiting for contacts before a deletion", context = TAG)
+        }.also {
+            deletionSendLeft = DELETION_SEND_LIMIT - start.elapsedNow()
         }.onFailure {
             if (canPass(it)) throw it
             Logger.warn("Failed to send the withdrawals before a deletion: '${describe(it)}'", context = TAG)
@@ -2719,11 +2730,12 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun withdrawOnClose(leaving: PaykitEnrollmentState?, isForWipe: Boolean): Withdrawal {
-        if (leaving != null) return withdrawLocked(leaving, ::withdrawPublished)
+        // Only a profile deletion leaves, and its contacts had some of the time already.
+        if (leaving != null) return withdrawLocked(leaving) { withdrawPublished(it, sendLimit = deletionSendLeft) }
         val isWiping = isForWipe || keychain.isWipePendingOrUnreadable()
         // A wipe that goes on after a restart, or that closed the wallet before, withdrew already.
         if (isWiping && hasWithdrawnForWipe) return Withdrawal(mayBePaused = isPaused.value)
-        return withdrawLocked(withdraw = if (isWiping) ::withdrawInTurn else ::withdrawPublished)
+        return withdrawLocked { if (isWiping) withdrawInTurn(it) else withdrawPublished(it) }
     }
 
     // A leave closes the wallet too, whatever it answers. One that another phone goes on with never leaves. Returns
@@ -2868,8 +2880,11 @@ class PaykitWalletService @Inject constructor(
             .onFailure { Logger.warn("Failed to forget the public endpoints: '${describe(it)}'", context = TAG) }
     }
 
-    private suspend fun withdrawPublished(wallet: NativeWallet): Unit = coroutineScope {
-        launch { withdrawLists(wallet) }
+    private suspend fun withdrawPublished(
+        wallet: NativeWallet,
+        sendLimit: Duration = WITHDRAW_LISTS_TIMEOUT,
+    ): Unit = coroutineScope {
+        launch { withdrawLists(wallet, sendLimit) }
         launch { withdrawEndpoints(wallet) }
     }
 
@@ -2886,15 +2901,25 @@ class PaykitWalletService @Inject constructor(
         withdrawLists(wallet)
     }
 
-    private suspend fun withdrawLists(wallet: NativeWallet) = withdrawEach(
+    private suspend fun withdrawLists(
+        wallet: NativeWallet,
+        sendLimit: Duration = WITHDRAW_LISTS_TIMEOUT,
+    ) = withdrawEach(
         WITHDRAW_LISTS_TIMEOUT,
         { contactLists.get().withdrawAll(wallet) },
         // Paykit only keeps the lists until it is told to send, like a payment's proof or a request made just before.
         // No feed read follows, and a deletion takes the store.
-        { flush(wallet) },
+        { sendFor(sendLimit, wallet) },
         // Last, as nobody can pay through it, and one without an answer holds up the wallet's other calls.
         { pushRegistration.get().unregister(wallet) },
     )
+
+    // Begins it in any case: Paykit goes on with it while the wallet closes, also once nobody waits for it.
+    private suspend fun sendFor(limit: Duration, wallet: NativeWallet) = coroutineScope {
+        val sending = launch(start = CoroutineStart.UNDISPATCHED) { flush(wallet) }
+        withTimeoutOrNull(limit) { sending.join() }
+        sending.cancel()
+    }
 
     /** Whether each of [withdrawals] ended within [limit], also those that failed. */
     private suspend fun withdrawEach(limit: Duration, vararg withdrawals: suspend () -> Unit): Boolean {
