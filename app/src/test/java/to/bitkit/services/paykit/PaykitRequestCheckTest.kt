@@ -679,7 +679,8 @@ class PaykitRequestCheckTest : BaseUnitTest() {
 
             assertTrue(sut(WAKE).isFailure)
 
-            assertEquals(PaykitWakeRead.TIMEOUT, (testScheduler.currentTime - startedAtMs).milliseconds)
+            // They have a time of their own.
+            assertEquals(readTakes + PaykitWakeRead.TIMEOUT, (testScheduler.currentTime - startedAtMs).milliseconds)
             assertTrue(request(seed).key in notifications.allNotifications.map(::tapped))
             assertTrue(request(seed).key in notifiedRequests.load(ALICE))
         }
