@@ -19314,6 +19314,37 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request for a fraction of a sat goes by the exact limits of its lnurl`() = test {
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description)).thenReturn("Min {amount}")
+        whenever(formatMoneyValue(501uL)).thenReturn("501")
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        val price = Amount("btc", "0.000005005")
+        for ((data, toast) in listOf(
+            lnurlWithin(minSendable = 1_000u, maxSendable = 500_499u) to "LnurlPayAmountTooHighToast",
+            lnurlWithin(minSendable = 500_501u, maxSendable = 900_000u) to "LnurlPayAmountTooLowToast",
+            lnurlWithin(minSendable = 500_500u, maxSendable = 500_500u) to null,
+        )) {
+            whenever(coreService.decode(data.uri)).thenReturn(Scanner.LnurlPay(data))
+            val destination = paykitDestination(PaykitBitcoin.LIGHTNING_LNURL, data.uri, price)
+            clearInvocations(toastManager)
+            openRequest(incomingRequest(price), destination)
+
+            if (toast != null) {
+                verify(toastManager).enqueue(check { assertEquals(toast, it.testTag) })
+                sut.hideSheet()
+                advanceUntilIdle()
+                continue
+            }
+            verify(toastManager, never()).enqueue(any())
+            assertEquals(501uL, sut.sendUiState.value.amount)
+            stubPaid(PaykitMethodAttempt.Rail.LIGHTNING, paymentHash = "010203")
+            confirmCurrentPayment()
+            verifyBlocking(paykitRequests) { pay(any(), any(), eq(destination), any()) }
+        }
+    }
+
+    @Test
     fun `a request on savings asks for a new swipe when its fee went up`() = test {
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         openRequest(incomingRequest(), onchainDestination(2_000u))
