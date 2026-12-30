@@ -221,12 +221,18 @@ class SendPendingViewModel @Inject constructor(
                             recoveryAttempt = if (completed != null) null else it.recoveryAttempt,
                             recoveryError = (outcome as? OnchainSendOutcome.Rejected)?.reason,
                             currentTxid = completed?.txid ?: outcome.txid,
+                            sentFeeRate = maxOf(it.sentFeeRate, feeRateSatsPerVByte),
                         )
                     }
                 }.onFailure { error ->
+                    val namedRate = (OnchainError.of(error) as? OnchainError.ReplacementFeeTooLow)?.minSatsPerVByte
                     _uiState.update {
                         if (it.recoveredTxid == null && it.recoveredTransfer == null) {
-                            it.copy(recoveryError = error.message, retryRefusal = refusalOf(error))
+                            it.copy(
+                                recoveryError = error.message,
+                                retryRefusal = refusalOf(error),
+                                namedFeeRate = namedRate ?: it.namedFeeRate,
+                            )
                         } else {
                             it
                         }
@@ -470,7 +476,25 @@ data class SendPendingUiState(
     val isSparkExitFunding: Boolean = false,
     /** Another confirmed transaction spent the payment's coins: ending it sends nothing and costs no fee. */
     val isSpentElsewhere: Boolean = false,
+    /** The highest rate a retry from this screen went out at, 0 without one: [recoveryAttempt] can be from before it. */
+    val sentFeeRate: ULong = 0uL,
+    /** The lowest rate the wallet named when it refused a retry, 0 when it named none. */
+    val namedFeeRate: ULong = 0uL,
 ) {
+    /**
+     * The rate a retry starts from: one the wallet does not refuse for paying too little. It must pay more than every
+     * transaction of the payment, and at least what the wallet named. A payment of everything has no coins left for a
+     * higher fee, so it starts from its own rate.
+     */
+    val retryFeeRate: ULong?
+        get() {
+            val attempt = recoveryAttempt ?: return null
+            val own = attempt.feeRateSatsPerVByte
+            val highest = maxOf(own, attempt.candidateFeeRates.values.maxOrNull() ?: 0uL, sentFeeRate)
+            val next = if (attempt.isMaxAmount) own else highest + 1uL
+            return maxOf(next, namedFeeRate).coerceAtMost(OnchainRecoveryFeeRate.maximum)
+        }
+
     val canRetry: Boolean
         get() {
             val attempt = recoveryAttempt ?: return false
