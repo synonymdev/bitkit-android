@@ -92,6 +92,7 @@ class RingSignInRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.isRefused).thenReturn(isRefused)
         whenever(pubkyRepo.ringReturns).thenReturn(ringReturns)
         whenever(pubkyRepo.currentSignIn()).thenReturn(adopted)
+        whenever(pubkyRepo.hasIdentity()).thenReturn(false)
         whenever(pubkyRepo.isSeedPubky(PUBKY)).thenReturn(false)
         whenever(pubkyRepo.adoptRingIdentity(eq(PUBKY), any())).thenReturn(Result.success(true))
         whenever(pubkyRepo.abandonRingIdentity(adopted)).thenReturn(Result.success(true))
@@ -258,6 +259,8 @@ class RingSignInRepoTest : BaseUnitTest() {
         verify(pubkyRepo, never()).completeRingAdoption()
         assertTrue(sut.isWaitingForRing.value)
 
+        // As when it couldn't be saved that the first one is decided.
+        isUndecided.value = true
         approval.complete(PaykitRingSignInResult.Approved("session"))
 
         assertEquals(true, result.await().getOrThrow())
@@ -267,6 +270,19 @@ class RingSignInRepoTest : BaseUnitTest() {
         assertFalse(sut.isWaitingForRing.value)
         // Ring approved the second one, so it is decided from its start.
         assertEquals(listOf(true, true, true, false), undecided)
+    }
+
+    @Test
+    fun `an approved pubky leaves the sign-in of another that is still there to be decided`() = test {
+        whenever(ringSignIn.isOpenFor(PUBKY)).thenReturn(true)
+        ending = PaykitRingSignInResult.Approved("session")
+        whenever(pubkyRepo.hasIdentity()).thenReturn(true)
+        whenever(pubkyRepo.adoptRingIdentity(eq(PUBKY), any())).thenReturn(Result.failure(IllegalStateException()))
+        isUndecided.value = true
+
+        assertTrue(sut.signIn(PUBKY).isFailure)
+
+        assertTrue(isUndecided.value)
     }
 
     @Test
