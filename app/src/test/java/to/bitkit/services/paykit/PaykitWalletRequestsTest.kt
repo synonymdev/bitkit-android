@@ -4922,7 +4922,13 @@ class PaykitWalletRequestsTest {
         whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
         sut.notifyChanged()
 
-        assertEquals(PaykitIncomingRequest.Status.DECLINED, sut.receivedRequests().single().status)
+        val read = sut.receivedRead()
+        assertEquals(PaykitIncomingRequest.Status.DECLINED, read.requests.single().status)
+        assertFalse(read.hasAll)
+
+        whenever(wallet.requests()).thenReturn(requestList(rejected))
+        sut.notifyChanged()
+        assertTrue(sut.receivedRead().hasAll)
     }
 
     @Test
