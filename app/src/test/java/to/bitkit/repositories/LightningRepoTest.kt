@@ -5958,6 +5958,34 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the node's id and first run are awaited through the retry of a failed start`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.nodeId).thenReturn("test_node_id")
+        whenever(lightningService.node).thenReturn(null)
+        var starts = 0
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
+            if (++starts == 1) throw AppError("Connection failed")
+            Unit
+        }
+        val start = async { sut.start() }
+        runCurrent()
+        assertFalse(sut.lightningState.value.nodeLifecycleState.canRun(), "The retry is still to come")
+
+        val firstRun = async { sut.awaitFirstNodeRun() }
+        val nodeId = async { sut.awaitNodeId() }
+        runCurrent()
+        assertFalse(firstRun.isCompleted, "The wait for the run ended before the retry")
+        assertFalse(nodeId.isCompleted, "The wait for the id ended before the retry")
+        advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertTrue(firstRun.isCompleted)
+        assertEquals("test_node_id", nodeId.await())
+        assertTrue(sut.lightningState.value.nodeLifecycleState.isRunning())
+        assertTrue(start.await().isSuccess)
+    }
+
+    @Test
     fun `a node that doesn't start in time ends the wait for its first run`() = test {
         sut.setInitNodeLifecycleState()
 

@@ -3996,9 +3996,11 @@ class LightningRepo @Inject constructor(
      * so a caller that then checks channels sees the running node rather than a start the channel wait gives up on.
      * Returns at once when the node runs or no start is coming.
      */
-    suspend fun awaitPendingNodeStart() {
+    suspend fun awaitPendingNodeStart() = awaitPendingNodeStart(NODE_RUN_WAIT_TIMEOUT)
+
+    private suspend fun awaitPendingNodeStart(timeout: Duration) {
         val changes = combine(_lightningState, pendingStartCount) { _, _ -> }
-        withTimeoutOrNull(NODE_RUN_WAIT_TIMEOUT) {
+        withTimeoutOrNull(timeout) {
             changes.first {
                 val lifecycle = _lightningState.value.nodeLifecycleState
                 val isStopping = lifecycle is NodeLifecycleState.Stopping
@@ -4043,9 +4045,9 @@ class LightningRepo @Inject constructor(
             // Asked right after launch, before the cache was read.
             runSuspendCatching { cacheStore.data.first() }.onSuccess { data -> cached.update { it ?: data } }
         }
-        return getLastKnownNodeId() ?: executeWhenNodeRunning("awaitNodeId", NODE_ID_WAIT_TIMEOUT) {
-            runCatching { requireNotNull(getNodeId()) { "Node id not available" } }
-        }.getOrNull()
+        getLastKnownNodeId()?.let { return it }
+        awaitPendingNodeStart(NODE_ID_WAIT_TIMEOUT)
+        return getNodeId()
     }
 
     /**
@@ -4056,10 +4058,8 @@ class LightningRepo @Inject constructor(
     fun isBeforeFirstNodeRun(hasAwaitedNodeId: Boolean = true): Boolean =
         getNodeId() == null && lastKnownNodeId.value == null && (!hasAwaitedNodeId || cached.value?.nodeId != null)
 
-    /** Waits, up to [NODE_ID_WAIT_TIMEOUT], until the node runs. Returns at once when it can't. */
-    suspend fun awaitFirstNodeRun() {
-        executeWhenNodeRunning("awaitFirstNodeRun", NODE_ID_WAIT_TIMEOUT) { Result.success(Unit) }
-    }
+    /** Like [awaitPendingNodeStart], but only up to [NODE_ID_WAIT_TIMEOUT]. */
+    suspend fun awaitFirstNodeRun() = awaitPendingNodeStart(NODE_ID_WAIT_TIMEOUT)
 
     fun getBalances(): BalanceDetails? =
         if (_lightningState.value.nodeLifecycleState.isRunning()) lightningService.balances else null
