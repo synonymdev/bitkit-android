@@ -1473,6 +1473,9 @@ class SparkRepo @Inject constructor(
         earlyClaimVouts[offer.txid] = offer.vout
         // Saved before the claim, so Wait after a relaunch mid-claim still clears the cap it sets.
         if (sentDeposits.containsKey(offer.txid)) writeSentDeposits()
+        // Before the claim, as a refresh can see its payment first and end this call. The look-up for its offer can be
+        // the only one that listed it. A refresh under way keeps what it listed itself, so that one ends first.
+        refreshMutex.withLock { unclaimedOutputs += offer.txid.lowercase() to offer.vout }
         runSuspendCatching { sparkService.claimDeposit(offer.txid, offer.vout, maxFeeSats) }
             .map { SparkEarlyClaim.from(it) }
             .recoverCatching { if (it is SdkException.DepositClaimInProgress) SparkEarlyClaim.Claimed else throw it }
@@ -1480,11 +1483,7 @@ class SparkRepo @Inject constructor(
                 Logger.info("Early claim of Spark deposit '${offer.txid}': '$it'", context = TAG)
                 // The claim can only be on its way, and its money come after this sync. So the deposit isn't named, and
                 // gets another sync once it leaves the list.
-                if (it == SparkEarlyClaim.Claimed) {
-                    syncAfterClaim(claimed = emptySet())
-                    // The look-up for its offer can have been the only one to list it. A read under way ends first.
-                    refreshMutex.withLock { unclaimedOutputs += offer.txid.lowercase() to offer.vout }
-                }
+                if (it == SparkEarlyClaim.Claimed) syncAfterClaim(claimed = emptySet())
                 runSuspendCatching { refresh() }
                     .onFailure { Logger.warn("Failed to refresh Spark state", it, context = TAG) }
             }

@@ -626,15 +626,14 @@ class WalletRepo @Inject constructor(
                     // aren't kept either, as the app can be closed before the move ends.
                     val isMoving = sparkMovesUnderWay > 0 || forgets != sparkSplitForgets
                     if (isMoving) {
-                        result.onSuccess { read ->
+                        result.onSuccess {
                             // What can be sent is no part of the total, so it doesn't wait.
-                            _balanceState.update {
-                                it.copy(
-                                    maxSendOnchainSats = read.maxSendOnchainSats,
-                                    channelFundableBalance = read.channelFundableBalance,
-                                )
-                            }
-                            refreshMaxSendLightning()
+                            val shown = _balanceState.value.copy(
+                                maxSendLightningSats = it.maxSendLightningSats,
+                                maxSendOnchainSats = it.maxSendOnchainSats,
+                                channelFundableBalance = it.channelFundableBalance,
+                            )
+                            publishBalance(shown, channels)
                             return@publish
                         }
                     }

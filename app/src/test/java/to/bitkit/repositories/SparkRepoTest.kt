@@ -123,6 +123,7 @@ import java.io.File
 import java.io.IOException
 import java.math.BigInteger
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -5261,7 +5262,7 @@ class SparkRepoTest : BaseUnitTest() {
         sut.start(0).getOrThrow()
         listDeposit()
         val offer = assertIs<SparkClaimOffer.Choice>(sut.depositClaimOffer("txid").getOrThrow())
-        val syncs = List(2) { CompletableDeferred<Unit>() }
+        val syncs = List(3) { CompletableDeferred<Unit>() }
         var asked = 0
         doSuspendableAnswer { syncs[asked++].await() }.whenever(sparkService).syncWallet()
 
@@ -5277,6 +5278,21 @@ class SparkRepoTest : BaseUnitTest() {
         syncs[1].complete(Unit)
         runCurrent()
         assertEquals(50_900uL, sut.state.value.balanceSats)
+        assertTrue(sut.state.value.isBalanceSettled)
+
+        // A refresh that sees the payment first ends the claim's own work.
+        whenever { sparkService.listPayments() }.thenReturn(emptyList())
+        sut.refreshState().getOrThrow()
+        whenever { sparkService.claimDeposit("txid", 0u, 500uL) }.doSuspendableAnswer {
+            whenever { sparkService.listPayments() }.thenReturn(listOf(depositPayment()))
+            sut.refreshState().getOrThrow()
+            throw CancellationException("Claimed")
+        }
+        assertFailsWith<CancellationException> { sut.claimEarly(offer) }
+        runCurrent()
+        assertFalse(sut.state.value.isBalanceSettled)
+        syncs[2].complete(Unit)
+        runCurrent()
         assertTrue(sut.state.value.isBalanceSettled)
     }
 
