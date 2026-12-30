@@ -43,6 +43,7 @@ import java.security.MessageDigest
 import java.text.DecimalFormatSymbols
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -89,9 +90,11 @@ class UsdtRepo @Inject constructor(
     private val checks = mutableMapOf<String, Int>()
     private var nextRefresh = 0L
 
-    /** Also set without the lock, so work already waiting for it asks nothing either. */
-    @Volatile
-    private var rateLimitedUntil = 0L
+    /**
+     * Also set without the lock, so work already waiting for it asks nothing either. Each wallet has its own, so a
+     * balance read that ends after a wipe holds back nothing of the next one.
+     */
+    private var rateLimitedUntil = AtomicLong()
 
     /** When the last payment was sent here, in seconds by this phone's clock. A block can be dated by another one. */
     private var lastSentAt = 0L
@@ -118,7 +121,7 @@ class UsdtRepo @Inject constructor(
 
     suspend fun refresh(history: Boolean, force: Boolean = false) = withContext(ioDispatcher) {
         mutex.withLock {
-            val refreshAfter = if (force) rateLimitedUntil else maxOf(nextRefresh, rateLimitedUntil)
+            val refreshAfter = if (force) rateLimitedUntil.get() else maxOf(nextRefresh, rateLimitedUntil.get())
             if (clock.now().toEpochMilliseconds() < refreshAfter) {
                 return@withLock if (force) Result.failure(UsdtException.RateLimited()) else Result.success(Unit)
             }
@@ -163,15 +166,16 @@ class UsdtRepo @Inject constructor(
                         val complete = wallet.syncHistory()
                         val current = wallet.history().toImmutableList()
                         _state.update { it.copy(historyComplete = it.historyComplete || complete, transfers = current) }
-                        announceNewReceipts(previous, current)
+                        // The balance above can be from before these arrived, and one read covers them all.
+                        readBalanceAfterPayments(announceNewReceipts(previous, current))
                     }
                     settlement.getOrThrow()
                 }.also {
                     if (it.exceptionOrNull() is UsdtException.RateLimited) {
-                        rateLimitedUntil = clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds
+                        rateLimitedUntil.set(clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds)
                     }
                     nextRefresh = maxOf(
-                        rateLimitedUntil,
+                        rateLimitedUntil.get(),
                         clock.now().toEpochMilliseconds() + 10.seconds.inWholeMilliseconds
                     )
                 }
@@ -195,21 +199,23 @@ class UsdtRepo @Inject constructor(
      * The read itself is made without the wallet's lock, so the payment's proof never waits for it either. Core reads
      * the balance from the chain alone, so other wallet work, also a wipe, can go on meanwhile.
      */
-    internal fun readBalanceAfterPayment(id: String) {
-        if (!balanceReadFor.add(id)) return
+    internal fun readBalanceAfterPayment(id: String) = readBalanceAfterPayments(listOf(id))
+
+    private fun readBalanceAfterPayments(ids: List<String>) {
+        if (!balanceReadFor.addAll(ids)) return
         repoScope.launch {
             runSuspendCatching {
                 var read = 0L
-                val wallet = operation {
+                val (wallet, limitedUntil) = operation {
                     if (isRateLimited()) return@operation null
                     read = ++balanceReads
-                    wallet()
+                    wallet() to rateLimitedUntil
                 }.getOrThrow() ?: return@runSuspendCatching
-                val balance = notingRateLimit { wallet.balance() }
+                val balance = notingRateLimit(limitedUntil) { wallet.balance() }
                 operation {
                     if (read == balanceReads) showBalance(wallet.receiveAddress(), balance)
                 }.getOrThrow()
-            }.onFailure { Logger.warn("Failed to read balance after payment '$id'", it, context = TAG) }
+            }.onFailure { Logger.warn("Failed to read balance after payments '$ids'", it, context = TAG) }
         }
     }
 
@@ -235,20 +241,22 @@ class UsdtRepo @Inject constructor(
     private fun List<UsdtTransfer>.receiptIds() =
         filter { it.isIncoming && it.status == UsdtTransferStatus.CONFIRMED }.map { it.id }.toSet()
 
-    private fun announceNewReceipts(previous: List<UsdtTransfer>?, current: List<UsdtTransfer>) {
+    private fun announceNewReceipts(previous: List<UsdtTransfer>?, current: List<UsdtTransfer>): List<String> {
         val knownIds = previous.orEmpty().receiptIds()
         val received = current.filter {
             it.isIncoming && it.status == UsdtTransferStatus.CONFIRMED && it.amount > 0u &&
                 it.id !in knownIds && it.id !in announcedReceiptIds &&
                 (previous != null || it.timestamp >= receiptsSince)
         }
-        if (received.isEmpty()) return
-        announcedReceiptIds += received.map { it.id }
+        val receivedIds = received.map { it.id }
+        if (receivedIds.isEmpty()) return receivedIds
+        announcedReceiptIds += receivedIds
         _state.update {
             it.copy(
                 pendingReceipts = (it.pendingReceipts + received).distinctBy { receipt -> receipt.id }.toImmutableList()
             )
         }
+        return receivedIds
     }
 
     suspend fun waitForTransfer(id: String): Result<Unit> = withContext(ioDispatcher) {
@@ -390,11 +398,14 @@ class UsdtRepo @Inject constructor(
         notingRateLimit { block(this) }
     }
 
-    private fun isRateLimited() = clock.now().toEpochMilliseconds() < rateLimitedUntil
+    private fun isRateLimited() = clock.now().toEpochMilliseconds() < rateLimitedUntil.get()
 
-    private suspend fun <T> notingRateLimit(block: suspend () -> T): T = runSuspendCatching { block() }.onFailure {
+    private suspend fun <T> notingRateLimit(
+        limitedUntil: AtomicLong = rateLimitedUntil,
+        block: suspend () -> T,
+    ): T = runSuspendCatching { block() }.onFailure {
         if (it is UsdtException.RateLimited) {
-            rateLimitedUntil = clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds
+            limitedUntil.set(clock.now().toEpochMilliseconds() + 60.seconds.inWholeMilliseconds)
         }
     }.getOrThrow()
 
@@ -407,7 +418,7 @@ class UsdtRepo @Inject constructor(
                 _state.update { UsdtWalletState() }
                 restoreReceiptsSince = null
                 nextRefresh = 0L
-                rateLimitedUntil = 0L
+                rateLimitedUntil = AtomicLong()
                 lastSentAt = 0L
             }
         }
