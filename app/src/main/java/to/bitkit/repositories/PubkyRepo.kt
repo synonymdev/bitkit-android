@@ -1844,6 +1844,21 @@ class PubkyRepo @Inject constructor(
 
     // region Profile creation & editing
 
+    /**
+     * For a new pubky as its profile form opens. True when it has no homeserver record: there is no profile to read
+     * then, so no earlier read is left to save against, and a sign-up within the next minute looks less.
+     */
+    suspend fun prepareSignUp(publicKey: String): Result<Boolean> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            pubkyService.prepareSignUp(publicKey.ensurePubkyPrefix()).also { if (it) restoreBase = null }
+        }
+    }.onFailure { Logger.warn("Failed to look up the new pubky's record", it, context = TAG) }
+
+    fun discardPreparedSignUp() {
+        runCatching { pubkyService.discardPreparedSignUp() }
+            .onFailure { Logger.warn("Failed to discard the prepared sign-up", it, context = TAG) }
+    }
+
     suspend fun deriveKeys(): Result<Pair<String, String>> = runSuspendCatching {
         withContext(ioDispatcher) {
             val secretKeyHex = deriveLocalSecretKeyFromWalletSeed()

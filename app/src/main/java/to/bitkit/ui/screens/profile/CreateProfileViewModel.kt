@@ -32,18 +32,28 @@ import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.utils.toastDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 @HiltViewModel
 class CreateProfileViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
     private val publicPaykitRepo: PublicPaykitRepo,
+    private val clock: Clock,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     companion object {
         private const val TAG = "CreateProfileViewModel"
         private const val OPENED_FOR_KEY = "openedFor"
+
+        /** Renews the look at a new pubky's record a little before the sign-up stops taking it, after a minute. */
+        val LOOK_RENEW_AFTER = 50.seconds
     }
+
+    // When the look that found no record answered, until the answer is renewed once.
+    private var foundNoRecordAt: Instant? = null
 
     // The pubky that was signed in when the page opened, or null for the wallet's own one when none was. The page looks
     // up and creates a profile for no other one, also once Android restored it.
@@ -89,6 +99,11 @@ class CreateProfileViewModel @Inject constructor(
     }
 
     private suspend fun checkForExistingProfile(publicKey: String, isSignedUp: Boolean) {
+        // A new pubky without a record has no profile to read.
+        if (!isSignedUp && hasNoRecord(publicKey)) {
+            _uiState.update { it.copy(isLoading = false, remoteLookupFailed = false) }
+            return
+        }
         pubkyRepo.fetchRemoteProfile(publicKey)
             .onSuccess { profile ->
                 if (profile != null) {
@@ -125,6 +140,28 @@ class CreateProfileViewModel @Inject constructor(
             }
     }
 
+    private suspend fun hasNoRecord(publicKey: String): Boolean {
+        foundNoRecordAt = null
+        val hasNone = pubkyRepo.prepareSignUp(publicKey).getOrDefault(false)
+        // The minute the sign-up takes the answer for begins with the answer.
+        if (hasNone) foundNoRecordAt = clock.now()
+        return hasNone
+    }
+
+    /** Looks once more when the answer got old while the user still types. */
+    private fun renewSignUpLook() {
+        val foundAt = foundNoRecordAt ?: return
+        val state = _uiState.value
+        val publicKey = state.derivedPublicKey ?: return
+        if (state.isSaving || clock.now() - foundAt < LOOK_RENEW_AFTER) return
+        foundNoRecordAt = null
+        viewModelScope.launch { pubkyRepo.prepareSignUp(publicKey) }
+    }
+
+    override fun onCleared() {
+        pubkyRepo.discardPreparedSignUp()
+    }
+
     fun onAvatarSelected(uri: Uri) {
         viewModelScope.launch {
             runCatching {
@@ -145,6 +182,7 @@ class CreateProfileViewModel @Inject constructor(
 
     fun onNameChange(name: String) {
         _uiState.update { it.copy(name = name.takeCodePoints(PROFILE_NAME_MAX_LENGTH)) }
+        renewSignUpLook()
     }
 
     fun onBioChange(bio: String) {

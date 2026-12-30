@@ -2,11 +2,13 @@ package to.bitkit.ui.screens.profile
 
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
@@ -22,6 +24,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
+import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyContactError
@@ -35,12 +38,18 @@ import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CreateProfileViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
     private val publicPaykitRepo: PublicPaykitRepo = mock()
+    private val clock = object : Clock {
+        override fun now(): Instant = Instant.fromEpochMilliseconds(testDispatcher.scheduler.currentTime)
+    }
 
     private lateinit var sut: CreateProfileViewModel
 
@@ -52,6 +61,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(null))
         whenever { pubkyRepo.deriveKeys() }.thenReturn(Result.success("pubkyalice" to "secret"))
         whenever { pubkyRepo.hasStoredSecretKey() }.thenReturn(false)
+        whenever { pubkyRepo.prepareSignUp(any()) }.thenReturn(Result.success(false))
         whenever { pubkyRepo.fetchRemoteProfile(any()) }.thenReturn(Result.success(null))
         whenever { publicPaykitRepo.enableForNewProfile() }.thenReturn(Result.success(Unit))
 
@@ -59,6 +69,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
             context = context,
             pubkyRepo = pubkyRepo,
             publicPaykitRepo = publicPaykitRepo,
+            clock = clock,
             savedStateHandle = SavedStateHandle(),
         )
     }
@@ -229,6 +240,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
             context = context,
             pubkyRepo = pubkyRepo,
             publicPaykitRepo = publicPaykitRepo,
+            clock = clock,
             savedStateHandle = SavedStateHandle(),
         )
 
@@ -249,7 +261,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull(), eq("pubkyring")))
             .thenReturn(Result.failure(PubkyProfileIdentityChangedError()))
         val savedStateHandle = SavedStateHandle()
-        val createPage = { CreateProfileViewModel(context, pubkyRepo, publicPaykitRepo, savedStateHandle) }
+        val createPage = { CreateProfileViewModel(context, pubkyRepo, publicPaykitRepo, clock, savedStateHandle) }
         sut = createPage()
         sut.onNameChange("Alice")
         advanceUntilIdle()
@@ -289,7 +301,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull()))
             .thenReturn(Result.failure(PubkyProfileIdentityChangedError()))
         val savedStateHandle = SavedStateHandle()
-        val createPage = { CreateProfileViewModel(context, pubkyRepo, publicPaykitRepo, savedStateHandle) }
+        val createPage = { CreateProfileViewModel(context, pubkyRepo, publicPaykitRepo, clock, savedStateHandle) }
         sut = createPage()
         sut.onNameChange("Alice")
         advanceUntilIdle()
@@ -317,6 +329,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
             context = context,
             pubkyRepo = pubkyRepo,
             publicPaykitRepo = publicPaykitRepo,
+            clock = clock,
             savedStateHandle = SavedStateHandle(),
         )
 
@@ -338,6 +351,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
             context = context,
             pubkyRepo = pubkyRepo,
             publicPaykitRepo = publicPaykitRepo,
+            clock = clock,
             savedStateHandle = SavedStateHandle(),
         )
 
@@ -348,6 +362,93 @@ class CreateProfileViewModelTest : BaseUnitTest() {
 
         verify(pubkyRepo).createIdentity(any(), any(), any(), any(), anyOrNull(), anyOrNull())
     }
+
+    @Test
+    fun `a new pubky without a record shows the form without reading a profile`() = test {
+        clearInvocations(pubkyRepo)
+        whenever(pubkyRepo.prepareSignUp(any())).thenReturn(Result.success(true))
+
+        sut = createPage()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).prepareSignUp("pubkyalice")
+        verify(pubkyRepo, never()).fetchRemoteProfile(any())
+        assertFalse(sut.uiState.value.isLoading)
+        assertFalse(sut.uiState.value.isRestoring)
+    }
+
+    @Test
+    fun `a new pubky with a record has its profile read and offered for restore`() = test {
+        clearInvocations(pubkyRepo)
+        whenever(pubkyRepo.fetchRemoteProfile(any()))
+            .thenReturn(Result.success(PubkyProfile.placeholder("pubkyalice").copy(name = "Alice")))
+
+        sut = createPage()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).fetchRemoteProfile("pubkyalice")
+        assertTrue(sut.uiState.value.isRestoring)
+        assertEquals("Alice", sut.uiState.value.name)
+    }
+
+    @Test
+    fun `a new pubky whose record can't be looked up has its profile read`() = test {
+        clearInvocations(pubkyRepo)
+        whenever(pubkyRepo.prepareSignUp(any()))
+            .thenReturn(Result.failure(CreateProfileTestAppError("no relay")))
+
+        sut = createPage()
+        advanceUntilIdle()
+
+        verify(pubkyRepo).fetchRemoteProfile("pubkyalice")
+    }
+
+    @Test
+    fun `a stored pubky's record is not looked up ahead`() = test {
+        clearInvocations(pubkyRepo)
+        whenever(pubkyRepo.hasStoredSecretKey()).thenReturn(true)
+
+        sut = createPage()
+        advanceUntilIdle()
+
+        verify(pubkyRepo, never()).prepareSignUp(any())
+        verify(pubkyRepo).fetchRemoteProfile("pubkyalice")
+    }
+
+    @Test
+    fun `an old look is renewed once while the user types`() = test {
+        clearInvocations(pubkyRepo)
+        whenever(pubkyRepo.prepareSignUp(any())).thenReturn(Result.success(true))
+        sut = createPage()
+        advanceUntilIdle()
+
+        advanceTimeBy(CreateProfileViewModel.LOOK_RENEW_AFTER - 1.seconds)
+        sut.onNameChange("A")
+        advanceUntilIdle()
+        verify(pubkyRepo).prepareSignUp(any())
+
+        advanceTimeBy(1.seconds)
+        sut.onNameChange("Al")
+        sut.onNameChange("Ali")
+        advanceTimeBy(CreateProfileViewModel.LOOK_RENEW_AFTER * 2)
+        sut.onNameChange("Alic")
+        advanceUntilIdle()
+        verify(pubkyRepo, times(2)).prepareSignUp(any())
+    }
+
+    @Test
+    fun `leaving the page discards the look`() = test {
+        clearInvocations(pubkyRepo)
+        val store = ViewModelStore()
+        store.put("page", createPage())
+        advanceUntilIdle()
+
+        store.clear()
+
+        verify(pubkyRepo).discardPreparedSignUp()
+    }
+
+    private fun createPage() = CreateProfileViewModel(context, pubkyRepo, publicPaykitRepo, clock, SavedStateHandle())
 }
 
 private class CreateProfileTestAppError(message: String) : AppError(message)
