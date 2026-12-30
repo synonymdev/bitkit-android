@@ -556,33 +556,41 @@ class PaykitContactLists internal constructor(
         val made = mutableSetOf<String>()
         var group = nextAdded(open, made)
         while (group.isNotEmpty() && !isHalted()) {
-            val due = dueLists(open, group, checksPayments = true) { emptyMap() }
-            val renewal = renewLists(open, group, due.reasons) { added.containsKey(it) }
-            made += group
-            val saved = group.filter { added[it]?.run { wallet === open.native && isSaved } == true }
-            val (ready, held) = saved.partition { it in renewal.ready }
-            added.keys.removeAll(held)
-            for (some in ready.chunked(CONTACTS_AT_ONCE)) {
-                // The rest stay added, and go out after the one the user added meanwhile.
-                if (stillAdded(open, made).any { it.key !in group && it.value.place < FIRST_GROUP }) break
-                added.keys.removeAll(some)
-                send(open, some, renewal.activities, areAdded = true)
-            }
+            sendFirstLists(open, group, made)
             group = nextAdded(open, made)
         }
     }
 
-    private fun stillAdded(open: OpenWallet, made: Set<String>) = added.entries.filter { (contact, one) ->
-        one.wallet === open.native && (one.isSaved || contact !in made)
+    private suspend fun sendFirstLists(open: OpenWallet, group: List<String>, made: MutableSet<String>) {
+        val due = dueLists(open, group, checksPayments = true) { emptyMap() }
+        val renewal = renewLists(open, group, due.reasons) { added.containsKey(it) }
+        made += group
+        val saved = group.filter { added[it]?.run { wallet === open.native && isSaved } == true }
+        added.keys.removeAll(saved)
+        for (some in renewal.ready.filter { it in saved }.chunked(CONTACTS_AT_ONCE)) {
+            if (isHalted()) return
+            // One of them can have been removed and added again, and has got the new list then.
+            send(open, unsent(some), renewal.activities, areAdded = true)
+            // One the user added meanwhile doesn't wait for the rest of an import.
+            val alone = firstAdded(open, made)
+            if (alone.isNotEmpty()) sendFirstLists(open, alone, made)
+        }
     }
 
-    // The first of each save come first, so a contact the user adds alone doesn't wait for the rest of an import. The
-    // groups stay small while one goes on, as the lists already [made] only go out once their contacts are saved.
-    private fun nextAdded(open: OpenWallet, made: Set<String>): List<String> {
-        val next = stillAdded(open, made).sortedBy { it.value.place }
-        val size = if (next.all { it.value.isSaved }) LATER_GROUP else FIRST_GROUP
-        return next.takeWhile { it.value.place < FIRST_GROUP }.ifEmpty { next.take(size) }.map { it.key }
+    // The first of each save, so a contact the user adds alone is among them.
+    private fun firstAdded(open: OpenWallet, made: Set<String>): List<String> =
+        stillAdded(open, made).filter { it.value.place < FIRST_GROUP }.map { it.key }
+
+    // Those come first. The groups stay small while a save goes on, as the lists already [made] only go out once their
+    // contacts are saved.
+    private fun nextAdded(open: OpenWallet, made: Set<String>): List<String> = firstAdded(open, made).ifEmpty {
+        val next = stillAdded(open, made)
+        next.take(if (next.all { it.value.isSaved }) LATER_GROUP else FIRST_GROUP).map { it.key }
     }
+
+    private fun stillAdded(open: OpenWallet, made: Set<String>) = added.entries.filter { (contact, one) ->
+        one.wallet === open.native && (one.isSaved || contact !in made)
+    }.sortedBy { it.value.place }
 
     // Moves on after each write to the activities and to the transactions behind them.
     private fun activitiesVersion(): Long = activityRepo.get().activitiesChanged.value
@@ -644,7 +652,8 @@ class PaykitContactLists internal constructor(
             reasons = paid.reasons + funded.reasons
             // An address paid before must not count as the contact's, so nothing may have been noted since the look.
         } while (reasons.isNotEmpty() || activities != activitiesVersion())
-        val ready = unsent(contacts - held)
+        // Nothing is noted for a list that no longer goes out. A payment a restore brings back can come after the look.
+        val ready = if (isHalted()) emptyList() else unsent(contacts - held)
         addressReservationRepo.get().confirmUnpaid(ready.mapNotNull { record().lists[it]?.address })
         backUp(ready)
         return Renewal(ready, activities, isChecked)

@@ -1732,6 +1732,25 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `an address asked about as a restore begins counts as the contact's only once that ended`() = test {
+        onAsk = {
+            onAsk = {}
+            isRestoring = true
+        }
+
+        open()
+
+        assertEquals(emptyList(), seen())
+        verify(addressReservationRepo, never()).confirmUnpaid(listOf("bcrt1qaddress1"))
+
+        isRestoring = false
+        read()
+
+        assertEquals(listOf(ALICE to list(1)), seen())
+        verify(addressReservationRepo).confirmUnpaid(listOf("bcrt1qaddress1"))
+    }
+
+    @Test
     fun `a payment noted while new lists are backed up keeps the paid one back`() = test {
         peers += AllowedPeer(BOB_BYTES, kept = true, reply = null)
         onBackup = {
@@ -2323,6 +2342,58 @@ class PaykitContactListsTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(imported.take(16) + CAROL + imported.drop(16), seen().map { it.first })
         assertEquals(1 + imported.size + 1, addresses)
+    }
+
+    @Test
+    fun `one of an import removed and added again while the others go out gets a new list, and only that one`() = test {
+        val imported = imported()
+        val wallet = wallet()
+        open(wallet = wallet)
+        seen()
+        val again = imported[20]
+        val answer = CompletableDeferred<Unit>()
+        doSuspendableAnswer {
+            answer.await()
+            queue(it.getArgument(0))
+        }.whenever(wallet).queueLists(publishing(imported.subList(8, 16)))
+        sut.contactsSaving(wallet, imported)
+        imported.forEach { sut.contactSaved(wallet, it) }
+        runCurrent()
+
+        // Right before the rest goes on, which waits for the removal to end.
+        val removal = launch {
+            sut.removing(wallet, again) {
+                sut.contactsSaving(wallet, listOf(again))
+                sut.contactSaved(wallet, again)
+            }
+        }
+        runCurrent()
+        answer.complete(Unit)
+        removal.join()
+        runCurrent()
+
+        assertEquals(imported.toSet(), seen().map { it.first }.toSet())
+        assertEquals(1 + imported.size + 1, addresses)
+    }
+
+    @Test
+    fun `an import interrupted by one added alone asks the server about each address once`() = test {
+        val imported = imported()
+        val wallet = wallet()
+        open(wallet = wallet)
+        askedAddresses.clear()
+        lastSync = { null }
+        doSuspendableAnswer {
+            sut.contactsSaving(wallet, listOf(CAROL))
+            sut.contactSaved(wallet, CAROL)
+            queue(it.getArgument(0))
+        }.whenever(wallet).queueLists(publishing(imported.subList(8, 16)))
+
+        sut.contactsSaving(wallet, imported)
+        imported.forEach { sut.contactSaved(wallet, it) }
+        runCurrent()
+
+        assertEquals(imported.size + 1, askedAddresses.count { it != "bcrt1qaddress1" })
     }
 
     @Test
