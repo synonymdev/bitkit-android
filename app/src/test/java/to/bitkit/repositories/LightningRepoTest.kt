@@ -4539,6 +4539,24 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed node send settles nothing when the node sends a retry of it while it is asked for alone`() = test {
+        startNodeForTesting()
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        whenever(lightningService.listPayments()).thenReturn(emptyList())
+        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenReturn("h")
+        assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
+        whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
+        // The retry is out and its call has returned before the look-up of the earlier attempt answers.
+        whenever(lightningService.paidSend("h")).doSuspendableAnswer {
+            assertEquals("h", sut.payInvoice("h", 1_000uL).getOrThrow())
+            null
+        }
+
+        assertNull(sut.settledSparkSendEvent("h"))
+        verify(lightningService, times(2)).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
     fun `a failed node send settles nothing when spark sends a retry of it while it is asked for alone`() = test {
         startNodeForTesting()
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
