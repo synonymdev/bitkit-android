@@ -11850,6 +11850,74 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a new profile whose tags failed takes none from an earlier copy, but one made from that copy does`() = test {
+        listOf("new", "made from the copy").forEachCase({ it }) { case ->
+            resetForCase()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            profileSetupPending.value = true
+            stubPubkyApp(mutableListOf())
+            var copy = PubkyProfileData(name = "Test", bio = "", tags = listOf("old"))
+            var isOffline = true
+            whenever { pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY) }.thenAnswer { copy }
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer {
+                if (isOffline) throw TestAppError("offline")
+                copy = it.getArgument(0)
+            }
+            val tags = if (case == "new") {
+                listOf("vip")
+            } else {
+                whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+                checkNotNull(sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow()).tags
+            }
+            whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+                .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test")))
+            val result = sut.createIdentity("Test", "", emptyList(), tags, null)
+            assertIs<PubkyProfileTagsNotSavedError>(result.exceptionOrNull())
+            runCurrent()
+
+            isOffline = false
+            sut.loadProfile()
+            runCurrent()
+
+            val expected = if (case == "new") emptyList() else listOf("old")
+            assertEquals(expected, sut.profile.value?.tags)
+            assertEquals(expected, copy.tags)
+        }
+    }
+
+    @Test
+    fun `a profile made from Bitkit's copy keeps its photo to be moved while its new copy is written`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        stubPubkyApp(mutableListOf())
+        val stored = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(stored)
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
+            Unit
+        }
+        val photo = "pubky://self/pub/paykit/blobs/avatar.jpg"
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY))
+            .thenReturn(createProfileCopy("Test", image = photo))
+        whenever(pubkyService.fetchFile(any(), any())).thenAnswer { throw TestAppError("offline") }
+        val copy = Held()
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer { copy.release.await() }
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        assertEquals(photo, sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow()?.imageUrl)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test")))
+        sut.createIdentity("Test", "", emptyList(), emptyList(), null).getOrThrow()
+
+        val load = async { sut.loadProfile() }
+        runCurrent()
+
+        assertTrue(load.isCompleted)
+        assertEquals(photo, sut.profile.value?.imageUrl)
+        assertEquals(setOf(VALID_SELF_KEY), stored.value.pubkyAppAvatarPending)
+        copy.release.complete(Unit)
+    }
+
+    @Test
     fun `createIdentity keeps the published profile without waiting for readback`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         profileSetupPending.value = true
@@ -12141,7 +12209,8 @@ class PubkyRepoTest : BaseUnitTest() {
             val steps = mutableListOf<String>()
             stubPubkyApp(steps, failing)
             val copies = mutableListOf<PubkyProfileData>()
-            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer { copies += it.getArgument(0) }
+            whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }
+                .thenAnswer { copies += it.getArgument<PubkyProfileData>(0) }
 
             val result = sut.createIdentity("Test", "", emptyList(), emptyList(), byteArrayOf(1))
             httpClient.close()
@@ -12156,6 +12225,56 @@ class PubkyRepoTest : BaseUnitTest() {
             assertFalse(profileSetupPending.value)
             verifyBlocking(pubkyService, never()) { signOut() }
         }
+    }
+
+    @Test
+    fun `a photo that fails leaves the copy of an edit made meanwhile`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        stubPubkyApp(mutableListOf())
+        val uploading = Held()
+        whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.doSuspendableAnswer {
+            uploading.started.complete(Unit)
+            uploading.release.await()
+            throw TestAppError("offline")
+        }
+        val firstCopy = Held()
+        val copies = mutableListOf<String>()
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
+            val name = it.getArgument<PubkyProfileData>(0).name
+            if (name == "First edit") {
+                firstCopy.started.complete(Unit)
+                firstCopy.release.await()
+                throw TestAppError("offline")
+            }
+            copies += name
+        }
+        val creation = async { sut.createIdentity("Test", "", emptyList(), emptyList(), byteArrayOf(1)) }
+        uploading.started.await()
+
+        // Both edits are on pubky.app before either writes its copy.
+        val storing = listOf(Held(), Held())
+        var updates = 0
+        whenever { pubkyStore.update(any()) }.doSuspendableAnswer {
+            storing.getOrNull(updates++)?.release?.await()
+            Unit
+        }
+        val first = async { sut.saveProfile("First edit", "", emptyList(), emptyList(), null) }
+        runCurrent()
+        val second = async { sut.saveProfile("Second edit", "", emptyList(), listOf("vip"), null) }
+        runCurrent()
+        storing[0].release.complete(Unit)
+        firstCopy.started.await()
+        // The photo fails while the first edit's copy goes out, and the second edit waits for that one too.
+        uploading.release.complete(Unit)
+        runCurrent()
+        storing[1].release.complete(Unit)
+        runCurrent()
+        firstCopy.release.complete(Unit)
+
+        assertTrue(first.await().isSuccess && second.await().isSuccess && creation.await().isSuccess)
+        runCurrent()
+        assertEquals(listOf("Second edit"), copies)
     }
 
     @Test
