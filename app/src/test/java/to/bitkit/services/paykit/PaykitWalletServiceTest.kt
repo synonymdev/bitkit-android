@@ -10059,6 +10059,47 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the contacts' fetch hides whom another app blocked also before the block list is read`() = feedTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wallet = mock<NativeWallet>().also { it.stubFromLists() }
+        val requests = requestsOf(wallet, PaykitPaymentPlans(), dispatcher)
+        val service = createSut(dispatcher, requests = requests)
+        stubLists(wallet, request(BOB_BYTES, OneTimeRequestStatus.OPEN))
+        // As the wallet takes one call at a time, its turn only comes after the fetch.
+        val turn = CompletableDeferred<Unit>()
+        var blocked = emptyList<ByteArray>()
+        whenever(wallet.blockedCounterparties()).doSuspendableAnswer {
+            turn.await()
+            blocked
+        }
+        service.runWallet(wallet)
+        runCurrent()
+        var told = 0
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { requests.changes.collect { told++ } }
+
+        whenever(wallet.allowList()).thenReturn(allowList(deny = listOf(BOB_BYTES)))
+        service.contacts()
+        assertEquals(0, told, "Nothing was read before the fetch")
+        verify(wallet, never()).requestLists()
+
+        assertEquals(emptyList(), withoutPaidWith { requests.recurringRequests() })
+        whenever(wallet.allowList()).thenReturn(allowList())
+        service.contacts()
+        assertEquals(0, told, "Nobody is blocked")
+        verify(wallet, times(1)).requestLists()
+
+        blocked = listOf(BOB_BYTES)
+        val marked = requestList(request(BOB_BYTES, OneTimeRequestStatus.BLOCKED))
+        whenever(wallet.requests()).thenReturn(marked)
+        whenever(wallet.allowList()).thenReturn(allowList(deny = blocked))
+        service.contacts()
+        turn.complete(Unit)
+        assertEquals(0, withoutPaidWith { requests.incomingRead().requests.size })
+        assertEquals(1, told)
+        verify(wallet, times(2)).requestLists()
+    }
+
+    @Test
     fun `a contacts read the wallet shuts down under fails as a closed wallet`() = test {
         runningWallet { whenever(it.allowList()).thenAnswer { throw WalletException.Closed() } }
 
