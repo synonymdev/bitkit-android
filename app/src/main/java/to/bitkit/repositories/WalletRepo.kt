@@ -74,6 +74,7 @@ import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.measured
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -123,6 +124,9 @@ class WalletRepo @Inject constructor(
     /** How often [dropSparkSplit] ran, so that balances read before it aren't shown after it. */
     @Volatile
     private var sparkSplitForgets = 0
+
+    /** How often money began or ended to move between Savings and Spark since the node last synced. */
+    private val unsyncedSparkMoves = AtomicInteger()
 
     private var eventSyncJob: Job? = null
     private val receiveStateMutex = Mutex()
@@ -558,11 +562,13 @@ class WalletRepo @Inject constructor(
         Logger.debug("Sync $sourceLabel started at block height=$startHeight", context = TAG)
 
         val result = measured(label = "Sync $sourceLabel", context = TAG, slowThreshold = SLOW_SYNC_THRESHOLD) {
-            syncBalances()
+            // Money that moved between Savings and Spark can be missing in a read until a sync that began after it.
+            val moves = unsyncedSparkMoves.get()
+            if (moves == 0) syncBalances()
             lightningRepo.sync().onSuccess {
-                syncBalances()
+                if (unsyncedSparkMoves.compareAndSet(moves, 0)) syncBalances()
             }.onFailure {
-                if (it is TimeoutCancellationException) {
+                if (it is TimeoutCancellationException && moves == 0) {
                     syncBalances()
                 }
             }
@@ -652,6 +658,7 @@ class WalletRepo @Inject constructor(
      */
     suspend fun forgetSparkSplit() = withContext(NonCancellable) {
         balanceMutex.withLock {
+            unsyncedSparkMoves.incrementAndGet()
             dropSparkSplit()
         }
     }
@@ -1031,6 +1038,7 @@ class WalletRepo @Inject constructor(
         }
         _balanceState.update { BalanceState() }
         hasLiveBalance = false
+        unsyncedSparkMoves.set(0)
     }
 
     fun getOnchainAddress(): String = _walletState.value.onchainAddress

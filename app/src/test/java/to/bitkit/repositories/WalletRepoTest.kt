@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.withTimeout
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
@@ -889,6 +890,53 @@ class WalletRepoTest : BaseUnitTest() {
             sut.syncBalances()
             assertEquals(read, sut.balanceState.value, "exit: $isExit")
         }
+    }
+
+    @Test
+    fun `the last total stays until the node synced after money moved between Savings and Spark`() = test {
+        val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(node)
+        var read = balanceWithSpark
+        whenever(deriveBalanceStateUseCase.invoke()).thenAnswer { Result.success(read) }
+        sut.syncBalances()
+        // Returns what is shown while the node syncs.
+        suspend fun sync(
+            result: Result<Unit>,
+            readAfter: BalanceState = read,
+            during: suspend () -> Unit = {},
+        ): BalanceState {
+            val end = CompletableDeferred<Unit>()
+            doSuspendableAnswer {
+                end.await()
+                result
+            }.whenever(lightningRepo).sync()
+            val job = launch { sut.syncNodeAndWallet() }
+            testScheduler.runCurrent()
+            val shown = sut.balanceState.value
+            during()
+            read = readAfter
+            end.complete(Unit)
+            job.join()
+            return shown
+        }
+        val kept = balanceWithSpark.withoutSparkSplit()
+        val left = balanceWithSpark.copy(totalLightningSats = 20_000uL, sparkBalanceSats = 0uL)
+        val arrived = left.copy(totalOnchainSats = 149_000uL)
+        val timeout = runCatching { withTimeout(1) { awaitCancellation() } }.exceptionOrNull()
+
+        // A sync that began before it tells nothing of it, nor does one that failed.
+        sync(Result.success(Unit), readAfter = left) { sut.forgetSparkSplit() }
+        assertEquals(kept, sut.balanceState.value)
+        for (error in listOf(AppError("offline"), requireNotNull(timeout))) {
+            assertEquals(kept, sync(Result.failure(error)))
+            assertEquals(kept, sut.balanceState.value)
+        }
+        assertEquals(kept, sync(Result.success(Unit), readAfter = arrived))
+        assertEquals(arrived, sut.balanceState.value)
+
+        // From then on a sync shows first what is known without it.
+        read = left
+        assertEquals(left, sync(Result.success(Unit)))
     }
 
     private val balanceWithSpark = BalanceState(
