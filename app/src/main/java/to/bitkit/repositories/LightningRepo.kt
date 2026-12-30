@@ -4024,11 +4024,12 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * Whether the node has yet to run since launch while its id is known from an earlier one. What its channels can
-     * send isn't known before it runs.
+     * Whether the node has yet to run since launch. What its channels can send isn't known before it runs. Where
+     * [awaitNodeId] was asked before ([hasAwaitedNodeId]), only while the id is known from an earlier launch, as
+     * without one that waited for the node already.
      */
-    fun isBeforeFirstNodeRun(): Boolean =
-        getNodeId() == null && lastKnownNodeId.value == null && cached.value?.nodeId != null
+    fun isBeforeFirstNodeRun(hasAwaitedNodeId: Boolean = true): Boolean =
+        getNodeId() == null && lastKnownNodeId.value == null && (!hasAwaitedNodeId || cached.value?.nodeId != null)
 
     /** Waits, up to [NODE_ID_WAIT_TIMEOUT], until the node runs. Returns at once when it can't. */
     suspend fun awaitFirstNodeRun() {

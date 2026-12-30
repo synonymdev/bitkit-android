@@ -5763,6 +5763,7 @@ class LightningRepoTest : BaseUnitTest() {
         val data = InMemoryDataStore(AppCacheData())
         relaunch(data)
         assertFalse(sut.isBeforeFirstNodeRun())
+        assertTrue(sut.isBeforeFirstNodeRun(hasAwaitedNodeId = false), "Nobody waited for the node yet")
         launchWithNodeId("test_node_id", data)
         relaunch(data)
         assertEquals("test_node_id", sut.awaitNodeId())
@@ -5779,6 +5780,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.stop()).thenReturn(Unit)
         sut.stop()
         assertFalse(sut.isBeforeFirstNodeRun())
+        assertFalse(sut.isBeforeFirstNodeRun(hasAwaitedNodeId = false))
     }
 
     @Test

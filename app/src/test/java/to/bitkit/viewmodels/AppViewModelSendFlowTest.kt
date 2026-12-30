@@ -97,6 +97,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.SpendableUtxo
@@ -295,6 +296,7 @@ import to.bitkit.ui.shared.toast.ToastQueueManager
 import to.bitkit.ui.sheets.SendRoute
 import to.bitkit.ui.sheets.hardware.HardwareRoute
 import to.bitkit.ui.sheets.navigateOverSendApproval
+import to.bitkit.ui.sheets.waitsForNode
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.NumberPadInputHandler
 import to.bitkit.ui.utils.ScreenDeepLinks
@@ -9064,22 +9066,44 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `an open QuickPay payment that goes on to its review waits for the node's first run after launch`() = test {
-        val bolt11 = "lnbcrt1quickpayopenfirstrun"
         enableQuickPay()
         whenever { quickPayRepo.hasOpen(any()) }.thenReturn(true)
-        val nodeStarted = stubStartingNode(bolt11)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        sut.setIsAuthenticated(true)
+        for (isNodeIdKept in listOf(true, false)) {
+            val bolt11 = "lnbcrt1quickpayopenfirstrun$isNodeIdKept"
+            val nodeStarted = stubStartingNode(bolt11, isNodeIdKept = isNodeIdKept)
+            whenever(lightningRepo.canSend(any())).thenReturn(true)
+
+            sut.onScannerSheetResult(bolt11, suppressQuickPay = true)
+            advanceTimeBy(10.seconds)
+            assertTrue(sut.isSendWaitingForNode.value, "Kept: $isNodeIdKept")
+            assertNull(sut.currentSheet.value, "Kept: $isNodeIdKept")
+
+            nodeStarted.complete(Unit)
+            advanceUntilIdle()
+            assertNull(sut.quickPayData.value)
+            assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+            sut.hideSheet()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun `an open QuickPay payment's review doesn't wait in a wallet known to have no channel`() = test {
+        val bolt11 = "lnbcrt1quickpayopenalone"
+        enableQuickPay()
+        whenever { quickPayRepo.hasOpen(any()) }.thenReturn(true)
+        stubStartingNode(bolt11, isNodeIdKept = false)
         whenever(lightningRepo.canSend(any())).thenReturn(true)
         whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        isSparkAloneReady.value = true
         sut.setIsAuthenticated(true)
 
         sut.onScannerSheetResult(bolt11, suppressQuickPay = true)
-        advanceTimeBy(10.seconds)
-        assertTrue(sut.isSendWaitingForNode.value)
-        assertNull(sut.currentSheet.value)
+        advanceTimeBy(1.seconds)
 
-        nodeStarted.complete(Unit)
-        advanceUntilIdle()
-        assertNull(sut.quickPayData.value)
+        assertFalse(sut.isSendWaitingForNode.value)
         assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
     }
 
@@ -18286,8 +18310,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a request paid on-chain only opens and is paid while every channel stays disconnected`() = test {
         val disconnected = persistentListOf(justStartedChannel(sats = 5_000u, isUsable = false))
+        val syncedBefore = mock<NodeStatus> { on { latestOnchainWalletSyncTimestamp } doReturn 1uL }
         for (isStarted in listOf(true, false)) {
             val state = if (isStarted) stubJustStartedNode("lnbcrt1unused") else stubFailedNode("lnbcrt1unused")
+            state.update { it.copy(nodeStatus = syncedBefore) }
             if (isStarted) state.update { it.copy(channels = disconnected) }
             val fee = CompletableDeferred<Result<ULong>>()
             whenever { lightningRepo.calculateTotalFeeAtRate(any(), any(), any(), anyOrNull()) }
@@ -18305,11 +18331,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             assertEquals(SendRoute.Confirm, assertIs<Sheet.Send>(sut.currentSheet.value).route, "$isStarted")
             assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
-            assertTrue(sut.sendUiState.value.needsNoChannel, "The syncing screen would cover the review")
-            assertFalse(sut.sendUiState.value.canSwipeToPay())
+            assertFalse(isSwipeOnScreen(state.value), "Its fee isn't there yet")
             fee.complete(Result.success(141uL))
             advanceUntilIdle()
-            assertTrue(sut.sendUiState.value.canSwipeToPay())
+            assertTrue(isSwipeOnScreen(state.value), "$isStarted")
+            assertFalse(isSwipeOnScreen(state.value.copy(nodeStatus = null)), "Savings never synced")
             assertEquals(disconnected, state.value.channels)
             verify(lightningRepo, never()).waitForUsableChannels(any())
             sut.hideSheet()
@@ -18504,8 +18530,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertNull(sut.currentSheet.value)
     }
 
-    // A node still starting, without its channels, until what is returned completes. [isFirstRun] is since launch.
-    private suspend fun stubStartingNode(bolt11: String, isFirstRun: Boolean = true): CompletableDeferred<Unit> {
+    // A node still starting, without its channels, until what is returned completes. [isFirstRun] is since launch, and
+    // [isNodeIdKept] whether an earlier launch kept its id.
+    private suspend fun stubStartingNode(
+        bolt11: String,
+        isFirstRun: Boolean = true,
+        isNodeIdKept: Boolean = true,
+    ): CompletableDeferred<Unit> {
         val nodeStarted = CompletableDeferred<Unit>()
         val state = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
         stubLightningScan(bolt11 = bolt11, amountSats = 2_000u)
@@ -18516,8 +18547,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             nodeStarted.await()
             state.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
         }
-        whenever(lightningRepo.isBeforeFirstNodeRun())
-            .thenAnswer { isFirstRun && !state.value.nodeLifecycleState.isRunning() }
+        whenever(lightningRepo.isBeforeFirstNodeRun(any())).thenAnswer {
+            val hasAwaitedNodeId = it.getArgument<Boolean>(0)
+            isFirstRun && !state.value.nodeLifecycleState.isRunning() && (isNodeIdKept || !hasAwaitedNodeId)
+        }
         // Stubbed this way round, as a second node in a test would else wait here for the first one's start.
         doSuspendableAnswer { awaitStart() }.whenever(lightningRepo).awaitFirstNodeRun()
         doSuspendableAnswer { awaitStart() }.whenever(lightningRepo).awaitPendingNodeStart()
@@ -18549,6 +18582,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             balanceState.updateAndGet { it.copy(maxSendLightningSats = sats) }
         }
         return state
+    }
+
+    // Whether the review's swipe can be used on screen: it is on, and the syncing screen doesn't cover it.
+    private fun isSwipeOnScreen(node: LightningState): Boolean {
+        val sheet = assertIs<Sheet.Send>(sut.currentSheet.value)
+        val review = sut.sendUiState.value
+        val isCovered = waitsForNode(
+            isNodeRunning = node.nodeLifecycleState.isRunning(),
+            hasAnyChannels = node.channels.isNotEmpty(),
+            hasUsableChannels = node.channels.any { it.isUsable },
+            sparkCanPay = false,
+            isPaykitPayment = review.contactPaymentId != null,
+            needsNoChannel = review.needsNoChannel,
+        )
+        val isOn = !sheet.isPreparing && !review.awaitsSavingsSync(node.hasSavingsHistory) && review.canSwipeToPay()
+        return isOn && !isCovered
     }
 
     private fun justStartedChannel(sats: ULong, isUsable: Boolean) = createChannelDetails().copy(
