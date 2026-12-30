@@ -11980,6 +11980,7 @@ class PubkyRepoTest : BaseUnitTest() {
         listOf(
             "new",
             "new, and saved on another phone since",
+            "new, and saved on another phone before a late read",
             "new, with an earlier copy that can't be read",
             "made from the copy",
             "made from the copy and edited",
@@ -11990,8 +11991,10 @@ class PubkyRepoTest : BaseUnitTest() {
             stubPubkyApp(mutableListOf())
             var copy = PubkyProfileData(name = "Test", bio = "", tags = listOf("old"))
             var isOffline = true
-            whenever { pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY) }.thenAnswer {
+            val late = Held()
+            whenever { pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY) }.doSuspendableAnswer {
                 if (isOffline && "can't be read" in case) throw TestAppError("offline")
+                if ("late read" in case) late.release.await()
                 copy
             }
             whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.thenAnswer {
@@ -12012,6 +12015,8 @@ class PubkyRepoTest : BaseUnitTest() {
 
             isOffline = false
             if ("another phone" in case) copy = copy.copy(tags = listOf("other"))
+            late.release.complete(Unit)
+            runCurrent()
             if (case == "made from the copy and edited") {
                 sut.saveProfile("Edited", "", emptyList(), emptyList(), null).getOrThrow()
             } else {
@@ -12022,8 +12027,8 @@ class PubkyRepoTest : BaseUnitTest() {
             // An unknown one may be the profile's own, so it keeps its tags.
             val expected = when (case) {
                 "new" -> emptyList()
-                "new, and saved on another phone since" -> listOf("other")
-                else -> listOf("old")
+                "new, with an earlier copy that can't be read" -> listOf("old")
+                else -> if ("new" in case) listOf("other") else listOf("old")
             }
             assertEquals(expected, sut.profile.value?.tags)
             assertEquals(expected, copy.tags)
