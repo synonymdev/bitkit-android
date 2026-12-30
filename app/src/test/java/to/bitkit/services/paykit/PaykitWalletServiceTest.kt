@@ -11554,7 +11554,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a payment without an answer keeps the profile before the user is asked or anything ends`() = test {
         runningWallet()
-        whenever(requests.hasUnansweredPayment).thenReturn(true)
+        // The wallet calls this mock on another thread meanwhile.
+        doReturn(true).whenever(requests).hasUnansweredPayment
         for (subscriptions in listOf(emptyList(), listOf(PAID, SENT))) {
             runs(*subscriptions.toTypedArray())
             for (endsSubscriptions in listOf(true, false)) {
@@ -11565,7 +11566,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         }
         verify(requests, never()).end(any(), any())
 
-        whenever(requests.hasUnansweredPayment).thenReturn(false)
+        doReturn(false).whenever(requests).hasUnansweredPayment
         sut.requireDeletableProfile(endsSubscriptions = true)
         verify(requests).end(eq(PAID), any())
     }
@@ -15317,7 +15318,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `a wake tells which of its requests an allowance pays, and leaves out what may be paid already`() = test {
         val wallet = mock<NativeWallet>()
         val incoming = (1..4).map(::incoming)
-        val (covered, warned, other, unsure) = incoming
+        val (covered, warned, other) = incoming
+        val unsure = incoming.last()
         whenever(leftRecords.paymentChecks(anyOrNull())).thenReturn(
             listOf(PaykitPaymentCheck("earlier", requestHash = warned.id.requestHash.toHex())),
         )

@@ -877,7 +877,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     private fun allKeys(): Set<String>? = listed.map { it.key }.toSet().takeIf { hasAllRequests }
 
     private fun unpaid(requests: List<PaykitIncomingRequest>) = PaykitWakeRead(
-        requests = requests.map { it.copy(awaitsAutomaticPayment = it.key in unsure) },
+        requests = requests.map { if (it.key in unsure) it.copy(awaitsAutomaticPayment = true) else it },
         isSure = requests.none { it.key in unsure },
     )
 

@@ -4812,8 +4812,6 @@ class PaykitWalletRequestsTest {
         whenever(wallet.request(any())).thenReturn(rejected)
         assertEquals(PaykitIncomingRequest.Status.DECLINED, sut.receivedRequest(open.id)?.status)
 
-        assertTrue(sut.receivedRead().hasAll)
-
         // The next list can't open the record, and shows the request as it was read before the decline.
         whenever(wallet.requests()).thenReturn(requestList(leftOut = 1uL))
         sut.notifyChanged()
@@ -4821,6 +4819,10 @@ class PaykitWalletRequestsTest {
         val read = sut.receivedRead()
         assertEquals(PaykitIncomingRequest.Status.DECLINED, read.requests.single().status)
         assertFalse(read.hasAll)
+
+        whenever(wallet.requests()).thenReturn(requestList(rejected))
+        sut.notifyChanged()
+        assertTrue(sut.receivedRead().hasAll)
     }
 
     @Test
