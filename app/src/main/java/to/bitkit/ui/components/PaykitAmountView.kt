@@ -28,7 +28,7 @@ fun PaykitAmountDisplay(amount: PaykitAmount, modifier: Modifier = Modifier, pre
         val locale = LocalConfiguration.current.locales[0]
         val displayAmount = remember(amount, locale) {
             if (amount.asset == PaykitAsset.USDT) {
-                usdtOverviewAmount(amount.atomic, locale)
+                usdtExactAmount(amount.atomic, locale)
             } else {
                 usdDisplayAmount(amount.atomic, locale)
             }
