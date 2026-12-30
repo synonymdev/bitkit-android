@@ -50,10 +50,15 @@ private val EMOJI_MARKS = setOf(Character.NON_SPACING_MARK.toInt(), Character.EN
  */
 fun String.sanitizeNote(maxLength: Int): String {
     val line = replace(LINE_BREAK_REGEX, " ").map { if (it.isISOControl()) ' ' else it }.joinToString("")
-    if (line.length <= maxLength) return line
+    return line.takeWhole(maxLength)
+}
+
+/** The start of the text in at most [maxLength] UTF-16 units, cut so that it never leaves part of an emoji. */
+fun String.takeWhole(maxLength: Int): String {
+    if (length <= maxLength) return this
     var end = maxLength
-    while (end > 0 && line.splitsEmoji(end)) end--
-    return line.substring(0, end)
+    while (end > 0 && splitsEmoji(end)) end--
+    return substring(0, end)
 }
 
 /** A payment request's note as the text of its invoice: Spark refuses one that holds an unprintable character. */

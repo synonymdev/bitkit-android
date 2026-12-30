@@ -134,6 +134,7 @@ import to.bitkit.ext.hasOneAmount
 import to.bitkit.ext.isFixedAmount
 import to.bitkit.ext.isHwUserCancellation
 import to.bitkit.ext.isNodeUnavailable
+import to.bitkit.ext.limitComment
 import to.bitkit.ext.maxSendableSat
 import to.bitkit.ext.maxWithdrawableSat
 import to.bitkit.ext.minSendableSat
@@ -6715,6 +6716,7 @@ class AppViewModel @Inject constructor(
                 source = it.selectedFundingSource(),
                 onchainFee = it.onchainFeeUi,
                 comment = it.comment,
+                tags = it.selectedTags,
                 needsConfirmation = it.initialSubscriptionPaymentNeedsConfirmation,
             )
         }
@@ -6741,13 +6743,13 @@ class AppViewModel @Inject constructor(
     private fun isSwipeOfEarlierSend() = swipedSend?.let { it.session != sendSession } == true
 
     /**
-     * Whether the amount, the balance or the comment is another one than the swipe of this send approved, or the
-     * balance was for a while in a first payment that goes out by itself.
+     * Whether the amount, the balance, the comment or a tag is another one than the swipe of this send approved, or
+     * the balance was for a while in a first payment that goes out by itself.
      */
     private fun SendUiState.differsFromSwiped() = swipedSend?.takeIf { it.session == session }
         ?.let {
             amount != it.amount || selectedFundingSource() != it.source || comment != it.comment ||
-                initialSubscriptionPaymentNeedsConfirmation != it.needsConfirmation
+                selectedTags != it.tags || initialSubscriptionPaymentNeedsConfirmation != it.needsConfirmation
         } == true
 
     private suspend fun whileSendSwipeRuns(session: Long, block: suspend () -> Unit) {
@@ -9867,10 +9869,8 @@ data class SendUiState(
         get() = lnurl is LnurlParams.LnurlPay && payMethod == SendMethod.LIGHTNING
 
     /** [comment], cut to the length its LNURL takes. */
-    fun limitComment(comment: String): String {
-        val limit = (lnurl as? LnurlParams.LnurlPay)?.data?.commentAllowed ?: 0u
-        return comment.take(limit.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt())
-    }
+    fun limitComment(comment: String): String =
+        (lnurl as? LnurlParams.LnurlPay)?.data?.limitComment(comment).orEmpty()
 
     val awaitsSparkMaxFee: Boolean
         get() = isAmountlessLightningInvoice && pendingSparkMaxInvoice != null &&
@@ -10142,6 +10142,7 @@ private data class SwipedSend(
     val source: SendFundingSource,
     val onchainFee: OnchainFeeUi,
     val comment: String,
+    val tags: List<String>,
     /** [SendUiState.initialSubscriptionPaymentNeedsConfirmation] at the swipe. */
     val needsConfirmation: Boolean,
 )
