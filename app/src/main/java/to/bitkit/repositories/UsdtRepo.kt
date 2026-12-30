@@ -83,8 +83,9 @@ class UsdtRepo @Inject constructor(
     /** The confirmed payments the balance was read for, so it is read once for each. */
     private val balanceReadFor = ConcurrentHashMap.newKeySet<String>()
 
-    /** Counts the balance reads begun, so one that ends after a later one began shows nothing. */
+    /** Counts the balance reads begun, and which of them is shown: one that began before that shows nothing. */
     private var balanceReads = 0L
+    private var shownBalanceRead = 0L
 
     /** How often the servers were asked for each payment, so its wait leaves out a check another one just made. */
     private val checks = mutableMapOf<String, Int>()
@@ -152,8 +153,8 @@ class UsdtRepo @Inject constructor(
                     // A sync that was cut short can have stored some, and the next one may have to wait.
                     announceNewReceipts(previous, saved)
                     val settlement = runSuspendCatching {
-                        balanceReads++
-                        showBalance(address, wallet.balance())
+                        val read = ++balanceReads
+                        showBalance(address, wallet.balance(), read)
                         val transfers = wallet.refreshTransfers().toImmutableList()
                         _state.update { it.copy(transfers = transfers) }
                         // The balance above can be from before these were confirmed.
@@ -185,7 +186,9 @@ class UsdtRepo @Inject constructor(
         }
     }
 
-    private suspend fun showBalance(address: String, balance: ULong) {
+    /** Shows the [balance] that [read] brought, which has its number from [balanceReads]. */
+    private suspend fun showBalance(address: String, balance: ULong, read: Long) {
+        shownBalanceRead = read
         _state.update { it.copy(balance = balance, balanceIsStale = false) }
         runSuspendCatching {
             cacheStore.update {
@@ -222,8 +225,8 @@ class UsdtRepo @Inject constructor(
                 }.getOrThrow() ?: return@runSuspendCatching
                 val balance = notingRateLimit(limitedUntil) { wallet.balance() }
                 operation {
-                    if (read == balanceReads) {
-                        showBalance(wallet.receiveAddress(), balance)
+                    if (read > shownBalanceRead) {
+                        showBalance(wallet.receiveAddress(), balance, read)
                         onRead()
                     }
                 }.getOrThrow()
@@ -437,7 +440,7 @@ class UsdtRepo @Inject constructor(
     }
 
     private suspend fun clearDisplayBalance() {
-        balanceReads++
+        shownBalanceRead = ++balanceReads
         runSuspendCatching { cacheStore.update { it.copy(usdtDisplayBalance = null) } }
             .onFailure { Logger.warn("Failed to clear display balance", it, context = TAG) }
     }

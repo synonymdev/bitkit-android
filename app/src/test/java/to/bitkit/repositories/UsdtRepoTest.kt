@@ -1191,6 +1191,24 @@ class UsdtRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a balance still being read is shown when a later read failed`() = test {
+        val repo = syncedRepo()
+        val pending = CompletableDeferred<ULong>()
+        whenever(wallet.history()).thenReturn(emptyList(), listOf(incoming("first")))
+        whenever(wallet.balance()).thenReturn(3uL).doSuspendableAnswer { pending.await() }
+            .thenThrow(UsdtException.RateLimited())
+
+        repo.refresh(history = true, force = true).getOrThrow()
+        repo.readBalanceAfterPayment("first")
+        assertEquals(3uL, repo.state.value.balance)
+        pending.complete(5uL)
+        runCurrent()
+
+        assertEquals(5uL, repo.state.value.balance)
+        verify(wallet, times(4)).balance()
+    }
+
+    @Test
     fun `a balance limited after a wipe holds nothing of the next wallet back`() = test {
         val repo = sentRepo()
         val balance = CompletableDeferred<ULong>()
