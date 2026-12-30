@@ -916,12 +916,28 @@ class WalletRepoTest : BaseUnitTest() {
         sut = createSut(spark = sparkRepoWith(sparkState), cache = store)
         sut.syncBalances()
 
-        // Spark has sent the money off and the node hasn't heard of it.
-        val left = balanceWithSpark.copy(totalLightningSats = 20_000uL, sparkBalanceSats = 0uL)
+        // Spark has sent the money off and the node hasn't heard of it. What can be sent is known all the same.
+        val channel = mock<ChannelDetails> {
+            on { isUsable } doReturn true
+            on { nextOutboundHtlcLimitMsat } doReturn 15_000_000uL
+        }
+        val left = balanceWithSpark.copy(
+            totalLightningSats = 20_000uL,
+            sparkBalanceSats = 0uL,
+            maxSendOnchainSats = 48_000uL,
+            channelFundableBalance = 47_000uL,
+            maxSendLightningSats = 15_000uL,
+        )
+        val kept = balanceWithSpark.withoutSparkSplit().copy(
+            maxSendOnchainSats = 48_000uL,
+            channelFundableBalance = 47_000uL,
+            maxSendLightningSats = 15_000uL,
+        )
         sut.beginSparkMove()
         read = Result.success(left)
+        node.update { it.copy(channels = persistentListOf(channel)) }
         sut.syncBalances()
-        assertEquals(balanceWithSpark.withoutSparkSplit(), sut.balanceState.value)
+        assertEquals(kept, sut.balanceState.value)
         val keptMeanwhile = store.data.first()
 
         sut.endSparkMove()

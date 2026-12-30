@@ -625,7 +625,19 @@ class WalletRepo @Inject constructor(
                     // Money that moves can be in them twice or not at all, so the next read after that shows it. They
                     // aren't kept either, as the app can be closed before the move ends.
                     val isMoving = sparkMovesUnderWay > 0 || forgets != sparkSplitForgets
-                    if (result.isSuccess && isMoving) return@publish
+                    if (isMoving) {
+                        result.onSuccess { read ->
+                            // What can be sent is no part of the total, so it doesn't wait.
+                            _balanceState.update {
+                                it.copy(
+                                    maxSendOnchainSats = read.maxSendOnchainSats,
+                                    channelFundableBalance = read.channelFundableBalance,
+                                )
+                            }
+                            refreshMaxSendLightning()
+                            return@publish
+                        }
+                    }
                     val balance = result.getOrElse {
                         if (it is CancellationException) throw it
                         if (it is NodeNotRunningError || it is NodeRunTimeoutError) {
@@ -667,8 +679,8 @@ class WalletRepo @Inject constructor(
     /**
      * Call right before money goes out between Savings and Spark, not before its quote, which can stay unanswered, and
      * [endSparkMove] once that call ended, however it did: the shown balance then waits for the node, as adding Spark's
-     * new balance to Savings from before would count that money twice or not at all. No balances read in between are
-     * shown or kept.
+     * new balance to Savings from before would count that money twice or not at all. Of balances read in between only
+     * what can be sent is shown, and none are kept.
      */
     suspend fun beginSparkMove() = forgetSparkSplit(sparkMoves = 1)
 
