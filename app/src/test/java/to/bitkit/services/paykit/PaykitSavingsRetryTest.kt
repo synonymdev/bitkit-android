@@ -10,6 +10,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
@@ -223,6 +224,56 @@ class PaykitSavingsRetryTest : BaseUnitTest() {
         journal.update(ATTEMPT) { it.copy(state = PaykitMethodAttempt.State.PAID) }
 
         assertFailsWith<OnchainSendBlockedError> { recheck() }
+    }
+
+    @Test
+    fun `a payment decided during the last read of its request stops the retry`() = test {
+        val sent = send(OnchainSendEvidence.Rejected)
+        val recheck = sut.submissionCheck(sent)
+        whenever { requests.isPayeeBlocked(any()) }.thenAnswer {
+            journal.update(ATTEMPT) { it.copy(state = PaykitMethodAttempt.State.PAID) }
+            false
+        }
+
+        assertFailsWith<OnchainSendBlockedError> { recheck() }
+    }
+
+    @Test
+    fun `a request or period that ends between two calls of its last read stops the retry`() = test {
+        val due = request(PaykitIncomingRequest.Status.BEING_PAID)
+            .copy(isSubscribed = true, period = BillingPeriod(0uL, 1uL))
+        journal.begin(payment(paysFor = due.key).copy(attemptId = "period"))
+        var news = 0L
+        var listed = emptyList<PaykitIncomingRequest>()
+        var betweenCalls = {}
+        whenever(requests.timesExpired).thenAnswer { news }
+        doAnswer {
+            news++
+            Unit
+        }.whenever(requests).expireReads()
+        whenever { requests.incomingRequests() }.thenAnswer { listed }
+        whenever { requests.duePayments() }.thenAnswer { listed }
+        whenever { requests.isPayeeBlocked(any()) }.thenAnswer {
+            betweenCalls.also { betweenCalls = {} }()
+            false
+        }
+        for ((attemptId, open) in mapOf(ATTEMPT to request(), "period" to due)) {
+            val sent = send(OnchainSendEvidence.Rejected).copy(paykitAttemptId = attemptId)
+            for (checked in sut.lastChecks(sent)) {
+                listed = listOf(open)
+                val check = checked.value()
+
+                // What the feed brings doesn't touch it.
+                betweenCalls = { news++ }
+                check()
+
+                betweenCalls = {
+                    listed = listOf(open.copy(status = PaykitIncomingRequest.Status.CANCELLED))
+                    news++
+                }
+                assertFailsWith<OnchainSendBlockedError>("$attemptId ${checked.key}") { check() }
+            }
+        }
     }
 
     @Test

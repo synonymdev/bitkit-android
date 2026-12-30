@@ -4283,6 +4283,9 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
+    /** Moves on with [expireReads], so what was read while it did may be out of date. */
+    val timesExpired: Long get() = news.get()
+
     /** What was read before may be out of date, so who asks next reads it anew. No list reloads for that. */
     fun expireReads() {
         news.incrementAndGet()
