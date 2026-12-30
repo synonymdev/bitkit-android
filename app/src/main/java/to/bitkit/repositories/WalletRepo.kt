@@ -562,13 +562,12 @@ class WalletRepo @Inject constructor(
         Logger.debug("Sync $sourceLabel started at block height=$startHeight", context = TAG)
 
         val result = measured(label = "Sync $sourceLabel", context = TAG, slowThreshold = SLOW_SYNC_THRESHOLD) {
-            // Money that moved between Savings and Spark can be missing in a read until a sync that began after it.
             val moves = unsyncedSparkMoves.get()
-            if (moves == 0) syncBalances()
+            syncBalances(isBeforeSync = true)
             lightningRepo.sync().onSuccess {
                 if (unsyncedSparkMoves.compareAndSet(moves, 0)) syncBalances()
             }.onFailure {
-                if (it is TimeoutCancellationException && moves == 0) {
+                if (it is TimeoutCancellationException) {
                     syncBalances()
                 }
             }
@@ -601,13 +600,17 @@ class WalletRepo @Inject constructor(
     /**
      * [isAfterPayment] keeps the shown savings limits, see [DeriveBalanceStateUseCase.invoke], and reads nothing
      * before there is a live balance: the start reads it, and a full read here could hold up the payment's handling.
+     * [isBeforeSync] reads nothing after money moved between Savings and Spark, which can be missing in both until a
+     * sync that began after it.
      */
-    suspend fun syncBalances(isAfterPayment: Boolean = false) {
+    suspend fun syncBalances(isAfterPayment: Boolean = false, isBeforeSync: Boolean = false) {
         vssClients.withWallet {
             balanceSyncMutex.withLock {
                 // Both under the lock: a payment during the first read is read after it, from what that read showed.
                 if (isAfterPayment && !hasLiveBalance) return@withLock
                 val forgets = sparkSplitForgets
+                // After it, so money that moves from here on is noticed below.
+                if (isBeforeSync && unsyncedSparkMoves.get() != 0) return@withLock
                 val result = deriveBalanceStateUseCase(_balanceState.value.takeIf { isAfterPayment })
                 val channels = lightningRepo.lightningState.value.channels
                 balanceMutex.withLock publish@{

@@ -897,7 +897,11 @@ class WalletRepoTest : BaseUnitTest() {
         val node = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
         whenever(lightningRepo.lightningState).thenReturn(node)
         var read = balanceWithSpark
-        doSuspendableAnswer { Result.success(read) }.whenever(deriveBalanceStateUseCase).invoke()
+        var held = CompletableDeferred(Unit)
+        doSuspendableAnswer {
+            held.await()
+            Result.success(read)
+        }.whenever(deriveBalanceStateUseCase).invoke()
         sut.syncBalances()
         // Returns what is shown while the node syncs.
         suspend fun sync(
@@ -908,7 +912,8 @@ class WalletRepoTest : BaseUnitTest() {
             val end = CompletableDeferred<Unit>()
             doSuspendableAnswer {
                 end.await()
-                result
+                // The node's sync passes a cancellation on.
+                result.onFailure { if (it is CancellationException) throw it }
             }.whenever(lightningRepo).sync()
             val job = launch { sut.syncNodeAndWallet() }
             testScheduler.runCurrent()
@@ -937,6 +942,16 @@ class WalletRepoTest : BaseUnitTest() {
         // From then on a sync shows first what is known without it.
         read = left
         assertEquals(left, sync(Result.success(Unit)))
+
+        // But not when that waited for another read while the money moved.
+        held = CompletableDeferred()
+        launch { sut.syncBalances() }
+        testScheduler.runCurrent()
+        sync(Result.failure(AppError("offline")), readAfter = arrived) {
+            sut.forgetSparkSplit()
+            held.complete(Unit)
+        }
+        assertEquals(left.withoutSparkSplit(), sut.balanceState.value)
     }
 
     private val balanceWithSpark = BalanceState(
