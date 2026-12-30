@@ -5151,13 +5151,35 @@ class PaykitAutomaticPaymentsTest {
         val covered = receive(1)
         receive(2, manualOnly = true)
         val incoming = received.map { PaykitIncomingRequest.from(it, PAYEE, nowMs) }
-        assertEquals(setOf(covered), sut.coveredOnWake(nativeWallet, incoming))
+        assertEquals(PaykitCoveredOnWake(setOf(covered)), sut.coveredOnWake(nativeWallet, incoming))
         keptPeer = KeptPeer.BLOCKED
-        assertTrue(sut.coveredOnWake(nativeWallet, incoming).isEmpty())
+        assertEquals(PaykitCoveredOnWake(), sut.coveredOnWake(nativeWallet, incoming))
         keptPeer = KeptPeer.KEPT
         isEnabled.value = false
-        assertTrue(sut.coveredOnWake(nativeWallet, incoming).isEmpty())
+        assertEquals(PaykitCoveredOnWake(), sut.coveredOnWake(nativeWallet, incoming))
         assertTrue(paid.isEmpty())
+    }
+
+    @Test
+    fun `a wake holds back what an allowance that can't be read may pay, and nothing else`() = runTest {
+        startPaying()
+        nowMs += MINUTE
+        val covered = receive(1)
+        val tried = receive(2)
+        receive(3, manualOnly = true)
+        val incoming = received.map { PaykitIncomingRequest.from(it, PAYEE, nowMs) }
+        val other = incoming.first().copy(id = RequestId(ByteArray(32), ByteArray(32)), payee = OTHER_PAYEE)
+        suspend fun onWake() = sut.coveredOnWake(nativeWallet, incoming + other, tried = setOf(tried))
+        assertEquals(PaykitCoveredOnWake(setOf(covered)), onWake())
+
+        isListWhole = false
+        assertEquals(PaykitCoveredOnWake(setOf(covered), mayCover = setOf(other.key)), onWake())
+        onListed = { throw PaykitRequestsError.RecordsNotListed() }
+        assertEquals(PaykitCoveredOnWake(mayCover = setOf(covered, other.key)), onWake())
+        onListed = { throw PaykitRequestsError.WalletPaused() }
+        assertFailsWith<PaykitRequestsError.WalletPaused> { onWake() }
+        isEnabled.value = false
+        assertEquals(PaykitCoveredOnWake(), onWake())
     }
 
     @Test
@@ -5172,10 +5194,10 @@ class PaykitAutomaticPaymentsTest {
 
         // A read since the ones shown brought the allowance, or its end.
         whenever(allowances.current()).thenReturn(emptyList())
-        assertEquals(setOf(covered), onWake())
+        assertEquals(PaykitCoveredOnWake(setOf(covered)), onWake())
         whenever(allowances.current()).thenReturn(shown)
         entries.value = emptyList()
-        assertTrue(onWake().isEmpty())
+        assertEquals(PaykitCoveredOnWake(), onWake())
     }
 
     @Test
@@ -5608,7 +5630,8 @@ class PaykitAutomaticPaymentsTest {
         requests.receiveAside(nativeWallet)
         // Nobody is told of the one that is paid once the app opens.
         val incoming = received.map { PaykitIncomingRequest.from(it, PAYEE, nowMs) }
-        assertEquals(setOf(checkNotNull(together)), sut.coveredOnWake(nativeWallet, incoming))
+        val expected = PaykitCoveredOnWake(setOf(checkNotNull(together)))
+        assertEquals(expected, sut.coveredOnWake(nativeWallet, incoming))
         openWallet = { nativeWallet }
         isOpenAside = false
         restart()

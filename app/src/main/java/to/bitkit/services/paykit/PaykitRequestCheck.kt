@@ -44,12 +44,13 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * What a push wake found: the [requests], the keys of all that are [listed], also of those left out of them, as of a
  * blocked contact, and the [offers]. The keys are null while one can be missing, and the offers while they can't be
- * read.
+ * read. Unless it [isSure], a request may be left to an Allowance only because Paykit can't read each of those.
  */
 data class PaykitWakeRead(
     val requests: List<PaykitIncomingRequest>,
-    val listed: Set<String>?,
+    val listed: Set<String>? = null,
     val offers: PaykitWakeOffers? = null,
+    val isSure: Boolean = true,
 ) {
     companion object {
         /** How long a wallet may take to read the message a wake is for. */
@@ -186,7 +187,9 @@ class PaykitRequestCheck @Inject constructor(
             }
         }
         // What was read doesn't wait for the rest, which the next try tells.
-        check(read.listed != null && offers?.hasAll == true) { "Not all requests and offers could be read" }
+        check(read.listed != null && read.isSure && offers?.hasAll == true) {
+            "Not all requests and offers could be read"
+        }
     }
 
     // Whether what [key] was notified for is still there, as the shown ones are kept: it can wait again without being
@@ -216,10 +219,8 @@ class PaykitRequestCheck @Inject constructor(
                 // The store can still list requests that were paid or withdrawn since.
                 walletService.awaitWakeRead()
                 val received = requests.receivedRequests()
-                PaykitWakeRead(
-                    requests = walletService.unpaidOnWake(opened, received, requests.triedRequests()),
-                    listed = received.mapTo(mutableSetOf()) { it.key },
-                )
+                walletService.unpaidOnWake(opened, received, requests.triedRequests())
+                    .copy(listed = received.mapTo(mutableSetOf()) { it.key })
             },
             offers = { walletService.offersOnWake(opened) },
         )

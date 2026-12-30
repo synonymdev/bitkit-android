@@ -1536,8 +1536,7 @@ class PaykitWalletService @Inject constructor(
             val incoming = list.entries.mapNotNull { request ->
                 PubkyPublicKeyFormat.fromBytes(request.id.payee)?.let { PaykitIncomingRequest.from(request, it, nowMs) }
             }.filter { it.status == PaykitIncomingRequest.Status.PAYABLE && it.payee !in blocked }
-            PaykitWakeRead(
-                requests = unpaidOnWake(wallet, incoming),
+            unpaidOnWake(wallet, incoming).copy(
                 listed = list.entries.map { PaykitIncomingRequest.key(it.id) }.toSet().takeIf { list.leftOut == 0uL },
             )
         }.onFailure {
@@ -1547,19 +1546,23 @@ class PaykitWalletService @Inject constructor(
 
     /**
      * The [incoming] requests of [wallet] without those a payment may have gone out for, and with which of them an
-     * Allowance pays. The Allowances are read only now, as one can have come together with its request. [tried] are the
-     * ones a payment was already begun for.
+     * Allowance pays, or may pay. The Allowances are read only now, as one can have come together with its request.
+     * [tried] are the ones a payment was already begun for.
      */
     suspend fun unpaidOnWake(
         wallet: NativeWallet,
         incoming: List<PaykitIncomingRequest>,
         tried: Set<String> = emptySet(),
-    ): List<PaykitIncomingRequest> {
-        if (incoming.none { it.isPayable }) return incoming
+    ): PaykitWakeRead {
+        if (incoming.none { it.isPayable }) return PaykitWakeRead(incoming)
         val checks = leftRecords.get().paymentChecks(wallet.identity())
-        val covered = automaticPayments.get().coveredOnWake(wallet, incoming, tried)
-        return incoming.filterNot { request -> checks.any { it.isFor(request) } }
-            .map { if (it.key in covered) it.copy(awaitsAutomaticPayment = true) else it }
+        val (covered, mayBeCovered) = automaticPayments.get().coveredOnWake(wallet, incoming, tried)
+        val left = covered + mayBeCovered
+        return PaykitWakeRead(
+            requests = incoming.filterNot { request -> checks.any { it.isFor(request) } }
+                .map { if (it.key in left) it.copy(awaitsAutomaticPayment = true) else it },
+            isSure = mayBeCovered.isEmpty(),
+        )
     }
 
     /**

@@ -15316,17 +15316,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a wake tells which of its requests an allowance pays, and leaves out what may be paid already`() = test {
         val wallet = mock<NativeWallet>()
-        val incoming = (1..3).map(::incoming)
-        val (covered, warned, other) = incoming
+        val incoming = (1..4).map(::incoming)
+        val (covered, warned, other, unsure) = incoming
         whenever(leftRecords.paymentChecks(anyOrNull())).thenReturn(
             listOf(PaykitPaymentCheck("earlier", requestHash = warned.id.requestHash.toHex())),
         )
-        whenever(automaticPayments.coveredOnWake(wallet, incoming, setOf(other.key))).thenReturn(setOf(covered.key))
+        for (mayCover in listOf(emptySet(), setOf(unsure.key))) {
+            whenever(automaticPayments.coveredOnWake(wallet, incoming, setOf(other.key)))
+                .thenReturn(PaykitCoveredOnWake(setOf(covered.key), mayCover))
 
-        assertEquals(
-            listOf(covered.copy(awaitsAutomaticPayment = true), other),
-            sut.unpaidOnWake(wallet, incoming, tried = setOf(other.key)),
-        )
+            val expected = PaykitWakeRead(
+                requests = listOf(
+                    covered.copy(awaitsAutomaticPayment = true),
+                    other,
+                    unsure.copy(awaitsAutomaticPayment = mayCover.isNotEmpty()),
+                ),
+                isSure = mayCover.isEmpty(),
+            )
+            assertEquals(expected, sut.unpaidOnWake(wallet, incoming, tried = setOf(other.key)))
+        }
     }
 
     @Test
@@ -15784,7 +15792,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     private suspend fun stubWakeEnrollment() {
-        whenever(automaticPayments.coveredOnWake(any(), any(), any())).thenReturn(emptySet())
+        whenever(automaticPayments.coveredOnWake(any(), any(), any())).thenReturn(PaykitCoveredOnWake())
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
         whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(ALICE)
         whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))

@@ -107,6 +107,9 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     private var openWallet: NativeWallet? = null
     private var listed = listOf(request(1))
     private var hasAllRequests = true
+
+    // Which of [listed] an Allowance that can't be read may pay.
+    private var unsure = emptySet<String>()
     private var offers: List<PaykitOffer>? = emptyList()
     private var hasAllOffers = true
     private var isWhole = true
@@ -117,7 +120,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         on { nativeWallet } doAnswer { openWallet }
         on { canOpen() } doReturn true
         on { openForWake() } doAnswer { found() }
-        on { unpaidOnWake(any(), any(), any()) } doAnswer { it.getArgument(1) }
+        on { unpaidOnWake(any(), any(), any()) } doAnswer { unpaid(it.getArgument(1)) }
         on { offersOnWake(any()) } doAnswer { foundOffers() }
     }
 
@@ -391,6 +394,27 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request an unreadable allowance may pay waits for the next try, and nothing else does`() = test {
+        for ((index, wallet) in listOf(null, mock<NativeWallet>()).withIndex()) {
+            openWallet = wallet
+            val (told, waiting) = listOf(index * 2 + 1, index * 2 + 2).map(::request)
+            listed = listOf(told, waiting)
+            whenever(requests.listedKeys()).thenReturn(listed.map { it.key }.toSet())
+            offers = listOf(subscription("$index"))
+            unsure = setOf(waiting.key)
+
+            assertTrue(sut(WAKE).isFailure)
+            val first = setOf(told.key, "subscription:$index")
+            assertEquals(first, notifications.allNotifications.map(::tapped).toSet())
+            assertEquals(first, notifiedRequests.load(ALICE))
+
+            unsure = emptySet()
+            assertTrue(sut(WAKE).isSuccess)
+            assertEquals(first + waiting.key, notifications.allNotifications.map(::tapped).toSet())
+        }
+    }
+
+    @Test
     fun `an unreadable record keeps the alerts and the keys that prevent a repeat, and holds up nothing new`() = test {
         var told = emptySet<String>()
         for ((index, wallet) in listOf(null, mock<NativeWallet>()).withIndex()) {
@@ -532,7 +556,7 @@ class PaykitRequestCheckTest : BaseUnitTest() {
         val tried = setOf(request(2).key)
         whenever(requests.triedRequests()).thenReturn(tried)
         whenever(walletService.unpaidOnWake(wallet, listed, tried))
-            .thenReturn(listOf(request(1).copy(awaitsAutomaticPayment = true), request(2)))
+            .thenReturn(PaykitWakeRead(listOf(request(1).copy(awaitsAutomaticPayment = true), request(2))))
 
         assertTrue(sut(WAKE).isSuccess)
 
@@ -798,10 +822,14 @@ class PaykitRequestCheckTest : BaseUnitTest() {
     private val Notification.title get() = extras.getString(Notification.EXTRA_TITLE)
     private val Notification.text get() = extras.getString(Notification.EXTRA_TEXT)
 
-    private fun found() = PaykitWakeRead(
-        requests = listed.filter { it.payee == BOB },
+    private fun found() = unpaid(listed.filter { it.payee == BOB }).copy(
         listed = listed.map { it.key }.toSet().takeIf { hasAllRequests },
         offers = foundOffers(),
+    )
+
+    private fun unpaid(requests: List<PaykitIncomingRequest>) = PaykitWakeRead(
+        requests = requests.map { it.copy(awaitsAutomaticPayment = it.key in unsure) },
+        isSure = requests.none { it.key in unsure },
     )
 
     private fun foundOffers() = offers?.let { waiting ->
